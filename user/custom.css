@@ -154,7 +154,7 @@ body[data-agy-font] :where(.font-sans),
 
 /* AI response prose & lists: unified sans-serif 14px / 1.65 with orphan prevention & strict CJK line-break rules */
 :is([data-testid="planner-response-text"], [data-markdown-root], .select-text, .prose, .markdown, article),
-:is([data-testid="planner-response-text"], [data-markdown-root], .select-text, .prose, .markdown, article) :is(p, li, ul, ol, blockquote, h1, h2, h3, h4, h5, h6, td, th, span, strong, b, em) {
+:is([data-testid="planner-response-text"], [data-markdown-root], .select-text, .prose, .markdown, article) :is(p, li, ul, ol, blockquote, h1, h2, h3, h4, h5, h6, td, th, span, strong, b, em):not(.katex):not(.katex *):not(.katex-display):not(.katex-display *):not(math):not(math *):not(.math-inline):not(.math-inline *):not(.math-display):not(.math-display *) {
   font-family: var(--font-sans) !important;
   font-variant-numeric: normal;
   letter-spacing: 0 !important;
@@ -199,7 +199,7 @@ body[data-agy-font] :where(.font-sans),
 
 /* User message bubbles: keep calibrated sans-serif 14px / 1.6 (excluding compact mention/skill pills & links) */
 :is([data-testid="user-input-step"], [data-testid="user-message-content"], .agy-user-bubble),
-:is([data-testid="user-input-step"], [data-testid="user-message-content"], .agy-user-bubble) :is(p, span, div, li, .select-text):not(code):not(pre):not(.font-mono):not([data-testid="skill-scope-item-pill"]):not([data-testid="skill-scope-item-pill"] *):not(bdi.context-scope-mention *) {
+:is([data-testid="user-input-step"], [data-testid="user-message-content"], .agy-user-bubble) :is(p, span, div, li, .select-text):not(code):not(pre):not(.font-mono):not([data-testid="skill-scope-item-pill"]):not([data-testid="skill-scope-item-pill"] *):not(bdi.context-scope-mention *):not(.katex):not(.katex *):not(.katex-display):not(.katex-display *):not(math):not(math *) {
   font-family: var(--font-sans) !important;
   font-size: 14px !important;
   font-weight: 400 !important;

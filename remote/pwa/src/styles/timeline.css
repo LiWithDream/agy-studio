@@ -89,3 +89,51 @@
 .rc-stream-head{gap:7px;font-size:12px;font-weight:600;color:var(--rc-accent)}
 .rc-pulse{width:8px;height:8px;border-radius:50%;background:var(--rc-accent);animation:rcPulse 1.3s ease-in-out infinite}
 @keyframes rcPulse{0%,100%{opacity:.35;transform:scale(.85)}50%{opacity:1;transform:scale(1.1)}}
+
+/* Native MathML Core Formula Styling */
+.rc-md-math-block {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 8px 4px;
+  margin: 4px 0;
+  text-align: center;
+}
+
+.rc-md-math-inline {
+  display: inline;
+  max-width: 100%;
+}
+
+.rc-md-math-block math,
+.rc-md-math-inline math {
+  font-family: math, 'STIX Two Math', 'Cambria Math', 'Noto Sans Math', serif;
+  color: inherit;
+}
+
+.rc-md-math-block math {
+  font-size: 1.08em;
+}
+
+.rc-md-math-inline math {
+  font-size: 1.02em;
+}
+
+.rc-math-boxed {
+  border: 1px solid currentColor;
+  padding: 2px 5px;
+}
+
+.rc-math-cancel {
+  text-decoration: line-through;
+}
+
+.rc-md-math-raw {
+  font-family: var(--rc-mono);
+  font-size: 0.87em;
+  padding: 1.5px 6px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--rc-fg) 9%, transparent);
+}

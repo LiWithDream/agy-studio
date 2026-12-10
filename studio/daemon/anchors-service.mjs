@@ -52,24 +52,35 @@ import {
   syncAndBuildLineageCharter,
   updateLineageCharterSerialized,
 } from './lineage-charter.mjs';
+import {
+  buildWorkspaceTruthFast,
+  hasV4ArtifactForCid,
+  listActiveRepoPitfalls,
+} from './lineage-anchors-v4.mjs';
 
 const PLUGIN_NAME = 'maga-anchors';
 const PLUGIN_FILES = [
   'plugin.json',
   'hooks.json',
+  'mcp_config.json',
   'skills/anchors/SKILL.md',
+  'mcp/anchors-mcp-server.mjs',
   'hooks/anchor-guard.mjs',
   'hooks/lib/anchor-paths.mjs',
+  'hooks/lib/reanchor.mjs',
   'hooks/lib/core.gen.mjs',
 ];
 const REQUIRED_PLUGIN_FILES = [
   'plugin.json',
   'hooks.json',
+  'mcp_config.json',
+  'mcp/anchors-mcp-server.mjs',
   'hooks/anchor-guard.mjs',
   'hooks/lib/anchor-paths.mjs',
+  'hooks/lib/reanchor.mjs',
   'hooks/lib/core.gen.mjs',
 ];
-const EXECUTABLE_PLUGIN_FILES = new Set(['hooks/anchor-guard.mjs']);
+const EXECUTABLE_PLUGIN_FILES = new Set(['hooks/anchor-guard.mjs', 'mcp/anchors-mcp-server.mjs']);
 const SAFE_CID_RE = /^[A-Za-z0-9_-]{4,128}$/;
 const LEGACY_ANCHORS_MARKER = '<!-- BEGIN maga-anchors-local -->';
 const realpathNative = fs.realpathSync.native || fs.realpathSync;
@@ -309,15 +320,22 @@ export function getAnchorsStatus(payload = {}, opts = {}) {
     : 0;
 
   const { gitRoots, canonicalRepo } = resolveCharterGitRoots(cid, payload.repoRoot, paths);
+  const nowMs = Number(opts.now) > 0 ? Math.floor(Number(opts.now)) : Date.now();
+  const repoPitfalls = canonicalRepo
+    ? listActiveRepoPitfalls(canonicalRepo, paths, { excludeCid: cid, now: nowMs })
+    : [];
   const legacyAnchorsFile = canonicalRepo ? inspectLegacyLocalAnchorsFile(canonicalRepo) : '';
   const handoffLineage = cid ? resolveHandoffLineageForCid(cid, opts) : null;
   const hasStoredCharter = Boolean(
     cid && hasStoredCharterForCid(cid, paths, { gitRoots, lineage: handoffLineage, opts })
   );
+  const hasV4Signal = Boolean(
+    cid && (hasV4ArtifactForCid(cid, paths) || Number(convState?.lastAnchorRecordEpoch ?? -1) >= 0)
+  );
   const shouldInspectHandoffContext = Boolean(
     cid &&
       !opts.skipCharterSync &&
-      (compactionCount >= 1 || handoffLineage?.chainTip || handoffLineage?.handedOffFrom || hasStoredCharter)
+      (compactionCount >= 1 || handoffLineage?.chainTip || handoffLineage?.handedOffFrom || hasStoredCharter || hasV4Signal)
   );
   const handoffSummaryMeta = shouldInspectHandoffContext ? getCachedHandoffSummaryMeta(cid, paths) : null;
   let charterPreview = null;
@@ -351,6 +369,12 @@ export function getAnchorsStatus(payload = {}, opts = {}) {
   );
   const handoffRecommended = compactionCount >= 2 && (!handoffLineage?.chainTip || handoffReArmed);
 
+  const activeWorktreeRoot =
+    charterPreview?.activeSubWorktree?.topLevel || charterPreview?.activeWorktreeRoot || gitRoots?.topLevel || '';
+  const workspaceTruth =
+    charterPreview?.workspaceTruth ||
+    buildWorkspaceTruthFast(gitRoots, activeWorktreeRoot);
+
   return {
     ok: true,
     pluginInstalled,
@@ -364,8 +388,10 @@ export function getAnchorsStatus(payload = {}, opts = {}) {
     docDrifts: charterPreview?.docDrifts || [],
     charterSummary: charterPreview?.summary || null,
     activeParentSchedules,
-    activeWorktreeRoot: charterPreview?.activeSubWorktree?.topLevel || charterPreview?.activeWorktreeRoot || gitRoots?.topLevel || '',
+    activeWorktreeRoot,
     repoRoot: canonicalRepo || '',
+    repoPitfalls,
+    workspaceTruth,
     // Keep empty `proposals` array so untouched callers such as `remote/studio-bridge.mjs` remain compatible
     proposals: [],
     ...(legacyAnchorsFile ? { legacyAnchorsFile } : {}),
@@ -762,7 +788,7 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
   if (txCtx.toolLedgerText) {
     untrustedSections.push(`### Post-Compaction Edited Files & Alerts\n${txCtx.toolLedgerText}`);
   }
-  const untrustedBody = sanitizeUntrustedSummaryBlock(untrustedSections.join('\n\n'), 22_000);
+  const untrustedBody = sanitizeUntrustedSummaryBlock(untrustedSections.join('\n\n'), 8_000);
 
   const hasPriorTaskContext = Boolean(
     rootGoalText ||

@@ -322,6 +322,19 @@ export function normalizeStoredCharterDoc(
     if (!hCid || !v || typeof v !== 'object' || !v.evidence || typeof v.evidence !== 'object') continue;
     hopEvidenceCache[hCid] = { size: Number(v.size) >= 0 ? Math.floor(Number(v.size)) : 0, evidence: v.evidence };
   }
+  const resolvedIds = [];
+  const seenResolved = new Set();
+  for (const id of isV4 && Array.isArray(stored.resolvedIds) ? stored.resolvedIds : []) {
+    const clean = typeof id === 'string' ? id.trim().slice(0, 120) : '';
+    if (clean && !seenResolved.has(clean)) {
+      seenResolved.add(clean);
+      resolvedIds.push(clean);
+    }
+  }
+  const v4Items = (isV4 && Array.isArray(stored.v4Items) ? stored.v4Items : [])
+    .filter((it) => it && typeof it === 'object' && typeof it.id === 'string' && it.id.trim() && typeof it.kind === 'string' && !seenDismissed.has(it.id) && !seenResolved.has(it.id))
+    .map((it) => ({ ...it }))
+    .slice(-24);
   return {
     schema: CHARTER_SCHEMA_VERSION,
     storageKey: storageKey || (isV4 && typeof stored.storageKey === 'string' ? stored.storageKey : ''),
@@ -344,6 +357,8 @@ export function normalizeStoredCharterDoc(
     userGuardrails,
     userTombstones,
     dismissedIds: dismissedIds.slice(-MAX_DISMISSED_IDS_EVIDENCE),
+    resolvedIds: resolvedIds.slice(-MAX_DISMISSED_IDS_EVIDENCE),
+    v4Items,
     dismissedTexts: dismissedTexts.slice(-MAX_DISMISSED_IDS_EVIDENCE),
     phaseOverride: valid && VALID_PHASE_OVERRIDES_EVIDENCE.has(stored.phaseOverride) ? stored.phaseOverride : '',
     lastUserEditSummary: valid && typeof stored.lastUserEditSummary === 'string' ? stored.lastUserEditSummary.slice(0, 240) : '',
@@ -383,6 +398,8 @@ export function loadStoredCharterDoc(paths, { cid, rootCid, tipCid, hopChainCids
       freshDoc.userGuardrails = parentDoc.userGuardrails.map((g) => ({ ...g }));
       freshDoc.userTombstones = parentDoc.userTombstones.map((t) => ({ ...t }));
       freshDoc.dismissedIds = [...parentDoc.dismissedIds];
+      freshDoc.resolvedIds = [...parentDoc.resolvedIds];
+      freshDoc.v4Items = parentDoc.v4Items.map((it) => ({ ...it }));
       freshDoc.dismissedTexts = [...parentDoc.dismissedTexts];
       freshDoc.milestones = parentDoc.milestones.filter((m) => m.source === 'user').map((m) => ({ ...m }));
     }

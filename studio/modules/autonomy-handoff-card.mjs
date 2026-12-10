@@ -8,7 +8,7 @@
  */
 import { markOwn, setAttr } from '../core/dom.mjs';
 import { createAutonomyIconSvg } from '../shared/autonomy-icons.mjs';
-import { appendCharterPreviewToHandoffCard } from './lineage-charter-card.mjs';
+import { appendCharterPreviewToHandoffCard, getHardFactCounts } from './lineage-charter-card.mjs';
 
 function makeEl(tag, className, text) {
   const el = document.createElement(tag);
@@ -56,9 +56,16 @@ export function computeHandoffCardSig(handoff) {
     .join(',');
   const schedCount = Array.isArray(handoff.activeParentSchedules) ? handoff.activeParentSchedules.length : 0;
   const cs = handoff.charterSummary || null;
-  const csSig = cs
-    ? `${cs.revision || 0}:${cs.milestoneDone || 0}/${cs.milestoneTotal || 0}:${cs.guardrailCount || 0}:${cs.tombstoneCount || 0}:${cs.rootGoal || ''}`
+  const counts = getHardFactCounts(cs);
+  const lr = cs?.latestReceipt || null;
+  const lrSig = lr
+    ? `${lr.id || ''}:${lr.kind || lr.type || ''}:${lr.compactionNumber ?? lr.compactionNum ?? lr.cpNum ?? 0}:${lr.escortRevision || 0}:${Array.isArray(lr.items) ? lr.items.length : lr.count ?? lr.itemCount ?? 0}`
     : '';
+  const csSig = cs
+    ? `${cs.revision || 0}:${cs.hasSignal ? 1 : 0}:${counts.vetoCount}:${counts.deadEndCount}:${counts.quantCount}:${lrSig}:${cs.rootGoal || ''}`
+    : '';
+  const wt = handoff.workspaceTruth || null;
+  const wtSig = wt ? `${wt.branch || ''}:${wt.branchStatus || ''}:${wt.dirtyStatus || ''}:${wt.dirtyCount ?? 'null'}` : '';
   return [
     'ho',
     genCount,
@@ -72,6 +79,7 @@ export function computeHandoffCardSig(handoff) {
     schedCount,
     optSig,
     csSig,
+    wtSig,
     handoff.parentModelLabel || '',
     handoff.activeWorktreeRoot || '',
     metaSig,
@@ -129,12 +137,12 @@ export function appendHandoffCardsToFragment(frag, { cid, handoff, isZh, isRunni
             )
           : highlightWarn
             ? tr(
-                `超过 G=2 后细节显著衰减${scopeLabel ? ` · ${scopeLabel}` : ''}，一键以 <=5K 谱系宪章无损交接至新窗口。`,
-                `Context fidelity drops past G=2${scopeLabel ? ` · ${scopeLabel}` : ''}. Continue via compact Lineage Charter.`
+                `超过 G=2 后细节显著衰减${scopeLabel ? ` · ${scopeLabel}` : ''}，一键以精简交接单无损延续至新窗口。`,
+                `Context fidelity drops past G=2${scopeLabel ? ` · ${scopeLabel}` : ''}. Continue via slim handoff brief.`
               )
             : tr(
-                `随时以谱系宪章交接当前决策、模型档位与活跃工作树${scopeLabel ? ` · ${scopeLabel}` : ''}。`,
-                `Carry over Lineage Charter, model effort & active worktree${scopeLabel ? ` · ${scopeLabel}` : ''}.`
+                `随时以精简交接单延续已验证硬事实、模型档位与活跃工作树${scopeLabel ? ` · ${scopeLabel}` : ''}。`,
+                `Carry over verified hard facts, model effort & active worktree${scopeLabel ? ` · ${scopeLabel}` : ''}.`
               )
       )
     );
@@ -264,8 +272,8 @@ export function appendHandoffCardsToFragment(frag, { cid, handoff, isZh, isRunni
             'div',
             'agy-am-drift-readonly',
             tr(
-              `已检测 ${docDrifts.length} 处主干文档陈旧项，将在谱系宪章中置顶覆盖（不直改主分支）`,
-              `${docDrifts.length} stale doc value(s) overridden in Lineage Charter (main protected)`
+              `已检测 ${docDrifts.length} 处主干文档陈旧项，将在交接单中置顶覆盖（不直改主分支）`,
+              `${docDrifts.length} stale doc value(s) overridden in handoff brief (main protected)`
             )
           )
         );
@@ -297,6 +305,16 @@ export function appendHandoffCardsToFragment(frag, { cid, handoff, isZh, isRunni
       const wtName = String(handoff.activeWorktreeRoot).split(/[\\/]/).filter(Boolean).pop();
       if (wtName) metaParts.push(tr(`子树 ${wtName}`, `WT ${wtName}`));
     }
+    const wt = handoff.workspaceTruth || null;
+    if (wt && typeof wt === 'object') {
+      if (wt.branch) metaParts.push(`⎇ ${wt.branch}`);
+      else if (wt.branchStatus === 'unknown') metaParts.push(tr('分支未知', 'branch unknown'));
+      if (wt.dirtyStatus === 'unknown') {
+        metaParts.push(tr('工作树状态未知', 'dirty: unknown'));
+      } else if (wt.dirtyCount !== null && typeof wt.dirtyCount === 'number' && Number.isFinite(wt.dirtyCount)) {
+        metaParts.push(wt.dirtyCount === 0 ? tr('工作树干净', 'clean') : tr(`${wt.dirtyCount} 项未提交`, `${wt.dirtyCount} dirty`));
+      }
+    }
     if (metaParts.length > 0) {
       card.appendChild(makeEl('div', 'agy-am-trust-meta', metaParts.join(' · ')));
     }
@@ -304,10 +322,9 @@ export function appendHandoffCardsToFragment(frag, { cid, handoff, isZh, isRunni
     appendCharterPreviewToHandoffCard(card, {
       charterSummary: handoff.charterSummary || {
         revision: 0,
-        milestoneDone: 0,
-        milestoneTotal: 0,
-        guardrailCount: 0,
-        tombstoneCount: 0,
+        vetoCount: 0,
+        deadEndCount: 0,
+        quantAnchorCount: 0,
         rootGoal: '',
       },
       isZh,

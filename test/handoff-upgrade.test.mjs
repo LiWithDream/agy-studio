@@ -1206,25 +1206,19 @@ test('Live Lineage Charter backend: buildCharterViewModel, updateLineageCharter 
   }
 });
 
-test('Live Lineage Charter UI: expandable 5-section bar, inline input focus preservation & Autonomy popover inspect trigger', async () => {
+test('Live Lineage v4 UI: zero-pixel empty Hop-0 bar, non-zero hard-fact chips, Autonomy inspect, Repo Pitfall Radar & v4 resolve/dismiss', async () => {
   const { JSDOM } = await import('jsdom');
-  const { createAnchorsPillRuntime } = await import(
-    pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'anchors-pill.mjs')).href
-  );
-  const { createAutonomyPillRuntime } = await import(
-    pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'autonomy-pill.mjs')).href
-  );
-  const { createHandoffLineageBarRuntime } = await import(
-    pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'handoff-lineage-bar.mjs')).href
-  );
+  const [{ createAnchorsPillRuntime }, { createAutonomyPillRuntime }, { createHandoffLineageBarRuntime }] = await Promise.all([
+    import(pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'anchors-pill.mjs')).href),
+    import(pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'autonomy-pill.mjs')).href),
+    import(pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'handoff-lineage-bar.mjs')).href),
+  ]);
 
   const dom = new JSDOM(
     '<!DOCTYPE html><html data-ag-ux-lang="zh-CN"><body><div class="chat-col"><div id="antigravity.agentSidePanelInputBox"><div data-lexical-editor="true"></div><div class="agy-composer-footer"><div><button type="button">+</button></div></div></div></div></body></html>',
-    { url: 'http://localhost/c/hop-ui-1' }
+    { url: 'http://localhost/c/hop-empty-0' }
   );
-  const prevWin = globalThis.window;
-  const prevDoc = globalThis.document;
-  const prevLoc = globalThis.location;
+  const [prevWin, prevDoc, prevLoc] = [globalThis.window, globalThis.document, globalThis.location];
   const prevLsDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   globalThis.window = dom.window;
   globalThis.document = dom.window.document;
@@ -1233,63 +1227,52 @@ test('Live Lineage Charter UI: expandable 5-section bar, inline input focus pres
 
   try {
     let rev = 1;
+    let pitfalls = [{ id: 'pit:wal1', kind: 'verified_dead_end', tried: 'Raw sqlite open', whyFailed: 'SQLITE_BUSY on WAL', ageHours: 2, sourceCid: 'peer1234abcd', escorted: false }];
     const viewState = {
-      rootCid: 'hop-ui-0',
-      cid: 'hop-ui-1',
-      revision: 1,
-      hopIndex: 1,
-      hopNodes: [
-        { hopIndex: 0, cid: 'hop-ui-0', title: '初始会话', isCurrent: false },
-        { hopIndex: 1, cid: 'hop-ui-1', title: '当前会话', isCurrent: true },
+      rootCid: 'hop-ui-0', cid: 'hop-ui-1', revision: 1, hopIndex: 1,
+      hopNodes: [{ hopIndex: 0, cid: 'hop-ui-0', title: '初始会话', isCurrent: false }, { hopIndex: 1, cid: 'hop-ui-1', title: '当前会话', isCurrent: true }],
+      rootGoal: 'Build v4 escort bar', effectiveGoal: 'Build v4 escort bar', phase: 'EXECUTING', activeWorktreeRoot: '/tmp/wt-live',
+      workspaceTruth: { branch: 'feat/lineage-v4', topLevel: '/tmp/wt-live', headSha: 'a1b2c3d4', dirtyCount: 0, isWorktree: true },
+      latestReceipt: { id: 'rcpt:cp2:1', kind: 'reanchor_injected', compactionNumber: 2, count: 1, items: [{ id: 'v4:veto:1', kind: 'user_veto', statement: 'Zero :has() selectors', evidenceRef: '#S3' }] },
+      v4Items: [
+        { id: 'v4:veto:1', kind: 'user_veto', statement: 'Zero :has() selectors', evidenceRef: '#S3' },
+        { id: 'v4:dead:1', kind: 'verified_dead_end', tried: 'Old inline CRUD bar', whyFailed: 'Form clutter on every turn', reopenIf: 'explicit editor mode', evidenceRef: '#S5' },
       ],
-      rootGoal: 'Build live charter card',
-      effectiveGoal: 'Build live charter card',
-      phase: 'EXECUTING',
-      activeWorktreeRoot: '/tmp/wt-live',
-      milestones: [{ id: 'ms:1', text: 'Backend model', status: 'done' }],
-      guardrails: [{ id: 'grd:1', rule: 'Zero :has()' }],
-      tombstones: [{ id: 'sup:1', text: 'Old single link bar' }],
-      chainArtifacts: [{ name: 'plan.md', path: '/tmp/plan.md', hopIndex: 0 }],
     };
     const makeSummary = () => ({
-      rootCid: 'hop-ui-0',
-      cid: 'hop-ui-1',
-      revision: rev,
-      hopIndex: 1,
-      hopCount: 2,
-      rootGoal: viewState.effectiveGoal,
-      milestoneDone: viewState.milestones.filter((m) => m.status === 'done').length,
-      milestoneTotal: viewState.milestones.length,
-      guardrailCount: viewState.guardrails.length,
-      tombstoneCount: viewState.tombstones.length,
-      artifactCount: 1,
-      phase: viewState.phase,
-      hasUserEdits: true,
+      rootCid: 'hop-ui-0', cid: 'hop-ui-1', revision: rev, hopIndex: 1, hopCount: 2, hasSignal: true, rootGoal: viewState.effectiveGoal,
+      vetoCount: viewState.v4Items.filter((i) => i.kind === 'user_veto').length,
+      deadEndCount: viewState.v4Items.filter((i) => i.kind === 'verified_dead_end').length,
+      quantAnchorCount: viewState.v4Items.filter((i) => i.kind === 'quant_anchor').length,
+      latestReceipt: viewState.latestReceipt, phase: viewState.phase,
     });
 
     const mutations = [];
-    dom.window.__ag_last_metrics = { cascadeId: 'hop-ui-1', metrics: { compactionCount: 2 } };
+    dom.window.__ag_last_metrics = { cascadeId: 'hop-empty-0', metrics: { compactionCount: 0 } };
     dom.window.__agProjectCall = async (action, payload) => {
       if (action === 'anchors.status.get' || action === 'getAnchorsStatus') {
+        if (payload?.cascadeId === 'hop-empty-0') {
+          return { ok: true, compactionCount: 0, handoffRecommended: false, handoffLineage: null, charterSummary: { revision: 0, hasSignal: false, vetoCount: 0, deadEndCount: 0, quantAnchorCount: 0 }, repoPitfalls: [], repoRoot: '/tmp/repo' };
+        }
         return {
-          ok: true,
-          compactionCount: 2,
-          handoffRecommended: true,
+          ok: true, compactionCount: 2, handoffRecommended: true,
           handoffLineage: { ancestors: [{ cid: 'hop-ui-0', title: '初始会话', hopIndex: 0 }], hopIndex: 1, rootCid: 'hop-ui-0' },
-          charterSummary: makeSummary(),
-          repoRoot: '/tmp/repo',
+          charterSummary: makeSummary(), repoPitfalls: pitfalls, workspaceTruth: viewState.workspaceTruth, repoRoot: '/tmp/repo',
         };
       }
       if (action === 'anchors.charter.get' || action === 'getLineageCharter') {
-        return { ok: true, summary: makeSummary(), view: { ...viewState, revision: rev } };
+        return { ok: true, summary: makeSummary(), view: { ...viewState, repoPitfalls: pitfalls, revision: rev }, repoPitfalls: pitfalls };
       }
       if (action === 'anchors.charter.update' || action === 'updateLineageCharter') {
         mutations.push(payload);
-        rev += 1;
-        if (payload.op === 'addGuardrail') {
-          viewState.guardrails = [...viewState.guardrails, { id: `grd:u:${rev}`, rule: payload.text }];
+        if (payload.op === 'escort_repo_pitfalls') {
+          pitfalls = pitfalls.map((p) => ({ ...p, escorted: true }));
+          return { ok: true, count: pitfalls.length, escortedCount: pitfalls.length, summary: makeSummary(), view: { ...viewState, repoPitfalls: pitfalls }, repoPitfalls: pitfalls };
         }
-        return { ok: true, revision: rev, summary: makeSummary(), view: { ...viewState, revision: rev } };
+        if (payload.op === 'resolve_v4_item' || payload.op === 'dismiss_v4_item') {
+          viewState.v4Items = viewState.v4Items.filter((i) => i.id !== payload.id);
+        }
+        return { ok: true, revision: rev, summary: makeSummary(), view: { ...viewState, repoPitfalls: pitfalls }, repoPitfalls: pitfalls };
       }
       return { ok: false };
     };
@@ -1301,32 +1284,44 @@ test('Live Lineage Charter UI: expandable 5-section bar, inline input focus pres
     const prefsStub = { get: () => ({ autonomyProfile: 'guarded', anchorsMode: 'semi' }) };
     let autoRt = null;
     let barRt = null;
-    const anchorsRt = createAnchorsPillRuntime({
-      studioPrefs: prefsStub,
-      onStateChange: () => {
-        autoRt?.sync?.();
-        barRt?.sync?.();
-      },
-    });
+    const anchorsRt = createAnchorsPillRuntime({ studioPrefs: prefsStub, onStateChange: () => { autoRt?.sync?.(); barRt?.sync?.(); } });
     barRt = createHandoffLineageBarRuntime({ handoffController: anchorsRt });
     autoRt = createAutonomyPillRuntime({ studioPrefs: prefsStub, handoffController: anchorsRt });
 
     try {
+      // 1. Empty Hop-0 chat renders 0 pixels (bar stays unmounted/hidden)
+      anchorsRt.sync();
+      await new Promise((r) => setTimeout(r, 25));
+      barRt.sync();
+      const emptyBar = dom.window.document.getElementById('agy-handoff-lineage-bar');
+      assert.equal(Boolean(emptyBar && !emptyBar.hidden), false);
+      assert.equal(dom.window.document.getElementById('antigravity.agentSidePanelInputBox').hasAttribute('data-agy-lineage'), false);
+
+      // 2. Switch to Hop-1 with Escort Receipt, hard-fact counts & Repo Pitfall Radar
+      dom.window.history.pushState({}, '', '/c/hop-ui-1');
+      dom.window.__ag_last_metrics = { cascadeId: 'hop-ui-1', metrics: { compactionCount: 2 } };
       anchorsRt.sync();
       await new Promise((r) => setTimeout(r, 25));
       autoRt.sync();
       barRt.sync();
 
       const bar = dom.window.document.getElementById('agy-handoff-lineage-bar');
+      assert.equal(bar.hidden, false);
       assert.equal(bar.getAttribute('data-lineage-mode'), 'ancestor');
       assert.equal(bar.getAttribute('data-agy-charter'), '1');
-      assert.match(bar.querySelector('.agy-hlb-chip-ms')?.textContent || '', /1\/1/);
+      assert.equal(bar.querySelector('.agy-hlb-receipt-chip')?.textContent, '⚡ 压缩 #2 已补注 1 条');
+      assert.equal(bar.querySelector('.agy-hlb-chip-veto')?.textContent, '1 否决');
+      assert.equal(bar.querySelector('.agy-hlb-chip-dead')?.textContent, '1 死路');
+      assert.equal(bar.querySelector('.agy-hlb-chip-quant')?.hidden, true);
+      assert.equal(bar.querySelector('.agy-hlb-radar-bar')?.hidden, false);
+      assert.match(bar.querySelector('.agy-hlb-radar-text')?.textContent || '', /同仓近 72h 捕获 1 条实测死路/);
 
-      // Open Autonomy popover -> verify charter preview & click Inspect/Edit triggers expansion
+      // 3. Open Autonomy popover -> verify v4 preview & click Inspect expands drawer (zero CRUD inputs)
       const pill = dom.window.document.getElementById('agy-autonomy-pill');
       pill.getBoundingClientRect = () => ({ left: 40, top: 600, right: 160, bottom: 628, width: 120, height: 28 });
       pill.querySelector('.agy-auto-main').click();
       const menu = dom.window.document.getElementById('agy-autonomy-menu');
+      assert.match(menu.querySelector('.agy-am-cp-stats')?.textContent || '', /1 否决 · 1 死路 · ⚡ 压缩 #2 已补注 1 条/);
       const inspectBtn = menu.querySelector('[data-agy-auto-action="handoff-inspect-charter"]');
       assert.ok(inspectBtn);
       inspectBtn.click();
@@ -1336,25 +1331,26 @@ test('Live Lineage Charter UI: expandable 5-section bar, inline input focus pres
       assert.equal(bar.getAttribute('data-expanded'), '1');
       const drawer = bar.querySelector('.agy-hlb-drawer');
       assert.equal(drawer.hidden, false);
-      assert.match(drawer.textContent, /Build live charter card/);
-      assert.match(drawer.textContent, /Zero :has\(\)/);
-      assert.match(drawer.textContent, /Old single link bar/);
+      assert.equal(drawer.querySelectorAll('input, textarea').length, 0);
+      assert.match(drawer.textContent, /Zero :has\(\) selectors/);
+      assert.match(drawer.textContent, /Old inline CRUD bar → Form clutter on every turn/);
+      assert.match(drawer.textContent, /⎇ feat\/lineage-v4/);
 
-      // Typing in guardrail input survives background sync without losing focus or value
-      const inputs = drawer.querySelectorAll('.agy-hlb-inline-add input.agy-hlb-add-input');
-      const grdInput = inputs[1];
-      grdInput.focus();
-      grdInput.value = 'Keep Pure DOM';
-      barRt.sync();
-      assert.equal(dom.window.document.activeElement, grdInput);
-      assert.equal(grdInput.value, 'Keep Pure DOM');
-
-      // Press Enter to submit guardrail mutation
-      grdInput.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      // 4. One-click Repo Pitfall Radar escort + v4 resolve_v4_item & dismiss_v4_item actions
+      bar.querySelector('.agy-hlb-radar-escort')?.click();
       await new Promise((r) => setTimeout(r, 30));
-      assert.equal(mutations.some((m) => m.op === 'addGuardrail' && m.text === 'Keep Pure DOM'), true);
-      assert.match(drawer.textContent, /Keep Pure DOM/);
-      assert.match(drawer.querySelector('.agy-hlb-sync-pill')?.textContent || '', /rev 2/);
+      assert.equal(mutations.some((m) => m.op === 'escort_repo_pitfalls'), true);
+      assert.equal(bar.querySelector('.agy-hlb-radar-bar')?.hidden, true);
+      assert.match(drawer.querySelector('.agy-hlb-sec-pitfalls')?.textContent || '', /已护航 ✓/);
+
+      drawer.querySelector('.agy-hlb-sec-anchors .agy-hlb-v4-act.is-resolve')?.click();
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(mutations.some((m) => m.op === 'resolve_v4_item' && m.id === 'v4:veto:1'), true);
+
+      drawer.querySelector('.agy-hlb-sec-anchors .agy-hlb-v4-act.is-dismiss')?.click();
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(mutations.some((m) => m.op === 'dismiss_v4_item' && m.id === 'v4:dead:1'), true);
+      assert.equal(drawer.querySelector('.agy-hlb-sec-anchors')?.hidden, true);
     } finally {
       autoRt.dispose();
       barRt.dispose();
@@ -1494,60 +1490,59 @@ test('Charter Stage 0 local deterministic distillation & redistill keep user edi
   }
 });
 
-test('Live Lineage Charter Card UI renders distill badge, currentState strip, stage pills & redistill button', async () => {
+test('Live Lineage v4 Card UI renders hide-empty Escort Receipt, Verified Session Anchors, Workspace Truth & local refresh', async () => {
   const { JSDOM } = await import('jsdom');
-  const { createLineageCharterCardView } = await import(
-    pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'lineage-charter-card.mjs')).href
-  );
-
+  const { createLineageCharterCardView } = await import(pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'lineage-charter-card.mjs')).href);
   const dom = new JSDOM('<!DOCTYPE html><body></body>');
-  const prevWin = globalThis.window;
-  const prevDoc = globalThis.document;
+  const [prevWin, prevDoc] = [globalThis.window, globalThis.document];
   globalThis.window = dom.window;
   globalThis.document = dom.window.document;
 
   try {
     const ops = [];
-    const card = createLineageCharterCardView({
-      onMutate: async (patch) => {
-        ops.push(patch);
-        return true;
-      },
-    });
+    const card = createLineageCharterCardView({ onMutate: async (patch) => { ops.push(patch); return true; } });
     dom.window.document.body.appendChild(card.el);
     card.render({
-      cid: 'ui-distill-1',
-      expanded: true,
-      loading: false,
-      isZh: true,
+      cid: 'ui-v4-1', expanded: true, loading: false, isZh: true,
       view: {
-        rootCid: 'ui-distill-0',
-        cid: 'ui-distill-1',
-        revision: 0,
-        hopIndex: 1,
-        hopNodes: [
-          { hopIndex: 0, cid: 'ui-distill-0', title: 'Root', isCurrent: false },
-          { hopIndex: 1, cid: 'ui-distill-1', title: 'Now', isCurrent: true },
+        rootCid: 'ui-v4-0', cid: 'ui-v4-1', revision: 0, hopIndex: 1,
+        hopNodes: [{ hopIndex: 0, cid: 'ui-v4-0', title: 'Root', isCurrent: false }, { hopIndex: 1, cid: 'ui-v4-1', title: 'Now', isCurrent: true }],
+        effectiveGoal: '保持 S1.5 冻结并推进 S2',
+        latestReceipt: { id: 'rcpt:cp3:1', kind: 'reanchor_injected', compactionNumber: 3, count: 1, items: [{ id: 'v4:veto:s15', kind: 'user_veto', statement: '严禁修改 S1.5 冻结权重', evidenceRef: '#S8' }] },
+        v4Items: [
+          { id: 'v4:veto:s15', kind: 'user_veto', statement: '严禁修改 S1.5 冻结权重', evidenceRef: '#S8' },
+          { id: 'v4:dead:bs', kind: 'verified_dead_end', tried: 'GBS=512', whyFailed: 'OOM on 8x80GB', reopenIf: '启用 activation offload', evidenceRef: '#S12' },
+          { id: 'v4:qa:lr', kind: 'quant_anchor', metricOrKey: 'lr', value: '1e-5', evidenceRef: '#S14' },
         ],
-        rootGoal: 'Raw goal',
-        effectiveGoal: '提炼后的清晰主线目标',
-        currentState: '已完成 S1.5 冻结，正在推进 64 卡 S2 训练',
-        distillStatus: 'ready',
-        distilledAtMs: 123456,
-        milestones: [{ id: 'dms:1', stage: 'H1', text: '冻结 S1.5 配置并拉起 S2', status: 'active' }],
-        guardrails: [{ id: 'dgrd:1', rule: '保持 S1-S2 冻结' }],
-        tombstones: [],
-        chainArtifacts: [],
+        repoPitfalls: [],
+        workspaceTruth: { branch: 'feat/s2', topLevel: '/tmp/wt-s2', headSha: 'deadbeef', dirtyCount: 2, isWorktree: true },
       },
     });
 
-    assert.equal(card.el.querySelector('.agy-hlb-distill-pill')?.textContent, '✦ AI 提炼');
-    assert.match(card.el.querySelector('.agy-hlb-state-line')?.textContent || '', /当前进展：已完成 S1\.5 冻结/);
-    assert.equal(card.el.querySelector('.agy-hlb-ms-stage')?.textContent, 'H1');
+    assert.equal(card.el.querySelector('.agy-hlb-distill-pill'), null);
+    assert.equal(card.el.querySelectorAll('input, textarea').length, 0);
+    assert.equal(card.el.querySelector('.agy-hlb-sec-receipt')?.hidden, false);
+    assert.equal(card.el.querySelector('.agy-hlb-receipt-title')?.textContent, '⚡ 压缩 #3 已补注 1 条原生摘要遗漏项');
+    assert.equal(card.el.querySelector('.agy-hlb-sec-pitfalls')?.hidden, true);
+    assert.equal(card.el.querySelectorAll('.agy-hlb-sec-anchors .agy-hlb-v4-item').length, 3);
+    assert.match(card.el.querySelector('.agy-hlb-sec-anchors')?.textContent || '', /GBS=512 → OOM on 8x80GB/);
+    assert.match(card.el.querySelector('.agy-hlb-sec-anchors')?.textContent || '', /重开条件：启用 activation offload/);
+    assert.match(card.el.querySelector('.agy-hlb-sec-anchors')?.textContent || '', /lr = 1e-5/);
+    assert.match(card.el.querySelector('.agy-hlb-truth-row')?.textContent || '', /⎇ feat\/s2/);
+    assert.match(card.el.querySelector('.agy-hlb-truth-row')?.textContent || '', /2 项未提交/);
 
+    card.el.querySelector('.agy-hlb-sec-receipt .agy-hlb-v4-act.is-dismiss')?.click();
+    card.el.querySelector('.agy-hlb-sec-anchors .agy-hlb-v4-act.is-resolve')?.click();
     card.el.querySelector('.agy-hlb-redistill-btn')?.click();
     await new Promise((r) => setTimeout(r, 10));
-    assert.deepEqual(ops, [{ op: 'redistill' }]);
+    assert.deepEqual(ops, [{ op: 'dismiss_v4_item', id: 'v4:veto:s15' }, { op: 'resolve_v4_item', id: 'v4:veto:s15' }, { op: 'redistill' }]);
+
+    // Empty view hides all 5 content sections and shows single quiet empty note
+    card.render({ cid: 'ui-v4-1', expanded: true, loading: false, isZh: true, view: { rootCid: 'ui-v4-1', cid: 'ui-v4-1', effectiveGoal: '', rootGoal: '', v4Items: [], hopNodes: [] } });
+    for (const cls of ['.agy-hlb-sec-goal', '.agy-hlb-sec-receipt', '.agy-hlb-sec-anchors', '.agy-hlb-sec-pitfalls', '.agy-hlb-sec-hops']) {
+      assert.equal(card.el.querySelector(cls)?.hidden, true);
+    }
+    assert.equal(card.el.querySelector('.agy-hlb-empty')?.hidden, false);
   } finally {
     globalThis.window = prevWin;
     globalThis.document = prevDoc;
@@ -1555,111 +1550,61 @@ test('Live Lineage Charter Card UI renders distill badge, currentState strip, st
   }
 });
 
-test('Live Lineage Charter Card UI renders pinnedTargets chips inside Goal section, updates viewSig & dismisses with ptgt id', async () => {
+test('Live Lineage v4 Card UI renders Repo Pitfall Radar (escort/dismiss), invalidates viewSig on quant_anchor edits & supports read-only legacy fallback', async () => {
   const { JSDOM } = await import('jsdom');
-  const { createLineageCharterCardView } = await import(
-    pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'lineage-charter-card.mjs')).href
-  );
-
+  const { createLineageCharterCardView } = await import(pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'lineage-charter-card.mjs')).href);
   const dom = new JSDOM('<!DOCTYPE html><body></body>');
-  const prevWin = globalThis.window;
-  const prevDoc = globalThis.document;
+  const [prevWin, prevDoc] = [globalThis.window, globalThis.document];
   globalThis.window = dom.window;
   globalThis.document = dom.window.document;
 
   try {
     const ops = [];
-    const card = createLineageCharterCardView({
-      onMutate: async (patch) => {
-        ops.push(patch);
-        return true;
-      },
-    });
+    const card = createLineageCharterCardView({ onMutate: async (patch) => { ops.push(patch); return true; } });
     dom.window.document.body.appendChild(card.el);
+    const baseView = { rootCid: 'ui-radar-0', cid: 'ui-radar-1', revision: 1, hopIndex: 0, hopNodes: [], rootGoal: '', effectiveGoal: '', v4Items: [], repoPitfalls: [] };
 
-    const baseView = {
-      rootCid: 'ui-ptgt-0',
-      cid: 'ui-ptgt-1',
-      revision: 1,
-      hopIndex: 1,
-      hopNodes: [
-        { hopIndex: 0, cid: 'ui-ptgt-0', title: 'Root', isCurrent: false },
-        { hopIndex: 1, cid: 'ui-ptgt-1', title: 'Now', isCurrent: true },
-      ],
-      rootGoal: 'Optimize model metrics',
-      effectiveGoal: 'Optimize model metrics',
-      currentState: '',
-      distillStatus: 'ready',
-      distilledAtMs: 123456,
-      milestones: [],
-      guardrails: [],
-      tombstones: [],
-      chainArtifacts: [],
-    };
+    card.render({ cid: 'ui-radar-1', expanded: true, loading: false, isZh: false, view: baseView });
+    assert.equal(card.el.querySelector('.agy-hlb-sec-pitfalls')?.hidden, true);
+    assert.equal(card.el.querySelector('.agy-hlb-sec-anchors')?.hidden, true);
 
-    // 1. Empty pinnedTargets -> row stays hidden / omitted
     card.render({
-      cid: 'ui-ptgt-1',
-      expanded: true,
-      loading: false,
-      isZh: false,
-      view: { ...baseView, pinnedTargets: [] },
-    });
-    const targetsWrap = card.el.querySelector('.agy-hlb-targets');
-    assert.ok(targetsWrap && card.el.querySelector('.agy-hlb-sec-goal')?.contains(targetsWrap));
-    assert.equal(targetsWrap.hidden, true);
-    assert.equal(card.el.querySelectorAll('.agy-hlb-target-chip').length, 0);
-
-    // 2. Non-empty pinnedTargets -> viewSig updates and chips render inside Goal section
-    card.render({
-      cid: 'ui-ptgt-1',
-      expanded: true,
-      loading: false,
-      isZh: false,
+      cid: 'ui-radar-1', expanded: true, loading: false, isZh: false,
       view: {
         ...baseView,
-        pinnedTargets: [
-          { id: 'ptgt:video1', key: 'video:gain', text: '视频>=2.0', hopIndex: 0 },
-          { id: 'ptgt:lat1', key: 'latency:ms', text: '延迟 <= 25ms', hopIndex: 1 },
+        v4Items: [{ id: 'v4:qa:1', kind: 'quant_anchor', metricOrKey: 'video_gain', value: '>=2.0', evidenceRef: '#S4' }],
+        repoPitfalls: [
+          { id: 'pit:1', tried: 'pip install flash-attn', whyFailed: 'ABI mismatch', ageHours: 3, sourceCid: 'chat1111aaaa', escorted: false },
+          { id: 'pit:2', tried: 'git push --tags', whyFailed: 'blocked by pre-push hook', ageHours: 1, sourceCid: 'chat2222bbbb', escorted: true },
         ],
       },
     });
-    assert.equal(targetsWrap.hidden, false);
-    const chips = [...card.el.querySelectorAll('.agy-hlb-target-chip')];
-    assert.equal(chips.length, 2);
-    assert.equal(chips[0].querySelector('.agy-hlb-target-text')?.textContent, '视频>=2.0');
-    assert.equal(chips[1].querySelector('.agy-hlb-target-text')?.textContent, '延迟 <= 25ms');
+    const secPit = card.el.querySelector('.agy-hlb-sec-pitfalls');
+    assert.equal(secPit.hidden, false);
+    const pitRows = [...secPit.querySelectorAll('.agy-hlb-v4-item')];
+    assert.equal(pitRows.length, 2);
+    assert.match(pitRows[0].textContent || '', /pip install flash-attn → ABI mismatch/);
+    assert.match(pitRows[1].textContent || '', /Escorted ✓/);
 
-    // 3. Clicking × triggers dismiss RPC with t.id
-    chips[1].querySelector('.agy-hlb-target-rm')?.click();
+    pitRows[0].querySelector('.agy-hlb-radar-btn')?.click();
+    secPit.querySelector('.agy-hlb-sec-hdr .agy-hlb-radar-btn')?.click();
+    pitRows[1].querySelector('.agy-hlb-v4-act.is-dismiss')?.click();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(ops, [{ op: 'escort_repo_pitfalls', ids: ['pit:1'], id: 'pit:1' }, { op: 'escort_repo_pitfalls' }, { op: 'dismiss_repo_pitfall', id: 'pit:2' }]);
+
+    // Updating quant_anchor value (same count/revision) invalidates viewSig and re-renders
+    card.render({ cid: 'ui-radar-1', expanded: true, loading: false, isZh: false, view: { ...baseView, v4Items: [{ id: 'v4:qa:1', kind: 'quant_anchor', metricOrKey: 'video_gain', value: '>=2.5', evidenceRef: '#S4' }] } });
+    assert.equal(card.el.querySelector('.agy-hlb-sec-anchors .agy-hlb-v4-main')?.textContent, 'video_gain = >=2.5');
+    assert.equal(secPit.hidden, true);
+
+    // Legacy read-only fallback renders pinnedTargets inside Anchors and dismisses with ptgt id
+    ops.length = 0;
+    card.render({ cid: 'ui-radar-1', expanded: true, loading: false, isZh: false, view: { ...baseView, pinnedTargets: [{ id: 'ptgt:lat1', text: 'latency <= 25ms', hopIndex: 1 }] } });
+    assert.equal(card.el.querySelector('.agy-hlb-sec-anchors')?.hidden, false);
+    assert.equal(card.el.querySelector('.agy-hlb-sec-anchors .agy-hlb-v4-main')?.textContent, 'latency <= 25ms');
+    card.el.querySelector('.agy-hlb-sec-anchors .agy-hlb-v4-act.is-dismiss')?.click();
     await new Promise((r) => setTimeout(r, 10));
     assert.deepEqual(ops, [{ op: 'dismiss', id: 'ptgt:lat1' }]);
-
-    // 4. Updating pinnedTargets text (same count/revision) invalidates viewSig and re-renders
-    card.render({
-      cid: 'ui-ptgt-1',
-      expanded: true,
-      loading: false,
-      isZh: false,
-      view: {
-        ...baseView,
-        pinnedTargets: [{ id: 'ptgt:video1', key: 'video:gain', text: '视频>=2.5', hopIndex: 1 }],
-      },
-    });
-    const updatedChips = [...card.el.querySelectorAll('.agy-hlb-target-chip')];
-    assert.equal(updatedChips.length, 1);
-    assert.equal(updatedChips[0].querySelector('.agy-hlb-target-text')?.textContent, '视频>=2.5');
-
-    // 5. Clearing pinnedTargets back to empty hides row again
-    card.render({
-      cid: 'ui-ptgt-1',
-      expanded: true,
-      loading: false,
-      isZh: false,
-      view: { ...baseView, pinnedTargets: [] },
-    });
-    assert.equal(targetsWrap.hidden, true);
-    assert.equal(card.el.querySelectorAll('.agy-hlb-target-chip').length, 0);
   } finally {
     globalThis.window = prevWin;
     globalThis.document = prevDoc;

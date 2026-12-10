@@ -51,6 +51,18 @@ import {
 import { transcriptPaths } from '../../core/shared/transcript.mjs';
 import { SHORT_APPROVAL_RE, scanHopTranscriptSignals } from './charter-scan.mjs';
 import { applyApprovedDocDriftPatches, detectRepoDocDrift, resolveGitWorktreeRootFromPath } from './charter-doc-drift.mjs';
+import {
+  buildWorkspaceTruthFast,
+  dismissRepoPitfall,
+  escortRepoPitfallsForChat,
+  formatV4WorkingMemoryLines,
+  getEscortReceiptsFilePath,
+  listActiveRepoPitfalls,
+  publishPostCompactionReanchorPacket,
+  readEscortReceipts,
+  syncRepoPitfalls,
+  syncV4AnchorsForCharter,
+} from './lineage-anchors-v4.mjs';
 
 export { applyApprovedDocDriftPatches, detectRepoDocDrift } from './charter-doc-drift.mjs';
 export {
@@ -107,7 +119,8 @@ export function computeCharterSourceStamp(cidRaw, paths, { gitRoots = null, work
   const txFull = transcriptPaths(cid, { brainDir: paths.brainDir })?.full || '';
   const linFile = path.join(paths.stateDir, 'handoff-lineage.json');
   const wtFile = path.join(paths.stateDir, 'conv-worktrees', `${cid}.json`);
-  const sourceStamp = `${readFileStampSync(txFull)}|${readFileStampSync(linFile)}|${readFileStampSync(wtFile)}`;
+  const recFile = getEscortReceiptsFilePath(cid, paths.stateDir);
+  const sourceStamp = `${readFileStampSync(txFull)}|${readFileStampSync(linFile)}|${readFileStampSync(wtFile)}|${readFileStampSync(recFile)}`;
   const charterFileStamp = readFileStampSync(resolvedFile);
   return { sourceStamp, charterFileStamp };
 }
@@ -478,6 +491,7 @@ function buildCachedPreviewPayload(res, gitRoots, sourceStamp) {
     summary: res.summary || null,
     activeSubWorktree: res.activeSubWorktree?.topLevel ? { topLevel: res.activeSubWorktree.topLevel } : null,
     activeWorktreeRoot: res.activeSubWorktree?.topLevel || gitRoots?.topLevel || '',
+    workspaceTruth: res.workspaceTruth || null,
     sourceStamp: sourceStamp || '',
   };
 }
@@ -502,8 +516,22 @@ function finalizeCharterResult({
   cleanNextStep = '',
   waitForInput = false,
   evidence,
+  opts = {},
 }) {
   const dismissedSet = new Set(doc.dismissedIds);
+  const resolvedSet = new Set(Array.isArray(doc.resolvedIds) ? doc.resolvedIds : []);
+  const v4Items = (Array.isArray(doc.v4Items) ? doc.v4Items : []).filter(
+    (it) => it && it.id && !dismissedSet.has(it.id) && !resolvedSet.has(it.id)
+  );
+  const nowMs = Number(opts?.now) > 0 ? Math.floor(Number(opts.now)) : Date.now();
+  const escortReceipts = readEscortReceipts(cid, paths);
+  const effectiveGitRoots = activeSubWorktree || gitRoots;
+  const effectiveRepoRoot =
+    effectiveGitRoots?.mainRoot || effectiveGitRoots?.topLevel || worktreePath || '';
+  const repoPitfalls = effectiveRepoRoot
+    ? listActiveRepoPitfalls(effectiveRepoRoot, paths, { excludeCid: cid, now: nowMs })
+    : [];
+  const workspaceTruth = buildWorkspaceTruthFast(effectiveGitRoots, worktreePath, opts?.workspaceTruth || null);
   const activePinnedTargets = (doc.pinnedTargets || []).filter((t) => !dismissedSet.has(t.id));
   const hasV3 = doc.derivedSummary?.distillVersion === CHARTER_DISTILL_VERSION;
   const distillStatus = 'local';
@@ -536,7 +564,6 @@ function finalizeCharterResult({
   const mergedGuardrails = buildMergedGuardrails(doc, dismissedSet);
   const tombstones = buildMergedTombstones(doc, dismissedSet);
 
-  const effectiveGitRoots = activeSubWorktree || gitRoots;
   const docDrifts = detectRepoDocDrift(effectiveGitRoots, doc.kvAssertions);
   const chainArtifacts = collectChainBrainArtifacts(paths.brainDir, hopChainCids);
   const phase =
@@ -568,6 +595,12 @@ function finalizeCharterResult({
   }
   if (activeSubWorktree?.topLevel) {
     charterSections.push(`- **Active Sub-Worktree (Use This Path, Not Primary Checkout)**: \`${activeSubWorktree.topLevel}\``);
+  }
+  const v4Lines = formatV4WorkingMemoryLines(v4Items);
+  if (v4Lines.length > 0) {
+    charterSections.push(
+      `- **Verified Working Memory (Advisory — Explicit User Instructions Take Precedence)**:\n${v4Lines.map((l) => `  ${l}`).join('\n')}`
+    );
   }
   if (milestones.length > 0) {
     const msGlyph = { done: '✓', active: '▶', pending: '○' };
@@ -637,6 +670,11 @@ function finalizeCharterResult({
     currentState,
     distillStatus,
     distilledAtMs: Number(doc.derivedSummary?.derivedAtMs || 0),
+    v4Items,
+    latestReceipt: escortReceipts.latestReceipt,
+    receipts: escortReceipts.receipts,
+    repoPitfalls,
+    workspaceTruth,
     charterMarkdown: charterSections.join('\n').slice(0, 6000),
   };
   res.summary = charterResultToSummaryAndView(cid, res, gitRoots).summary;
@@ -891,6 +929,15 @@ function buildLineageCharterInternal(
     }
   }
 
+  const v4Sync = syncV4AnchorsForCharter(cid, doc, paths, {
+    gitRoots,
+    activeSubWorktree,
+    worktreePath: storage.worktreePath,
+    persist: false,
+    opts: baseOpts,
+  });
+  if (v4Sync.dirty) dirty = true;
+
   const res = finalizeCharterResult({
     cid,
     rootCid,
@@ -911,6 +958,7 @@ function buildLineageCharterInternal(
     cleanNextStep,
     waitForInput,
     evidence,
+    opts: baseOpts,
   });
 
   const nowMs = Number(baseOpts.now) > 0 ? Math.floor(Number(baseOpts.now)) : Date.now();
@@ -957,6 +1005,15 @@ function buildLineageCharterInternal(
       });
     }
   }
+  if (persist) {
+    if (v4Sync.repoRoot) syncRepoPitfalls(v4Sync.repoRoot, cid, doc.v4Items, paths, baseOpts);
+    publishPostCompactionReanchorPacket(cid, doc, paths, {
+      verifiedWorktree: v4Sync.verifiedWorktree,
+      evidenceWatermark: v4Sync.evidenceWatermark,
+      activeItems: doc.v4Items,
+      ...baseOpts,
+    });
+  }
 
   return {
     res,
@@ -991,6 +1048,16 @@ function charterResultToSummaryAndView(cid, c, gitRoots = null) {
   const milestoneDone = c.milestones.filter((m) => m.status === 'done').length;
   const activeMs = c.milestones.find((m) => m.status === 'active') || c.milestones.find((m) => m.status === 'pending');
   const rootGoalText = c.effectiveGoal || c.rootUserGoal || '';
+  const v4Items = Array.isArray(c.v4Items) ? c.v4Items : [];
+  const v4ItemCount = v4Items.length;
+  const vetoCount = v4Items.filter((it) => it?.kind === 'user_veto').length;
+  const deadEndCount = v4Items.filter((it) => it?.kind === 'verified_dead_end').length;
+  const quantAnchorCount = v4Items.filter((it) => it?.kind === 'quant_anchor').length;
+  const latestReceipt = c.latestReceipt || null;
+  const repoPitfalls = Array.isArray(c.repoPitfalls) ? c.repoPitfalls : [];
+  const repoPitfallCount = repoPitfalls.length;
+  const hopCount = c.hopChainCids?.length || 1;
+  const hasSignal = Boolean(v4ItemCount > 0 || latestReceipt || hopCount >= 2 || c.hasUserEdits);
   const summary = {
     rootCid: c.rootCid,
     tipCid: c.tipCid || cid,
@@ -1000,7 +1067,7 @@ function charterResultToSummaryAndView(cid, c, gitRoots = null) {
     version: Number(c.version) || 0,
     revision: c.revision || 0,
     hopIndex: c.hopIndex || 0,
-    hopCount: c.hopChainCids?.length || 1,
+    hopCount,
     rootGoal: rootGoalText.length > 140 ? `${rootGoalText.slice(0, 139)}…` : rootGoalText,
     milestoneDone,
     milestoneTotal: c.milestones.length,
@@ -1014,6 +1081,13 @@ function charterResultToSummaryAndView(cid, c, gitRoots = null) {
     currentState: c.currentState || '',
     distillStatus: c.distillStatus || 'local',
     distilledAtMs: Number(c.distilledAtMs || 0),
+    v4ItemCount,
+    vetoCount,
+    deadEndCount,
+    quantAnchorCount,
+    latestReceipt,
+    repoPitfallCount,
+    hasSignal,
   };
   const view = {
     rootCid: c.rootCid,
@@ -1041,6 +1115,11 @@ function charterResultToSummaryAndView(cid, c, gitRoots = null) {
     chainArtifacts: c.chainArtifacts,
     docDrifts: c.docDrifts || [],
     lastUserEditSummary: c.lastUserEditSummary || '',
+    v4Items,
+    latestReceipt,
+    receipts: Array.isArray(c.receipts) ? c.receipts : [],
+    repoPitfalls,
+    workspaceTruth: c.workspaceTruth || null,
   };
   return { summary, view };
 }
@@ -1111,6 +1190,11 @@ export function updateLineageCharter(payload = {}, paths, opts = {}) {
   const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
   const makeUserId = (prefix) => `${prefix}:${now.toString(36)}-${crypto.randomBytes(2).toString('hex')}`;
   let editSummary = '';
+  let isV4Op = false;
+  let republishReanchor = false;
+  const extraOpFields = {};
+  const effectiveRepoRoot =
+    internal.activeSubWorktree?.mainRoot || gitRoots?.mainRoot || internal.activeSubWorktree?.topLevel || gitRoots?.topLevel || storage.worktreePath || '';
 
   switch (op) {
     case 'setGoal': {
@@ -1242,11 +1326,53 @@ export function updateLineageCharter(payload = {}, paths, opts = {}) {
       editSummary = phase ? `Phase -> ${phase}` : 'Cleared phase override';
       break;
     }
+    case 'dismiss_v4_item': {
+      const targetId = typeof payload.id === 'string' ? payload.id.trim().slice(0, 120) : '';
+      if (!targetId) return { ok: false, error: 'missing_v4_item_id' };
+      appendDismissedId(doc, targetId);
+      doc.v4Items = (Array.isArray(doc.v4Items) ? doc.v4Items : []).filter((it) => it && it.id !== targetId);
+      editSummary = `Dismissed anchor ${targetId.slice(0, 32)}`;
+      isV4Op = true;
+      republishReanchor = true;
+      break;
+    }
+    case 'resolve_v4_item': {
+      const targetId = typeof payload.id === 'string' ? payload.id.trim().slice(0, 120) : '';
+      if (!targetId) return { ok: false, error: 'missing_v4_item_id' };
+      if (!Array.isArray(doc.resolvedIds)) doc.resolvedIds = [];
+      if (!doc.resolvedIds.includes(targetId)) doc.resolvedIds = [...doc.resolvedIds, targetId].slice(-MAX_DISMISSED_IDS);
+      doc.v4Items = (Array.isArray(doc.v4Items) ? doc.v4Items : []).filter((it) => it && it.id !== targetId);
+      editSummary = `Resolved anchor ${targetId.slice(0, 32)}`;
+      isV4Op = true;
+      republishReanchor = true;
+      break;
+    }
+    case 'dismiss_repo_pitfall': {
+      const targetId = typeof payload.id === 'string' ? payload.id.trim().slice(0, 120) : '';
+      if (!targetId) return { ok: false, error: 'missing_pitfall_id' };
+      const dRes = dismissRepoPitfall(effectiveRepoRoot, targetId, paths, opts);
+      if (!dRes.ok) return dRes;
+      extraOpFields.remainingCount = dRes.remainingCount;
+      editSummary = `Dismissed repo pitfall ${targetId.slice(0, 32)}`;
+      isV4Op = true;
+      break;
+    }
+    case 'escort_repo_pitfalls': {
+      const ids = Array.isArray(payload.ids) ? payload.ids : payload.id ? [payload.id] : [];
+      const eRes = escortRepoPitfallsForChat(cid, effectiveRepoRoot, ids, paths, opts);
+      if (!eRes.ok) return eRes;
+      extraOpFields.count = eRes.count;
+      extraOpFields.escortedCount = eRes.count;
+      extraOpFields.escortRevision = eRes.escortRevision;
+      editSummary = `Escorted ${eRes.count} repo pitfall(s)`;
+      isV4Op = true;
+      break;
+    }
     default:
       return { ok: false, error: 'unsupported_charter_op' };
   }
 
-  doc.revision = currentRevision + 1;
+  if (!isV4Op) doc.revision = currentRevision + 1;
   doc.lastUserEditSummary = editSummary.slice(0, 240);
   doc.updatedAtMs = now;
   const predictedVersion = currentVersion + 1;
@@ -1270,6 +1396,7 @@ export function updateLineageCharter(payload = {}, paths, opts = {}) {
     lastUser: internal.lastUser,
     lastAssistant: internal.lastAssistant,
     evidence: internal.evidence,
+    opts,
   });
   const preview = buildCachedPreviewPayload(updatedRes, gitRoots, sourceStamp);
   doc.cachedStatusPreview = preview;
@@ -1281,22 +1408,32 @@ export function updateLineageCharter(payload = {}, paths, opts = {}) {
   }
   doc.version = writeRes.version;
   updatedRes.version = writeRes.version;
+  if (republishReanchor) {
+    publishPostCompactionReanchorPacket(cid, doc, paths, {
+      verifiedWorktree: internal.activeSubWorktree?.topLevel || gitRoots?.topLevel || storage.worktreePath || '',
+      activeItems: doc.v4Items,
+      forcePublish: true,
+      ...opts,
+    });
+  }
   const { summary, view } = charterResultToSummaryAndView(cid, updatedRes, gitRoots);
   preview.summary = summary;
   const charterFileStamp = readFileStampSync(storage.charterFile);
   setCachedCharterPreview(storage.charterFile, { charterFileStamp, sourceStamp, preview });
 
-  writePreInvocationLegacyMirrorIfSafe({
-    stateDir: paths.stateDir,
-    cid,
-    rootCid,
-    storageKey: storage.storageKey,
-    doc: writeRes.doc,
-    lineage,
-    lineageOpts,
-  });
+  if (!isV4Op) {
+    writePreInvocationLegacyMirrorIfSafe({
+      stateDir: paths.stateDir,
+      cid,
+      rootCid,
+      storageKey: storage.storageKey,
+      doc: writeRes.doc,
+      lineage,
+      lineageOpts,
+    });
+  }
 
-  return { ok: true, version: writeRes.version, revision: doc.revision, summary, view };
+  return { ok: true, version: writeRes.version, revision: doc.revision, summary, view, repoPitfalls: view.repoPitfalls, ...extraOpFields };
 }
 
 export async function updateLineageCharterSerialized(payload = {}, paths, opts = {}) {

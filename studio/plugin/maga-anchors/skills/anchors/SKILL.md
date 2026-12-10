@@ -55,3 +55,13 @@ Keep long-horizon research and engineering sessions immune to multi-compaction d
 
 - Domain workflows (such as experiment harnesses using `tombstone_rules` / `locked_files` / `param_locks` / `exclude_files` aliases) share the exact same schema.
 - `excludeFiles` matches both repo-relative paths and basenames (e.g. `"ENV.md"` exempts `ENV.md` at any depth; keep exempted files untracked).
+
+## 3. Session Fact Nomination (`anchor_record` MCP Tool)
+Nominate **one** high-signal session fact not already documented in `AGENTS.md` so it survives context compaction via post-compaction re-anchoring. Do **not** log routine progress steps, inferences, or facts already in `AGENTS.md`.
+
+Supported `kind` values:
+- `user_veto`: explicit user veto, constraint, or pivot (`statement`, `evidence_ref`).
+- `verified_dead_end`: empirically falsified approach (`statement`, `evidence_ref`, `tried`, `why_failed`, optional `reopen_if`). Supports `scope: "session"` (default) or `scope: "repo"` for opt-in same-repo pitfall escort.
+- `quant_anchor`: locked quantitative metric or configuration value (`statement`, `evidence_ref`, `metric_or_key`, `value`).
+
+`anchor_record` records a nomination only; the local daemon verifies trajectory authority before durable commit and post-compaction re-anchoring.

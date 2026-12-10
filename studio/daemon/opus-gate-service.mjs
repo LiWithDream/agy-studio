@@ -20,6 +20,11 @@ import {
 import { checkOpusBudget } from './opus-budget.mjs';
 import { auditTestDiffAntiCheat } from './test-anticheat.mjs';
 import { parseProtoFieldsLast as parseProtoFields } from './lib/proto-wire.mjs';
+import {
+  formatV4WorkingMemoryLines,
+  loadStoredV4ItemsForBrief,
+  selectDiffScopedV4Claims,
+} from './lineage-anchors-v4.mjs';
 
 let DatabaseSync = null;
 try {
@@ -655,6 +660,28 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
   }
   const scopeBlock = scopeLines.join('\n');
 
+  let relatedClaimsBlock = '';
+  if (cid && SAFE_CID_RE.test(cid) && (safeHighRisk.length > 0 || diffStat)) {
+    try {
+      const stateDir = opts.stateDir || STATE_DIR;
+      const storedClaims = loadStoredV4ItemsForBrief(cid, { stateDir, worktreePath: absDir });
+      const matchedClaims = selectDiffScopedV4Claims(storedClaims, {
+        highRiskFiles: safeHighRisk,
+        diffStat,
+        maxItems: 3,
+      });
+      const claimLines = formatV4WorkingMemoryLines(matchedClaims, { maxItems: 3, maxChars: 900 });
+      if (claimLines.length > 0) {
+        relatedClaimsBlock = [
+          '',
+          '## Related Prior Session Claims (Verify Independently Against Diff)',
+          'Prior-session claims below are NOT authoritative conclusions; verify each independently against the raw diff above.',
+          ...claimLines,
+        ].join('\n');
+      }
+    } catch {}
+  }
+
   const swarmPrompt =
     spec.key === 'codex'
       ? [
@@ -664,7 +691,10 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
           '',
           '### Gate Context',
           scopeBlock,
-        ].join('\n')
+          relatedClaimsBlock,
+        ]
+          .filter(Boolean)
+          .join('\n')
       : [
           `[MAGA Review Gate · ${sanitizeInlineText(kind, 32)}] Please load the \`opus-gate\` skill and delegate a compact, read-only ${spec.label} checkpoint review via \`swarm\` using worker \`${spec.workerName}\` with \`model: "${spec.modelId}"\`.`,
           `- Only use \`fork: "coordinator"\` if \`${sanitizeInlineText(kind, 32)}\` is \`debug\` escalation; otherwise omit \`fork\` to keep context compact.`,
@@ -672,7 +702,10 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
           '',
           '### Gate Context',
           scopeBlock,
-        ].join('\n');
+          relatedClaimsBlock,
+        ]
+          .filter(Boolean)
+          .join('\n');
 
   return {
     ok: true,

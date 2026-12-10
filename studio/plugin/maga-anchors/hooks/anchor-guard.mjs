@@ -38,9 +38,18 @@ import {
   sha1Short,
   writeAtomicJson,
 } from './lib/anchor-paths.mjs';
+import {
+  evaluateHighWaterCaptureNudge,
+  evaluateOptInRepoEscort,
+  evaluatePostCompactionReanchor,
+  recordAnchorToolPostUse,
+} from './lib/reanchor.mjs';
 
 export {
   CHARTER_ID_PREFIXES,
+  evaluateHighWaterCaptureNudge,
+  evaluateOptInRepoEscort,
+  evaluatePostCompactionReanchor,
   readCompactionGenerationCount,
   redactSensitiveText,
   renameWithWinRetry,
@@ -877,6 +886,7 @@ export function evaluateActionLoopPostToolUse(payload, opts = {}) {
   if (!failed) {
     let dirty = false;
     if (state.loopCount > 0) {
+      if (state.loopCount >= ACTION_LOOP_THRESHOLD) state.actionLoopEscapes = (Number(state.actionLoopEscapes) || 0) + 1;
       state.loopSig = '';
       state.loopCount = 0;
       dirty = true;
@@ -910,6 +920,8 @@ export function evaluateActionLoopPostToolUse(payload, opts = {}) {
         state.killedCronTaskIds = pruneBoundedTimestampMap(state.killedCronTaskIds, MAX_KNOWN_CRON_TASKS);
         dirty = true;
       }
+    } else if (toolName === 'anchor_record' || toolName.endsWith('_anchor_record')) {
+      if (recordAnchorToolPostUse(cid, payload, paths, state, opts)) dirty = true;
     }
     // 30-min deduplicated consent: if user approved a lockedFile edit and it succeeded,
     // cache consent for this `(cid, lockedFile)` so rapid follow-up edits do not re-prompt.
@@ -1323,6 +1335,18 @@ export function evaluatePreInvocationCharterSync(payload, opts = {}) {
   if (zombie.stateDirty) dirty = true;
   if (zombie.active && zombie.mode === 'retired_deny' && !zombie.killedInCurrentTick) {
     injectSteps.push({ systemMessage: { systemMessage: buildZombieCronPreInvocationDirective(zombie) } });
+  }
+
+  const reanchor = evaluatePostCompactionReanchor(cid, payload, paths, state, opts);
+  if (reanchor.dirty) dirty = true;
+  if (reanchor.step) injectSteps.push(reanchor.step);
+  const escort = evaluateOptInRepoEscort(cid, paths, state, opts);
+  if (escort.dirty) dirty = true;
+  if (escort.step) injectSteps.push(escort.step);
+  if (!reanchor.step) {
+    const nudge = evaluateHighWaterCaptureNudge(cid, payload, paths, state, { ...opts, completedCheckpointIdx: reanchor.completedCheckpointIdx });
+    if (nudge.dirty) dirty = true;
+    if (nudge.step) injectSteps.push(nudge.step);
   }
 
   const pendingNotices = Array.isArray(state.pendingUserNotices)

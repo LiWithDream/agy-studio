@@ -146,17 +146,14 @@ test('L0 Static: maga-fleet agent frontmatter, tool allowlist, max_depth=1, rule
     assert.ok(fm.description.length > 10, `${file}: descriptive description required`);
     assert.equal(fm.subagent, true, `${file}: subagent must be true`);
     assert.equal(fm.mainAgent, false, `${file}: mainAgent must be false`);
-    if (file === 'verifier.md') {
-      assert.equal(fm.model, 'inherit', 'verifier.md must declare model: inherit');
+    if (file === 'scout.md') {
+      assert.equal(fm.model, 'flash', 'scout.md must declare model: flash');
+      assert.equal(fm.tools.includes('search_web'), true, 'scout.md must include search_web for external research');
     } else {
-      assert.ok(['flash', 'pro', 'flash_lite'].includes(fm.model), `${file}: disallowed model '${fm.model}' (never inherit)`);
+      assert.equal(fm.model, 'inherit', `${file} must declare model: inherit`);
     }
     assert.ok(Array.isArray(fm.tools) && fm.tools.length > 0, `${file}: non-empty tools allowlist required`);
-    if (file === 'scout.md') {
-      assert.equal(fm.tools.includes('search_web'), true, 'scout.md must include search_web for external research');
-    }
     if (file === 'runner.md') {
-      assert.equal(fm.model, 'pro');
       assert.equal(fm.commandExecutionPolicy, 'auto');
       assert.match(raw, /Harness-Only Editable Scope/i);
       assert.match(raw, /Bounded Wait & Heartbeat Discipline/i);
@@ -191,7 +188,10 @@ test('L0 Static: maga-fleet agent frontmatter, tool allowlist, max_depth=1, rule
     fs.readFileSync(path.join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks.json'), 'utf8')
   );
   const preMatcher = String(gateHooks?.['maga-opus-gate']?.PreToolUse?.[0]?.matcher || '');
-  assert.equal(preMatcher.split('|').includes('manage_task'), true, 'hooks.json PreToolUse matcher must include manage_task');
+  const preMatcherTools = new Set(preMatcher.split('|'));
+  for (const tool of ['manage_task', 'invoke_subagent', 'send_message', 'manage_subagents', 'schedule']) {
+    assert.equal(preMatcherTools.has(tool), true, `hooks.json PreToolUse matcher must include ${tool}`);
+  }
 
   const gateLines = fs
     .readFileSync(path.join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks', 'gate-check.mjs'), 'utf8')
@@ -982,13 +982,13 @@ test('PreInvocation single-channel nudges handle cache_read_tokens+input_tokens 
   try {
     fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'semi', opusGateCheckpoints: { debug: true } }));
 
-    // 1. User boundary requires >=8 explore steps (quiet at 6-7), fires Exploration copy once at 8; enter_plan_mode triggers Plan Exploration at 6
+    // 1. User boundary requires >=6 explore steps (quiet at 4-5), fires Exploration copy once at 6; enter_plan_mode triggers Plan Exploration at 5
     const cidPlan = 'conv_nudge_plan_1';
     appendJsonl({ step_index: 0, type: 'USER_INPUT', status: 'DONE', content: 'Investigate main branch config' });
-    for (let s = 1; s <= 7; s += 1) {
+    for (let s = 1; s <= 5; s += 1) {
       appendJsonl({ step_index: s * 2 - 1, type: 'PLANNER_RESPONSE', status: 'DONE', input_tokens: 5000, cache_read_tokens: 20000, tool_calls: [{ name: 'read_file', args: { Path: `/repo/f${s}.py` } }] });
       appendJsonl({ step_index: s * 2, type: 'GENERIC', status: 'DONE', content: 'ok' });
-      if (s === 6 || s === 7) {
+      if (s === 4 || s === 5) {
         assert.deepEqual(
           evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidPlan, transcriptPath }, opts),
           {},
@@ -996,34 +996,34 @@ test('PreInvocation single-channel nudges handle cache_read_tokens+input_tokens 
         );
       }
     }
-    appendJsonl({ step_index: 15, type: 'PLANNER_RESPONSE', status: 'DONE', input_tokens: 5000, cache_read_tokens: 20000, tool_calls: [{ name: 'read_file', args: { Path: '/repo/f8.py' } }] });
-    appendJsonl({ step_index: 16, type: 'GENERIC', status: 'DONE', content: 'ok' });
+    appendJsonl({ step_index: 11, type: 'PLANNER_RESPONSE', status: 'DONE', input_tokens: 5000, cache_read_tokens: 20000, tool_calls: [{ name: 'read_file', args: { Path: '/repo/f6.py' } }] });
+    appendJsonl({ step_index: 12, type: 'GENERIC', status: 'DONE', content: 'ok' });
     const userNudge = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidPlan, transcriptPath }, opts);
     const userNudgeMsg = userNudge.injectSteps?.[0]?.systemMessage?.systemMessage || '';
-    assert.match(userNudgeMsg, /\[MAGA Fleet · Exploration\] 8 consecutive inline read\/search\/command steps without delegation\./);
+    assert.match(userNudgeMsg, /\[MAGA Fleet · Exploration\] 6 consecutive inline read\/search\/command steps without delegation\./);
     assert.match(userNudgeMsg, /`scout`.*`runner`/);
     assert.doesNotMatch(userNudgeMsg, /exit_plan_mode/);
     assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidPlan, transcriptPath }, opts), {}, 'same epoch fires only once');
 
-    // enter_plan_mode boundary triggers Plan Exploration at 6 steps once per epoch
+    // enter_plan_mode boundary triggers Plan Exploration at 5 steps once per epoch
     const tpEnterPlan = path.join(dirs.root, 'enter-plan-transcript.jsonl');
     const appendEnterPlan = (obj) => fs.appendFileSync(tpEnterPlan, `${JSON.stringify(obj)}\n`, 'utf8');
     appendEnterPlan({ step_index: 0, type: 'USER_INPUT', status: 'DONE', content: 'Plan feature' });
     appendEnterPlan({ step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'enter_plan_mode', args: {} }] });
-    for (let s = 1; s <= 6; s += 1) {
+    for (let s = 1; s <= 5; s += 1) {
       appendEnterPlan({ step_index: s * 2, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'read_file', args: { Path: `/repo/p${s}.mjs` } }] });
       appendEnterPlan({ step_index: s * 2 + 1, type: 'GENERIC', status: 'DONE', content: 'ok' });
     }
     const enterPlanNudge = evaluateHookEvent(
-      { hookEventName: 'PreInvocation', conversationId: 'conv_enter_plan_6', transcriptPath: tpEnterPlan },
+      { hookEventName: 'PreInvocation', conversationId: 'conv_enter_plan_5', transcriptPath: tpEnterPlan },
       makeHookOpts(dirs, { transcriptPath: tpEnterPlan })
     );
     const enterPlanMsg = enterPlanNudge.injectSteps?.[0]?.systemMessage?.systemMessage || '';
-    assert.match(enterPlanMsg, /\[MAGA Fleet · Plan Exploration\] 6 consecutive inline read\/search steps/);
+    assert.match(enterPlanMsg, /\[MAGA Fleet · Plan Exploration\] 5 consecutive inline read\/search steps/);
     assert.match(enterPlanMsg, /exit_plan_mode/);
     assert.deepEqual(
       evaluateHookEvent(
-        { hookEventName: 'PreInvocation', conversationId: 'conv_enter_plan_6', transcriptPath: tpEnterPlan },
+        { hookEventName: 'PreInvocation', conversationId: 'conv_enter_plan_5', transcriptPath: tpEnterPlan },
         makeHookOpts(dirs, { transcriptPath: tpEnterPlan })
       ),
       {},
@@ -1038,7 +1038,7 @@ test('PreInvocation single-channel nudges handle cache_read_tokens+input_tokens 
       tailChunks.push(JSON.stringify({ type: 'GENERIC', status: 'DONE', content: `old-${i}-${padBlob}` }));
     }
     tailChunks.push(JSON.stringify({ type: 'USER_INPUT', created_at: '2026-12-07T03:00:00Z', content: 'Investigate sliding tail' }));
-    for (let s = 1; s <= 8; s += 1) {
+    for (let s = 1; s <= 6; s += 1) {
       tailChunks.push(JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: `2026-12-07T03:00:0${s}Z`, tool_calls: [{ name: 'read_file', args: { Path: `/repo/t${s}.mjs` } }] }));
       tailChunks.push(JSON.stringify({ type: 'GENERIC', content: `ok-${s}` }));
     }
@@ -1046,17 +1046,17 @@ test('PreInvocation single-channel nudges handle cache_read_tokens+input_tokens 
     const cidTail = 'conv_sliding_tail_no_step_idx';
     const optsTail = makeHookOpts(dirs, { transcriptPath: tpTail });
     const tailFirst = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidTail, transcriptPath: tpTail }, optsTail);
-    assert.match(tailFirst.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Exploration\] 8 consecutive/);
+    assert.match(tailFirst.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Exploration\] 6 consecutive/);
     const savedTailConv = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cidTail}.json`), 'utf8'));
     assert.equal(typeof savedTailConv.fleetNudges?.plannerScoutEpoch, 'string');
     assert.equal(ensureFleetNudgeState({ fleetNudges: { plannerScoutEpoch: savedTailConv.fleetNudges.plannerScoutEpoch } }).plannerScoutEpoch, savedTailConv.fleetNudges.plannerScoutEpoch);
 
     // Grow file so tail-512KB slice shifts array index `i` of the SAME USER_INPUT row
-    for (let s = 9; s <= 14; s += 1) {
+    for (let s = 7; s <= 12; s += 1) {
       fs.appendFileSync(
         tpTail,
         [
-          JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: `2026-12-07T03:01:0${s - 9}Z`, tool_calls: [{ name: 'read_file', args: { Path: `/repo/t${s}.mjs` } }] }),
+          JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: `2026-12-07T03:01:0${s - 7}Z`, tool_calls: [{ name: 'read_file', args: { Path: `/repo/t${s}.mjs` } }] }),
           JSON.stringify({ type: 'GENERIC', content: `extra-${s}-${padBlob}` }),
         ].join('\n') + '\n',
         'utf8'
@@ -1068,24 +1068,24 @@ test('PreInvocation single-channel nudges handle cache_read_tokens+input_tokens 
       'sliding 512KB tail without step_index must keep deterministic epoch key and not re-trigger'
     );
 
-    // New USER_INPUT without step_index starts a fresh epoch, and boundaryKind='start' requires >=8 steps
+    // New USER_INPUT without step_index starts a fresh epoch, and boundaryKind='start' requires >=6 steps
     fs.appendFileSync(tpTail, `${JSON.stringify({ type: 'USER_INPUT', created_at: '2026-12-07T03:05:00Z', content: 'Investigate sliding tail' })}\n`, 'utf8');
-    for (let s = 1; s <= 8; s += 1) {
+    for (let s = 1; s <= 6; s += 1) {
       fs.appendFileSync(tpTail, `${JSON.stringify({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_file', args: { Path: `/repo/n${s}.mjs` } }] })}\n`, 'utf8');
     }
     assert.match(
       evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidTail, transcriptPath: tpTail }, optsTail).injectSteps?.[0]?.systemMessage?.systemMessage || '',
-      /\[MAGA Fleet · Exploration\] 8 consecutive/
+      /\[MAGA Fleet · Exploration\] 6 consecutive/
     );
 
     const tpStart = path.join(dirs.root, 'start-only-transcript.jsonl');
-    for (let s = 1; s <= 7; s += 1) {
+    for (let s = 1; s <= 5; s += 1) {
       fs.appendFileSync(tpStart, `${JSON.stringify({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_file', args: { Path: `/repo/s${s}.mjs` } }] })}\n`, 'utf8');
     }
-    assert.equal(evaluateFleetPreInvocationNudge({}, tpStart), null, 'start boundary stays quiet at 7 explore steps');
-    fs.appendFileSync(tpStart, `${JSON.stringify({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_file', args: { Path: '/repo/s8.mjs' } }] })}\n`, 'utf8');
+    assert.equal(evaluateFleetPreInvocationNudge({}, tpStart), null, 'start boundary stays quiet at 5 explore steps');
+    fs.appendFileSync(tpStart, `${JSON.stringify({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_file', args: { Path: '/repo/s6.mjs' } }] })}\n`, 'utf8');
     const convStart = {};
-    assert.match(evaluateFleetPreInvocationNudge(convStart, tpStart)?.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Exploration\] 8 consecutive/);
+    assert.match(evaluateFleetPreInvocationNudge(convStart, tpStart)?.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Exploration\] 6 consecutive/);
     assert.equal(evaluateFleetPreInvocationNudge(convStart, tpStart), null);
 
     // 2. Context 200k / 300k bands + Rung-1 mutual exclusion

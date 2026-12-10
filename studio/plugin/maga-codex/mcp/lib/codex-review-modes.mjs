@@ -54,12 +54,13 @@ export function buildCodexReviewPrompt(userPrompt, files = [], { mode = DEFAULT_
   if (mode === 'analysis') {
     const header = [
       isResume
-        ? `You are resuming read-only analysis session '${sessionId}' for architecture, design, or experiment evaluation.`
-        : 'You are performing a read-only architecture, design, or experiment analysis.',
+        ? `You are resuming read-only analysis session '${sessionId}' for materiality-first architecture, design, or experiment analysis.`
+        : 'You are performing a materiality-first, read-only architecture, design, or experiment analysis.',
       'Constraints (MANDATORY):',
-      '- Ground every verified claim in concrete source files, configs, logs, or read-only command outputs (`file:line` or exact command reference in `verified_evidence[].source`).',
-      '- Distinguish directly verified evidence from open risks or unverified assumptions.',
-      '- Provide concrete, actionable recommendations in `recommendations` and list unresolved uncertainties in `open_risks`.',
+      '- Open `summary` with a 1–2 sentence plain-language bottom line answering the core question directly.',
+      '- Prioritize high-leverage `verified_evidence` grounded in concrete source files, configs, logs, or read-only command outputs (`file:line` or exact command reference in `verified_evidence[].source`) over exhaustive caveats.',
+      '- Cap `open_risks` to at most 3 material unknowns; distinguish directly verified evidence from genuine open risks.',
+      '- Provide concise, actionable recommendations in `recommendations`; do NOT demand production-grade defensive hardening on exploratory, prototype, or one-off experiment scripts.',
       '- Never modify files or mutate repository state (`--sandbox read-only`).',
       '- When discussing live Windows desktop behavior that was not executed live, include `win32: unverified-live`.',
       '- Record every read-only verification command you ran in `commands_run` (or `[]` if none).',
@@ -71,12 +72,14 @@ export function buildCodexReviewPrompt(userPrompt, files = [], { mode = DEFAULT_
 
   const header = [
     isResume
-      ? `You are resuming read-only adversarial backend code review session '${sessionId}'.`
-      : 'You are performing a read-only adversarial backend code review.',
+      ? `You are resuming read-only pragmatic backend code review session '${sessionId}'.`
+      : 'You are performing a high-signal, read-only pragmatic backend code review.',
     'Constraints (MANDATORY):',
-    '- Report real, reproducible bugs and concrete design/concurrency/security defects ONLY.',
+    '- Open `summary` with a 1–2 sentence plain-language bottom line explaining what actually breaks in practice and whether it warrants fixing.',
+    '- Report ONLY real, reproducible bugs and concrete correctness, concurrency, or security defects with realistic trigger paths.',
     '- Cite exact `file:line` or `file:start-end` in each finding `line_range`.',
-    '- Emit at most 8 findings ordered by severity (P0 > P1 > P2); zero speculative defensive guards or style nits.',
+    '- Emit at most 5 findings ordered by severity (P0 > P1 > P2); never pad up to the limit — 0–2 real bugs is better than filler.',
+    '- Zero speculative defensive guards, theoretical edge cases on prototype/helper scripts, or style nits.',
     '- Keep each `failure_scenario` and `minimal_fix` concise and actionable.',
     '- When discussing live Windows desktop behavior that was not executed live, include `win32: unverified-live`.',
     '- Record every read-only verification command you ran in `commands_run` (or `[]` if none).',

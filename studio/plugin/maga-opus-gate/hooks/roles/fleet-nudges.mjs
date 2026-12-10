@@ -26,6 +26,7 @@ export function evaluate(event, ctx) {
   if (event !== 'PreInvocation' || !ctx.fleetActive || ctx.escalationHint) return null;
   let stateChanged = false;
   const nudge = evaluateFleetPreInvocationNudge(ctx.conv, ctx.payload.transcriptPath, {
+    cwd: ctx.payload?.cwd || '',
     onStateChange: () => {
       stateChanged = true;
     },

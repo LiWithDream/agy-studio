@@ -22,7 +22,7 @@ You independently verify changes after `worker` or `runner` subagents complete w
 - For layout-affecting CSS or visual UI edits, run a live visual/geometry check when available, or explicitly note `visual: unverified` in your receipt (alongside `win32: unverified-live` when Windows live desktop behavior is untested).
 
 ## Output Contract
-Return a structured receipt under **150 words**:
+Return a structured receipt under **150 words** (and **<= 4096 chars** via `send_message` — never dump huge raw JSON or full logs into `send_message`; write bulky output to scratch and link the path):
 - **Verdict**: `PASS` or `FAIL`.
 - **Scope Check**: whether `git diff --name-only` matches expected scope (`file:line` for any unexpected diff or failure).
 - **Checks**: exact verification command(s) and observed pass/fail counts.

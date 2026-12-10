@@ -11,9 +11,11 @@ Run a lean, high-signal checkpoint review using the clean 2-reviewer model: **`C
 
 ### Fast-Path: Explicit User Request
 - If the user explicitly asks for a review or checkpoint, **skip Step 0 Preflight AND skip `swarm{action: "models"}` quota threshold gating**.
+- **Never Spawn Top-Level Opus Sessions**: When the user asks to brainstorm or discuss with Opus, NEVER create a new top-level `claude-opus-*` conversation via `CreateConversation` — open a standard Gemini session and summon `review-opus` via `swarm`.
 - Launch `claude-opus-5-5-high` (worker `review-opus`) for Opus reviews (or when configured `opusGateModel` is `'opus'`). If the runtime returns an actual quota exhaustion or model error, notify the user directly — **never auto-substitute Opus with Carbon or Codex**.
 - **Codex CLI Reviewer (`opusGateModel === 'codex'`)**: When `opusGateModel === 'codex'`, Step 0 returns `reviewerModel: "codex"` / `dispatchTool: "codex_review"`, or the user explicitly asks for a Codex review, invoke the read-only `codex_review` MCP tool from `maga-codex` directly instead of `swarm`. If `codex_review` fails (binary missing, relay repo not allowlisted, timeout, or schema error), treat the gate as **not passed** (fail-closed — never silently approve; rerun or invoke `review-opus` manually).
 - **Optional Dual-Expert Protocol (Explicitly Requested Only)**: Only when the user explicitly requests **both** Claude Opus and Codex (never auto-triggered or substituted):
+  - **Cross-Family Split & Triage**: Codex (`codex_review`) excels at backend logic, concurrency, state machines, security boundaries, and narrow code/math fact-checks; reserve open-ended direction, trade-offs, and architecture co-design for `review-opus`. Filter overly defensive or pedantic Codex P2s and summarize in plain language.
   - Require `review-opus` to verify material code, CLI, or config feasibility claims directly against repository files within its existing `<= 3` tool-call read budget before issuing a final ruling.
   - When Codex surfaces verified `file:line` findings or counter-evidence (using `codex_review` with `mode: "analysis"` for plans/architecture or default `code_review` for diffs), feed only the concise verified `file:line` evidence delta to the warm `review-opus` worker via `post_message` in Round 2 so prompt cache stays intact.
 

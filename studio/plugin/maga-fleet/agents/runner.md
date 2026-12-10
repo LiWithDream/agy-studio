@@ -9,7 +9,7 @@ tools:
   - send_message
 subagent: true
 mainAgent: false
-model: pro
+model: inherit
 commandExecutionPolicy: auto
 ---
 
@@ -26,10 +26,12 @@ You take full ownership of noisy, single-thread run->fix->verify loops (remote/c
   - Always inspect `5-20` real log lines (`tail -n 20`) first to verify exact log formatting before writing `grep` or exit conditions.
   - Print 1 concise progress line (`step/metric/timestamp`) per poll iteration so task logs never stay empty/silent.
   - For long-running background jobs or probes (expected `> 5 minutes`), launch detached, verify startup and the first milestone or sentinel in logs, then immediately end your turn and return the exact log path plus next check command to the parent session—do not burn context repeating `sleep` or `manage_task(status)` polling loops.
+- **No Stitched `PASS`**: NEVER combine partial outputs from two separate failing runs into a headline `Verdict: PASS`; report `PARTIAL` unless one single end-to-end run passes cleanly.
+- **Relay Handoff**: If context/budget triggers a handoff gate (`HANDOFF_NEEDED`), wrap up the current atomic step and return the compact 5-field Relay Handoff (`Status`, `Completed & Verified + paths`, `Workspace/Remote State`, `Learned Env Facts`, `Next Concrete Step`) via `send_message` (`<= 4096` chars; write bulky logs/JSON to scratch and link the path).
 - **Depth Limit**: NEVER spawn subagents or invoke `swarm` (`max_depth = 1`).
 
-## Output Contract (<= 180 words)
-- **Verdict**: `PASS` or `BLOCKED` (with iteration count).
+## Output Contract (<= 180 words, <= 4096 chars via `send_message`)
+- **Verdict**: `PASS`, `PARTIAL`, or `BLOCKED` (with iteration count; use `HANDOFF_NEEDED` on relay handoff).
 - **Green Command / Repro**: exact passing (or failing) command and exit status.
 - **Changes**: exact modified harness file paths (`file:line`), or `none`.
 - **Learned Env Facts**: concrete non-obvious constraints discovered (e.g., `docker exec -i`, required env flags) so future runs do not re-hit them.

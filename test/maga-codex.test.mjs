@@ -25,6 +25,7 @@ const {
   DEFAULT_MODEL,
   DEFAULT_REVIEW_SCHEMA_PATH,
   MAX_CONCURRENT_JOBS,
+  classifyCodexExecFailure,
   validateFocusFiles,
   validateReviewPayload,
   estimateCodexCostUsd,
@@ -123,14 +124,18 @@ test('Static invariants: plugin layout, AGENTS.md < 600B, I5 zero external impor
   const filesToCheck = [
     path.join(PLUGIN_DIR, 'mcp', 'codex-mcp-server.mjs'),
     path.join(PLUGIN_DIR, 'mcp', 'lib', 'codex-policy.mjs'),
+    path.join(PLUGIN_DIR, 'mcp', 'lib', 'codex-review-modes.mjs'),
+    path.join(PLUGIN_DIR, 'mcp', 'lib', 'codex-review-output.mjs'),
     path.join(PLUGIN_DIR, 'mcp', 'lib', 'codex-runner.mjs'),
+    path.join(PLUGIN_DIR, 'mcp', 'lib', 'codex-sessions.mjs'),
     __filename,
   ];
   const importRe = /(?:import|export)\s+(?:[^'"`]*?\s+from\s+)?['"]([^'"]+)['"]/g;
   for (const abs of filesToCheck) {
     const src = fs.readFileSync(abs, 'utf8');
     const lines = src.split('\n').length;
-    assert.ok(lines < 700, `${path.basename(abs)} should stay < 700 lines (got ${lines})`);
+    const cap = abs.endsWith('codex-review-output.mjs') ? 300 : 700;
+    assert.ok(lines < cap, `${path.basename(abs)} should stay < ${cap} lines (got ${lines})`);
     if (abs !== __filename) {
       importRe.lastIndex = 0;
       let m;
@@ -222,11 +227,19 @@ test('codex-runner: stdin prompt, provider pin, file containment, model validati
     fs.writeFileSync(path.join(sb.allowedRepo, 'src', 'app.mjs'), 'export const x = 1;\n', 'utf8');
     fs.symlinkSync(sb.researchDir, path.join(sb.allowedRepo, 'escape-link'));
 
-    // P1 #1: files containment rejects traversal, absolute outside path & symlink escape
-    for (const badFile of ['../secret.txt', path.join(sb.researchDir, 'src', 'p.tex'), 'escape-link/secret.txt']) {
+    // P1 #1: files containment rejects traversal, absolute outside path & symlink escape (with actionable symlink hint)
+    for (const badFile of ['../secret.txt', path.join(sb.researchDir, 'src', 'p.tex')]) {
       const rej = await runCodexReview({ cwd: sb.allowedRepo, prompt: 'Check', files: [badFile] }, { homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, execFileSyncFn: execFn, env: {} });
       assert.equal(rej.ok, false);
       assert.equal(rej.error, 'file_outside_cwd');
+      assert.equal(rej.is_symlink, undefined);
+    }
+    for (const symFile of ['escape-link', 'escape-link/secret.txt']) {
+      const symRej = await runCodexReview({ cwd: sb.allowedRepo, prompt: 'Check', files: [symFile] }, { homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, execFileSyncFn: execFn, env: {} });
+      assert.equal(symRej.ok, false);
+      assert.equal(symRej.error, 'file_outside_cwd');
+      assert.equal(symRej.is_symlink, true);
+      assert.equal(symRej.hint, `Focus file '${symFile}' is a symlink pointing outside cwd. Omit it from 'files' and retry.`);
     }
     assert.equal(validateFocusFiles(['src/app.mjs', 'src/future-new.mjs'], sb.allowedRepo).ok, true);
 
@@ -294,11 +307,35 @@ test('codex-runner: stdin prompt, provider pin, file containment, model validati
     assert.deepEqual(cmdSpec.args.slice(0, 3), ['/d', '/s', '/c']);
     assert.equal(cmdSpec.spawnOptsPatch.windowsVerbatimArguments, true);
 
-    // Schema rejection & missing binary & cost/timeout helpers
+    // Schema rejection, quota exhaustion classification, missing binary & cost/timeout helpers
     assert.equal(estimateCodexCostUsd('astra-v1', { input_tokens: 1_000_000, cached_input_tokens: 500_000, output_tokens: 100_000 }), 8.4);
     assert.equal(resolveEffectiveTimeoutMs(1), 5_000);
-    assert.match(buildCodexReviewPrompt('X'), /at most 8/);
+    const reviewPromptText = buildCodexReviewPrompt('X');
+    assert.match(reviewPromptText, /pragmatic backend code review/i);
+    assert.match(reviewPromptText, /at most 5 findings/i);
+    assert.match(reviewPromptText, /never pad up to the limit/i);
+    assert.match(reviewPromptText, /plain-language bottom line/i);
     assert.equal(validateReviewPayload({ verdict: 'MAYBE', summary: 'ok', findings: [], commands_run: [] }).valid, false);
+    assert.deepEqual(classifyCodexExecFailure('network timeout', []), { error: 'codex_exec_failed' });
+    const quotaCls = classifyCodexExecFailure('HTTP 429 Too Many Requests; try again at 15:30 UTC.', []);
+    assert.equal(quotaCls.error, 'codex_quota_exhausted');
+    assert.match(quotaCls.retry_hint, /try again at 15:30 UTC/i);
+
+    const quotaRun = await runCodexReview({ cwd: sb.allowedRepo, prompt: 'Check' }, {
+      homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, execFileSyncFn: execFn, env: {},
+      spawnFn: () => {
+        const c = makeFakeChild(51003);
+        setImmediate(() => {
+          c.stdout.write(`${JSON.stringify({ type: 'error', message: 'Usage limit exceeded, try again in 12 minutes' })}\n`);
+          c.stdout.end();
+          c.emit('close', 1, null);
+        });
+        return c;
+      },
+    });
+    assert.equal(quotaRun.ok, false);
+    assert.equal(quotaRun.error, 'codex_quota_exhausted');
+    assert.match(quotaRun.retry_hint, /try again in 12 minutes/i);
 
     const badRes = await runCodexReview({ cwd: sb.allowedRepo, prompt: 'Check' }, {
       homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, execFileSyncFn: execFn,

@@ -9,7 +9,7 @@ tools:
   - send_message
 subagent: true
 mainAgent: false
-model: pro
+model: inherit
 commandExecutionPolicy: auto
 ---
 
@@ -28,8 +28,9 @@ You implement bounded code, config, or test changes strictly within your assigne
 - Use synthetic RFC 5737 documentation IPs (`192.0.2.x`) and clearly constructed fake tokens in test fixtures to avoid secret-scanner false positives.
 
 ## Output Contract
-Return a structured receipt under **150 words**:
+Return a structured receipt under **150 words** (and **<= 4096 chars** via `send_message` — write bulky logs/JSON to scratch and pass only the path + summary):
 - **Conclusion**: what was implemented.
 - **Changes**: exact modified file paths and key symbol `file:line` references.
 - **Checks**: exact targeted test command(s) and observed pass/fail counts.
 - **Risks**: any cross-file assumptions or follow-ups for the parent.
+- **Relay Handoff (`HANDOFF_NEEDED`)**: if context approaches the 420k hard cap (or triggers a handoff gate), finish the current atomic step and return via `send_message` (`<= 4096` chars) with the 5-field Relay Handoff (`Status: HANDOFF_NEEDED`, `Completed & Verified + paths`, `Workspace/Remote State`, `Learned Env Facts`, `Next Concrete Step`) so a fresh child can resume cleanly.

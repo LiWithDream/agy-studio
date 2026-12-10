@@ -27,6 +27,12 @@ const {
 const { CHARTER_ID_PREFIXES: DISTILL_CHARTER_ID_PREFIXES } = await import(
   pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'charter-distill.mjs')).href
 );
+const { redactSensitiveText: redactCoreSensitiveText } = await import(
+  pathToFileURL(path.join(REPO_ROOT, 'core', 'shared', 'redact.mjs')).href
+);
+const { scanHopTranscriptSignals } = await import(
+  pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'charter-scan.mjs')).href
+);
 const { updateLineageCharter } = await import(
   pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'lineage-charter.mjs')).href
 );
@@ -42,6 +48,24 @@ const {
   inspectLegacyLocalAnchorsFile,
   syncAnchorsPlugin,
 } = await import(pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'anchors-service.mjs')).href);
+
+function assertStopQueuedUserNotice(payload, opts, pattern, extraStepPattern = null) {
+  assert.deepEqual(evaluateStopBoundary({ hookEventName: 'Stop', ...payload }, opts), {});
+  const pre = evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', ...payload }, opts);
+  const steps = pre.injectSteps || [];
+  if (extraStepPattern) {
+    assert.equal(steps.length, 2);
+    assert.match(steps[0].systemMessage.systemMessage, extraStepPattern);
+    assert.equal(steps[1].systemMessage.systemMessage, '');
+    assert.match(steps[1].systemMessage.metadata?.user_markdown || '', pattern);
+    assert.equal(evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', ...payload }, opts).injectSteps?.length, 1);
+  } else {
+    assert.equal(steps.length, 1);
+    assert.equal(steps[0].systemMessage.systemMessage, '');
+    assert.match(steps[0].systemMessage.metadata?.user_markdown || '', pattern);
+    assert.deepEqual(evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', ...payload }, opts), {});
+  }
+}
 
 function createTempGitRepo() {
   const dir = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-anchors-repo-')));
@@ -248,18 +272,12 @@ test('Pillar 1 & 3B (Pillar 2 Retired): UTF-8 checkpoint cursor, G>=3 nudge, Han
     assert.equal(scan1.nextByteOffset, fixtureSrc.length, 'cursor stops strictly at last \\n, leaving partial UTF-8 line for next read');
     assert.equal(scan1.checkpointCount, 3);
 
-    // Stop hook emits G>=3 zero-token user_markdown nudge and writes ZERO proposal files
-    const stopOut = evaluateStopBoundary(
-      {
-        hookEventName: 'Stop',
-        conversationId: cid,
-        cwd: repo,
-        transcriptPath: path.join(logsDir, 'transcript.jsonl'),
-      },
-      { stateDir, brainDir }
+    // Stop hook returns strictly valid StopHookResult `{}` and queues G>=3 zero-token user_markdown nudge for PreInvocation
+    assertStopQueuedUserNotice(
+      { conversationId: cid, cwd: repo, transcriptPath: path.join(logsDir, 'transcript.jsonl') },
+      { stateDir, brainDir },
+      /G=3/
     );
-    assert.equal(stopOut.systemMessage, '');
-    assert.match(stopOut.metadata?.user_markdown || '', /G=3/);
     assert.equal(fs.existsSync(path.join(stateDir, 'anchor-proposals', `${cid}.json`)), false);
     assert.equal(fs.existsSync(path.join(repo, '.agents', 'rules', 'anchors.local.md')), false);
 
@@ -860,18 +878,16 @@ test('Must 1: cumulative transcriptCheckpoints fallback triggers G>=3 nudge & st
     assert.equal(getAnchorsStatus({ cascadeId: cid, repoRoot: repo }, { stateDir, brainDir, pluginsDir }).compactionCount, 2);
 
     appendCp(3);
-    const out3 = evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cid, cwd: repo }, { stateDir, brainDir });
-    assert.match(out3.metadata?.user_markdown || '', /\*\*G=3\*\*/);
+    assertStopQueuedUserNotice({ conversationId: cid, cwd: repo }, { stateDir, brainDir }, /\*\*G=3\*\*/);
     const st3 = getAnchorsStatus({ cascadeId: cid, repoRoot: repo }, { stateDir, brainDir, pluginsDir });
     assert.equal(st3.compactionCount, 3);
     assert.equal(st3.handoffRecommended, true);
 
-    const out3Repeat = evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cid, cwd: repo }, { stateDir, brainDir });
-    assert.deepEqual(out3Repeat, {});
+    assert.deepEqual(evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cid, cwd: repo }, { stateDir, brainDir }), {});
+    assert.deepEqual(evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cid, cwd: repo }, { stateDir, brainDir }), {});
 
     appendCp(4);
-    const out4 = evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cid, cwd: repo }, { stateDir, brainDir });
-    assert.match(out4.metadata?.user_markdown || '', /\*\*G=4\*\*/);
+    assertStopQueuedUserNotice({ conversationId: cid, cwd: repo }, { stateDir, brainDir }, /\*\*G=4\*\*/);
     assert.equal(getAnchorsStatus({ cascadeId: cid, repoRoot: repo }, { stateDir, brainDir, pluginsDir }).compactionCount, 4);
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
@@ -1118,14 +1134,12 @@ test('Must 4: local file writes stay zero-friction (sanitization moved to Git bo
     };
 
     makeCpTranscript('conv-en-nudge');
-    const enOut = evaluateStopBoundary({ hookEventName: 'Stop', conversationId: 'conv-en-nudge', cwd: repo }, { stateDir, brainDir });
-    assert.match(enOut.metadata?.user_markdown || '', /This chat has reached \*\*G=3\*\* compactions/);
+    assertStopQueuedUserNotice({ conversationId: 'conv-en-nudge', cwd: repo }, { stateDir, brainDir }, /This chat has reached \*\*G=3\*\* compactions/);
 
     fs.mkdirSync(path.join(stateDir, 'user'), { recursive: true });
     fs.writeFileSync(path.join(stateDir, 'user', 'config.json'), JSON.stringify({ modules: { i18n: true } }), 'utf8');
     makeCpTranscript('conv-zh-nudge');
-    const zhOut = evaluateStopBoundary({ hookEventName: 'Stop', conversationId: 'conv-zh-nudge', cwd: repo }, { stateDir, brainDir });
-    assert.match(zhOut.metadata?.user_markdown || '', /当前会话已完成 \*\*G=3\*\* 次上下文压缩/);
+    assertStopQueuedUserNotice({ conversationId: 'conv-zh-nudge', cwd: repo }, { stateDir, brainDir }, /当前会话已完成 \*\*G=3\*\* 次上下文压缩/);
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
     fs.rmSync(stateDir, { recursive: true, force: true });
@@ -1526,11 +1540,14 @@ test('PreInvocation parity & anchors-service conv-worktrees: distilled milestone
     fs.mkdirSync(path.join(stateDir, 'anchors-data'), { recursive: true });
     fs.writeFileSync(path.join(stateDir, 'anchors-data', `${cid}.json`), JSON.stringify({ transcriptCheckpoints: 1 }), 'utf8');
 
-    // getAnchorsStatus resolves repoRoot from conv-worktrees without mainRoot and persists charter watermarks by default
+    // getAnchorsStatus resolves repoRoot from conv-worktrees without mainRoot and persists lineage-v4 charter watermarks by default
     const st = getAnchorsStatus({ cascadeId: cid }, opts);
     assert.equal(st.repoRoot, repo);
+    assert.ok(st.charterSummary?.storageKey, 'getAnchorsStatus reports lineage-v4 storageKey');
+    const v4CharterPath = path.join(stateDir, 'lineage-v4', `${st.charterSummary.storageKey}.json`);
+    assert.equal(fs.existsSync(v4CharterPath), true, 'getAnchorsStatus persists lineage-v4 charter file by default');
     const charterPath = path.join(stateDir, 'lineage-charter', `${cid}.json`);
-    assert.equal(fs.existsSync(charterPath), true, 'getAnchorsStatus persists charter file by default');
+    fs.mkdirSync(path.dirname(charterPath), { recursive: true });
 
     // Write distilled v3 derivedSummary + 10 milestones + stable IDs + dismissed legacy inv & dtomb
     const grdKeep = 'Keep pure DOM rendering';
@@ -1714,27 +1731,9 @@ test('A1: Zombie standing cron self-revocation, archived soft notice, human sing
     const cidRet = 'cid-retired-cron';
     const txRet = writeTx(cidRet, [
       { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-12-06T01:00:00Z', content: 'Monitor build' },
-      {
-        step_index: 2,
-        source: 'MODEL',
-        type: 'PLANNER_RESPONSE',
-        created_at: '2026-12-06T01:00:05Z',
-        tool_calls: [{ name: 'schedule', args: { CronExpression: '"*/5 * * * *"', Prompt: '"check"' } }],
-      },
-      {
-        step_index: 3,
-        source: 'MODEL',
-        type: 'GENERIC',
-        created_at: '2026-12-06T01:00:06Z',
-        content: `Tool is running as a background task with task id: ${cidRet}/task-3`,
-      },
-      {
-        step_index: 4,
-        source: 'SYSTEM',
-        type: 'SYSTEM_MESSAGE',
-        created_at: '2026-12-06T01:05:00Z',
-        content: `The following is a <SYSTEM_MESSAGE>\n<SYSTEM_MESSAGE>\n[Message] sender=${cidRet}/task-3 content=tick 1\n</SYSTEM_MESSAGE>`,
-      },
+      { step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: '2026-12-06T01:00:05Z', tool_calls: [{ name: 'schedule', args: { CronExpression: '"*/5 * * * *"', Prompt: '"check"' } }] },
+      { step_index: 3, source: 'MODEL', type: 'GENERIC', created_at: '2026-12-06T01:00:06Z', content: `Tool is running as a background task with task id: ${cidRet}/task-3` },
+      { step_index: 4, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', created_at: '2026-12-06T01:05:00Z', content: `The following is a <SYSTEM_MESSAGE>\n<SYSTEM_MESSAGE>\n[Message] sender=${cidRet}/task-3 content=tick 1\n</SYSTEM_MESSAGE>` },
     ]);
     writeState(cidRet, { retiredParentSchedules: { toCid: 'cid-successor-99', retiredAt: Date.parse('2026-12-06T01:02:00Z') } });
 
@@ -1775,23 +1774,12 @@ test('A1: Zombie standing cron self-revocation, archived soft notice, human sing
     }
     assert.equal(readState(cidRet).zombieCronDenyCount, 7);
     assert.deepEqual(
-      evaluateLocksPreToolUse(
-        {
-          hookEventName: 'PreToolUse',
-          conversationId: cidRet,
-          cwd: root,
-          transcriptPath: txRet,
-          toolCall: { name: 'manage_task', args: { Action: 'kill', TaskId: `${cidRet}/task-3` } },
-        },
-        baseOpts
-      ),
+      evaluateLocksPreToolUse({ hookEventName: 'PreToolUse', conversationId: cidRet, cwd: root, transcriptPath: txRet, toolCall: { name: 'manage_task', args: { Action: 'kill', TaskId: `${cidRet}/task-3` } } }, baseOpts),
       { decision: 'allow' }
     );
 
-    // Stop emits warning if model stopped without manage_task(kill)
-    const stopWarn = evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cidRet, transcriptPath: txRet }, baseOpts);
-    assert.equal(stopWarn.systemMessage, '');
-    assert.match(stopWarn.metadata?.user_markdown || '', /task-3/);
+    // Stop returns `{}` and queues warning if model stopped without manage_task(kill); PreInvocation drains it once
+    assertStopQueuedUserNotice({ conversationId: cidRet, transcriptPath: txRet }, baseOpts, /task-3/, /manage_task/);
 
     // Human replies once -> single turn allowed WITHOUT deleting retiredParentSchedules!
     const rowsAfterHuman = [
@@ -1859,21 +1847,15 @@ test('A1: Zombie standing cron self-revocation, archived soft notice, human sing
       ),
       { decision: 'allow' }
     );
-    const soft1 = evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cidArch, transcriptPath: txArch }, baseOpts);
-    assert.equal(soft1.systemMessage, '');
-    assert.match(soft1.metadata?.user_markdown || '', /task-2/);
-    assert.deepEqual(
-      evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cidArch, transcriptPath: txArch }, baseOpts),
-      {},
-      'archived_soft emits only once per cron tick'
-    );
+    assertStopQueuedUserNotice({ conversationId: cidArch, transcriptPath: txArch }, baseOpts, /task-2/);
+    assert.deepEqual(evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cidArch, transcriptPath: txArch }, baseOpts), {}, 'Stop always returns strict {}');
+    assert.deepEqual(evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cidArch, transcriptPath: txArch }, baseOpts), {}, 'archived_soft queues notice only once per cron tick');
     // New tick step triggers soft notice once again
     writeTx(cidArch, [
       ...archRows,
       { step_index: 4, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', content: `<SYSTEM_MESSAGE>\n[Message] sender=${cidArch}/task-2 content=ping 2\n</SYSTEM_MESSAGE>` },
     ]);
-    const soft2 = evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cidArch, transcriptPath: txArch }, baseOpts);
-    assert.match(soft2.metadata?.user_markdown || '', /task-2/);
+    assertStopQueuedUserNotice({ conversationId: cidArch, transcriptPath: txArch }, baseOpts, /task-2/);
 
     // 5. Daemon cron exempt ONLY on archived_soft; on retiredParentSchedules (explicit schedule handover), CronExpression+IsDaemon is intercepted!
     // (Matches real b2ea9195/b45f07a6/647cabbd multi-turn monitoring crons which pass IsDaemon:true). DurationSeconds/bg run_command/unknown/child remain exempt.
@@ -1909,8 +1891,7 @@ test('A1: Zombie standing cron self-revocation, archived soft notice, human sing
     assert.equal(readState(cidRetDaemon).zombieCronDenyCount, 1);
     const retDaemonInv = evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cidRetDaemon, transcriptPath: txRetDaemon }, baseOpts);
     assert.match(retDaemonInv?.injectSteps?.[0]?.systemMessage?.systemMessage || '', /manage_task/);
-    const retDaemonStop = evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cidRetDaemon, transcriptPath: txRetDaemon }, baseOpts);
-    assert.match(retDaemonStop?.metadata?.user_markdown || '', /task-2/);
+    assertStopQueuedUserNotice({ conversationId: cidRetDaemon, transcriptPath: txRetDaemon }, baseOpts, /task-2/, /manage_task/);
 
     const cidDuration = 'cid-ret-duration';
     writeState(cidDuration, { retiredParentSchedules: { toCid: 'cid-next', retiredAt: 100 } });
@@ -2091,62 +2072,66 @@ test('A1: Zombie standing cron self-revocation, archived soft notice, human sing
 
 test('resolveAnchorPaths isolates explicit antigravityDir from ambient ANTI_CLAUDE_* env overrides', () => {
   const root = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-anchor-paths-env-')));
-  const customDir = path.join(root, 'custom-ag');
-  const explicitState = path.join(root, 'explicit-state');
-  const envRoot = path.join(root, 'env-ag');
-  const envState = path.join(root, 'env-state');
-  const envBrain = path.join(root, 'env-brain');
-  const envConversations = path.join(root, 'env-conversations');
-  const envAnnotations = path.join(root, 'env-annotations');
-
-  const envKeys = [
-    'ANTI_CLAUDE_ANTIGRAVITY_DIR',
-    'ANTI_CLAUDE_STATE_DIR',
-    'ANTI_CLAUDE_BRAIN_DIR',
-    'ANTI_CLAUDE_CONVERSATIONS_DIR',
-    'ANTI_CLAUDE_ANNOTATIONS_DIR',
+  const [customDir, explicitState, envRoot, envState, envBrain, envConversations, envAnnotations] = [
+    'custom-ag', 'explicit-state', 'env-ag', 'env-state', 'env-brain', 'env-conversations', 'env-annotations',
+  ].map((s) => path.join(root, s));
+  const envEntries = [
+    ['ANTI_CLAUDE_ANTIGRAVITY_DIR', envRoot],
+    ['ANTI_CLAUDE_STATE_DIR', envState],
+    ['ANTI_CLAUDE_BRAIN_DIR', envBrain],
+    ['ANTI_CLAUDE_CONVERSATIONS_DIR', envConversations],
+    ['ANTI_CLAUDE_ANNOTATIONS_DIR', envAnnotations],
   ];
-  const savedEnv = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
-
+  const savedEnv = Object.fromEntries(envEntries.map(([k]) => [k, process.env[k]]));
   try {
-    process.env.ANTI_CLAUDE_ANTIGRAVITY_DIR = envRoot;
-    process.env.ANTI_CLAUDE_STATE_DIR = envState;
-    process.env.ANTI_CLAUDE_BRAIN_DIR = envBrain;
-    process.env.ANTI_CLAUDE_CONVERSATIONS_DIR = envConversations;
-    process.env.ANTI_CLAUDE_ANNOTATIONS_DIR = envAnnotations;
-
-    // (a) Explicit antigravityDir must not be hijacked by ambient ANTI_CLAUDE_* env vars
+    for (const [k, v] of envEntries) process.env[k] = v;
     const fromCustom = resolveAnchorPaths({ antigravityDir: customDir });
-    assert.equal(fromCustom.antigravityDir, customDir);
-    assert.equal(fromCustom.stateDir, path.join(customDir, 'anti-claude'));
-    assert.equal(fromCustom.conversationsDir, path.join(customDir, 'conversations'));
-    assert.equal(fromCustom.brainDir, path.join(customDir, 'brain'));
-    assert.equal(fromCustom.annotationsDir, path.join(customDir, 'annotations'));
-
-    // (b) Without antigravityDir, all process.env.ANTI_CLAUDE_* overrides remain honored
+    assert.deepEqual(
+      [fromCustom.antigravityDir, fromCustom.stateDir, fromCustom.conversationsDir, fromCustom.brainDir, fromCustom.annotationsDir],
+      [customDir, path.join(customDir, 'anti-claude'), path.join(customDir, 'conversations'), path.join(customDir, 'brain'), path.join(customDir, 'annotations')]
+    );
     const fromEnv = resolveAnchorPaths({});
-    assert.equal(fromEnv.antigravityDir, envRoot);
-    assert.equal(fromEnv.stateDir, envState);
-    assert.equal(fromEnv.brainDir, envBrain);
-    assert.equal(fromEnv.conversationsDir, envConversations);
-    assert.equal(fromEnv.annotationsDir, envAnnotations);
-
+    assert.deepEqual([fromEnv.antigravityDir, fromEnv.stateDir, fromEnv.brainDir, fromEnv.conversationsDir, fromEnv.annotationsDir], [envRoot, envState, envBrain, envConversations, envAnnotations]);
     const fromEmptyAg = resolveAnchorPaths({ antigravityDir: '' });
-    assert.equal(fromEmptyAg.stateDir, envState);
-    assert.equal(fromEmptyAg.brainDir, envBrain);
-
-    // (c) Explicit stateDir alongside explicit antigravityDir wins for stateDir without leaking env to siblings
+    assert.deepEqual([fromEmptyAg.stateDir, fromEmptyAg.brainDir], [envState, envBrain]);
     const withExplicitState = resolveAnchorPaths({ antigravityDir: customDir, stateDir: explicitState });
-    assert.equal(withExplicitState.antigravityDir, customDir);
-    assert.equal(withExplicitState.stateDir, explicitState);
-    assert.equal(withExplicitState.conversationsDir, path.join(customDir, 'conversations'));
-    assert.equal(withExplicitState.brainDir, path.join(customDir, 'brain'));
-    assert.equal(withExplicitState.annotationsDir, path.join(customDir, 'annotations'));
+    assert.deepEqual(
+      [withExplicitState.antigravityDir, withExplicitState.stateDir, withExplicitState.conversationsDir, withExplicitState.brainDir, withExplicitState.annotationsDir],
+      [customDir, explicitState, path.join(customDir, 'conversations'), path.join(customDir, 'brain'), path.join(customDir, 'annotations')]
+    );
   } finally {
-    for (const k of envKeys) {
+    for (const [k] of envEntries) {
       if (savedEnv[k] === undefined) delete process.env[k];
       else process.env[k] = savedEnv[k];
     }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('redactSensitiveText masks Chinese & full-width secret assignments without false positives on prose', () => {
+  for (const [raw, expected] of [
+    ['密码：v9$Lm2@R', '密码：[REDACTED]'], ['密码: demo@Fake123', '密码: [REDACTED]'],
+    ['口令=abc1234', '口令=[REDACTED]'], ['密钥：xyz9876', '密钥：[REDACTED]'],
+    ['秘钥: secret123', '秘钥: [REDACTED]'], ['令牌：tok_abcd', '令牌：[REDACTED]'],
+    ['password：SampleCanary42', 'password：[REDACTED]'], ['登录密码：v9$Lm2@R，请妥善保管', '登录密码：[REDACTED]，请妥善保管'],
+    ['请及时修改初始密码', '请及时修改初始密码'], ['不要在日志里打印密钥或口令。', '不要在日志里打印密钥或口令。'],
+  ]) assert.equal(redactCoreSensitiveText(raw), expected);
+});
+
+test('scanHopTranscriptSignals preserves generic kv extraction without domain-specific branches', () => {
+  const root = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-charter-scan-neutral-')));
+  const tx = path.join(root, 'transcript_full.jsonl');
+  try {
+    const rows = [
+      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '切换为 FA2 并检查 Qwen3 与 MME-RW，同时设置 PORT=8080' },
+      { step_index: 2, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '改为 SDPA 且不要用 mmerealworld' },
+    ];
+    fs.writeFileSync(tx, rows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+    const scanned = scanHopTranscriptSignals('cid-neutral-1', tx, { startOffset: 0, isRootHop: true });
+    assert.deepEqual(scanned.kvAssertions.map((a) => ({ kind: a.kind, key: a.key, value: a.value })), [{ kind: 'kv', key: 'PORT', value: '8080' }]);
+    assert.equal(scanned.decisions[0].topicKey, 'kv:port');
+    assert.equal(scanned.decisions[1].topicKey, '');
+  } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

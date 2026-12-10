@@ -7,7 +7,9 @@ import { transcriptPaths } from '../../core/shared/transcript.mjs';
 import { redactSensitiveText } from '../../core/shared/redact.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
+import { readJsonOrFallback, writeAtomicUtf8 } from '../../core/daemon/env.mjs';
 import {
+  CASE_INSENSITIVE_FS,
   CHARTER_ID_PREFIXES,
   sha1Short,
 } from '../../core/shared/anchor-paths.mjs';
@@ -17,6 +19,416 @@ import { sanitizeUntrustedSummaryBlock } from './handoff-transcript.mjs';
 
 const SAFE_CID_RE = /^[A-Za-z0-9_-]{4,128}$/;
 const MAX_FORWARD_HOPS = 16;
+const realpathNative = fs.realpathSync.native || fs.realpathSync;
+
+export const LINEAGE_V4_DIR_NAME = 'lineage-v4';
+export const LEGACY_CHARTER_DIR_NAME = 'lineage-charter';
+
+const charterWriteQueues = new Map();
+
+export function normalizeWorktreePathForStorage(rawPath) {
+  const trimmed = typeof rawPath === 'string' ? rawPath.trim() : '';
+  if (!trimmed) return '';
+  let resolved = path.resolve(trimmed);
+  try {
+    if (fs.existsSync(resolved)) {
+      resolved = realpathNative(resolved);
+    }
+  } catch {}
+  let norm = resolved.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!norm && resolved.startsWith('/')) norm = '/';
+  if (CASE_INSENSITIVE_FS) norm = norm.toLowerCase();
+  return norm;
+}
+
+export function buildLineageStorageKey(rawCid, worktreePath = '') {
+  const cid = getSafeCid(rawCid);
+  if (!cid) return '';
+  const normWt = normalizeWorktreePathForStorage(worktreePath);
+  const wtHash = normWt ? sha1Short(normWt) : 'none';
+  return `${cid}--${wtHash}`;
+}
+
+export function getLineageV4FilePath(stateDir, storageKey) {
+  return path.join(stateDir, LINEAGE_V4_DIR_NAME, `${storageKey}.json`);
+}
+
+export function getLegacyCharterFilePath(stateDir, rootCid) {
+  return path.join(stateDir, LEGACY_CHARTER_DIR_NAME, `${rootCid}.json`);
+}
+
+export function canAdoptLegacyCharterDoc(legacy, { cid, rootCid, hopChainCids = [] } = {}) {
+  if (!legacy || typeof legacy !== 'object' || Array.isArray(legacy)) return false;
+  if (legacy.schema !== 1) return false;
+  const safeCid = getSafeCid(cid);
+  const safeRoot = getSafeCid(rootCid);
+  if (!safeCid || !safeRoot) return false;
+  if (legacy.rootCid && getSafeCid(legacy.rootCid) && getSafeCid(legacy.rootCid) !== safeRoot) {
+    return false;
+  }
+  if (legacy.mirrorFromV4 === true) {
+    return getSafeCid(legacy.mirrorCid) === safeCid;
+  }
+  if (safeCid === safeRoot) {
+    return true;
+  }
+
+  const chainSet = new Set(
+    (Array.isArray(hopChainCids) ? hopChainCids : [])
+      .map((c) => getSafeCid(c))
+      .filter(Boolean)
+  );
+  chainSet.add(safeRoot);
+  chainSet.add(safeCid);
+
+  const recordedHops = new Set();
+  const addHop = (raw) => {
+    const c = getSafeCid(raw);
+    if (c) recordedHops.add(c);
+  };
+  addHop(legacy.cid);
+  addHop(legacy.tipCid);
+  if (legacy.hopWatermarks && typeof legacy.hopWatermarks === 'object') {
+    for (const k of Object.keys(legacy.hopWatermarks)) addHop(k);
+  }
+  if (legacy.hopEvidenceCache && typeof legacy.hopEvidenceCache === 'object') {
+    for (const k of Object.keys(legacy.hopEvidenceCache)) addHop(k);
+  }
+  for (const arr of [legacy.decisions, legacy.guardrails, legacy.pinnedTargets, legacy.kvAssertions]) {
+    if (!Array.isArray(arr)) continue;
+    for (const item of arr) addHop(item?.hopCid);
+  }
+
+  if (!recordedHops.has(safeCid)) return false;
+  for (const h of recordedHops) {
+    if (!chainSet.has(h)) return false;
+  }
+  return true;
+}
+
+export function hasForkInLineageChain(cid, lineage, lineageOpts = {}) {
+  const safeCid = getSafeCid(cid);
+  if (!safeCid || !lineage || typeof lineage !== 'object') return false;
+  if (Array.isArray(lineage.directChildren) && lineage.directChildren.length > 1) return true;
+  const ancestors = Array.isArray(lineage.ancestors) ? lineage.ancestors : [];
+  for (const anc of ancestors) {
+    const aCid = getSafeCid(anc?.cid);
+    if (!aCid) continue;
+    const ancLin = resolveHandoffLineageForCid(aCid, lineageOpts);
+    if (Array.isArray(ancLin?.directChildren) && ancLin.directChildren.length > 1) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function runSerializedCharterOp(storageKey, fn) {
+  const key = String(storageKey || '').trim() || '__default__';
+  const prev = charterWriteQueues.get(key) || Promise.resolve();
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const tail = prev.then(() => gate);
+  charterWriteQueues.set(key, tail);
+  return prev.then(async () => {
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (charterWriteQueues.get(key) === tail) {
+        charterWriteQueues.delete(key);
+      }
+    }
+  });
+}
+
+export function writeVersionedCharterDocSync(
+  charterFile,
+  nextDoc,
+  { expectedVersion = undefined, expectedRevision = undefined } = {}
+) {
+  const diskRaw = readJsonOrFallback(charterFile, null);
+  const diskValid = Boolean(diskRaw && typeof diskRaw === 'object' && diskRaw.schema === 4);
+  const diskVersion =
+    diskValid && Number.isFinite(Number(diskRaw.version)) ? Math.max(0, Math.floor(Number(diskRaw.version))) : 0;
+  const diskRevision =
+    diskValid && Number.isFinite(Number(diskRaw.revision)) ? Math.max(0, Math.floor(Number(diskRaw.revision))) : 0;
+
+  if (expectedVersion !== undefined && expectedVersion !== null && expectedVersion !== '') {
+    const expV = Number(expectedVersion);
+    if (!Number.isFinite(expV) || Math.floor(expV) !== diskVersion) {
+      return { ok: false, error: 'version_conflict', version: diskVersion, revision: diskRevision };
+    }
+  }
+  if (expectedRevision !== undefined && expectedRevision !== null && expectedRevision !== '') {
+    const expR = Number(expectedRevision);
+    if (!Number.isFinite(expR) || Math.floor(expR) !== diskRevision) {
+      return { ok: false, error: 'version_conflict', version: diskVersion, revision: diskRevision };
+    }
+  }
+
+  const baseVer = Number.isFinite(Number(nextDoc?.version)) ? Math.max(0, Math.floor(Number(nextDoc.version))) : 0;
+  const nextVersion = Math.max(diskVersion, baseVer) + 1;
+  const docToWrite = {
+    ...nextDoc,
+    schema: 4,
+    version: nextVersion,
+  };
+  fs.mkdirSync(path.dirname(charterFile), { recursive: true });
+  writeAtomicUtf8(charterFile, `${JSON.stringify(docToWrite, null, 2)}\n`);
+  return {
+    ok: true,
+    doc: docToWrite,
+    version: nextVersion,
+    revision: Number(docToWrite.revision) || 0,
+  };
+}
+
+export const CHARTER_SCHEMA_VERSION = 4;
+export const LEGACY_CHARTER_SCHEMA_VERSION = 1;
+
+const MAX_STORED_MILESTONES_EVIDENCE = 20;
+const MAX_STORED_USER_ITEMS_EVIDENCE = 16;
+const MAX_DISMISSED_IDS_EVIDENCE = 64;
+const VALID_MILESTONE_STATUSES_EVIDENCE = new Set(['pending', 'active', 'done']);
+const VALID_PHASE_OVERRIDES_EVIDENCE = new Set(['', 'DISCUSS_PENDING', 'EXECUTING']);
+
+export function normalizeCharterInlineText(raw, maxLen = 200) {
+  return sanitizeUntrustedSummaryBlock(redactSensitiveText(String(raw || '')), maxLen)
+    .replace(/\r?\n+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function normalizeMilestoneEntry(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = typeof raw.id === 'string' ? raw.id.trim().slice(0, 120) : '';
+  const text = normalizeCharterInlineText(raw.text, 160);
+  if (!id || !text) return null;
+  const status = VALID_MILESTONE_STATUSES_EVIDENCE.has(raw.status) ? raw.status : 'pending';
+  const stage = typeof raw.stage === 'string' ? raw.stage.trim().slice(0, 16) : '';
+  return {
+    id,
+    ...(stage ? { stage } : {}),
+    text,
+    status,
+    hopIndex: Number.isFinite(Number(raw.hopIndex)) ? Math.max(0, Math.floor(Number(raw.hopIndex))) : 0,
+    source: raw.source === 'user' ? 'user' : raw.source === 'distilled' ? 'distilled' : 'auto',
+    updatedAtMs: Number(raw.updatedAtMs) > 0 ? Math.floor(Number(raw.updatedAtMs)) : 0,
+  };
+}
+
+export function resolveCharterWorktreePath(cid, paths, { gitRoots = null, worktreePath = '' } = {}) {
+  if (typeof worktreePath === 'string' && worktreePath.trim()) {
+    return worktreePath.trim();
+  }
+  const convWt =
+    cid && paths?.stateDir
+      ? readJsonOrFallback(path.join(paths.stateDir, 'conv-worktrees', `${cid}.json`), null)
+      : null;
+  if (typeof convWt?.worktreePath === 'string' && convWt.worktreePath.trim()) return convWt.worktreePath.trim();
+  if (typeof gitRoots?.topLevel === 'string' && gitRoots.topLevel.trim()) return gitRoots.topLevel.trim();
+  if (typeof gitRoots?.mainRoot === 'string' && gitRoots.mainRoot.trim()) return gitRoots.mainRoot.trim();
+  if (typeof convWt?.repoRoot === 'string' && convWt.repoRoot.trim()) return convWt.repoRoot.trim();
+  if (typeof convWt?.mainRoot === 'string' && convWt.mainRoot.trim()) return convWt.mainRoot.trim();
+  return '';
+}
+
+export function resolveCharterStorageContext(cidRaw, paths, { gitRoots = null, worktreePath = '' } = {}) {
+  const cid = getSafeCid(cidRaw);
+  if (!cid || !paths?.stateDir) {
+    return { cid: cid || '', worktreePath: '', storageKey: '', charterFile: '' };
+  }
+  const rawWt = resolveCharterWorktreePath(cid, paths, { gitRoots, worktreePath });
+  const normWt = normalizeWorktreePathForStorage(rawWt);
+  const storageKey = buildLineageStorageKey(cid, normWt);
+  const charterFile = getLineageV4FilePath(paths.stateDir, storageKey);
+  return { cid, worktreePath: normWt, storageKey, charterFile };
+}
+
+export function normalizeStoredCharterDoc(
+  stored,
+  { cid = '', rootCid = '', tipCid = '', storageKey = '', worktreePath = '', allowLegacySchema = false } = {}
+) {
+  const valid = Boolean(
+    stored &&
+      typeof stored === 'object' &&
+      (stored.schema === CHARTER_SCHEMA_VERSION ||
+        (allowLegacySchema && stored.schema === LEGACY_CHARTER_SCHEMA_VERSION))
+  );
+  const isV4 = Boolean(valid && stored.schema === CHARTER_SCHEMA_VERSION);
+  const dismissedIds = [];
+  const seenDismissed = new Set();
+  for (const id of valid && Array.isArray(stored.dismissedIds) ? stored.dismissedIds : []) {
+    const clean = typeof id === 'string' ? id.trim().slice(0, 120) : '';
+    if (clean && !seenDismissed.has(clean)) {
+      seenDismissed.add(clean);
+      dismissedIds.push(clean);
+    }
+  }
+  const milestones = (valid && Array.isArray(stored.milestones) ? stored.milestones : [])
+    .map(normalizeMilestoneEntry)
+    .filter(Boolean)
+    .slice(-MAX_STORED_MILESTONES_EVIDENCE);
+  const userGuardrails = (valid && Array.isArray(stored.userGuardrails) ? stored.userGuardrails : [])
+    .filter((g) => g && typeof g === 'object' && typeof g.id === 'string' && g.id.trim())
+    .map((g) => ({
+      id: g.id.trim().slice(0, 120),
+      rule: normalizeCharterInlineText(g.rule, 200),
+      createdAtMs: Number(g.createdAtMs) > 0 ? Math.floor(Number(g.createdAtMs)) : 0,
+    }))
+    .filter((g) => g.rule)
+    .slice(-MAX_STORED_USER_ITEMS_EVIDENCE);
+  const userTombstones = (valid && Array.isArray(stored.userTombstones) ? stored.userTombstones : [])
+    .filter((t) => t && typeof t === 'object' && typeof t.id === 'string' && t.id.trim())
+    .map((t) => ({
+      id: t.id.trim().slice(0, 120),
+      text: normalizeCharterInlineText(t.text, 200),
+      createdAtMs: Number(t.createdAtMs) > 0 ? Math.floor(Number(t.createdAtMs)) : 0,
+    }))
+    .filter((t) => t.text)
+    .slice(-MAX_STORED_USER_ITEMS_EVIDENCE);
+  const dismissedTexts = [];
+  const seenDismissedText = new Set();
+  for (const item of valid && Array.isArray(stored.dismissedTexts) ? stored.dismissedTexts : []) {
+    const rawTxt = typeof item === 'string' ? item : item && typeof item === 'object' ? item.text || item.rule || '' : '';
+    const clean = normalizeCharterInlineText(rawTxt, 200);
+    if (!clean) continue;
+    const norm = clean.toLowerCase();
+    if (seenDismissedText.has(norm)) continue;
+    seenDismissedText.add(norm);
+    dismissedTexts.push(clean);
+  }
+  const pinnedTargets = (valid && Array.isArray(stored.pinnedTargets) ? stored.pinnedTargets : [])
+    .filter((t) => t && typeof t === 'object' && typeof t.id === 'string' && t.id.startsWith(PINNED_TARGET_ID_PREFIX) && typeof t.key === 'string' && t.key.trim())
+    .map((t) => ({
+      id: t.id.trim().slice(0, 64),
+      key: t.key.trim().slice(0, 80),
+      text: cleanCharterSnippet(t.text, 80, { stripUuid: true }),
+      stepIdx: Number.isFinite(Number(t.stepIdx)) ? Math.max(0, Math.floor(Number(t.stepIdx))) : 0,
+      hopCid: typeof t.hopCid === 'string' ? t.hopCid.trim().slice(0, 128) : '',
+      ts: Number(t.ts) > 0 ? Math.floor(Number(t.ts)) : 0,
+    }))
+    .filter((t) => t.text && !seenDismissed.has(t.id))
+    .slice(-4);
+  const rawEvidenceCache =
+    valid && stored.hopEvidenceCache && typeof stored.hopEvidenceCache === 'object' && !Array.isArray(stored.hopEvidenceCache)
+      ? stored.hopEvidenceCache
+      : {};
+  const hopEvidenceCache = {};
+  for (const [k, v] of Object.entries(rawEvidenceCache)) {
+    const hCid = getSafeCid(k);
+    if (!hCid || !v || typeof v !== 'object' || !v.evidence || typeof v.evidence !== 'object') continue;
+    hopEvidenceCache[hCid] = { size: Number(v.size) >= 0 ? Math.floor(Number(v.size)) : 0, evidence: v.evidence };
+  }
+  return {
+    schema: CHARTER_SCHEMA_VERSION,
+    storageKey: storageKey || (isV4 && typeof stored.storageKey === 'string' ? stored.storageKey : ''),
+    cid: cid || (isV4 && typeof stored.cid === 'string' ? stored.cid : rootCid),
+    rootCid,
+    tipCid: tipCid || (valid && typeof stored.tipCid === 'string' ? stored.tipCid : cid || rootCid),
+    worktreePath: worktreePath || (isV4 && typeof stored.worktreePath === 'string' ? stored.worktreePath : ''),
+    version: isV4 && Number.isFinite(Number(stored.version)) ? Math.max(0, Math.floor(Number(stored.version))) : 0,
+    revision: valid && Number.isFinite(Number(stored.revision)) ? Math.max(0, Math.floor(Number(stored.revision))) : 0,
+    rootUserGoal: valid && typeof stored.rootUserGoal === 'string' ? stored.rootUserGoal : '',
+    userGoalOverride: valid && typeof stored.userGoalOverride === 'string' ? stored.userGoalOverride : '',
+    hopWatermarks: valid && stored.hopWatermarks && typeof stored.hopWatermarks === 'object' ? { ...stored.hopWatermarks } : {},
+    hopEvidenceCache,
+    decisions: valid && Array.isArray(stored.decisions) ? stored.decisions.map((d) => ({ ...d })) : [],
+    guardrails: valid && Array.isArray(stored.guardrails) ? stored.guardrails.map((g) => ({ ...g })) : [],
+    pinnedTargets,
+    kvAssertions: valid && Array.isArray(stored.kvAssertions) ? stored.kvAssertions.slice(-24) : [],
+    derivedSummary: valid && stored.derivedSummary && typeof stored.derivedSummary === 'object' ? stored.derivedSummary : null,
+    milestones,
+    userGuardrails,
+    userTombstones,
+    dismissedIds: dismissedIds.slice(-MAX_DISMISSED_IDS_EVIDENCE),
+    dismissedTexts: dismissedTexts.slice(-MAX_DISMISSED_IDS_EVIDENCE),
+    phaseOverride: valid && VALID_PHASE_OVERRIDES_EVIDENCE.has(stored.phaseOverride) ? stored.phaseOverride : '',
+    lastUserEditSummary: valid && typeof stored.lastUserEditSummary === 'string' ? stored.lastUserEditSummary.slice(0, 240) : '',
+    cachedStatusPreview: isV4 && stored.cachedStatusPreview && typeof stored.cachedStatusPreview === 'object' ? stored.cachedStatusPreview : null,
+    updatedAtMs: valid && Number(stored.updatedAtMs) > 0 ? Math.floor(Number(stored.updatedAtMs)) : 0,
+  };
+}
+
+export function loadStoredCharterDoc(paths, { cid, rootCid, tipCid, hopChainCids, storageKey, charterFile, worktreePath, lineage }) {
+  const v4Raw = readJsonOrFallback(charterFile, null);
+  if (v4Raw && typeof v4Raw === 'object' && v4Raw.schema === CHARTER_SCHEMA_VERSION) {
+    return {
+      doc: normalizeStoredCharterDoc(v4Raw, { cid, rootCid, tipCid, storageKey, worktreePath }),
+      source: 'v4',
+      existedOnDisk: true,
+      needsTargetBackfill: !Array.isArray(v4Raw.pinnedTargets),
+    };
+  }
+  const legacyFile = getLegacyCharterFilePath(paths.stateDir, rootCid);
+  const legacyRaw = readJsonOrFallback(legacyFile, null);
+  if (canAdoptLegacyCharterDoc(legacyRaw, { cid, rootCid, hopChainCids })) {
+    return {
+      doc: normalizeStoredCharterDoc(legacyRaw, { cid, rootCid, tipCid, storageKey, worktreePath, allowLegacySchema: true }),
+      source: 'legacy',
+      existedOnDisk: false,
+      needsTargetBackfill: !Array.isArray(legacyRaw.pinnedTargets),
+    };
+  }
+  const freshDoc = normalizeStoredCharterDoc(null, { cid, rootCid, tipCid, storageKey, worktreePath });
+  const parentCid = getSafeCid(lineage?.handedOffFrom?.fromCid);
+  if (parentCid && parentCid !== cid) {
+    const parentKey = buildLineageStorageKey(parentCid, worktreePath);
+    const parentRaw = readJsonOrFallback(getLineageV4FilePath(paths.stateDir, parentKey), null);
+    if (parentRaw && typeof parentRaw === 'object' && parentRaw.schema === CHARTER_SCHEMA_VERSION) {
+      const parentDoc = normalizeStoredCharterDoc(parentRaw, { cid: parentCid, rootCid, tipCid: parentCid, storageKey: parentKey, worktreePath });
+      freshDoc.userGoalOverride = parentDoc.userGoalOverride;
+      freshDoc.userGuardrails = parentDoc.userGuardrails.map((g) => ({ ...g }));
+      freshDoc.userTombstones = parentDoc.userTombstones.map((t) => ({ ...t }));
+      freshDoc.dismissedIds = [...parentDoc.dismissedIds];
+      freshDoc.dismissedTexts = [...parentDoc.dismissedTexts];
+      freshDoc.milestones = parentDoc.milestones.filter((m) => m.source === 'user').map((m) => ({ ...m }));
+    }
+  }
+  return { doc: freshDoc, source: 'fresh', existedOnDisk: false, needsTargetBackfill: false };
+}
+
+export function writePreInvocationLegacyMirrorIfSafe({ stateDir, cid, rootCid, storageKey, doc, lineage, lineageOpts }) {
+  if (!stateDir || !cid || !rootCid || Number(doc?.revision || 0) <= 0) return;
+  if (hasForkInLineageChain(cid, lineage, lineageOpts)) return;
+  const legacyFile = getLegacyCharterFilePath(stateDir, rootCid);
+  const existingLegacy = readJsonOrFallback(legacyFile, null);
+  if (existingLegacy && !(existingLegacy.mirrorFromV4 === true && existingLegacy.mirrorCid === cid)) return;
+  try {
+    fs.mkdirSync(path.dirname(legacyFile), { recursive: true });
+    writeAtomicUtf8(
+      legacyFile,
+      `${JSON.stringify(
+        {
+          schema: LEGACY_CHARTER_SCHEMA_VERSION,
+          mirrorFromV4: true,
+          mirrorCid: cid,
+          storageKey,
+          rootCid,
+          version: doc.version,
+          revision: doc.revision,
+          rootUserGoal: doc.rootUserGoal,
+          userGoalOverride: doc.userGoalOverride,
+          milestones: doc.milestones,
+          guardrails: doc.guardrails,
+          userGuardrails: doc.userGuardrails,
+          userTombstones: doc.userTombstones,
+          decisions: doc.decisions,
+          dismissedIds: doc.dismissedIds,
+          dismissedTexts: doc.dismissedTexts,
+          derivedSummary: doc.derivedSummary,
+          phaseOverride: doc.phaseOverride,
+          lastUserEditSummary: doc.lastUserEditSummary,
+          updatedAtMs: doc.updatedAtMs,
+        },
+        null,
+        2
+      )}\n`
+    );
+  } catch {}
+}
 
 function getSafeCid(raw) {
   const s = typeof raw === 'string' ? raw.trim() : '';

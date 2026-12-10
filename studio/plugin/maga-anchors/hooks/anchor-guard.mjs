@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
- * Zero-External-Dep Antigravity Hook Engine for `maga-anchors` (`PreToolUse`, `PostToolUse`, `Stop`).
+ * Zero-External-Dep Antigravity Hook Engine for `maga-anchors` (`PreToolUse`, `PostToolUse`, `PreInvocation`, `Stop`).
  *
- * Pillar 1: Counts compaction generation `G` (`step_type = 23` / `CHECKPOINT`) & emits zero-model-token
- *           `metadata.user_markdown` handoff nudge when `G >= 3`.
+ * Pillar 1: Counts compaction generation `G` (`step_type = 23` / `CHECKPOINT`) at `Stop` and queues zero-model-token
+ *           `metadata.user_markdown` handoff notices for `PreInvocation` `injectSteps` delivery when `G >= 3`.
  * Pillar 2: Zero-LLM `.agents/locks.json` `PreToolUse` `force_ask` speed-bump guard + deterministic `>= 3`
  *           consecutive failure-signature escalation to `opus-gate` `debug`.
  * (Heuristic transcript correction-proposal extraction was retired in AGY Studio v2.0.)
@@ -645,17 +645,19 @@ function buildZombieCronPreInvocationDirective(zombie) {
   );
 }
 
-function appendUserMarkdownNotice(out, notice) {
-  if (!notice) return out;
-  const prev = out?.metadata?.user_markdown || '';
-  return {
-    ...(out && typeof out === 'object' ? out : {}),
-    systemMessage: '',
-    metadata: {
-      ...(out?.metadata && typeof out.metadata === 'object' ? out.metadata : {}),
-      user_markdown: prev ? `${prev}\n\n${notice}` : notice,
-    },
-  };
+function enqueuePendingUserNotice(state, notice) {
+  const clean = typeof notice === 'string' ? notice.trim() : '';
+  if (!clean || !state || typeof state !== 'object') return false;
+  const list = Array.isArray(state.pendingUserNotices)
+    ? state.pendingUserNotices.map((item) => (typeof item === 'string' ? item.trim() : '')).filter(Boolean)
+    : [];
+  if (list.includes(clean)) {
+    state.pendingUserNotices = list;
+    return false;
+  }
+  list.push(clean);
+  state.pendingUserNotices = list.slice(-8);
+  return true;
 }
 
 export function evaluateLocksPreToolUse(payload, opts = {}) {
@@ -1323,6 +1325,21 @@ export function evaluatePreInvocationCharterSync(payload, opts = {}) {
     injectSteps.push({ systemMessage: { systemMessage: buildZombieCronPreInvocationDirective(zombie) } });
   }
 
+  const pendingNotices = Array.isArray(state.pendingUserNotices)
+    ? state.pendingUserNotices.map((item) => (typeof item === 'string' ? item.trim() : '')).filter(Boolean)
+    : [];
+  if (pendingNotices.length > 0) {
+    const deduped = [...new Set(pendingNotices)];
+    injectSteps.push({
+      systemMessage: {
+        systemMessage: '',
+        metadata: { user_markdown: deduped.join('\n\n') },
+      },
+    });
+    state.pendingUserNotices = [];
+    dirty = true;
+  }
+
   if (dirty) writeAtomicJson(stateFile, state);
   return injectSteps.length > 0 ? { injectSteps } : {};
 }
@@ -1360,31 +1377,27 @@ export function evaluateStopBoundary(payload, opts = {}) {
     }
   }
 
-  // 2. Compaction generation `G >= 3` zero-model-token inline user notice
+  // 2. Queue compaction generation `G >= 3` zero-model-token inline user notice for PreInvocation delivery
+  //    (StopHookResult schema only permits `{}` or `{ decision: "continue", reason }`)
   const sqlGen = readCompactionGenerationCount(cid, opts);
   const compactionGen = Math.max(sqlGen, Number(state.transcriptCheckpoints) || 0);
   const zh = isZhUiConfigured(paths, opts);
-  let out = {};
   if (compactionGen >= 3 && (Number(state.lastNudgedCompactionGen) || 0) < compactionGen) {
     state.lastNudgedCompactionGen = compactionGen;
-    out = {
-      systemMessage: '',
-      metadata: {
-        user_markdown: zh
-          ? `💡 **AGY Studio**: 当前会话已完成 **G=${compactionGen}** 次上下文压缩。可点击底栏 **G${compactionGen}** 状态胶囊一键打包当前进展与 Git 快照，无缝交接至全新会话。`
-          : `💡 **AGY Studio**: This chat has reached **G=${compactionGen}** compactions. Click the **G${compactionGen}** dock pill to package progress & Git snapshot into a fresh chat cleanly.`,
-      },
-    };
+    const nudge = zh
+      ? `💡 **AGY Studio**: 当前会话已完成 **G=${compactionGen}** 次上下文压缩。可点击底栏 **G${compactionGen}** 状态胶囊一键打包当前进展与 Git 快照，无缝交接至全新会话。`
+      : `💡 **AGY Studio**: This chat has reached **G=${compactionGen}** compactions. Click the **G${compactionGen}** dock pill to package progress & Git snapshot into a fresh chat cleanly.`;
+    enqueuePendingUserNotice(state, nudge);
   }
 
-  // 3. Zombie standing cron zero-token user notices (`retired_deny` if unkilled, `archived_soft` once per tick)
+  // 3. Queue zombie standing cron zero-token user notices (`retired_deny` if unkilled, `archived_soft` once per tick)
   const zombie = inspectZombieStandingCron(cid, payload, paths, state, opts);
   if (zombie.active && !zombie.killedInCurrentTick) {
     if (zombie.mode === 'retired_deny') {
       const warn = zh
         ? `⚠️ **AGY Studio**: 已交接会话仍被常驻定时任务 \`${zombie.taskId}\` 唤醒且尚未停止，请立即执行 \`manage_task(Action="kill", TaskId="${zombie.taskId}")\`。`
         : `⚠️ **AGY Studio**: Handed-off conversation was woken by standing cron \`${zombie.taskId}\` without killing it. Run \`manage_task(Action="kill", TaskId="${zombie.taskId}")\` to stop it.`;
-      out = appendUserMarkdownNotice(out, warn);
+      enqueuePendingUserNotice(state, warn);
     } else if (zombie.mode === 'archived_soft') {
       const tickKey = `${zombie.taskId}:${zombie.tickStepKey}`;
       if (state.lastSoftNoticedCronTick !== tickKey) {
@@ -1392,13 +1405,13 @@ export function evaluateStopBoundary(payload, opts = {}) {
         const notice = zh
           ? `💡 **AGY Studio**: 已归档会话仍有活跃常驻定时任务 \`${zombie.taskId}\` 在后台触发；如无需继续监控，请运行 \`manage_task(Action="kill", TaskId="${zombie.taskId}")\`。`
           : `💡 **AGY Studio**: This archived chat still has active standing cron \`${zombie.taskId}\`. Run \`manage_task(Action="kill", TaskId="${zombie.taskId}")\` if unintended.`;
-        out = appendUserMarkdownNotice(out, notice);
+        enqueuePendingUserNotice(state, notice);
       }
     }
   }
 
   writeAtomicJson(stateFile, state);
-  return out;
+  return {};
 }
 
 export function runAnchorGuardCli(opts = {}) {

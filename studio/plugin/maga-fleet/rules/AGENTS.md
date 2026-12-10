@@ -3,11 +3,10 @@
 
 If a subagent or swarm worker, do NOT spawn or call `swarm`.
 
-- **Roles (`invoke_subagent`, max 5)**:
-  - `scout` (`flash`): `>=5`-file/unknown-path, cross-branch, log/CI, `search_web` (read-only SSH OK).
-  - `runner` (`pro`): Single-thread `run->fix` (`>=3` tries/noisy logs: SSH/batch, build/test).
-  - `worker` (`pro`): Parallel disjoint edits (worktree if protected; active path if `observe`).
-  - `verifier` (`inherit`; pass `pro` on Claude Opus parents for mechanical checks): Read-only diff scope, harness fence & `run_id` audit (use `codex_review` for deep backend audits when enabled).
-- **Swarm** (`opus-gate` skill, or user `/swarm`): Pin `model` (`gemini-4-neon-high` authors, `gemini-4-carbon-high` verifiers); skip `workspace:"share"` with gitignored `.env`/data/venvs.
-- Delegate directly or in `/plan`; skip trivial edits, trust receipts, reuse via `send_message` (`maga-delegate`).
+- **Roles (`invoke_subagent`, max 5; `maga-delegate`)**:
+  - `scout` (`flash`): `>=5`-file/unknown-path, log/CI, `search_web`/RO SSH.
+  - `runner`/`worker` (`inherit`): `>=3`-try `run->fix` or disjoint edits.
+  - `verifier` (`inherit`): Read-only scope/log audit (`codex_review` if enabled).
+- **Fan-Out & Relay**: Fan out `2–4` parallel subagents up front for `>=2` independent clusters (`>=3` files/non-trivial work each). On `HANDOFF_NEEDED`/bloat, spawn a fresh child with the 5-field handoff instead of endlessly waking a bloated child.
+- **Swarm** (`opus-gate` skill, or user `/swarm`): Pin `model` (`gemini-4-neon-high` authors, `gemini-4-carbon-high` verifiers); skip `workspace:"share"` on gitignored `.env`/data. Never create top-level Opus sessions via `CreateConversation`; summon `review-opus` via `opus-gate`.
 <!-- END maga-fleet-rule -->

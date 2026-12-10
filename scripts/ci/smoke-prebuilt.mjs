@@ -29,7 +29,7 @@ const PLUGIN_DOCTOR_KEY = Object.freeze({
 });
 
 const GATE_ROLES = [
-  'escalation', 'fleet-nudges', 'plan-license', 'review-gate', 'subagent-wait', 'swarm-model-guard',
+  'escalation', 'fleet-guards', 'fleet-nudges', 'plan-license', 'review-gate', 'subagent-wait', 'swarm-model-guard',
 ];
 
 export function assertPrebuiltPluginAssets(prebuiltRoot, sourceRoot = REPO_ROOT) {

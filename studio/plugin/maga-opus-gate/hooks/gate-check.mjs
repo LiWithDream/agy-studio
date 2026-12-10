@@ -9,6 +9,7 @@ import { getSafeCid, loadConvState } from './lib/conversation-state.mjs';
 import { clearGateState, evaluatePreflight as runPreflight } from './lib/gate-preflight.mjs';
 import { evaluate as reviewGate } from './roles/review-gate.mjs';
 import { evaluate as fleetNudges, isFleetPluginActive } from './roles/fleet-nudges.mjs';
+import { evaluate as fleetGuards } from './roles/fleet-guards.mjs';
 import { evaluate as escalation } from './roles/escalation.mjs';
 import { evaluate as subagentWait } from './roles/subagent-wait.mjs';
 import { evaluate as swarmModelGuard } from './roles/swarm-model-guard.mjs';
@@ -53,7 +54,7 @@ export function evaluatePreflight(params = {}, opts = {}) {
   return runPreflight(params, opts, isChildConversation);
 }
 
-const parentRoles = [escalation, fleetNudges, reviewGate, planLicense, swarmModelGuard];
+const parentRoles = [escalation, fleetNudges, fleetGuards, reviewGate, planLicense, swarmModelGuard];
 
 function decisionRank(result) {
   if (!result) return 0;
@@ -108,7 +109,7 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
   const effectiveGate = resolveEffectiveGateMode(basePrefs, payload.cwd || '', paths.stateDir);
   const opusReviewEnabled = basePrefs.opusGateMode !== 'off' && effectiveGate.mode !== 'off' &&
     !isSelfOrHigherModel(basePrefs.opusGateModel, payload.modelName);
-  if (!opusReviewEnabled && !ctx.fleetActive) return swarmModelGuard(event, ctx) || fallback;
+  if (!opusReviewEnabled && !ctx.fleetActive) return evaluateRoles([fleetGuards, swarmModelGuard], event, ctx) || fallback;
 
   Object.assign(ctx, paths, loadConvState(paths.pluginDataDir, cid), {
     cid,

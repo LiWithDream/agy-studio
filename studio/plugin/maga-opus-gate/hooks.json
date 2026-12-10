@@ -2,7 +2,7 @@
   "maga-opus-gate": {
     "PreToolUse": [
       {
-        "matcher": "run_command|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|exit_plan_mode|swarm|manage_task",
+        "matcher": "run_command|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|exit_plan_mode|swarm|manage_task|invoke_subagent|send_message|manage_subagents|schedule",
         "hooks": [
           {
             "type": "command",

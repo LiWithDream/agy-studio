@@ -7,8 +7,18 @@
  * - P1 Single-channel `PreInvocation` context-pressure (200k/300k) & planner read-spin nudges
  */
 import fs from 'node:fs';
+import path from 'node:path';
 import { extractRemoteSubcommands, readTranscriptTailUtf8 } from './escalation.mjs';
-import { isComplexPlanText, matchesLongRunning, sanitizePromptText, sha1Short } from './git-landing.mjs';
+import {
+  findGitRootSync,
+  isComplexPlanText,
+  matchesLongRunning,
+  normalizeRelPath,
+  realpathSafe,
+  resolveAbsPath,
+  sanitizePromptText,
+  sha1Short,
+} from './git-landing.mjs';
 
 const PLAN_MENTIONS_DELEGATION_RE =
   /(?:Execution license:|\binvoke_subagent\b|\bsubagents?\b|子代理|`(?:runner|scout|worker|verifier)`|\b(?:runner|scout|worker|verifier)\s+subagent\b)/i;
@@ -21,13 +31,15 @@ const SAFE_REMOTE_TMP_TARGET_RE = /^\/tmp\/(?!\*(?:\/|$))(?!\.\.?(?:\/|$))[^/\s]
 
 const PLAN_BOUNDARY_TYPES = new Set(['USER_INPUT']);
 const PLAN_BOUNDARY_TOOLS = new Set(['exit_plan_mode', 'enter_plan_mode', 'invoke_subagent', 'swarm']);
-const EDIT_TOOLS = new Set([
+export const EDIT_TOOLS = new Set([
   'edit_file',
   'write_file',
   'write_to_file',
   'replace_file_content',
   'multi_replace_file_content',
 ]);
+const SAFE_CID_KEY_RE = /^[A-Za-z0-9_-]{4,128}$/;
+const MAX_CHILD_WAKEUPS = 32;
 const PLAN_EXPLORE_TOOLS = new Set([
   'read_file',
   'view_file',
@@ -55,6 +67,47 @@ function isNeutralPlannerToolCall(tc) {
   return false;
 }
 
+function normalizeChildWakeups(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const entries = [];
+  for (const [k, v] of Object.entries(raw)) {
+    const key = path.basename(String(k || '').trim());
+    if (!SAFE_CID_KEY_RE.test(key)) continue;
+    if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+      entries.push([key, { count: Math.floor(v), lastStepIdx: -1, nudged: false, updatedAt: 0 }]);
+      continue;
+    }
+    if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
+    const count = Number(v.count);
+    const updatedAt = Number(v.updatedAt);
+    entries.push([
+      key,
+      {
+        count: Number.isFinite(count) && count >= 0 ? Math.floor(count) : 0,
+        lastStepIdx: Number.isInteger(v.lastStepIdx) && v.lastStepIdx >= 0 ? v.lastStepIdx : -1,
+        nudged: Boolean(v.nudged),
+        updatedAt: Number.isFinite(updatedAt) && updatedAt > 0 ? Math.floor(updatedAt) : 0,
+      },
+    ]);
+  }
+  if (entries.length > MAX_CHILD_WAKEUPS) {
+    entries.sort((a, b) => a[1].updatedAt - b[1].updatedAt);
+  }
+  return Object.fromEntries(entries.slice(-MAX_CHILD_WAKEUPS));
+}
+
+export function setChildWakeupEntry(state, cid, entry) {
+  if (!state || typeof state !== 'object' || !cid) return;
+  if (!state.childWakeups || typeof state.childWakeups !== 'object' || Array.isArray(state.childWakeups)) {
+    state.childWakeups = {};
+  }
+  state.childWakeups[cid] = entry;
+  const keys = Object.keys(state.childWakeups);
+  if (keys.length > MAX_CHILD_WAKEUPS) {
+    state.childWakeups = normalizeChildWakeups(state.childWakeups);
+  }
+}
+
 export function ensureFleetNudgeState(conv) {
   const src = conv?.fleetNudges && typeof conv.fleetNudges === 'object' ? conv.fleetNudges : {};
   const epoch = src.plannerScoutEpoch;
@@ -66,11 +119,23 @@ export function ensureFleetNudgeState(conv) {
       : Number.isInteger(src.lastCheckpointEpoch)
         ? String(src.lastCheckpointEpoch)
         : '';
+  const editFanoutEpoch =
+    typeof src.editFanoutEpoch === 'string' && src.editFanoutEpoch.length > 0
+      ? src.editFanoutEpoch
+      : Number.isInteger(src.editFanoutEpoch)
+        ? String(src.editFanoutEpoch)
+        : '';
+  const rawPollStreak = Number(src.parentPollStreak);
   const state = {
     ctx200kSent: Boolean(src.ctx200kSent),
     ctx300kSent: Boolean(src.ctx300kSent),
     plannerScoutEpoch,
     lastCheckpointEpoch,
+    editFanoutEpoch,
+    pendingNudge: typeof src.pendingNudge === 'string' ? src.pendingNudge : '',
+    childWakeups: normalizeChildWakeups(src.childWakeups),
+    parentPollStreak: Number.isFinite(rawPollStreak) && rawPollStreak >= 0 ? Math.floor(rawPollStreak) : 0,
+    parentPollNudgeSent: Boolean(src.parentPollNudgeSent),
   };
   if (conv && typeof conv === 'object') conv.fleetNudges = state;
   return state;
@@ -311,19 +376,107 @@ function buildBoundaryEpochKey(row, boundaryKind, boundaryTc = null) {
   return `${boundaryKind}:${sha1Short(ts || contentHead || tcAnchor)}`;
 }
 
+function normalizeEditFilePath(raw, cwd = '') {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const isAbs = s.startsWith('/') || s.startsWith('\\') || /^[A-Za-z]:[\\/]/.test(s);
+  if (cwd || isAbs) return resolveAbsPath(s, cwd).replace(/\\/g, '/');
+  return path.posix.normalize(s.replace(/\\/g, '/')).replace(/^\.\//, '');
+}
+
+function computeEditFanoutStats(rawPaths, cwd = '', fsModule = fs) {
+  const distinctFiles = new Map();
+  for (const raw of rawPaths) {
+    const norm = normalizeEditFilePath(raw, cwd);
+    if (!norm) continue;
+    const key = process.platform === 'win32' || process.platform === 'darwin' ? norm.toLowerCase() : norm;
+    if (!distinctFiles.has(key)) distinctFiles.set(key, norm);
+  }
+  const paths = [...distinctFiles.values()];
+  if (paths.length === 0) return { fileCount: 0, dirCount: 0 };
+
+  let anchor = '';
+  if (cwd) {
+    anchor = findGitRootSync(cwd) || realpathSafe(cwd);
+  } else {
+    for (const p of paths) {
+      if ((p.startsWith('/') || /^[A-Za-z]:\//.test(p)) && fsModule.existsSync(p)) {
+        anchor = findGitRootSync(p);
+        if (anchor) break;
+      }
+    }
+  }
+
+  const topLevelDirs = new Set();
+  if (anchor) {
+    let allInsideAnchor = true;
+    const rootReal = realpathSafe(anchor);
+    for (const p of paths) {
+      const rel = normalizeRelPath(p, anchor);
+      if (!rel) {
+        if (realpathSafe(p) === rootReal) topLevelDirs.add('.');
+        else {
+          allInsideAnchor = false;
+          break;
+        }
+      } else {
+        const slash = rel.indexOf('/');
+        topLevelDirs.add(slash === -1 ? '.' : rel.slice(0, slash));
+      }
+    }
+    if (allInsideAnchor) {
+      return { fileCount: distinctFiles.size, dirCount: topLevelDirs.size };
+    }
+    topLevelDirs.clear();
+  }
+
+  const dirSegLists = paths.map((p) => {
+    const dir = path.posix.dirname(p);
+    if (dir === '.' || dir === '/') return [];
+    return dir.split('/').filter(Boolean);
+  });
+  let commonLen = dirSegLists[0].length;
+  for (let i = 1; i < dirSegLists.length; i += 1) {
+    const segs = dirSegLists[i];
+    let j = 0;
+    while (j < commonLen && j < segs.length) {
+      const a = process.platform === 'win32' || process.platform === 'darwin' ? dirSegLists[0][j].toLowerCase() : dirSegLists[0][j];
+      const b = process.platform === 'win32' || process.platform === 'darwin' ? segs[j].toLowerCase() : segs[j];
+      if (a !== b) break;
+      j += 1;
+    }
+    commonLen = j;
+  }
+  for (const segs of dirSegLists) {
+    topLevelDirs.add(segs[commonLen] || '.');
+  }
+  return { fileCount: distinctFiles.size, dirCount: topLevelDirs.size };
+}
+
 /**
  * Single-channel `PreInvocation` delegation nudge:
+ * 0) One-shot `pendingNudge` queued by PreToolUse fleet guards (anti-polling / reuse cap).
  * 1) Context >= 200k / >= 300k while recent 10 planner steps are >=70% noisy `run_command`/`read_file` with 0 subagents.
- * 2) Read-spin check: >=6 pure explore steps after `enter_plan_mode`, or >=8 after `user`/`start` boundary.
+ * 2) Read-spin check: >=5 pure explore steps after `enter_plan_mode`, or >=6 after `user`/`start` boundary.
+ * 3) Multi-file inline edit fan-out check: >=6 distinct files across >=2 top-level areas without delegation.
  */
-export function evaluateFleetPreInvocationNudge(conv, transcriptPath, { fsModule = fs, onStateChange } = {}) {
+export function evaluateFleetPreInvocationNudge(conv, transcriptPath, { fsModule = fs, onStateChange, cwd = '' } = {}) {
   const st = ensureFleetNudgeState(conv);
-  const rows = parseRowsTail(transcriptPath, fsModule);
-  if (!rows.length) return null;
-
   const markChanged = () => {
     if (typeof onStateChange === 'function') onStateChange();
   };
+
+  if (st.pendingNudge) {
+    const msg = st.pendingNudge;
+    st.pendingNudge = '';
+    markChanged();
+    return {
+      injectSteps: [{ systemMessage: { systemMessage: msg } }],
+    };
+  }
+
+  const rows = parseRowsTail(transcriptPath, fsModule);
+  if (!rows.length) return null;
 
   // Detect latest completed compaction checkpoint and evaluate token pressure strictly after it.
   let lastCpIdx = -1;
@@ -376,7 +529,7 @@ export function evaluateFleetPreInvocationNudge(conv, transcriptPath, { fsModule
           systemMessage: {
             systemMessage:
               `[MAGA Fleet · Context ${Math.round(latestTokens / 1000)}k] Main context is heavily loaded while recent steps are mostly inline reads/commands. ` +
-              'Offload log mining/research to `scout` and iterative run->fix checks to `runner` via `invoke_subagent` (delegating steps IS executing the plan).',
+              'Offload parallel disjoint edits to `worker`, log mining/research to `scout`, and iterative run->fix checks to `runner` via `invoke_subagent` (delegating steps IS executing the plan).',
           },
         },
       ],
@@ -391,14 +544,14 @@ export function evaluateFleetPreInvocationNudge(conv, transcriptPath, { fsModule
           systemMessage: {
             systemMessage:
               `[MAGA Fleet · Context ${Math.round(latestTokens / 1000)}k] Main context passed 200k during heavy inline exploration/command runs. ` +
-              'Delegate further exploration to `scout` or test/smoke loops to `runner` via `invoke_subagent` so the parent stays clean.',
+              'Delegate parallel disjoint edits to `worker`, further exploration to `scout`, or test/smoke loops to `runner` via `invoke_subagent` so the parent stays clean.',
           },
         },
       ],
     };
   }
 
-  // 2. Planner / pre-edit read-spin check (>=6 after enter_plan_mode, >=8 after user/start)
+  // 2. Planner / pre-edit read-spin check (>=5 after enter_plan_mode, >=6 after user/start)
   let boundaryIdx = cpEpoch ? `cp:${cpEpoch}` : 0;
   let boundaryKind = 'start';
   let exploreStreak = 0;
@@ -447,7 +600,7 @@ export function evaluateFleetPreInvocationNudge(conv, transcriptPath, { fsModule
     else break;
   }
 
-  const minExploreStreak = boundaryKind === 'enter_plan_mode' ? 6 : 8;
+  const minExploreStreak = boundaryKind === 'enter_plan_mode' ? 5 : 6;
   if (
     (boundaryKind === 'user' || boundaryKind === 'enter_plan_mode' || boundaryKind === 'start') &&
     exploreStreak >= minExploreStreak &&
@@ -458,9 +611,9 @@ export function evaluateFleetPreInvocationNudge(conv, transcriptPath, { fsModule
     const msg =
       boundaryKind === 'enter_plan_mode'
         ? `[MAGA Fleet · Plan Exploration] ${exploreStreak} consecutive inline read/search steps without delegation. ` +
-          'Spawn parallel `scout` subagent(s) (`model: "flash"`) for independent branch/log/codebase lookups and include `scout`/`runner`/`worker` steps in your `exit_plan_mode` plan.'
+          'Fan out 2-3 parallel `scout` subagents (`model: "flash"`) when there are multiple independent branch/log/codebase lookup targets and include `scout`/`runner`/`worker` steps in your `exit_plan_mode` plan.'
         : `[MAGA Fleet · Exploration] ${exploreStreak} consecutive inline read/search/command steps without delegation. ` +
-          'Spawn parallel `scout` subagent(s) (`model: "flash"`) for multi-file/log/doc lookups or `runner` (`model: "pro"`) for iterative checks.';
+          'Fan out 2-3 parallel `scout` subagents (`model: "flash"`) for independent multi-file/log/doc lookup targets or `runner` for iterative checks.';
     return {
       injectSteps: [
         {
@@ -470,6 +623,50 @@ export function evaluateFleetPreInvocationNudge(conv, transcriptPath, { fsModule
         },
       ],
     };
+  }
+
+  // 3. Multi-file inline edit fan-out check (>=6 distinct files across >=2 top-level areas without delegation)
+  let editBoundaryIdx = cpEpoch ? `cp:${cpEpoch}` : 'start';
+  const rawEditedPaths = [];
+  for (let i = rowsAfterCp.length - 1; i >= 0; i -= 1) {
+    const r = rowsAfterCp[i];
+    if (PLAN_BOUNDARY_TYPES.has(r.type)) {
+      editBoundaryIdx = String(buildBoundaryEpochKey(r, 'user'));
+      break;
+    }
+    if (r.type !== 'PLANNER_RESPONSE') continue;
+    const tcs = getRowToolCalls(r);
+    if (!tcs.length) continue;
+    const boundaryTc = tcs.find((tc) => PLAN_BOUNDARY_TOOLS.has(String(tc?.name || '')));
+    if (boundaryTc) {
+      editBoundaryIdx = String(buildBoundaryEpochKey(r, String(boundaryTc.name), boundaryTc));
+      break;
+    }
+    for (const tc of tcs) {
+      const name = String(tc?.name || '');
+      if (!EDIT_TOOLS.has(name)) continue;
+      const rawFile = String(tc?.args?.Path || tc?.args?.TargetFile || tc?.args?.path || tc?.args?.AbsolutePath || '').trim();
+      if (rawFile) rawEditedPaths.push(rawFile);
+    }
+  }
+
+  if (rawEditedPaths.length >= 6 && st.editFanoutEpoch !== editBoundaryIdx) {
+    const { fileCount, dirCount } = computeEditFanoutStats(rawEditedPaths, cwd, fsModule);
+    if (fileCount >= 6 && dirCount >= 2) {
+      st.editFanoutEpoch = editBoundaryIdx;
+      markChanged();
+      return {
+        injectSteps: [
+          {
+            systemMessage: {
+              systemMessage:
+                `[MAGA Fleet · Parallel Workers] Edited ${fileCount} distinct files across ${dirCount} areas inline without delegation. ` +
+                'For independent clusters (>=3 files each), fan out 2-4 parallel `worker` subagents with disjoint `Owned files` instead of editing serially in the parent.',
+            },
+          },
+        ],
+      };
+    }
   }
 
   return null;

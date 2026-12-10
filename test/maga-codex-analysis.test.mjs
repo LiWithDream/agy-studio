@@ -30,6 +30,11 @@ const {
 } = await import('../studio/plugin/maga-codex/mcp/lib/codex-review-modes.mjs');
 const {
   ACTIVE_REVIEW_SESSIONS,
+  MAX_INLINE_REVIEW_CHARS,
+  MAX_REVIEW_RESUME_INPUT_TOKENS,
+  MAX_REVIEW_RESUME_ROUNDS,
+  classifyCodexExecFailure,
+  compactReviewResult,
   runCodexReview,
 } = await import('../studio/plugin/maga-codex/mcp/lib/codex-runner.mjs');
 const {
@@ -127,16 +132,26 @@ test('Static parity: analysis-schema, CODEX_PLUGIN_FILES completeness, I5 standa
 
   // Every file in studio/plugin/maga-codex/ must be registered in CODEX_PLUGIN_FILES so deploy/sync never misses one.
   assert.ok(CODEX_PLUGIN_FILES.includes('mcp/lib/codex-review-modes.mjs'));
+  assert.ok(CODEX_PLUGIN_FILES.includes('mcp/lib/codex-review-output.mjs'));
   assert.ok(CODEX_PLUGIN_FILES.includes('mcp/lib/analysis-schema.json'));
   assert.ok(CODEX_PLUGIN_FILES.includes('mcp/lib/codex-sessions.mjs'));
   assert.deepEqual([...CODEX_PLUGIN_FILES].sort(), walkPluginFiles(PLUGIN_DIR));
 
-  // I5 standalone & < 700L ceiling on codex-review-modes.mjs and codex-runner.mjs
+  // I5 standalone & < 700L ceiling on mcp/lib/*.mjs (< 300L on codex-review-output.mjs)
   const importRe = /(?:import|export)\s+(?:[^'"`]*?\s+from\s+)?['"]([^'"]+)['"]/g;
-  for (const rel of ['mcp/lib/codex-review-modes.mjs', 'mcp/lib/codex-runner.mjs', 'mcp/codex-mcp-server.mjs']) {
+  for (const rel of [
+    'mcp/lib/codex-policy.mjs',
+    'mcp/lib/codex-quota.mjs',
+    'mcp/lib/codex-review-modes.mjs',
+    'mcp/lib/codex-review-output.mjs',
+    'mcp/lib/codex-runner.mjs',
+    'mcp/lib/codex-sessions.mjs',
+    'mcp/codex-mcp-server.mjs',
+  ]) {
     const src = fs.readFileSync(path.join(PLUGIN_DIR, rel), 'utf8');
     const lines = src.split('\n').length;
-    assert.ok(lines < 700, `${rel} should stay < 700 lines (got ${lines})`);
+    const cap = rel === 'mcp/lib/codex-review-output.mjs' ? 300 : 700;
+    assert.ok(lines < cap, `${rel} should stay < ${cap} lines (got ${lines})`);
     importRe.lastIndex = 0;
     let m;
     while ((m = importRe.exec(src)) !== null) {
@@ -157,6 +172,12 @@ test('Static parity: analysis-schema, CODEX_PLUGIN_FILES completeness, I5 standa
   assert.match(reviewSkill, /ephemeral: false/);
   assert.match(reviewSkill, /session_id/);
   assert.match(reviewSkill, /codexRelayAllowedRepos/);
+  assert.match(reviewSkill, /Best-fit scope/i);
+  assert.match(reviewSkill, /Parent Signal Filter/i);
+  assert.match(reviewSkill, /2 resume rounds/i);
+  assert.match(reviewSkill, /2M cumulative input tokens/i);
+  assert.match(reviewSkill, /report_path/);
+  assert.match(reviewSkill, /codex_quota_exhausted/);
 
   const execSkill = fs.readFileSync(path.join(PLUGIN_DIR, 'skills', 'codex-exec', 'SKILL.md'), 'utf8');
   assert.match(execSkill, /PARTIAL/);
@@ -181,6 +202,10 @@ test('codex-review-modes: mode normalization, schema routing, analysis validatio
 
   const analysisPrompt = buildCodexReviewPrompt('Compare architectures', ['src/index.mjs'], { mode: 'analysis' });
   assert.match(analysisPrompt, /architecture, design, or experiment analysis/);
+  assert.match(analysisPrompt, /materiality-first/i);
+  assert.match(analysisPrompt, /plain-language bottom line/i);
+  assert.match(analysisPrompt, /at most 3 material unknowns/i);
+  assert.match(analysisPrompt, /Do NOT demand production-grade defensive hardening/i);
   assert.match(analysisPrompt, /verified_evidence/);
   assert.match(analysisPrompt, /Focus Files:\n- src\/index\.mjs/);
   assert.match(analysisPrompt, /Analysis Request:\nCompare architectures/);
@@ -695,6 +720,237 @@ test('runCodexReview: binding persistence failure surfaces warning cleanly, and 
     assert.equal(reviewResume.session_id, reviewSid);
     assert.equal(reviewResumeArgs[reviewResumeArgs.indexOf('--output-schema') + 1], DEFAULT_REVIEW_SCHEMA_PATH);
     assert.deepEqual(reviewResumeArgs.slice(0, 6), ['exec', '-C', sb.repoA, '--sandbox', 'read-only', 'resume']);
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('codex_review anti-snowball resume budget: 2-round & 2M-token enforcement, failure non-charge & legacy defaults', async () => {
+  assert.equal(MAX_REVIEW_RESUME_ROUNDS, 2);
+  assert.equal(MAX_REVIEW_RESUME_INPUT_TOKENS, 2_000_000);
+  const sb = makeTempSandbox('maga-codex-budget-');
+  try {
+    const execFn = makeMockExec({ [sb.repoA]: sb.repoA });
+    let spawnCount = 0;
+    const makeReviewSpawner = (sid, inputTokens, failExit = false) => (_bin, args) => {
+      spawnCount += 1;
+      const outFile = args[args.indexOf('-o') + 1];
+      const child = makeFakeChild(59000 + spawnCount);
+      setImmediate(() => {
+        if (failExit) {
+          child.stderr.write('429 Too Many Requests; try again in 5 minutes\n');
+          child.stdout.end();
+          child.emit('close', 1, null);
+          return;
+        }
+        if (sid) child.stdout.write(`${JSON.stringify({ type: 'thread.started', thread_id: sid })}\n`);
+        child.stdout.write(`${JSON.stringify({ type: 'turn.completed', usage: { input_tokens: inputTokens, cached_input_tokens: 0, output_tokens: 5_000 } })}\n`);
+        fs.writeFileSync(outFile, JSON.stringify({
+          verdict: 'REVISE', summary: 'Checked.', findings: [], commands_run: [],
+        }), 'utf8');
+        child.stdout.end();
+        child.emit('close', 0, null);
+      });
+      return child;
+    };
+    const baseOpts = { homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, execFileSyncFn: execFn, env: {} };
+
+    // Turn 1 -> 400k tokens, resume_count = 0
+    const sidRounds = '019d_budget_rounds_001';
+    const r0 = await runCodexReview({ cwd: sb.repoA, prompt: 'Init', ephemeral: false }, { ...baseOpts, spawnFn: makeReviewSpawner(sidRounds, 400_000) });
+    assert.equal(r0.ok, true);
+    assert.equal(getCodexSessionBinding(sidRounds, { stateDir: sb.stateDir }).resume_count, 0);
+    assert.equal(getCodexSessionBinding(sidRounds, { stateDir: sb.stateDir }).cumulative_input_tokens, 400_000);
+
+    // Failed resume (quota exhausted) must NOT increment resume_count
+    const rFail = await runCodexReview({ cwd: sb.repoA, prompt: 'Quota hit', session_id: sidRounds }, { ...baseOpts, spawnFn: makeReviewSpawner(null, 0, true) });
+    assert.equal(rFail.ok, false);
+    assert.equal(rFail.error, 'codex_quota_exhausted');
+    assert.equal(getCodexSessionBinding(sidRounds, { stateDir: sb.stateDir }).resume_count, 0);
+
+    // Resume #1 (500k) -> allowed, cumulative 900k, resume_count = 1
+    const r1 = await runCodexReview({ cwd: sb.repoA, prompt: 'R1', session_id: sidRounds }, { ...baseOpts, spawnFn: makeReviewSpawner(null, 500_000) });
+    assert.equal(r1.ok, true);
+    assert.equal(getCodexSessionBinding(sidRounds, { stateDir: sb.stateDir }).resume_count, 1);
+    assert.equal(getCodexSessionBinding(sidRounds, { stateDir: sb.stateDir }).cumulative_input_tokens, 900_000);
+
+    // Resume #2 (300k) -> allowed, cumulative 1.2M, resume_count = 2
+    const r2 = await runCodexReview({ cwd: sb.repoA, prompt: 'R2', session_id: sidRounds }, { ...baseOpts, spawnFn: makeReviewSpawner(null, 300_000) });
+    assert.equal(r2.ok, true);
+    assert.equal(getCodexSessionBinding(sidRounds, { stateDir: sb.stateDir }).resume_count, 2);
+    assert.equal(getCodexSessionBinding(sidRounds, { stateDir: sb.stateDir }).cumulative_input_tokens, 1_200_000);
+
+    // Resume #3 -> fail closed BEFORE spawning
+    const spawnsBeforeBlock = spawnCount;
+    const r3 = await runCodexReview({ cwd: sb.repoA, prompt: 'R3', session_id: sidRounds }, { ...baseOpts, spawnFn: makeReviewSpawner(null, 100_000) });
+    assert.equal(r3.ok, false);
+    assert.equal(r3.error, 'codex_resume_budget_exceeded');
+    assert.equal(r3.resume_count, 2);
+    assert.equal(r3.cumulative_input_tokens, 1_200_000);
+    assert.match(r3.hint, /ephemeral: true/);
+    assert.equal(spawnCount, spawnsBeforeBlock);
+
+    // Initial run >= 2M input tokens blocks Resume #1 immediately
+    const sidHeavy = '019d_budget_tokens_002';
+    const h0 = await runCodexReview({ cwd: sb.repoA, prompt: 'Big init', ephemeral: false }, { ...baseOpts, spawnFn: makeReviewSpawner(sidHeavy, 2_000_000) });
+    assert.equal(h0.ok, true);
+    const spawnsBeforeHeavyBlock = spawnCount;
+    const h1 = await runCodexReview({ cwd: sb.repoA, prompt: 'Try R1', session_id: sidHeavy }, { ...baseOpts, spawnFn: makeReviewSpawner(null, 10_000) });
+    assert.equal(h1.ok, false);
+    assert.equal(h1.error, 'codex_resume_budget_exceeded');
+    assert.equal(h1.cumulative_input_tokens, 2_000_000);
+    assert.equal(spawnCount, spawnsBeforeHeavyBlock);
+
+    // Legacy binding missing resume_count / cumulative_input_tokens defaults both to 0
+    const bindingsPath = resolveSessionBindingsPath({ stateDir: sb.stateDir });
+    const rawStore = JSON.parse(fs.readFileSync(bindingsPath, 'utf8'));
+    rawStore.sessions['019d_legacy_binding_001'] = {
+      session_id: '019d_legacy_binding_001',
+      canonical_cwd: sb.repoA,
+      mode: 'code_review',
+      provider_id: 'openai',
+      base_url: '',
+      created_at: new Date().toISOString(),
+      last_used_at: new Date().toISOString(),
+    };
+    fs.writeFileSync(bindingsPath, JSON.stringify(rawStore, null, 2), 'utf8');
+    const legacyRec = getCodexSessionBinding('019d_legacy_binding_001', { stateDir: sb.stateDir });
+    assert.equal(legacyRec.resume_count, 0);
+    assert.equal(legacyRec.cumulative_input_tokens, 0);
+    const legR1 = await runCodexReview({ cwd: sb.repoA, prompt: 'Legacy R1', session_id: '019d_legacy_binding_001' }, { ...baseOpts, spawnFn: makeReviewSpawner(null, 2_050_000) });
+    assert.equal(legR1.ok, true);
+    const legR2 = await runCodexReview({ cwd: sb.repoA, prompt: 'Legacy R2 blocked by tokens', session_id: '019d_legacy_binding_001' }, { ...baseOpts, spawnFn: makeReviewSpawner(null, 100_000) });
+    assert.equal(legR2.ok, false);
+    assert.equal(legR2.error, 'codex_resume_budget_exceeded');
+    assert.equal(legR2.resume_count, 1);
+    assert.equal(legR2.cumulative_input_tokens, 2_050_000);
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('codex-review-output: classifyCodexExecFailure & compactReviewResult sidecar redaction, shape preservation & 64-file pruning', async () => {
+  const sb = makeTempSandbox('maga-codex-output-');
+  try {
+    assert.equal(MAX_INLINE_REVIEW_CHARS, 3500);
+    assert.deepEqual(classifyCodexExecFailure('Exited with status 2', []), { error: 'codex_exec_failed' });
+    assert.deepEqual(classifyCodexExecFailure('', ['Rate limit reached for model']), { error: 'codex_quota_exhausted', retry_hint: null });
+    const withHint = classifyCodexExecFailure('Error 429: usage limit exceeded, retry-after: 45s.', []);
+    assert.equal(withHint.error, 'codex_quota_exhausted');
+    assert.match(withHint.retry_hint, /retry-after: 45s/i);
+
+    const pluginDataDir = path.join(sb.root, 'plugin-data');
+    const small = { ok: true, job_id: 'cdx-small', verdict: 'APPROVE', summary: 'Clean.', findings: [], commands_run: [] };
+    assert.equal(compactReviewResult(small, { pluginDataDir, stateDir: sb.stateDir }), small);
+
+    // Oversized code_review payload writes redacted sidecar JSON & trims findings while preserving shape
+    const leakedSecret = ['sk', 'proj', 'SIDE_CAR_SECRET_ABC123'].join('-');
+    const bigReview = {
+      ok: true,
+      job_id: 'cdx-big-review',
+      verdict: 'REVISE',
+      summary: 'Two real bugs found.',
+      findings: [
+        {
+          severity: 'P1',
+          line_range: 'src/index.mjs:10-20',
+          title: 'Race condition',
+          failure_scenario: `Token ${leakedSecret} leaks when ` + 'a'.repeat(1800),
+          minimal_fix: 'Use atomic lock and ' + 'b'.repeat(1800),
+        },
+      ],
+      commands_run: ['node --test'],
+    };
+    const compacted = compactReviewResult(bigReview, { pluginDataDir, stateDir: sb.stateDir });
+    assert.equal(compacted.truncated, true);
+    assert.equal(compacted.verdict, 'REVISE');
+    assert.equal(compacted.summary, 'Two real bugs found.');
+    assert.equal(compacted.findings.length, 1);
+    assert.ok(compacted.findings[0].failure_scenario.endsWith('... [truncated]'));
+    assert.ok(compacted.findings[0].failure_scenario.length <= 200);
+    assert.ok(compacted.findings[0].minimal_fix.endsWith('... [truncated]'));
+    assert.ok(compacted.findings[0].minimal_fix.length <= 200);
+    assert.equal(compacted.report_path, path.join(pluginDataDir, 'review-reports', 'cdx-big-review.json'));
+    assert.equal(compacted.report_path.startsWith(os.tmpdir()) && !pluginDataDir.startsWith(os.tmpdir()), false);
+    const sidecarRaw = fs.readFileSync(compacted.report_path, 'utf8');
+    assert.equal(sidecarRaw.includes(leakedSecret), false);
+    assert.match(sidecarRaw, /sk-\*\*\*/);
+    assert.equal(JSON.parse(sidecarRaw).findings[0].minimal_fix.length > 1000, true);
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(compacted.report_path).mode & 0o777, 0o600);
+    }
+
+    // Oversized analysis payload trims verified_evidence[].finding & recommendations[] while preserving shape
+    const bigAnalysis = {
+      ok: true,
+      job_id: 'cdx-big-analysis',
+      verdict: 'CHALLENGE',
+      summary: 'Bottom line: cache invalidation is missing.',
+      verified_evidence: [{ claim: 'No TTL', source: 'src/index.mjs:1', finding: 'c'.repeat(2000) }],
+      recommendations: ['d'.repeat(2000)],
+      open_risks: ['none'],
+      commands_run: [],
+    };
+    const compactedAnalysis = compactReviewResult(bigAnalysis, { pluginDataDir, stateDir: sb.stateDir });
+    assert.equal(compactedAnalysis.truncated, true);
+    assert.equal(compactedAnalysis.verdict, 'CHALLENGE');
+    assert.ok(compactedAnalysis.verified_evidence[0].finding.endsWith('... [truncated]'));
+    assert.ok(compactedAnalysis.verified_evidence[0].finding.length <= 200);
+    assert.ok(compactedAnalysis.recommendations[0].endsWith('... [truncated]'));
+    assert.ok(compactedAnalysis.recommendations[0].length <= 200);
+
+    // Pruning caps review-reports at 64 files and removes >24h stale files
+    const reportsDir = path.join(pluginDataDir, 'review-reports');
+    const nowMs = Date.now();
+    for (let i = 0; i < 66; i += 1) {
+      const f = path.join(reportsDir, `old-${String(i).padStart(3, '0')}.json`);
+      fs.writeFileSync(f, '{}', 'utf8');
+      const mSec = (nowMs - (100 - i) * 1000) / 1000;
+      fs.utimesSync(f, mSec, mSec);
+    }
+    const staleFile = path.join(reportsDir, 'stale-25h.json');
+    fs.writeFileSync(staleFile, '{}', 'utf8');
+    const staleSec = (nowMs - 25 * 60 * 60 * 1000) / 1000;
+    fs.utimesSync(staleFile, staleSec, staleSec);
+
+    const prunedRes = compactReviewResult({ ...bigReview, job_id: 'cdx-newest-65' }, { pluginDataDir, stateDir: sb.stateDir, now: () => nowMs });
+    assert.equal(fs.existsSync(staleFile), false);
+    assert.equal(fs.existsSync(prunedRes.report_path), true);
+    const remainingReports = fs.readdirSync(reportsDir).filter((f) => f.endsWith('.json'));
+    assert.equal(remainingReports.length, 64);
+
+    // End-to-end runCodexReview uses compactReviewResult with stateDir fallback (no os.tmpdir)
+    const execFn = makeMockExec({ [sb.repoA]: sb.repoA });
+    const e2eRes = await runCodexReview(
+      { cwd: sb.repoA, prompt: 'Check big payload' },
+      {
+        homeDir: sb.homeDir,
+        codexHome: sb.codexHome,
+        stateDir: sb.stateDir,
+        execFileSyncFn: execFn,
+        jobId: 'cdx-e2e-compact',
+        env: {},
+        spawnFn: (_b, args) => {
+          const outFile = args[args.indexOf('-o') + 1];
+          const child = makeFakeChild(59999);
+          setImmediate(() => {
+            fs.writeFileSync(outFile, JSON.stringify({
+              verdict: 'REVISE',
+              summary: 'Large finding.',
+              findings: [{ severity: 'P2', line_range: 'src/index.mjs:1', title: 'Big', failure_scenario: 'x'.repeat(2000), minimal_fix: 'y'.repeat(2000) }],
+              commands_run: [],
+            }), 'utf8');
+            child.stdout.end();
+            child.emit('close', 0, null);
+          });
+          return child;
+        },
+      }
+    );
+    assert.equal(e2eRes.ok, true);
+    assert.equal(e2eRes.truncated, true);
+    assert.equal(e2eRes.report_path, path.join(sb.stateDir, 'plugins', 'maga-codex', 'review-reports', 'cdx-e2e-compact.json'));
+    assert.equal(fs.existsSync(e2eRes.report_path), true);
   } finally {
     sb.cleanup();
   }

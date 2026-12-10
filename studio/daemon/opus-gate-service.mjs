@@ -107,6 +107,7 @@ const REQUIRED_PLUGIN_FILES = [
   'hooks/roles/subagent-wait.mjs',
   'hooks/roles/swarm-model-guard.mjs',
   'hooks/roles/plan-license.mjs',
+  'hooks/roles/fleet-guards.mjs',
 ];
 const OPUS_GATE_PLUGIN_FILES = [...REQUIRED_PLUGIN_FILES, 'rules/AGENTS.md', 'skills/opus-gate/SKILL.md'];
 const EXECUTABLE_PLUGIN_FILES = new Set(['hooks/gate-check.mjs']);

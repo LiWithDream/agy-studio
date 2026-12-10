@@ -9,6 +9,8 @@ import { canonicalizeMaybeMissingPath, resolvePolicyPaths } from './codex-policy
 
 export const SESSION_BINDINGS_FILENAME = 'codex-session-bindings.json';
 export const MAX_SESSION_BINDINGS = 256;
+export const MAX_REVIEW_RESUME_ROUNDS = 2;
+export const MAX_REVIEW_RESUME_INPUT_TOKENS = 2_000_000;
 export const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/;
 
 const DEFAULT_LOCK_MAX_WAIT_MS = 1500;
@@ -265,6 +267,12 @@ function toIsoNow(nowFn) {
   return new Date(Number.isFinite(ms) ? ms : Date.now()).toISOString();
 }
 
+function normalizeNonNegInt(val, fallback = 0) {
+  if (val === undefined || val === null || val === '') return fallback;
+  const n = Number(val);
+  return Number.isFinite(n) && n >= 0 ? Math.round(n) : fallback;
+}
+
 /** Record or update a session binding in the server-owned atomic store (bounded to 256 sessions). */
 export function recordCodexSessionBinding(binding = {}, opts = {}) {
   const merged = { ...binding, ...opts };
@@ -302,6 +310,14 @@ export function recordCodexSessionBinding(binding = {}, opts = {}) {
     const lastUsedAt = typeof binding.last_used_at === 'string' && binding.last_used_at.trim()
       ? binding.last_used_at.trim()
       : nowIso;
+    const rawResumeCount = binding.resume_count ?? binding.resumeCount;
+    const resumeCount = rawResumeCount !== undefined && rawResumeCount !== null
+      ? normalizeNonNegInt(rawResumeCount, 0)
+      : normalizeNonNegInt(existing?.resume_count, 0);
+    const rawCumInput = binding.cumulative_input_tokens ?? binding.cumulativeInputTokens ?? binding.input_tokens ?? binding.inputTokens;
+    const cumulativeInputTokens = rawCumInput !== undefined && rawCumInput !== null
+      ? normalizeNonNegInt(rawCumInput, 0)
+      : normalizeNonNegInt(existing?.cumulative_input_tokens, 0);
     const record = {
       session_id: sessionId,
       canonical_cwd: canonicalCwd,
@@ -310,6 +326,8 @@ export function recordCodexSessionBinding(binding = {}, opts = {}) {
       base_url: baseUrl,
       created_at: createdAt,
       last_used_at: lastUsedAt,
+      resume_count: resumeCount,
+      cumulative_input_tokens: cumulativeInputTokens,
     };
     const nextSessions = pruneBindingsMap({ ...store.sessions, [sessionId]: record }, sessionId);
     writeBindingsAtomic(bindingsPath, { schema: 1, sessions: nextSessions }, merged);
@@ -331,10 +349,15 @@ export function touchCodexSessionBinding(sessionId, opts = {}) {
     if (!store.ok) return { ok: false, error: store.error, code: store.error };
     const existing = isPlainObject(store.sessions[sid]) ? store.sessions[sid] : null;
     if (!existing) return { ok: false, error: 'session_not_bound', code: 'session_not_bound' };
+    const prevResumeCount = normalizeNonNegInt(existing.resume_count, 0);
+    const prevCumInput = normalizeNonNegInt(existing.cumulative_input_tokens, 0);
+    const deltaInput = normalizeNonNegInt(opts.addInputTokens ?? opts.inputTokens, 0);
     const updated = {
       ...existing,
       session_id: sid,
       last_used_at: toIsoNow(opts.now),
+      resume_count: opts.incrementResume === true ? prevResumeCount + 1 : prevResumeCount,
+      cumulative_input_tokens: prevCumInput + deltaInput,
     };
     const nextSessions = pruneBindingsMap({ ...store.sessions, [sid]: updated }, sid);
     writeBindingsAtomic(bindingsPath, { schema: 1, sessions: nextSessions }, opts);
@@ -364,6 +387,8 @@ export function getCodexSessionBinding(sessionId, opts = {}) {
     base_url: normalizeBaseUrl(rec.base_url),
     created_at: typeof rec.created_at === 'string' ? rec.created_at : null,
     last_used_at: typeof rec.last_used_at === 'string' ? rec.last_used_at : null,
+    resume_count: normalizeNonNegInt(rec.resume_count, 0),
+    cumulative_input_tokens: normalizeNonNegInt(rec.cumulative_input_tokens, 0),
   };
 }
 
@@ -426,6 +451,31 @@ export function verifyCodexSessionBinding(params = {}, opts = {}) {
       message: `Codex session '${sessionId}' is bound to a different provider or base_url.`,
       binding,
     };
+  }
+
+  if (merged.enforceReviewBudget === true && (boundMode === 'code_review' || boundMode === 'analysis')) {
+    const maxRounds = Number.isFinite(merged.maxResumeRounds) && merged.maxResumeRounds >= 0
+      ? Math.floor(merged.maxResumeRounds)
+      : MAX_REVIEW_RESUME_ROUNDS;
+    const maxTokens = Number.isFinite(merged.maxResumeInputTokens) && merged.maxResumeInputTokens >= 0
+      ? Math.floor(merged.maxResumeInputTokens)
+      : MAX_REVIEW_RESUME_INPUT_TOKENS;
+    const resumeCount = binding.resume_count || 0;
+    const cumulativeInputTokens = binding.cumulative_input_tokens || 0;
+    if (resumeCount >= maxRounds || cumulativeInputTokens >= maxTokens) {
+      const hint = 'Resume budget reached (max 2 resume rounds or 2M cumulative input tokens). Start a fresh ephemeral review (`ephemeral: true`) with a concise git diff scope instead.';
+      return {
+        ok: false,
+        error: 'codex_resume_budget_exceeded',
+        code: 'codex_resume_budget_exceeded',
+        session_id: sessionId,
+        resume_count: resumeCount,
+        cumulative_input_tokens: cumulativeInputTokens,
+        hint,
+        message: hint,
+        binding,
+      };
+    }
   }
 
   return { ok: true, binding };

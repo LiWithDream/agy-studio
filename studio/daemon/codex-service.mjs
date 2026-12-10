@@ -25,6 +25,7 @@ export const CODEX_PLUGIN_FILES = Object.freeze([
   'mcp/codex-mcp-server.mjs',
   'mcp/lib/codex-policy.mjs',
   'mcp/lib/codex-review-modes.mjs',
+  'mcp/lib/codex-review-output.mjs',
   'mcp/lib/codex-runner.mjs',
   'mcp/lib/codex-sessions.mjs',
   'mcp/lib/codex-exec.mjs',

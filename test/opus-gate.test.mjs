@@ -271,7 +271,7 @@ test('opus-gate-service persists quota, syncs plugin, enforces CAS dismiss, reco
     assert.ok(synced.files.includes('rules/AGENTS.md'));
     assert.ok(synced.files.includes('skills/opus-gate/SKILL.md'));
     assert.ok(synced.files.includes('hooks/gate-check.mjs'));
-    for (const role of ['review-gate', 'fleet-nudges', 'escalation', 'subagent-wait', 'swarm-model-guard', 'plan-license']) {
+    for (const role of ['review-gate', 'fleet-nudges', 'fleet-guards', 'escalation', 'subagent-wait', 'swarm-model-guard', 'plan-license']) {
       assert.ok(synced.files.includes(`hooks/roles/${role}.mjs`));
     }
     assert.ok(synced.files.includes('hooks/lib/git-landing.mjs'));

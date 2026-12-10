@@ -226,7 +226,7 @@ test('packRelease builds zero-npm-install macOS tarball with valid SHA-256, zero
     const pluginAssets = gitLsFiles(['studio/plugin']).filter((file) =>
       file.endsWith('/core.gen.mjs') || file.startsWith('studio/plugin/maga-opus-gate/hooks/roles/'));
     assert.equal(pluginAssets.filter((file) => file.endsWith('/core.gen.mjs')).length, 6);
-    assert.equal(pluginAssets.filter((file) => file.includes('/roles/')).length, 6);
+    assert.equal(pluginAssets.filter((file) => file.includes('/roles/')).length, 7);
     for (const file of pluginAssets) {
       const asset = path.join(extractedRoot, file);
       const backup = `${asset}.test-backup`;

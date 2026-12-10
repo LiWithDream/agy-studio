@@ -14,7 +14,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "run_command|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|schedule|manage_task",
+        "matcher": "run_command|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|schedule|manage_task|anchor_record|call_mcp_tool",
         "hooks": [
           {
             "type": "command",

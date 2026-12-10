@@ -45,28 +45,42 @@ import {
 import {
   applyApprovedDocDriftPatches,
   buildCharterViewModel,
+  hasStoredCharterForCid,
+  readCachedLineageCharterPreview,
   redistillLineageCharter,
+  runSerializedCharterOp,
   syncAndBuildLineageCharter,
-  updateLineageCharter,
+  updateLineageCharterSerialized,
 } from './lineage-charter.mjs';
+import {
+  buildWorkspaceTruthFast,
+  hasV4ArtifactForCid,
+  listActiveRepoPitfalls,
+} from './lineage-anchors-v4.mjs';
 
 const PLUGIN_NAME = 'maga-anchors';
 const PLUGIN_FILES = [
   'plugin.json',
   'hooks.json',
+  'mcp_config.json',
   'skills/anchors/SKILL.md',
+  'mcp/anchors-mcp-server.mjs',
   'hooks/anchor-guard.mjs',
   'hooks/lib/anchor-paths.mjs',
+  'hooks/lib/reanchor.mjs',
   'hooks/lib/core.gen.mjs',
 ];
 const REQUIRED_PLUGIN_FILES = [
   'plugin.json',
   'hooks.json',
+  'mcp_config.json',
+  'mcp/anchors-mcp-server.mjs',
   'hooks/anchor-guard.mjs',
   'hooks/lib/anchor-paths.mjs',
+  'hooks/lib/reanchor.mjs',
   'hooks/lib/core.gen.mjs',
 ];
-const EXECUTABLE_PLUGIN_FILES = new Set(['hooks/anchor-guard.mjs']);
+const EXECUTABLE_PLUGIN_FILES = new Set(['hooks/anchor-guard.mjs', 'mcp/anchors-mcp-server.mjs']);
 const SAFE_CID_RE = /^[A-Za-z0-9_-]{4,128}$/;
 const LEGACY_ANCHORS_MARKER = '<!-- BEGIN maga-anchors-local -->';
 const realpathNative = fs.realpathSync.native || fs.realpathSync;
@@ -280,35 +294,116 @@ function resolveCharterGitRoots(cid, rawRepoRoot, paths) {
   return { inferredRepoRoot, gitRoots, canonicalRepo };
 }
 
+const pendingCharterProjections = new Map(); // charterFile -> timer
+
+function scheduleBackgroundCharterProjection(charterFile, cid, paths, gitRoots, opts = {}) {
+  if (!charterFile || pendingCharterProjections.has(charterFile)) return false;
+  const timer = setTimeout(() => {
+    pendingCharterProjections.delete(charterFile);
+    void runSerializedCharterOp(charterFile, () => {
+      if (!paths?.stateDir || !fs.existsSync(paths.stateDir)) return;
+      syncAndBuildLineageCharter(cid, paths, { gitRoots, persist: true, opts });
+    }).catch(() => {});
+  }, 0);
+  if (typeof timer?.unref === 'function') timer.unref();
+  pendingCharterProjections.set(charterFile, timer);
+  return true;
+}
+
+function readMergedConvAnchorState(cid, paths) {
+  if (!cid || !paths) return { transcriptCheckpoints: 0, lastAnchorRecordEpoch: -1 };
+  const candidates = [];
+  const seen = new Set();
+  const push = (fp) => {
+    if (!fp) return;
+    const key = path.resolve(fp);
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push(fp);
+  };
+  if (paths.antigravityDir) push(path.join(paths.antigravityDir, 'plugin_data', PLUGIN_NAME, `${cid}.json`));
+  if (paths.pluginDataDir) push(path.join(paths.pluginDataDir, `${cid}.json`));
+  if (paths.anchorsDataDir) push(path.join(paths.anchorsDataDir, `${cid}.json`));
+
+  let transcriptCheckpoints = 0;
+  let lastAnchorRecordEpoch = -1;
+  for (const fp of candidates) {
+    const raw = readJsonSafeOrNull(fp);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const txCp = Number(raw.transcriptCheckpoints);
+    if (Number.isFinite(txCp) && txCp > transcriptCheckpoints) transcriptCheckpoints = txCp;
+    const epoch = raw.lastAnchorRecordEpoch;
+    if (epoch !== null && epoch !== undefined && epoch !== '' && Number.isFinite(Number(epoch))) {
+      lastAnchorRecordEpoch = Math.max(lastAnchorRecordEpoch, Number(epoch));
+    }
+  }
+  return { transcriptCheckpoints, lastAnchorRecordEpoch };
+}
+
 export function getAnchorsStatus(payload = {}, opts = {}) {
   const paths = resolveAnchorPaths(opts);
   const cid = getSafeCid(payload.cascadeId || payload.cid);
   const pluginInstalled = isAnchorsPluginInstalled(opts);
-  const convState = cid ? readJsonSafeOrNull(path.join(paths.pluginDataDir, `${cid}.json`)) : null;
+  const convState = cid ? readMergedConvAnchorState(cid, paths) : { transcriptCheckpoints: 0, lastAnchorRecordEpoch: -1 };
   const compactionCount = cid
-    ? Math.max(readCachedCompactionGenerationCount(cid, paths, opts), Number(convState?.transcriptCheckpoints) || 0)
+    ? Math.max(readCachedCompactionGenerationCount(cid, paths, opts), convState.transcriptCheckpoints)
     : 0;
 
   const { gitRoots, canonicalRepo } = resolveCharterGitRoots(cid, payload.repoRoot, paths);
+  const nowMs = Number(opts.now) > 0 ? Math.floor(Number(opts.now)) : Date.now();
+  const repoPitfalls = canonicalRepo
+    ? listActiveRepoPitfalls(canonicalRepo, paths, { excludeCid: cid, now: nowMs })
+    : [];
   const legacyAnchorsFile = canonicalRepo ? inspectLegacyLocalAnchorsFile(canonicalRepo) : '';
   const handoffLineage = cid ? resolveHandoffLineageForCid(cid, opts) : null;
-  const charterRootCid = handoffLineage?.rootCid || cid;
   const hasStoredCharter = Boolean(
-    charterRootCid && fs.existsSync(path.join(paths.stateDir, 'lineage-charter', `${charterRootCid}.json`))
+    cid && hasStoredCharterForCid(cid, paths, { gitRoots, lineage: handoffLineage, opts })
+  );
+  const hasV4Signal = Boolean(
+    cid && (hasV4ArtifactForCid(cid, paths) || convState.lastAnchorRecordEpoch >= 0)
   );
   const shouldInspectHandoffContext = Boolean(
-    cid && (compactionCount >= 1 || handoffLineage?.chainTip || handoffLineage?.handedOffFrom || hasStoredCharter)
+    cid &&
+      !opts.skipCharterSync &&
+      (compactionCount >= 1 || handoffLineage?.chainTip || handoffLineage?.handedOffFrom || hasStoredCharter || hasV4Signal)
   );
   const handoffSummaryMeta = shouldInspectHandoffContext ? getCachedHandoffSummaryMeta(cid, paths) : null;
-  const charterPreview = shouldInspectHandoffContext
-    ? syncAndBuildLineageCharter(cid, paths, { gitRoots, persist: opts.persist !== false, opts })
-    : null;
+  let charterPreview = null;
+  if (shouldInspectHandoffContext) {
+    if (opts.syncImmediate === true) {
+      charterPreview = syncAndBuildLineageCharter(cid, paths, {
+        gitRoots,
+        persist: opts.persist !== false,
+        opts,
+      });
+    } else {
+      const cached = readCachedLineageCharterPreview(cid, paths, { gitRoots });
+      if (cached.hit && cached.preview) {
+        charterPreview = cached.preview;
+        if (!cached.fresh && opts.persist !== false) {
+          scheduleBackgroundCharterProjection(cached.charterFile, cid, paths, gitRoots, opts);
+        }
+      } else {
+        charterPreview = syncAndBuildLineageCharter(cid, paths, {
+          gitRoots,
+          persist: opts.persist !== false,
+          opts,
+        });
+      }
+    }
+  }
   const activeParentSchedules = shouldInspectHandoffContext ? readActiveParentSchedules(cid, paths) : [];
   const handoffReArmed = Boolean(
     handoffLineage?.chainTip &&
       compactionCount > Number(handoffLineage.latestCompactionCountAtHandoff || 0)
   );
   const handoffRecommended = compactionCount >= 2 && (!handoffLineage?.chainTip || handoffReArmed);
+
+  const activeWorktreeRoot =
+    charterPreview?.activeSubWorktree?.topLevel || charterPreview?.activeWorktreeRoot || gitRoots?.topLevel || '';
+  const workspaceTruth =
+    charterPreview?.workspaceTruth ||
+    buildWorkspaceTruthFast(gitRoots, activeWorktreeRoot);
 
   return {
     ok: true,
@@ -323,8 +418,10 @@ export function getAnchorsStatus(payload = {}, opts = {}) {
     docDrifts: charterPreview?.docDrifts || [],
     charterSummary: charterPreview?.summary || null,
     activeParentSchedules,
-    activeWorktreeRoot: charterPreview?.activeSubWorktree?.topLevel || gitRoots?.topLevel || '',
+    activeWorktreeRoot,
     repoRoot: canonicalRepo || '',
+    repoPitfalls,
+    workspaceTruth,
     // Keep empty `proposals` array so untouched callers such as `remote/studio-bridge.mjs` remain compatible
     proposals: [],
     ...(legacyAnchorsFile ? { legacyAnchorsFile } : {}),
@@ -352,7 +449,7 @@ export async function updateLineageCharterRpc(payload = {}, opts = {}) {
   if (String(payload.op || '').trim() === 'redistill') {
     return redistillLineageCharter(payload, paths, { ...opts, gitRoots });
   }
-  return updateLineageCharter(payload, paths, { ...opts, gitRoots });
+  return updateLineageCharterSerialized(payload, paths, { ...opts, gitRoots });
 }
 
 function sanitizeControlChars(rawText, maxLen = 2000) {
@@ -382,25 +479,34 @@ function execGitReadOnlyAsync(cwd, args, timeoutMs = 1000) {
   });
 }
 
-async function readRepoHandoffSnapshotAsync(gitRoots) {
+export async function readRepoHandoffSnapshotAsync(gitRoots, opts = {}) {
   const cwd = gitRoots?.topLevel;
   if (!cwd || !fs.existsSync(cwd)) return null;
+  const execGit = typeof opts.execGitImpl === 'function' ? opts.execGitImpl : execGitReadOnlyAsync;
   try {
     const [brRes, shaRes, stRes] = await Promise.all([
-      execGitReadOnlyAsync(cwd, ['rev-parse', '--abbrev-ref', 'HEAD'], 1000),
-      execGitReadOnlyAsync(cwd, ['rev-parse', '--short', 'HEAD'], 1000),
-      execGitReadOnlyAsync(cwd, ['status', '--porcelain'], 1000),
+      execGit(cwd, ['rev-parse', '--abbrev-ref', 'HEAD'], 1000),
+      execGit(cwd, ['rev-parse', '--short', 'HEAD'], 1000),
+      execGit(cwd, ['status', '--porcelain'], 1000),
     ]);
-    if (!brRes.ok && !shaRes.ok && !stRes.ok) return null;
-    const rawDirty = stRes.ok && stRes.stdout ? stRes.stdout.split(/\r?\n/).filter(Boolean) : [];
-    const dirtyFiles = rawDirty.slice(0, 12).map((line) => redactSensitiveText(line.slice(0, 140)));
+    if (!brRes?.ok && !shaRes?.ok && !stRes?.ok) return null;
+    const branchStatus = brRes?.ok ? 'ok' : 'unknown';
+    const headStatus = shaRes?.ok ? 'ok' : 'unknown';
+    const dirtyStatus = stRes?.ok ? 'ok' : 'unknown';
+    const rawDirty = stRes?.ok && stRes.stdout ? stRes.stdout.split(/\r?\n/).filter(Boolean) : [];
+    const dirtyFiles = stRes?.ok
+      ? rawDirty.slice(0, 12).map((line) => redactSensitiveText(line.slice(0, 140)))
+      : [];
     return {
       repoRoot: gitRoots.mainRoot || cwd,
       topLevel: cwd,
-      branch: brRes.ok ? redactSensitiveText(brRes.stdout) : '',
-      headSha: shaRes.ok ? shaRes.stdout : '',
+      branch: brRes?.ok ? redactSensitiveText(brRes.stdout) : '',
+      branchStatus,
+      headSha: shaRes?.ok ? shaRes.stdout : '',
+      headStatus,
       isWorktree: Boolean(gitRoots.mainRoot && cwd && gitRoots.mainRoot !== cwd),
-      dirtyCount: rawDirty.length,
+      dirtyStatus,
+      dirtyCount: stRes?.ok ? rawDirty.length : null,
       dirtyFiles,
     };
   } catch {
@@ -574,7 +680,7 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
 
   const status = getAnchorsStatus(
     { cascadeId: cid, repoRoot: payload.repoRoot },
-    payload.promptOnly === true ? { ...opts, persist: false } : opts
+    payload.promptOnly === true ? { ...opts, persist: false, skipCharterSync: true } : { ...opts, skipCharterSync: true }
   );
   const cleanNextStep = sanitizeControlChars(payload.nextStep || '', 2000);
   const validatedRoots =
@@ -617,7 +723,7 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
     opts.gitSnapshotOverride !== undefined
       ? Promise.resolve(opts.gitSnapshotOverride)
       : effectiveRoots
-        ? readRepoHandoffSnapshotAsync(effectiveRoots)
+        ? readRepoHandoffSnapshotAsync(effectiveRoots, opts)
         : Promise.resolve(null),
     Promise.resolve(
       extractLosslessHandoffTranscript(cid, paths, {
@@ -671,8 +777,13 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
   if (rootGoalText) {
     untrustedSections.push(`### Initial User Goal (Root Hop)\n${rootGoalText}`);
   }
-  if (gitSnapshot?.dirtyFiles?.length > 0) {
-    const extra = gitSnapshot.dirtyCount > gitSnapshot.dirtyFiles.length ? `\n... (+${gitSnapshot.dirtyCount - gitSnapshot.dirtyFiles.length} more)` : '';
+  if (gitSnapshot?.dirtyStatus === 'unknown') {
+    untrustedSections.push('### Dirty Files (Snapshot at Handoff)\nunknown (git status failed)');
+  } else if (gitSnapshot?.dirtyFiles?.length > 0) {
+    const extra =
+      Number.isFinite(gitSnapshot.dirtyCount) && gitSnapshot.dirtyCount > gitSnapshot.dirtyFiles.length
+        ? `\n... (+${gitSnapshot.dirtyCount - gitSnapshot.dirtyFiles.length} more)`
+        : '';
     untrustedSections.push(`### Dirty Files (Snapshot at Handoff)\n${gitSnapshot.dirtyFiles.join('\n')}${extra}`);
   }
   if (activeParentSchedules.length > 0) {
@@ -707,7 +818,7 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
   if (txCtx.toolLedgerText) {
     untrustedSections.push(`### Post-Compaction Edited Files & Alerts\n${txCtx.toolLedgerText}`);
   }
-  const untrustedBody = sanitizeUntrustedSummaryBlock(untrustedSections.join('\n\n'), 22_000);
+  const untrustedBody = sanitizeUntrustedSummaryBlock(untrustedSections.join('\n\n'), 8_000);
 
   const hasPriorTaskContext = Boolean(
     rootGoalText ||
@@ -726,8 +837,10 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
         ? `\n## Next Instruction (DISCUSS_PENDING — Awaiting User Confirmation)\nRun one quick read-only ground-truth check (\`git status\`), concisely summarize the pending options/proposal from the last exchange above, and **wait for my explicit confirmation** before editing any files or launching mutating commands.`
         : `\n## Next Instruction\nRun one quick read-only ground-truth check (\`git status\` and active jobs/files referenced above), honoring the Authoritative Lineage Charter over any stale repo docs. If the live state matches the handoff snapshot, **continue directly with the unfinished next step** without pausing for rubber-stamp confirmation (stop only if you hit a genuine ambiguity, state mismatch, or irreversible decision).`;
 
+  const gitDirtyNote =
+    gitSnapshot?.dirtyStatus === 'unknown' ? ' · Dirty Status: `unknown (git status failed)`' : '';
   const gitMetaLine = gitSnapshot
-    ? `- **Git Branch / HEAD**: \`${gitSnapshot.branch || 'HEAD'}\` (\`${gitSnapshot.headSha || 'unknown'}\`)${gitSnapshot.isWorktree ? ` · Linked Worktree: \`${gitSnapshot.topLevel}\`` : ''}`
+    ? `- **Git Branch / HEAD**: \`${gitSnapshot.branch || (gitSnapshot.branchStatus === 'unknown' ? 'unknown' : 'HEAD')}\` (\`${gitSnapshot.headSha || 'unknown'}\`)${gitSnapshot.isWorktree ? ` · Linked Worktree: \`${gitSnapshot.topLevel}\`` : ''}${gitDirtyNote}`
     : '';
   const charterBlock = charter.charterMarkdown
     ? `\n## Authoritative Lineage Charter (Precedence: Explicit User Verdicts > Lineage Charter > Repo Docs > Historical Summary)\n${sanitizeControlChars(charter.charterMarkdown, 6000)}`

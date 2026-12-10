@@ -79,10 +79,6 @@ function extractTopicKeyFromVerdict(text) {
   const s = String(text || '');
   const kvMatch = s.match(/\b([A-Za-z][A-Za-z0-9_]{1,31})\s*[:=]\s*([^\s,，。；;]+)/);
   if (kvMatch) return `kv:${kvMatch[1].toLowerCase()}`;
-  if (/\b(?:FA2|flash[_-]?attention|SDPA)\b/i.test(s)) return 'topic:attention_backend';
-  if (/\b(?:GBS|global[_-]?batch[_-]?size)\b/i.test(s)) return 'topic:global_batch_size';
-  if (/\b(?:MME-RW|mmerealworld)\b/i.test(s)) return 'topic:mmerw_eval_split';
-  if (/\bQwen3(?:\.5|-VL)?\b/i.test(s)) return 'topic:qwen_family';
   return '';
 }
 
@@ -91,7 +87,7 @@ function extractKeyValueAssertions(text) {
   const src = String(text || '');
   if (!src || SYNTHETIC_HANDOFF_HEADER_RE.test(src)) return out;
 
-  // 1. Explicit KEY=VALUE or KEY: VALUE tokens (e.g., GBS=128, PID=48291, MAX_LR=1e-4)
+  // Explicit KEY=VALUE tokens (e.g., PORT=8080, PID=48291, MODE=strict)
   const kvRe = /\b([A-Za-z][A-Za-z0-9_]{1,31})\s*=\s*([A-Za-z0-9._/-]{1,48})\b/g;
   let m;
   while ((m = kvRe.exec(src)) !== null) {
@@ -99,16 +95,6 @@ function extractKeyValueAssertions(text) {
     const value = m[2];
     if (/^(?:https?|file|conversation|id|step|line)$/i.test(key)) continue;
     out.push({ kind: 'kv', key, value, quote: src.slice(0, 140) });
-  }
-
-  // 2. Attention backend canonical pivot (FA2 <-> SDPA)
-  if (
-    /(?:切(?:换)?|改(?:用)?|用|开启|启用|锁死|统一)\s*(?:为|成)?\s*(?:FA2|flash_attention_2)\b/i.test(src) &&
-    !/不要\s*FA2/i.test(src)
-  ) {
-    out.push({ kind: 'token_swap', key: 'attention_backend', fromToken: 'SDPA', value: 'FA2', quote: src.slice(0, 140) });
-  } else if (/(?:切(?:换)?回|改为|改用)\s*SDPA\b/i.test(src)) {
-    out.push({ kind: 'token_swap', key: 'attention_backend', fromToken: 'FA2', value: 'SDPA', quote: src.slice(0, 140) });
   }
 
   return out;

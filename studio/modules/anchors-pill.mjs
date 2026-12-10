@@ -5,7 +5,7 @@
  * - Tracks per-conversation compaction generation `G`, lossless context summary meta, and
  *   durable handoff lineage (`fromCid -> toCid` chain resolution with deleted/archived pruning).
  * - Launches deterministic lossless Milestone Handoffs without blocking on AI, then persists
- *   lineage, sets an immediate fallback title, and refines the title asynchronously via Flash.
+ *   lineage, sets an immediate fallback title, and refines the title asynchronously.
  * - Intentionally retained under this filename/kernel ID as a headless state controller;
  *   legacy Row-1 pill DOM cleanup is owned centrally by `cleanupLegacyRow1Pills` in `autonomy-pill.mjs`.
  */
@@ -33,7 +33,6 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
   let handoffFeedback = { cid: '', tone: '', text: '' };
   let handoffFeedbackTimer = 0;
   let lastEmittedSignalSig = '';
-  let distillPoll = { cid: '', attempts: 0, timerId: 0 };
 
   function setBounded(map, key, val, max = MAX_STATUS_CACHE) {
     if (!key) return;
@@ -56,15 +55,6 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     const nextData = updater(prev.data);
     if (!nextData) return;
     setBounded(statusByCid, cid, { ...prev, data: nextData });
-  }
-
-  function clearDistillPoll(onlyCid = '') {
-    if (onlyCid && distillPoll.cid !== onlyCid) return;
-    if (distillPoll.timerId) {
-      clearTimeout(distillPoll.timerId);
-      activeTimers.delete(distillPoll.timerId);
-    }
-    distillPoll = { cid: '', attempts: 0, timerId: 0 };
   }
 
   const dismissedStripKeys = new Set();
@@ -144,9 +134,23 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
       ? `${sig.handoffMeta.approxKb || 0}:${sig.handoffMeta.hasCheckpoint ? 1 : 0}:${sig.handoffMeta.postTurnCount || 0}`
       : '';
     const cs = sig.charterSummary
-      ? `${sig.charterSummary.revision || 0}:${sig.charterSummary.milestoneDone || 0}/${sig.charterSummary.milestoneTotal || 0}:${sig.charterSummary.guardrailCount || 0}:${sig.charterSummary.tombstoneCount || 0}:${sig.charterSummary.distillStatus || ''}:${sig.charterSummary.distilledAtMs || 0}:${sig.charterSummary.rootGoal || ''}`
+      ? (() => {
+          const s = sig.charterSummary;
+          const lr = s.latestReceipt;
+          const lrSig = lr
+            ? `${lr.id || ''}:${lr.kind || lr.type || ''}:${lr.compactionNumber ?? lr.compactionNum ?? lr.cpNum ?? 0}:${lr.escortRevision || 0}:${Array.isArray(lr.items) ? lr.items.length : lr.count ?? lr.injectedCount ?? lr.itemCount ?? 0}`
+            : '';
+          return `${s.revision || 0}:${s.hasSignal ? 1 : 0}:${s.vetoCount ?? s.userVetoCount ?? s.guardrailCount ?? 0}:${s.deadEndCount ?? s.verifiedDeadEndCount ?? s.tombstoneCount ?? 0}:${s.quantAnchorCount ?? s.anchorCount ?? s.pinnedTargetCount ?? 0}:${lrSig}:${s.rootGoal || ''}`;
+        })()
       : '';
-    return `${sig.enabled ? 1 : 0}|${sig.statusReady ? 1 : 0}|${sig.cid}|${sig.compactionCount}|${sig.recommended ? 1 : 0}|${sig.handedOff ? 1 : 0}|${sig.phase || ''}|${tgt}|${anc}|${drifts}|${schedCnt}|${optSig}|${sig.parentModelLabel || ''}|${sig.activeWorktreeRoot || ''}|${sig.stripDismissed ? 1 : 0}|${meta}|${sig.repoRoot}|${sig.projectName}|${sig.composerDraft}|${sig.inFlight ? 1 : 0}|${fb}|${sig.legacyAnchorsFile || ''}|${cs}|${sig.charterLoading ? 1 : 0}|${sig.charterForceVisible ? 1 : 0}|${sig.charterStripDismissed ? 1 : 0}|${sig.charterSaveNotice || ''}|${pendingExpandCharterCid === sig.cid ? 1 : 0}`;
+    const pitSig = Array.isArray(sig.repoPitfalls)
+      ? sig.repoPitfalls.map((p) => `${p?.id || ''}:${p?.escorted ? 1 : 0}:${p?.status || ''}`).join(',')
+      : '';
+    const wt = sig.workspaceTruth;
+    const wtSig = wt
+      ? `${wt.branch || ''}:${wt.branchStatus || ''}:${wt.headSha || ''}:${wt.dirtyStatus || ''}:${wt.dirtyCount ?? 'null'}:${wt.topLevel || ''}`
+      : '';
+    return `${sig.enabled ? 1 : 0}|${sig.statusReady ? 1 : 0}|${sig.cid}|${sig.compactionCount}|${sig.recommended ? 1 : 0}|${sig.handedOff ? 1 : 0}|${sig.phase || ''}|${tgt}|${anc}|${drifts}|${schedCnt}|${optSig}|${sig.parentModelLabel || ''}|${sig.activeWorktreeRoot || ''}|${sig.stripDismissed ? 1 : 0}|${meta}|${sig.repoRoot}|${sig.projectName}|${sig.composerDraft}|${sig.inFlight ? 1 : 0}|${fb}|${sig.legacyAnchorsFile || ''}|${cs}|${pitSig}|${wtSig}|${sig.charterLoading ? 1 : 0}|${sig.charterForceVisible ? 1 : 0}|${sig.charterStripDismissed ? 1 : 0}|${sig.radarStripDismissed ? 1 : 0}|${sig.charterSaveNotice || ''}|${pendingExpandCharterCid === sig.cid ? 1 : 0}`;
   }
 
   function emitChange(force = false, precomputedSig = null) {
@@ -511,7 +515,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
           cid,
           copied ? 'ok' : 'warn',
           copied
-            ? L('已复制谱系宪章交接单到剪贴板 ✓', 'Copied Lineage Charter handoff prompt ✓')
+            ? L('已复制交接单到剪贴板 ✓', 'Copied handoff brief to clipboard ✓')
             : L('交接单已生成，但剪贴板写入受限。', 'Handoff built, but clipboard write failed.')
         );
         return copied;
@@ -684,24 +688,17 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
         loading: false,
         ts: Date.now(),
       });
-      if (res.summary) {
-        patchCachedStatusData(cid, (d) => ({ ...d, charterSummary: res.summary }));
-      }
-      if (res.view.distillStatus === 'distilling') {
-        const prevAttempts = distillPoll.cid === cid ? distillPoll.attempts : 0;
-        if (prevAttempts < 5 && !distillPoll.timerId) {
-          const tid = setTimeout(() => {
-            activeTimers.delete(tid);
-            if (distillPoll.timerId === tid) distillPoll.timerId = 0;
-            if (!disposed && getActiveRouteCid() === cid) {
-              void fetchCharterView(cid, true);
-            }
-          }, 2000);
-          activeTimers.add(tid);
-          distillPoll = { cid, attempts: prevAttempts + 1, timerId: tid };
-        }
-      } else {
-        clearDistillPoll(cid);
+      if (res.summary || Array.isArray(res.repoPitfalls) || Array.isArray(res.view.repoPitfalls) || res.view.workspaceTruth) {
+        patchCachedStatusData(cid, (d) => ({
+          ...d,
+          ...(res.summary ? { charterSummary: res.summary } : {}),
+          ...(Array.isArray(res.repoPitfalls)
+            ? { repoPitfalls: res.repoPitfalls }
+            : Array.isArray(res.view.repoPitfalls)
+              ? { repoPitfalls: res.view.repoPitfalls }
+              : {}),
+          ...(res.view.workspaceTruth ? { workspaceTruth: res.view.workspaceTruth } : {}),
+        }));
       }
       emitChange(true);
       return res;
@@ -717,28 +714,56 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     const hCtx = resolveHandoffContext(cid);
     const cached = getCachedStatusData(cid);
     const repoRoot = cached?.repoRoot || hCtx.repoRoot || '';
-    const isRedistill = patch?.op === 'redistill';
-    const timeoutMs = isRedistill ? 20_000 : 4000;
+    const op = String(patch?.op || '').trim();
+    const isRedistill = op === 'redistill';
+    const isEscortPitfalls = op === 'escort_repo_pitfalls';
+    const isDismissPitfall = op === 'dismiss_repo_pitfall';
+    const isV4Op = isEscortPitfalls || isDismissPitfall || op === 'dismiss_v4_item' || op === 'resolve_v4_item';
+    const timeoutMs = isRedistill ? 8000 : 5000;
     try {
       const res = await desktopRpc.anchors.charter.update(
         { cascadeId: cid, repoRoot, currentTitle: hCtx.title || '', ...patch },
         { timeoutMs }
       );
       if (disposed) return false;
-      if (res?.ok && res.view) {
-        if (isRedistill) clearDistillPoll(cid);
+      if (res?.ok) {
         const cur = getCharterState(cid);
         if (cur.saveTimer) {
           clearTimeout(cur.saveTimer);
           activeTimers.delete(cur.saveTimer);
         }
-        const notice = isRedistill
-          ? res.distilled
-            ? L('已重新提炼谱系', 'Lineage distilled')
-            : res.view?.distillStatus === 'no_api_key'
-              ? L('未配置 Flash Key · 保留基础视图', 'No API key · Basic view')
-              : L('提炼未完成 · 保留基础视图', 'Distill unavailable · Basic view')
-          : L(`已保存 · rev ${res.revision || 1} · 下轮同步模型`, `Saved · rev ${res.revision || 1} · Synced next turn`);
+
+        let notice = '';
+        if (isRedistill) {
+          notice = L('已刷新本地谱系状态', 'Local lineage state refreshed');
+        } else if (isEscortPitfalls) {
+          const prevPitfalls = Array.isArray(cached?.repoPitfalls) ? cached.repoPitfalls : [];
+          const prevUnescorted = prevPitfalls.filter((p) => p && !p.escorted && p.status !== 'dismissed' && p.status !== 'escorted').length;
+          const rawCount = Number(
+            res.escortedCount ??
+              res.count ??
+              (Array.isArray(res.escortedIds) ? res.escortedIds.length : 0) ??
+              (Array.isArray(patch.ids) ? patch.ids.length : 0)
+          );
+          const count = rawCount > 0 ? rawCount : prevUnescorted > 0 ? prevUnescorted : 1;
+          notice = L(
+            `已挂载 ${count} 条同仓实测死路，下轮生效 ✓`,
+            `Escorted ${count} repo dead-end${count > 1 ? 's' : ''}, active next turn ✓`
+          );
+          window.__agClaudeUxBridge?.showProjectsFloatingNotice?.(notice);
+        } else if (isDismissPitfall) {
+          notice = L('已忽略该条同仓死路', 'Dismissed repo pitfall');
+        } else if (op === 'dismiss_v4_item') {
+          notice = L('已划掉该条硬事实 · 下轮不再注入', 'Dismissed hard fact · excluded next turn');
+        } else if (op === 'resolve_v4_item') {
+          notice = L('已标记解决 · 下轮不再注入', 'Marked resolved · excluded next turn');
+        } else {
+          notice = L(
+            `已保存 · rev ${res.revision || 1} · 下轮同步模型`,
+            `Saved · rev ${res.revision || 1} · Synced next turn`
+          );
+        }
+
         const timerId = setTimeout(() => {
           activeTimers.delete(timerId);
           const latest = charterViewByCid.get(cid);
@@ -748,22 +773,76 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
           }
         }, 4000);
         activeTimers.add(timerId);
+
+        const nextView = res.view || cur.view || null;
+        const nextSummary = res.summary || cur.summary || null;
         charterViewByCid.set(cid, {
-          view: res.view,
-          summary: res.summary || null,
+          view: nextView,
+          summary: nextSummary,
           loading: false,
           ts: Date.now(),
           saveNotice: notice,
           saveTimer: timerId,
         });
-        if (res.summary) {
-          patchCachedStatusData(cid, (d) => ({ ...d, charterSummary: res.summary }));
-        }
+
+        patchCachedStatusData(cid, (d) => {
+          const next = { ...d };
+          if (res.summary) next.charterSummary = res.summary;
+          if (Array.isArray(res.repoPitfalls)) {
+            next.repoPitfalls = res.repoPitfalls;
+          } else if (Array.isArray(res.view?.repoPitfalls)) {
+            next.repoPitfalls = res.view.repoPitfalls;
+          } else if (isDismissPitfall && patch.id && Array.isArray(d.repoPitfalls)) {
+            next.repoPitfalls = d.repoPitfalls.filter((p) => p && p.id !== patch.id);
+          } else if (isEscortPitfalls && Array.isArray(d.repoPitfalls)) {
+            const targetIds = Array.isArray(patch.ids) && patch.ids.length > 0 ? new Set(patch.ids) : null;
+            next.repoPitfalls = d.repoPitfalls.map((p) =>
+              p && (!targetIds || targetIds.has(p.id)) ? { ...p, escorted: true } : p
+            );
+          }
+          if (res.view?.workspaceTruth) next.workspaceTruth = res.view.workspaceTruth;
+          return next;
+        });
+
         emitChange(true);
+        if (isV4Op) {
+          fetchStatus(cid, true);
+          if (!res.view && cur.view) {
+            void fetchCharterView(cid, true);
+          }
+        }
         return true;
       }
     } catch {}
     return false;
+  }
+
+  function escortRepoPitfalls(cidArg = getActiveRouteCid(), ids = null) {
+    const patch =
+      Array.isArray(ids) && ids.length > 0
+        ? { op: 'escort_repo_pitfalls', ids, id: ids[0] }
+        : typeof ids === 'string' && ids.trim()
+          ? { op: 'escort_repo_pitfalls', ids: [ids.trim()], id: ids.trim() }
+          : { op: 'escort_repo_pitfalls' };
+    return updateCharter(cidArg, patch);
+  }
+
+  function dismissRepoPitfall(cidArg = getActiveRouteCid(), id = '') {
+    const cleanId = String(id || '').trim();
+    if (!cleanId) return Promise.resolve(false);
+    return updateCharter(cidArg, { op: 'dismiss_repo_pitfall', id: cleanId });
+  }
+
+  function dismissV4Item(cidArg = getActiveRouteCid(), id = '') {
+    const cleanId = String(id || '').trim();
+    if (!cleanId) return Promise.resolve(false);
+    return updateCharter(cidArg, { op: 'dismiss_v4_item', id: cleanId });
+  }
+
+  function resolveV4Item(cidArg = getActiveRouteCid(), id = '') {
+    const cleanId = String(id || '').trim();
+    if (!cleanId) return Promise.resolve(false);
+    return updateCharter(cidArg, { op: 'resolve_v4_item', id: cleanId });
   }
 
   function requestExpandCharter(cidArg = getActiveRouteCid()) {
@@ -848,6 +927,8 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
         handedOff: false,
         handoffTarget: null,
         stripDismissed: false,
+        charterStripDismissed: false,
+        radarStripDismissed: false,
         handoffMeta: null,
         repoRoot: '',
         projectName: '',
@@ -855,6 +936,8 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
         nextStep: '',
         inFlight: false,
         feedback: null,
+        repoPitfalls: [],
+        workspaceTruth: null,
       };
     }
     const cached = getCachedStatusData(cid);
@@ -881,6 +964,14 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     const charterState = charterViewByCid.get(cid) || null;
     const charterSummary = statusReady ? charterState?.summary || cached?.charterSummary || null : null;
     const charterForceVisible = Boolean(statusReady && forceCharterVisibleCids.has(cid));
+    const repoPitfalls = statusReady
+      ? Array.isArray(cached?.repoPitfalls)
+        ? cached.repoPitfalls
+        : Array.isArray(charterState?.view?.repoPitfalls)
+          ? charterState.view.repoPitfalls
+          : []
+      : [];
+    const workspaceTruth = statusReady ? cached?.workspaceTruth || charterState?.view?.workspaceTruth || null : null;
     return {
       enabled,
       statusReady,
@@ -895,11 +986,14 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
       ancestorStripDismissed: Boolean(immediateParent && isStripDismissed(cid, `anc:${immediateParent.cid}`)),
       stripDismissed: Boolean(target && isStripDismissed(cid, target.cid)),
       charterStripDismissed: isStripDismissed(cid, 'charter'),
+      radarStripDismissed: isStripDismissed(cid, 'radar'),
       charterForceVisible,
       charterSummary,
       charterView: charterState?.view || null,
       charterLoading: Boolean(charterState?.loading),
       charterSaveNotice: charterState?.saveNotice || '',
+      repoPitfalls,
+      workspaceTruth,
       handoffMeta: cached?.handoffSummaryMeta || null,
       docDrifts: Array.isArray(cached?.docDrifts) ? cached.docDrifts : [],
       activeParentSchedules: Array.isArray(cached?.activeParentSchedules) ? cached.activeParentSchedules : [],
@@ -944,7 +1038,6 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
       plan.handoffBusy !== undefined ? Boolean(plan.handoffBusy || running) : isHandoffBusy(cid, { isRunning: running });
     if (cid !== prevCid) {
       prevCid = cid;
-      clearDistillPoll();
       if (settleTimer) {
         clearTimeout(settleTimer);
         settleTimer = 0;
@@ -982,7 +1075,6 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     pendingExpandCharterCid = '';
     handoffFeedback = { cid: '', tone: '', text: '' };
     if (handoffFeedbackTimer) clearTimeout(handoffFeedbackTimer);
-    clearDistillPoll();
     if (settleTimer) clearTimeout(settleTimer);
     for (const tid of activeTimers) clearTimeout(tid);
     activeTimers.clear();
@@ -1007,6 +1099,10 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     getCharterState,
     fetchCharterView,
     updateCharter,
+    escortRepoPitfalls,
+    dismissRepoPitfall,
+    dismissV4Item,
+    resolveV4Item,
     requestExpandCharter,
     consumeExpandCharterRequest,
   };

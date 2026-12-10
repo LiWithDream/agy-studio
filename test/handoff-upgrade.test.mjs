@@ -15,7 +15,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-const { createMilestoneHandoff, getAnchorsStatus, handleAnchorsRpc } = await import(
+const {
+  createMilestoneHandoff,
+  getAnchorsStatus,
+  getLineageCharter,
+  handleAnchorsRpc,
+  readRepoHandoffSnapshotAsync,
+  updateLineageCharterRpc,
+} = await import(
   pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'anchors-service.mjs')).href
 );
 const { extractLosslessHandoffTranscript, getCachedHandoffSummaryMeta } = await import(
@@ -29,7 +36,14 @@ const {
   registerPendingHandoffNonce,
   resolveHandoffLineageForCid,
 } = await import(pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'handoff-lineage.mjs')).href);
-const { buildCharterViewModel, redistillLineageCharter, syncAndBuildLineageCharter, updateLineageCharter } = await import(
+const {
+  buildCharterViewModel,
+  readCachedLineageCharterPreview,
+  redistillLineageCharter,
+  resolveCharterStorageContext,
+  syncAndBuildLineageCharter,
+  updateLineageCharter,
+} = await import(
   pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'lineage-charter.mjs')).href
 );
 const {
@@ -37,7 +51,6 @@ const {
   buildCleanFallbackCharter,
   cleanCharterSnippet,
   collectChainDistillEvidence,
-  distillCharterWithFlash,
   isNoiseUserTurn,
   parseCheckpointSections,
   sanitizeDistilledCharterPayload,
@@ -337,7 +350,7 @@ test('lineage store validates nonces, preserves idempotency, resolves A->B->C ch
   }
 });
 
-test('buildFallbackHandoffTitle increments cleanly and generateHandoffTitle handles AI success + fail-soft fallbacks', async () => {
+test('buildFallbackHandoffTitle increments cleanly and generateHandoffTitle stays deterministic local with zero HTTP egress', async () => {
   assert.equal(buildFallbackHandoffTitle({ oldTitle: 'Auth refactor', lang: 'zh' }), 'Auth refactor · 续');
   assert.equal(buildFallbackHandoffTitle({ oldTitle: 'Auth refactor · 续', lang: 'zh' }), 'Auth refactor · 续2');
   assert.equal(buildFallbackHandoffTitle({ oldTitle: 'Auth refactor · 续2', lang: 'zh' }), 'Auth refactor · 续3');
@@ -348,72 +361,29 @@ test('buildFallbackHandoffTitle increments cleanly and generateHandoffTitle hand
 
   const { root, stateDir, brainDir } = createTempHandoffEnv('agy-ho-title-');
   const cfgPath = path.join(stateDir, 'project-suggestions-config.json');
-  const opts = { stateDir, brainDir, configFile: cfgPath, env: {} };
+  let fetchCalls = 0;
+  const fetchTrap = async () => {
+    fetchCalls += 1;
+    throw new Error('unexpected_outbound_http');
+  };
+  const opts = { stateDir, brainDir, configFile: cfgPath, env: {}, fetchImpl: fetchTrap };
   try {
-    // 1. Missing API key -> fallback
-    const noKey = await generateHandoffTitle({ oldTitle: 'Auth', lang: 'zh' }, opts);
-    assert.equal(noKey.source, 'fallback');
-    assert.equal(noKey.title, 'Auth · 续');
+    fs.writeFileSync(cfgPath, JSON.stringify({ apiKey: ['AIza', 'TestKey1234567890'].join('') }), 'utf8');
+    const direct = await generateHandoffTitle({ oldTitle: 'Auth', lang: 'zh' }, opts);
+    assert.equal(direct.ok, true);
+    assert.equal(direct.source, 'fallback');
+    assert.equal(direct.title, 'Auth · 续');
+    assert.equal(direct.fallbackTitle, 'Auth · 续');
 
-    // 2. Mocked Gemini API success updates persisted lineage title
-    registerPendingHandoffNonce({ nonce: 'abcd1234', fromCid: 'conv-title-from', compactionCount: 3 });
-    recordHandoffLineage(
-      { fromCid: 'conv-title-from', toCid: 'conv-title-to', nonce: 'abcd1234', title: 'Auth · 续' },
+    const rpcRes = await handleAnchorsRpc(
+      'generateHandoffTitle',
+      { fromCid: 'conv-title-from', toCid: 'conv-title-to', oldTitle: 'Auth · 续', nextStep: 'Finish tests', lang: 'zh' },
       opts
     );
-    fs.writeFileSync(cfgPath, JSON.stringify({ apiKey: ['AIza', 'TestKey1234567890'].join('') }), 'utf8');
-    const aiRes = await handleAnchorsRpc(
-      'generateHandoffTitle',
-      { fromCid: 'conv-title-from', toCid: 'conv-title-to', oldTitle: 'Auth', nextStep: 'Finish tests', lang: 'zh' },
-      {
-        ...opts,
-        fetchImpl: async () => ({
-          ok: true,
-          text: async () =>
-            JSON.stringify({
-              candidates: [
-                {
-                  content: {
-                    parts: [
-                      { thought: true, text: 'ignore thinking' },
-                      { text: JSON.stringify({ title: '「补全交接单测与底栏」' }) },
-                    ],
-                  },
-                },
-              ],
-            }),
-        }),
-      }
-    );
-    assert.equal(aiRes.ok, true);
-    assert.equal(aiRes.source, 'ai');
-    assert.equal(aiRes.title, '补全交接单测与底栏');
-    assert.equal(resolveHandoffLineageForCid('conv-title-from', opts).chainTip.title, '补全交接单测与底栏');
-
-    // 3. Invalid JSON & Timeout -> fallback
-    const badJson = await generateHandoffTitle(
-      { oldTitle: 'Auth', lang: 'zh' },
-      { ...opts, fetchImpl: async () => ({ ok: true, text: async () => '{not-json' }) }
-    );
-    assert.equal(badJson.source, 'fallback');
-
-    const timedOut = await generateHandoffTitle(
-      { oldTitle: 'Auth', lang: 'zh' },
-      {
-        ...opts,
-        timeoutMs: 30,
-        fetchImpl: (_url, init) =>
-          new Promise((_resolve, reject) => {
-            init.signal?.addEventListener('abort', () => {
-              const e = new Error('aborted');
-              e.name = 'AbortError';
-              reject(e);
-            });
-          }),
-      }
-    );
-    assert.equal(timedOut.source, 'fallback');
-    assert.equal(timedOut.reason, 'timeout');
+    assert.equal(rpcRes.ok, true);
+    assert.equal(rpcRes.source, 'fallback');
+    assert.equal(rpcRes.title, 'Auth · 续2');
+    assert.equal(fetchCalls, 0);
   } finally {
     clearPendingHandoffNonces();
     fs.rmSync(root, { recursive: true, force: true });
@@ -889,13 +859,13 @@ test('Lineage Charter v2: 4-hop root-goal preservation, superseded_by pivots, pr
         source: 'MODEL',
         type: 'PLANNER_RESPONSE',
         model: 'gemini-4-neon-xhigh',
-        content: 'Option A: Keep GBS=64 on 16 cards\nOption B: Scale to GBS=128 with FA2',
+        content: 'Option A: Keep GBS=64 on 16 cards\nOption B: Scale to GBS=128 with BACKEND=FA2',
       },
       {
         step_index: 3,
         source: 'USER_EXPLICIT',
         type: 'USER_INPUT',
-        content: '<USER_REQUEST>选 Option B，改为 GBS=128 并切换为 FA2；严禁使用 mmerealworld_lite，必须跑 MME-RW full</USER_REQUEST>',
+        content: '<USER_REQUEST>选 Option B，改为 GBS=128 并设置 BACKEND=FA2；严禁使用 mmerealworld_lite，必须跑 MME-RW full</USER_REQUEST>',
       },
     ]);
 
@@ -999,10 +969,10 @@ test('Lineage Charter v2: 4-hop root-goal preservation, superseded_by pivots, pr
     assert.equal(archiveCall.body.conversationId, 'hop-2');
     assert.equal(archiveCall.body.annotations.archived, true);
 
-    // 2. Doc-Drift patched ENV.md in place (GBS=128 & FA2)!
+    // 2. Doc-Drift patched ENV.md in place (GBS=128 & BACKEND=FA2)!
     const updatedEnvMd = fs.readFileSync(path.join(repoDir, 'ENV.md'), 'utf8');
     assert.match(updatedEnvMd, /GBS=128/);
-    assert.match(updatedEnvMd, /FA2/);
+    assert.match(updatedEnvMd, /BACKEND=FA2/);
 
     // 3. Hop-0 goal, Hop-0 artifact, superseded_by pivot, guardrail, and pre-CHECKPOINT Wave 1A/1B all preserved in <= 16 KB!
     assert.ok(hop3Res.stats.approxKb <= 16, `expected compact charter <= 16 KB, got ${hop3Res.stats.approxKb}`);
@@ -1236,25 +1206,19 @@ test('Live Lineage Charter backend: buildCharterViewModel, updateLineageCharter 
   }
 });
 
-test('Live Lineage Charter UI: expandable 5-section bar, inline input focus preservation & Autonomy popover inspect trigger', async () => {
+test('Live Lineage v4 UI: zero-pixel empty Hop-0 bar, non-zero hard-fact chips, Autonomy inspect, Repo Pitfall Radar & v4 resolve/dismiss', async () => {
   const { JSDOM } = await import('jsdom');
-  const { createAnchorsPillRuntime } = await import(
-    pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'anchors-pill.mjs')).href
-  );
-  const { createAutonomyPillRuntime } = await import(
-    pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'autonomy-pill.mjs')).href
-  );
-  const { createHandoffLineageBarRuntime } = await import(
-    pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'handoff-lineage-bar.mjs')).href
-  );
+  const [{ createAnchorsPillRuntime }, { createAutonomyPillRuntime }, { createHandoffLineageBarRuntime }] = await Promise.all([
+    import(pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'anchors-pill.mjs')).href),
+    import(pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'autonomy-pill.mjs')).href),
+    import(pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'handoff-lineage-bar.mjs')).href),
+  ]);
 
   const dom = new JSDOM(
     '<!DOCTYPE html><html data-ag-ux-lang="zh-CN"><body><div class="chat-col"><div id="antigravity.agentSidePanelInputBox"><div data-lexical-editor="true"></div><div class="agy-composer-footer"><div><button type="button">+</button></div></div></div></div></body></html>',
-    { url: 'http://localhost/c/hop-ui-1' }
+    { url: 'http://localhost/c/hop-empty-0' }
   );
-  const prevWin = globalThis.window;
-  const prevDoc = globalThis.document;
-  const prevLoc = globalThis.location;
+  const [prevWin, prevDoc, prevLoc] = [globalThis.window, globalThis.document, globalThis.location];
   const prevLsDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   globalThis.window = dom.window;
   globalThis.document = dom.window.document;
@@ -1263,63 +1227,52 @@ test('Live Lineage Charter UI: expandable 5-section bar, inline input focus pres
 
   try {
     let rev = 1;
+    let pitfalls = [{ id: 'pit:wal1', kind: 'verified_dead_end', tried: 'Raw sqlite open', whyFailed: 'SQLITE_BUSY on WAL', ageHours: 2, sourceCid: 'peer1234abcd', escorted: false }];
     const viewState = {
-      rootCid: 'hop-ui-0',
-      cid: 'hop-ui-1',
-      revision: 1,
-      hopIndex: 1,
-      hopNodes: [
-        { hopIndex: 0, cid: 'hop-ui-0', title: '初始会话', isCurrent: false },
-        { hopIndex: 1, cid: 'hop-ui-1', title: '当前会话', isCurrent: true },
+      rootCid: 'hop-ui-0', cid: 'hop-ui-1', revision: 1, hopIndex: 1,
+      hopNodes: [{ hopIndex: 0, cid: 'hop-ui-0', title: '初始会话', isCurrent: false }, { hopIndex: 1, cid: 'hop-ui-1', title: '当前会话', isCurrent: true }],
+      rootGoal: 'Build v4 escort bar', effectiveGoal: 'Build v4 escort bar', phase: 'EXECUTING', activeWorktreeRoot: '/tmp/wt-live',
+      workspaceTruth: { branch: 'feat/lineage-v4', topLevel: '/tmp/wt-live', headSha: 'a1b2c3d4', dirtyCount: 0, isWorktree: true },
+      latestReceipt: { id: 'rcpt:cp2:1', kind: 'reanchor_injected', compactionNumber: 2, count: 1, items: [{ id: 'v4:veto:1', kind: 'user_veto', statement: 'Zero :has() selectors', evidenceRef: '#S3' }] },
+      v4Items: [
+        { id: 'v4:veto:1', kind: 'user_veto', statement: 'Zero :has() selectors', evidenceRef: '#S3' },
+        { id: 'v4:dead:1', kind: 'verified_dead_end', tried: 'Old inline CRUD bar', whyFailed: 'Form clutter on every turn', reopenIf: 'explicit editor mode', evidenceRef: '#S5' },
       ],
-      rootGoal: 'Build live charter card',
-      effectiveGoal: 'Build live charter card',
-      phase: 'EXECUTING',
-      activeWorktreeRoot: '/tmp/wt-live',
-      milestones: [{ id: 'ms:1', text: 'Backend model', status: 'done' }],
-      guardrails: [{ id: 'grd:1', rule: 'Zero :has()' }],
-      tombstones: [{ id: 'sup:1', text: 'Old single link bar' }],
-      chainArtifacts: [{ name: 'plan.md', path: '/tmp/plan.md', hopIndex: 0 }],
     };
     const makeSummary = () => ({
-      rootCid: 'hop-ui-0',
-      cid: 'hop-ui-1',
-      revision: rev,
-      hopIndex: 1,
-      hopCount: 2,
-      rootGoal: viewState.effectiveGoal,
-      milestoneDone: viewState.milestones.filter((m) => m.status === 'done').length,
-      milestoneTotal: viewState.milestones.length,
-      guardrailCount: viewState.guardrails.length,
-      tombstoneCount: viewState.tombstones.length,
-      artifactCount: 1,
-      phase: viewState.phase,
-      hasUserEdits: true,
+      rootCid: 'hop-ui-0', cid: 'hop-ui-1', revision: rev, hopIndex: 1, hopCount: 2, hasSignal: true, rootGoal: viewState.effectiveGoal,
+      vetoCount: viewState.v4Items.filter((i) => i.kind === 'user_veto').length,
+      deadEndCount: viewState.v4Items.filter((i) => i.kind === 'verified_dead_end').length,
+      quantAnchorCount: viewState.v4Items.filter((i) => i.kind === 'quant_anchor').length,
+      latestReceipt: viewState.latestReceipt, phase: viewState.phase,
     });
 
     const mutations = [];
-    dom.window.__ag_last_metrics = { cascadeId: 'hop-ui-1', metrics: { compactionCount: 2 } };
+    dom.window.__ag_last_metrics = { cascadeId: 'hop-empty-0', metrics: { compactionCount: 0 } };
     dom.window.__agProjectCall = async (action, payload) => {
       if (action === 'anchors.status.get' || action === 'getAnchorsStatus') {
+        if (payload?.cascadeId === 'hop-empty-0') {
+          return { ok: true, compactionCount: 0, handoffRecommended: false, handoffLineage: null, charterSummary: { revision: 0, hasSignal: false, vetoCount: 0, deadEndCount: 0, quantAnchorCount: 0 }, repoPitfalls: [], repoRoot: '/tmp/repo' };
+        }
         return {
-          ok: true,
-          compactionCount: 2,
-          handoffRecommended: true,
+          ok: true, compactionCount: 2, handoffRecommended: true,
           handoffLineage: { ancestors: [{ cid: 'hop-ui-0', title: '初始会话', hopIndex: 0 }], hopIndex: 1, rootCid: 'hop-ui-0' },
-          charterSummary: makeSummary(),
-          repoRoot: '/tmp/repo',
+          charterSummary: makeSummary(), repoPitfalls: pitfalls, workspaceTruth: viewState.workspaceTruth, repoRoot: '/tmp/repo',
         };
       }
       if (action === 'anchors.charter.get' || action === 'getLineageCharter') {
-        return { ok: true, summary: makeSummary(), view: { ...viewState, revision: rev } };
+        return { ok: true, summary: makeSummary(), view: { ...viewState, repoPitfalls: pitfalls, revision: rev }, repoPitfalls: pitfalls };
       }
       if (action === 'anchors.charter.update' || action === 'updateLineageCharter') {
         mutations.push(payload);
-        rev += 1;
-        if (payload.op === 'addGuardrail') {
-          viewState.guardrails = [...viewState.guardrails, { id: `grd:u:${rev}`, rule: payload.text }];
+        if (payload.op === 'escort_repo_pitfalls') {
+          pitfalls = pitfalls.map((p) => ({ ...p, escorted: true }));
+          return { ok: true, count: pitfalls.length, escortedCount: pitfalls.length, summary: makeSummary(), view: { ...viewState, repoPitfalls: pitfalls }, repoPitfalls: pitfalls };
         }
-        return { ok: true, revision: rev, summary: makeSummary(), view: { ...viewState, revision: rev } };
+        if (payload.op === 'resolve_v4_item' || payload.op === 'dismiss_v4_item') {
+          viewState.v4Items = viewState.v4Items.filter((i) => i.id !== payload.id);
+        }
+        return { ok: true, revision: rev, summary: makeSummary(), view: { ...viewState, repoPitfalls: pitfalls }, repoPitfalls: pitfalls };
       }
       return { ok: false };
     };
@@ -1331,32 +1284,44 @@ test('Live Lineage Charter UI: expandable 5-section bar, inline input focus pres
     const prefsStub = { get: () => ({ autonomyProfile: 'guarded', anchorsMode: 'semi' }) };
     let autoRt = null;
     let barRt = null;
-    const anchorsRt = createAnchorsPillRuntime({
-      studioPrefs: prefsStub,
-      onStateChange: () => {
-        autoRt?.sync?.();
-        barRt?.sync?.();
-      },
-    });
+    const anchorsRt = createAnchorsPillRuntime({ studioPrefs: prefsStub, onStateChange: () => { autoRt?.sync?.(); barRt?.sync?.(); } });
     barRt = createHandoffLineageBarRuntime({ handoffController: anchorsRt });
     autoRt = createAutonomyPillRuntime({ studioPrefs: prefsStub, handoffController: anchorsRt });
 
     try {
+      // 1. Empty Hop-0 chat renders 0 pixels (bar stays unmounted/hidden)
+      anchorsRt.sync();
+      await new Promise((r) => setTimeout(r, 25));
+      barRt.sync();
+      const emptyBar = dom.window.document.getElementById('agy-handoff-lineage-bar');
+      assert.equal(Boolean(emptyBar && !emptyBar.hidden), false);
+      assert.equal(dom.window.document.getElementById('antigravity.agentSidePanelInputBox').hasAttribute('data-agy-lineage'), false);
+
+      // 2. Switch to Hop-1 with Escort Receipt, hard-fact counts & Repo Pitfall Radar
+      dom.window.history.pushState({}, '', '/c/hop-ui-1');
+      dom.window.__ag_last_metrics = { cascadeId: 'hop-ui-1', metrics: { compactionCount: 2 } };
       anchorsRt.sync();
       await new Promise((r) => setTimeout(r, 25));
       autoRt.sync();
       barRt.sync();
 
       const bar = dom.window.document.getElementById('agy-handoff-lineage-bar');
+      assert.equal(bar.hidden, false);
       assert.equal(bar.getAttribute('data-lineage-mode'), 'ancestor');
       assert.equal(bar.getAttribute('data-agy-charter'), '1');
-      assert.match(bar.querySelector('.agy-hlb-chip-ms')?.textContent || '', /1\/1/);
+      assert.equal(bar.querySelector('.agy-hlb-receipt-chip')?.textContent, '⚡ 压缩 #2 已补注 1 条');
+      assert.equal(bar.querySelector('.agy-hlb-chip-veto')?.textContent, '1 否决');
+      assert.equal(bar.querySelector('.agy-hlb-chip-dead')?.textContent, '1 死路');
+      assert.equal(bar.querySelector('.agy-hlb-chip-quant')?.hidden, true);
+      assert.equal(bar.querySelector('.agy-hlb-radar-bar')?.hidden, false);
+      assert.match(bar.querySelector('.agy-hlb-radar-text')?.textContent || '', /同仓近 72h 捕获 1 条实测死路/);
 
-      // Open Autonomy popover -> verify charter preview & click Inspect/Edit triggers expansion
+      // 3. Open Autonomy popover -> verify v4 preview & click Inspect expands drawer (zero CRUD inputs)
       const pill = dom.window.document.getElementById('agy-autonomy-pill');
       pill.getBoundingClientRect = () => ({ left: 40, top: 600, right: 160, bottom: 628, width: 120, height: 28 });
       pill.querySelector('.agy-auto-main').click();
       const menu = dom.window.document.getElementById('agy-autonomy-menu');
+      assert.match(menu.querySelector('.agy-am-cp-stats')?.textContent || '', /1 否决 · 1 死路 · ⚡ 压缩 #2 已补注 1 条/);
       const inspectBtn = menu.querySelector('[data-agy-auto-action="handoff-inspect-charter"]');
       assert.ok(inspectBtn);
       inspectBtn.click();
@@ -1366,25 +1331,26 @@ test('Live Lineage Charter UI: expandable 5-section bar, inline input focus pres
       assert.equal(bar.getAttribute('data-expanded'), '1');
       const drawer = bar.querySelector('.agy-hlb-drawer');
       assert.equal(drawer.hidden, false);
-      assert.match(drawer.textContent, /Build live charter card/);
-      assert.match(drawer.textContent, /Zero :has\(\)/);
-      assert.match(drawer.textContent, /Old single link bar/);
+      assert.equal(drawer.querySelectorAll('input, textarea').length, 0);
+      assert.match(drawer.textContent, /Zero :has\(\) selectors/);
+      assert.match(drawer.textContent, /Old inline CRUD bar → Form clutter on every turn/);
+      assert.match(drawer.textContent, /⎇ feat\/lineage-v4/);
 
-      // Typing in guardrail input survives background sync without losing focus or value
-      const inputs = drawer.querySelectorAll('.agy-hlb-inline-add input.agy-hlb-add-input');
-      const grdInput = inputs[1];
-      grdInput.focus();
-      grdInput.value = 'Keep Pure DOM';
-      barRt.sync();
-      assert.equal(dom.window.document.activeElement, grdInput);
-      assert.equal(grdInput.value, 'Keep Pure DOM');
-
-      // Press Enter to submit guardrail mutation
-      grdInput.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      // 4. One-click Repo Pitfall Radar escort + v4 resolve_v4_item & dismiss_v4_item actions
+      bar.querySelector('.agy-hlb-radar-escort')?.click();
       await new Promise((r) => setTimeout(r, 30));
-      assert.equal(mutations.some((m) => m.op === 'addGuardrail' && m.text === 'Keep Pure DOM'), true);
-      assert.match(drawer.textContent, /Keep Pure DOM/);
-      assert.match(drawer.querySelector('.agy-hlb-sync-pill')?.textContent || '', /rev 2/);
+      assert.equal(mutations.some((m) => m.op === 'escort_repo_pitfalls'), true);
+      assert.equal(bar.querySelector('.agy-hlb-radar-bar')?.hidden, true);
+      assert.match(drawer.querySelector('.agy-hlb-sec-pitfalls')?.textContent || '', /已护航 ✓/);
+
+      drawer.querySelector('.agy-hlb-sec-anchors .agy-hlb-v4-act.is-resolve')?.click();
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(mutations.some((m) => m.op === 'resolve_v4_item' && m.id === 'v4:veto:1'), true);
+
+      drawer.querySelector('.agy-hlb-sec-anchors .agy-hlb-v4-act.is-dismiss')?.click();
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(mutations.some((m) => m.op === 'dismiss_v4_item' && m.id === 'v4:dead:1'), true);
+      assert.equal(drawer.querySelector('.agy-hlb-sec-anchors')?.hidden, true);
     } finally {
       autoRt.dispose();
       barRt.dispose();
@@ -1467,45 +1433,16 @@ test('Charter distillation filters polling/table/timestamp noise and extracts CH
   }
 });
 
-test('Charter Flash v2 distillation switches view via background & redistill while keeping user edits and dismissedIds', async () => {
+test('Charter Stage 0 local deterministic distillation & redistill keep user edits and dismissedIds with zero Flash egress', async () => {
   clearPendingHandoffNonces();
-  const { root, stateDir, brainDir, conversationsDir } = createTempHandoffEnv('agy-charter-flash-');
+  const { root, stateDir, brainDir, conversationsDir } = createTempHandoffEnv('agy-charter-local-');
   const configFile = path.join(root, 'suggestions-cfg.json');
   fs.writeFileSync(configFile, JSON.stringify({ apiKey: 'test-flash-key-1234', model: 'gemini-3.8-flash' }), 'utf8');
 
   let fetchCount = 0;
-  let flashVersion = 1;
   const charterFetchImpl = async () => {
     fetchCount += 1;
-    const payload =
-      flashVersion === 1
-        ? {
-            goal: '统一监控多实验训练，冻结 S1/S2 Baseline 并冲刺 LeVi S0 与 GranViT 融合',
-            currentState: '64 卡已完成 S1.5 到 S2 切换且 0 报错，正在补充实验配置表',
-            milestones: [
-              { stage: 'H0', title: '完成 MME-RealWorld full 全量下载与校验', status: 'done' },
-              { stage: 'H1', title: '冻结 BASE-A2 S1.5 配置并启动 64 卡 S2 训练', status: 'active' },
-              { stage: 'Next', title: '调研 GranViT 并开展 LeVi S0 主力冲刺', status: 'pending' },
-            ],
-            guardrails: ['保持 S1-S2 配置冻结不变，仅推进 S0', '精简监控表格浮夸字段'],
-            tombstones: ['放弃 S1.5 前继续迭代 baseline 参数'],
-          }
-        : {
-            goal: 'Second distilled goal should NOT overwrite user override',
-            currentState: 'S2 收尾评测中，准备切换到 S0',
-            milestones: [
-              { stage: 'H0', title: '完成 MME-RealWorld full 全量下载与校验', status: 'done' },
-              { stage: 'H1', title: 'S2 评测收尾并准备 S0 冲刺', status: 'active' },
-            ],
-            guardrails: ['严格冻结 S1-S2 配置'],
-            tombstones: ['旧监控表高噪字段'],
-          };
-    return {
-      ok: true,
-      json: async () => ({
-        candidates: [{ content: { parts: [{ text: JSON.stringify(payload) }] } }],
-      }),
-    };
+    throw new Error('flash_retired_zero_egress');
   };
 
   const opts = { stateDir, brainDir, conversationsDir, configFile, charterFetchImpl };
@@ -1518,102 +1455,94 @@ test('Charter Flash v2 distillation switches view via background & redistill whi
 
   try {
     writeTx('hop-f0', [
-      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>原始冗长口述需求一段</USER_REQUEST>' },
+      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>统一监控多实验训练，冻结 baseline 并冲刺新架构</USER_REQUEST>' },
+      { step_index: 2, source: 'SYSTEM', type: 'CHECKPOINT', content: '## Progress\n- 完成数据全量校验\n## Next Steps\n- 启动 S2 阶段训练' },
     ]);
     registerPendingHandoffNonce({ nonce: 'f1112223', fromCid: 'hop-f0', compactionCount: 2 });
     recordHandoffLineage({ fromCid: 'hop-f0', toCid: 'hop-f1', nonce: 'f1112223', fromTitle: 'Root', title: 'Root · 续' }, opts);
     writeTx('hop-f1', [
       { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>冻结 S1-S2 配置，接下来跑 S0</USER_REQUEST>' },
+      { step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', content: '执行中', tool_calls: [{ name: 'update_steps', args: { steps: [{ title: '启动 S0 主力冲刺', status: 'in_progress' }] } }] },
     ]);
 
-    // 1. Opening Charter kicks off async Flash distillation -> transitions to `ready`
     const first = buildCharterViewModel('hop-f1', paths, { opts });
-    assert.equal(first.view.distillStatus, 'distilling');
-    assert.equal(fetchCount, 1);
+    assert.equal(first.view.distillStatus, 'local');
+    assert.match(first.view.effectiveGoal, /统一监控多实验训练/);
+    assert.equal(first.view.currentState, '启动 S0 主力冲刺');
+    assert.ok(first.view.milestones.length >= 2);
+    assert.equal(fetchCount, 0);
 
-    await new Promise((r) => setTimeout(r, 30));
-    const afterReady = buildCharterViewModel('hop-f1', paths, { opts });
-    assert.equal(afterReady.view.distillStatus, 'ready');
-    assert.match(afterReady.view.effectiveGoal, /统一监控多实验训练/);
-    assert.match(afterReady.view.currentState, /64 卡已完成/);
-    assert.equal(afterReady.view.milestones[0].stage, 'H0');
-    assert.equal(afterReady.view.milestones[2].stage, 'Next');
-    assert.equal(fetchCount, 1, 'identical evidenceHash hits cached v2 distilled charter without re-fetching');
-
-    // 2. User edits goal override and dismisses H0 milestone, then runs explicit `redistillLineageCharter`
     updateLineageCharter({ cascadeId: 'hop-f1', op: 'setGoal', text: '用户锁定的权威目标' }, paths, opts);
-    const msH0 = afterReady.view.milestones[0];
+    const msH0 = first.view.milestones[0];
     updateLineageCharter({ cascadeId: 'hop-f1', op: 'removeMilestone', id: msH0.id }, paths, opts);
 
-    flashVersion = 2;
     const red = await redistillLineageCharter({ cascadeId: 'hop-f1' }, paths, opts);
     assert.equal(red.ok, true);
     assert.equal(red.distilled, true);
-    assert.equal(red.distillStatus, 'ready');
-    assert.equal(fetchCount, 2);
-    assert.equal(red.view.effectiveGoal, '用户锁定的权威目标', 'explicit userGoalOverride must outrank distilled goal');
-    assert.equal(red.view.milestones.some((m) => m.id === msH0.id), false, 'dismissed distilled milestone stays dismissed');
-    assert.ok(red.view.milestones.some((m) => m.text.includes('S2 评测收尾')));
+    assert.equal(red.distillStatus, 'local');
+    assert.equal(fetchCount, 0);
+    assert.equal(red.view.effectiveGoal, '用户锁定的权威目标', 'explicit userGoalOverride must outrank local goal');
+    assert.equal(red.view.milestones.some((m) => m.id === msH0.id), false, 'dismissed milestone stays dismissed');
+    assert.ok(red.view.milestones.some((m) => m.text.includes('启动 S0 主力冲刺')));
   } finally {
     clearPendingHandoffNonces();
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
-test('Live Lineage Charter Card UI renders distill badge, currentState strip, stage pills & redistill button', async () => {
+test('Live Lineage v4 Card UI renders hide-empty Escort Receipt, Verified Session Anchors, Workspace Truth & local refresh', async () => {
   const { JSDOM } = await import('jsdom');
-  const { createLineageCharterCardView } = await import(
-    pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'lineage-charter-card.mjs')).href
-  );
-
+  const { createLineageCharterCardView } = await import(pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'lineage-charter-card.mjs')).href);
   const dom = new JSDOM('<!DOCTYPE html><body></body>');
-  const prevWin = globalThis.window;
-  const prevDoc = globalThis.document;
+  const [prevWin, prevDoc] = [globalThis.window, globalThis.document];
   globalThis.window = dom.window;
   globalThis.document = dom.window.document;
 
   try {
     const ops = [];
-    const card = createLineageCharterCardView({
-      onMutate: async (patch) => {
-        ops.push(patch);
-        return true;
-      },
-    });
+    const card = createLineageCharterCardView({ onMutate: async (patch) => { ops.push(patch); return true; } });
     dom.window.document.body.appendChild(card.el);
     card.render({
-      cid: 'ui-distill-1',
-      expanded: true,
-      loading: false,
-      isZh: true,
+      cid: 'ui-v4-1', expanded: true, loading: false, isZh: true,
       view: {
-        rootCid: 'ui-distill-0',
-        cid: 'ui-distill-1',
-        revision: 0,
-        hopIndex: 1,
-        hopNodes: [
-          { hopIndex: 0, cid: 'ui-distill-0', title: 'Root', isCurrent: false },
-          { hopIndex: 1, cid: 'ui-distill-1', title: 'Now', isCurrent: true },
+        rootCid: 'ui-v4-0', cid: 'ui-v4-1', revision: 0, hopIndex: 1,
+        hopNodes: [{ hopIndex: 0, cid: 'ui-v4-0', title: 'Root', isCurrent: false }, { hopIndex: 1, cid: 'ui-v4-1', title: 'Now', isCurrent: true }],
+        effectiveGoal: '保持 S1.5 冻结并推进 S2',
+        latestReceipt: { id: 'rcpt:cp3:1', kind: 'reanchor_injected', compactionNumber: 3, count: 1, items: [{ id: 'v4:veto:s15', kind: 'user_veto', statement: '严禁修改 S1.5 冻结权重', evidenceRef: '#S8' }] },
+        v4Items: [
+          { id: 'v4:veto:s15', kind: 'user_veto', statement: '严禁修改 S1.5 冻结权重', evidenceRef: '#S8' },
+          { id: 'v4:dead:bs', kind: 'verified_dead_end', tried: 'GBS=512', whyFailed: 'OOM on 8x80GB', reopenIf: '启用 activation offload', evidenceRef: '#S12' },
+          { id: 'v4:qa:lr', kind: 'quant_anchor', metricOrKey: 'lr', value: '1e-5', evidenceRef: '#S14' },
         ],
-        rootGoal: 'Raw goal',
-        effectiveGoal: '提炼后的清晰主线目标',
-        currentState: '已完成 S1.5 冻结，正在推进 64 卡 S2 训练',
-        distillStatus: 'ready',
-        distilledAtMs: 123456,
-        milestones: [{ id: 'dms:1', stage: 'H1', text: '冻结 S1.5 配置并拉起 S2', status: 'active' }],
-        guardrails: [{ id: 'dgrd:1', rule: '保持 S1-S2 冻结' }],
-        tombstones: [],
-        chainArtifacts: [],
+        repoPitfalls: [],
+        workspaceTruth: { branch: 'feat/s2', topLevel: '/tmp/wt-s2', headSha: 'deadbeef', dirtyCount: 2, isWorktree: true },
       },
     });
 
-    assert.equal(card.el.querySelector('.agy-hlb-distill-pill')?.textContent, '✦ AI 提炼');
-    assert.match(card.el.querySelector('.agy-hlb-state-line')?.textContent || '', /当前进展：已完成 S1\.5 冻结/);
-    assert.equal(card.el.querySelector('.agy-hlb-ms-stage')?.textContent, 'H1');
+    assert.equal(card.el.querySelector('.agy-hlb-distill-pill'), null);
+    assert.equal(card.el.querySelectorAll('input, textarea').length, 0);
+    assert.equal(card.el.querySelector('.agy-hlb-sec-receipt')?.hidden, false);
+    assert.equal(card.el.querySelector('.agy-hlb-receipt-title')?.textContent, '⚡ 压缩 #3 已补注 1 条原生摘要遗漏项');
+    assert.equal(card.el.querySelector('.agy-hlb-sec-pitfalls')?.hidden, true);
+    assert.equal(card.el.querySelectorAll('.agy-hlb-sec-anchors .agy-hlb-v4-item').length, 3);
+    assert.match(card.el.querySelector('.agy-hlb-sec-anchors')?.textContent || '', /GBS=512 → OOM on 8x80GB/);
+    assert.match(card.el.querySelector('.agy-hlb-sec-anchors')?.textContent || '', /重开条件：启用 activation offload/);
+    assert.match(card.el.querySelector('.agy-hlb-sec-anchors')?.textContent || '', /lr = 1e-5/);
+    assert.match(card.el.querySelector('.agy-hlb-truth-row')?.textContent || '', /⎇ feat\/s2/);
+    assert.match(card.el.querySelector('.agy-hlb-truth-row')?.textContent || '', /2 项未提交/);
 
+    card.el.querySelector('.agy-hlb-sec-receipt .agy-hlb-v4-act.is-dismiss')?.click();
+    card.el.querySelector('.agy-hlb-sec-anchors .agy-hlb-v4-act.is-resolve')?.click();
     card.el.querySelector('.agy-hlb-redistill-btn')?.click();
     await new Promise((r) => setTimeout(r, 10));
-    assert.deepEqual(ops, [{ op: 'redistill' }]);
+    assert.deepEqual(ops, [{ op: 'dismiss_v4_item', id: 'v4:veto:s15' }, { op: 'resolve_v4_item', id: 'v4:veto:s15' }, { op: 'redistill' }]);
+
+    // Empty view hides all 5 content sections and shows single quiet empty note
+    card.render({ cid: 'ui-v4-1', expanded: true, loading: false, isZh: true, view: { rootCid: 'ui-v4-1', cid: 'ui-v4-1', effectiveGoal: '', rootGoal: '', v4Items: [], hopNodes: [] } });
+    for (const cls of ['.agy-hlb-sec-goal', '.agy-hlb-sec-receipt', '.agy-hlb-sec-anchors', '.agy-hlb-sec-pitfalls', '.agy-hlb-sec-hops']) {
+      assert.equal(card.el.querySelector(cls)?.hidden, true);
+    }
+    assert.equal(card.el.querySelector('.agy-hlb-empty')?.hidden, false);
   } finally {
     globalThis.window = prevWin;
     globalThis.document = prevDoc;
@@ -1621,111 +1550,61 @@ test('Live Lineage Charter Card UI renders distill badge, currentState strip, st
   }
 });
 
-test('Live Lineage Charter Card UI renders pinnedTargets chips inside Goal section, updates viewSig & dismisses with ptgt id', async () => {
+test('Live Lineage v4 Card UI renders Repo Pitfall Radar (escort/dismiss), invalidates viewSig on quant_anchor edits & supports read-only legacy fallback', async () => {
   const { JSDOM } = await import('jsdom');
-  const { createLineageCharterCardView } = await import(
-    pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'lineage-charter-card.mjs')).href
-  );
-
+  const { createLineageCharterCardView } = await import(pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'lineage-charter-card.mjs')).href);
   const dom = new JSDOM('<!DOCTYPE html><body></body>');
-  const prevWin = globalThis.window;
-  const prevDoc = globalThis.document;
+  const [prevWin, prevDoc] = [globalThis.window, globalThis.document];
   globalThis.window = dom.window;
   globalThis.document = dom.window.document;
 
   try {
     const ops = [];
-    const card = createLineageCharterCardView({
-      onMutate: async (patch) => {
-        ops.push(patch);
-        return true;
-      },
-    });
+    const card = createLineageCharterCardView({ onMutate: async (patch) => { ops.push(patch); return true; } });
     dom.window.document.body.appendChild(card.el);
+    const baseView = { rootCid: 'ui-radar-0', cid: 'ui-radar-1', revision: 1, hopIndex: 0, hopNodes: [], rootGoal: '', effectiveGoal: '', v4Items: [], repoPitfalls: [] };
 
-    const baseView = {
-      rootCid: 'ui-ptgt-0',
-      cid: 'ui-ptgt-1',
-      revision: 1,
-      hopIndex: 1,
-      hopNodes: [
-        { hopIndex: 0, cid: 'ui-ptgt-0', title: 'Root', isCurrent: false },
-        { hopIndex: 1, cid: 'ui-ptgt-1', title: 'Now', isCurrent: true },
-      ],
-      rootGoal: 'Optimize model metrics',
-      effectiveGoal: 'Optimize model metrics',
-      currentState: '',
-      distillStatus: 'ready',
-      distilledAtMs: 123456,
-      milestones: [],
-      guardrails: [],
-      tombstones: [],
-      chainArtifacts: [],
-    };
+    card.render({ cid: 'ui-radar-1', expanded: true, loading: false, isZh: false, view: baseView });
+    assert.equal(card.el.querySelector('.agy-hlb-sec-pitfalls')?.hidden, true);
+    assert.equal(card.el.querySelector('.agy-hlb-sec-anchors')?.hidden, true);
 
-    // 1. Empty pinnedTargets -> row stays hidden / omitted
     card.render({
-      cid: 'ui-ptgt-1',
-      expanded: true,
-      loading: false,
-      isZh: false,
-      view: { ...baseView, pinnedTargets: [] },
-    });
-    const targetsWrap = card.el.querySelector('.agy-hlb-targets');
-    assert.ok(targetsWrap && card.el.querySelector('.agy-hlb-sec-goal')?.contains(targetsWrap));
-    assert.equal(targetsWrap.hidden, true);
-    assert.equal(card.el.querySelectorAll('.agy-hlb-target-chip').length, 0);
-
-    // 2. Non-empty pinnedTargets -> viewSig updates and chips render inside Goal section
-    card.render({
-      cid: 'ui-ptgt-1',
-      expanded: true,
-      loading: false,
-      isZh: false,
+      cid: 'ui-radar-1', expanded: true, loading: false, isZh: false,
       view: {
         ...baseView,
-        pinnedTargets: [
-          { id: 'ptgt:video1', key: 'video:gain', text: '视频>=2.0', hopIndex: 0 },
-          { id: 'ptgt:lat1', key: 'latency:ms', text: '延迟 <= 25ms', hopIndex: 1 },
+        v4Items: [{ id: 'v4:qa:1', kind: 'quant_anchor', metricOrKey: 'video_gain', value: '>=2.0', evidenceRef: '#S4' }],
+        repoPitfalls: [
+          { id: 'pit:1', tried: 'pip install flash-attn', whyFailed: 'ABI mismatch', ageHours: 3, sourceCid: 'chat1111aaaa', escorted: false },
+          { id: 'pit:2', tried: 'git push --tags', whyFailed: 'blocked by pre-push hook', ageHours: 1, sourceCid: 'chat2222bbbb', escorted: true },
         ],
       },
     });
-    assert.equal(targetsWrap.hidden, false);
-    const chips = [...card.el.querySelectorAll('.agy-hlb-target-chip')];
-    assert.equal(chips.length, 2);
-    assert.equal(chips[0].querySelector('.agy-hlb-target-text')?.textContent, '视频>=2.0');
-    assert.equal(chips[1].querySelector('.agy-hlb-target-text')?.textContent, '延迟 <= 25ms');
+    const secPit = card.el.querySelector('.agy-hlb-sec-pitfalls');
+    assert.equal(secPit.hidden, false);
+    const pitRows = [...secPit.querySelectorAll('.agy-hlb-v4-item')];
+    assert.equal(pitRows.length, 2);
+    assert.match(pitRows[0].textContent || '', /pip install flash-attn → ABI mismatch/);
+    assert.match(pitRows[1].textContent || '', /Escorted ✓/);
 
-    // 3. Clicking × triggers dismiss RPC with t.id
-    chips[1].querySelector('.agy-hlb-target-rm')?.click();
+    pitRows[0].querySelector('.agy-hlb-radar-btn')?.click();
+    secPit.querySelector('.agy-hlb-sec-hdr .agy-hlb-radar-btn')?.click();
+    pitRows[1].querySelector('.agy-hlb-v4-act.is-dismiss')?.click();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(ops, [{ op: 'escort_repo_pitfalls', ids: ['pit:1'], id: 'pit:1' }, { op: 'escort_repo_pitfalls' }, { op: 'dismiss_repo_pitfall', id: 'pit:2' }]);
+
+    // Updating quant_anchor value (same count/revision) invalidates viewSig and re-renders
+    card.render({ cid: 'ui-radar-1', expanded: true, loading: false, isZh: false, view: { ...baseView, v4Items: [{ id: 'v4:qa:1', kind: 'quant_anchor', metricOrKey: 'video_gain', value: '>=2.5', evidenceRef: '#S4' }] } });
+    assert.equal(card.el.querySelector('.agy-hlb-sec-anchors .agy-hlb-v4-main')?.textContent, 'video_gain = >=2.5');
+    assert.equal(secPit.hidden, true);
+
+    // Legacy read-only fallback renders pinnedTargets inside Anchors and dismisses with ptgt id
+    ops.length = 0;
+    card.render({ cid: 'ui-radar-1', expanded: true, loading: false, isZh: false, view: { ...baseView, pinnedTargets: [{ id: 'ptgt:lat1', text: 'latency <= 25ms', hopIndex: 1 }] } });
+    assert.equal(card.el.querySelector('.agy-hlb-sec-anchors')?.hidden, false);
+    assert.equal(card.el.querySelector('.agy-hlb-sec-anchors .agy-hlb-v4-main')?.textContent, 'latency <= 25ms');
+    card.el.querySelector('.agy-hlb-sec-anchors .agy-hlb-v4-act.is-dismiss')?.click();
     await new Promise((r) => setTimeout(r, 10));
     assert.deepEqual(ops, [{ op: 'dismiss', id: 'ptgt:lat1' }]);
-
-    // 4. Updating pinnedTargets text (same count/revision) invalidates viewSig and re-renders
-    card.render({
-      cid: 'ui-ptgt-1',
-      expanded: true,
-      loading: false,
-      isZh: false,
-      view: {
-        ...baseView,
-        pinnedTargets: [{ id: 'ptgt:video1', key: 'video:gain', text: '视频>=2.5', hopIndex: 1 }],
-      },
-    });
-    const updatedChips = [...card.el.querySelectorAll('.agy-hlb-target-chip')];
-    assert.equal(updatedChips.length, 1);
-    assert.equal(updatedChips[0].querySelector('.agy-hlb-target-text')?.textContent, '视频>=2.5');
-
-    // 5. Clearing pinnedTargets back to empty hides row again
-    card.render({
-      cid: 'ui-ptgt-1',
-      expanded: true,
-      loading: false,
-      isZh: false,
-      view: { ...baseView, pinnedTargets: [] },
-    });
-    assert.equal(targetsWrap.hidden, true);
-    assert.equal(card.el.querySelectorAll('.agy-hlb-target-chip').length, 0);
   } finally {
     globalThis.window = prevWin;
     globalThis.document = prevDoc;
@@ -2204,27 +2083,17 @@ test('Pillar 1 charter-evidence: fork tip resolution (.db/.db-wal/transcript/edg
   }
 });
 
-test('Pillar 1 charter-distill & lineage-charter: O(1) sealed cache, structural hash, tip-only/9-hop, mid-hop refresh, ancestor isolation & regex/paren fixes', async () => {
+test('Pillar 1 charter-distill & lineage-charter: O(1) sealed cache, 9-hop local projection, ancestor view, dismissedTexts & overflow isolation', async () => {
   clearPendingHandoffNonces();
   const { root, stateDir, brainDir, conversationsDir } = createTempHandoffEnv('agy-charter-p1-');
   const configFile = path.join(root, 'suggestions-cfg.json');
   fs.writeFileSync(configFile, JSON.stringify({ apiKey: 'test-key-p1-1234', model: 'gemini-3.8-flash' }), 'utf8');
 
-  const recordedFlashRequests = [];
-  let flashResponseFactory = null;
-  const charterFetchImpl = async (_url, init) => {
-    const body = JSON.parse(init.body);
-    const compactInput = JSON.parse(body.contents[0].parts[0].text);
-    recordedFlashRequests.push(compactInput);
-    const payload = flashResponseFactory(compactInput);
-    return {
-      ok: true,
-      json: async () => ({
-        candidates: [{ content: { parts: [{ text: JSON.stringify(payload) }] } }],
-      }),
-    };
+  let fetchCalls = 0;
+  const charterFetchImpl = async () => {
+    fetchCalls += 1;
+    throw new Error('flash_retired_zero_egress');
   };
-
   const opts = { stateDir, brainDir, conversationsDir, configFile, charterFetchImpl };
   const paths = { stateDir, brainDir, conversationsDir };
   const writeTx = (cid, steps) => {
@@ -2234,30 +2103,20 @@ test('Pillar 1 charter-distill & lineage-charter: O(1) sealed cache, structural 
   };
 
   try {
-    // 1. 9-hop chain + GUARDRAIL_CUE_RE ("考虑要不要") + balanced parens
+    // 1. 9-hop chain + GUARDRAIL_CUE_RE ("考虑要不要") + KV supersession for tombstone check
     for (let i = 0; i < 9; i += 1) {
       const cid = `h9-${i}`;
-      const steps = [
-        {
-          step_index: 1,
-          source: 'USER_EXPLICIT',
-          type: 'USER_INPUT',
-          content:
-            i === 0
-              ? '<USER_REQUEST>Build 9-hop trainer; 我现在还在考虑要不要使用FA2，不要直接开启未经验证的脚本</USER_REQUEST>'
-              : `<USER_REQUEST>Execute phase ${i} training run</USER_REQUEST>`,
-        },
-        { step_index: 2, source: 'SYSTEM', type: 'CHECKPOINT', content: `## Progress\n- Completed hop ${i} tasks` },
-      ];
-      if (i === 8) {
-        steps.push({
-          step_index: 3,
-          source: 'MODEL',
-          type: 'PLANNER_RESPONSE',
-          content: 'Initial tip reply',
-          tool_calls: [{ name: 'update_steps', args: { steps: [{ title: 'Live step 1', status: 'in_progress' }] } }],
-        });
-      }
+      const steps =
+        i === 0
+          ? [
+              { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Build 9-hop trainer; 不要直接开启未经验证的脚本</USER_REQUEST>' },
+              { step_index: 2, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>当前推理端口设为 PORT=8080</USER_REQUEST>' },
+              { step_index: 3, source: 'SYSTEM', type: 'CHECKPOINT', content: `## Progress\n- Completed hop ${i} tasks` },
+            ]
+          : [
+              { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: `<USER_REQUEST>Execute phase ${i} training run</USER_REQUEST>` },
+              { step_index: 2, source: 'SYSTEM', type: 'CHECKPOINT', content: `## Progress\n- Completed hop ${i} tasks` },
+            ];
       writeTx(cid, steps);
       if (i > 0) {
         registerPendingHandoffNonce({ nonce: `9000000${i}`, fromCid: `h9-${i - 1}`, compactionCount: 2 });
@@ -2265,87 +2124,36 @@ test('Pillar 1 charter-distill & lineage-charter: O(1) sealed cache, structural 
       }
     }
 
-    // Write a pure-consideration "考虑要不要" turn on a separate step to confirm GUARDRAIL_CUE_RE does NOT match it
     writeTx('h9-8', [
       { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>我现在还在考虑要不要调整批大小</USER_REQUEST>' },
-      { step_index: 2, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>先跑 9-hop 最终校验</USER_REQUEST>' },
+      { step_index: 2, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>改为 PORT=9090，先跑 9-hop 最终校验</USER_REQUEST>' },
       { step_index: 3, source: 'SYSTEM', type: 'CHECKPOINT', content: '## Progress\n- Completed hop 8 checkpoint' },
-      {
-        step_index: 4,
-        source: 'MODEL',
-        type: 'PLANNER_RESPONSE',
-        content: 'Streaming assistant tail',
-        tool_calls: [{ name: 'update_steps', args: { steps: [{ title: 'Live step alpha', status: 'in_progress' }] } }],
-      },
+      { step_index: 4, source: 'MODEL', type: 'PLANNER_RESPONSE', content: 'Streaming assistant tail', tool_calls: [{ name: 'update_steps', args: { steps: [{ title: 'Live step alpha', status: 'in_progress' }] } }] },
     ]);
-
-    flashResponseFactory = (input) => {
-      if (input.mode === 'tip_only') {
-        return {
-          goal: input.priorSummary.goal,
-          currentState: 'Refreshed tip state from Flash',
-          milestones: [
-            { stage: `H${input.tipHopIndex}`, title: 'Tip-only updated milestone', status: 'active' },
-            { stage: 'Next', title: 'Ship final tip verification', status: 'pending' },
-          ],
-          guardrails: ['Do not run unverified scripts'],
-          tombstones: ['Dropped old baseline'],
-        };
-      }
-      return {
-        goal: 'Complete 9-hop training & verification cleanly',
-        currentState: 'Running hop 8 checks',
-        milestones: [
-          ...Array.from({ length: 9 }, (_, idx) => ({
-            stage: `H${idx}`,
-            title: `Complete hop ${idx} training stage`,
-            status: idx < 8 ? 'done' : 'active',
-          })),
-          { stage: 'Next', title: 'Finalize release validation', status: 'pending' },
-        ],
-        guardrails: ['Do not run unverified scripts'],
-        tombstones: ['Dropped old baseline'],
-      };
-    };
 
     const t0 = 1_796_000_000_000;
     const firstBuilt = syncAndBuildLineageCharter('h9-8', paths, { persist: true, opts: { ...opts, now: t0 } });
     assert.equal(firstBuilt.guardrails.some((g) => g.rule.includes('考虑要不要调整批大小')), false, 'GUARDRAIL_CUE_RE must not false-positive on 考虑要不要');
     assert.match(firstBuilt.charterMarkdown, /\*\*Original Root Goal \(Hop 0 `h9-0`\)\*\*/);
-    assert.equal(firstBuilt.distillStatus, 'distilling');
-    assert.equal(recordedFlashRequests.length, 1);
-    assert.equal(recordedFlashRequests[0].mode, 'full');
+    assert.equal(firstBuilt.distillStatus, 'local');
+    assert.equal(firstBuilt.currentState, 'Live step alpha');
+    assert.equal(fetchCalls, 0);
 
-    await new Promise((r) => setTimeout(r, 35));
-    const afterFull = syncAndBuildLineageCharter('h9-8', paths, { persist: true, opts: { ...opts, now: t0 + 1000 } });
-    assert.equal(afterFull.distillStatus, 'ready');
-    assert.equal(afterFull.milestones.length, 10, '9-hop full mode preserves H0..H8 + Next (10 milestones > old 8 cap)');
-    assert.equal(afterFull.currentState, 'Live step alpha', 'prefers live in_progress update_steps text when hasV3');
-
-    const storedDoc = JSON.parse(fs.readFileSync(path.join(stateDir, 'lineage-charter', 'h9-0.json'), 'utf8'));
-    assert.equal(storedDoc.derivedSummary.sealedUpToHop, 7);
-    assert.equal(storedDoc.derivedSummary.sealedMilestones.length, 8);
-    assert.ok(storedDoc.hopEvidenceCache['h9-0']?.evidence?.fullCid === 'h9-0', 'persists sealed hopEvidenceCache');
+    const h9TipStorage = resolveCharterStorageContext('h9-8', paths);
+    const storedDoc = JSON.parse(fs.readFileSync(h9TipStorage.charterFile, 'utf8'));
+    assert.equal(storedDoc.schema, 4);
+    assert.ok(storedDoc.hopEvidenceCache['h9-0']?.evidence?.fullCid === 'h9-0', 'persists sealed hopEvidenceCache in lineage-v4');
 
     // Verify O(1) sealed cache reuse via collectChainDistillEvidence
     const h0Size = fs.statSync(path.join(brainDir, 'h9-0', '.system_generated', 'logs', 'transcript_full.jsonl')).size;
-    const sentinelEv = collectChainDistillEvidence(afterFull.tipHopNodes, paths, {
+    const sentinelEv = collectChainDistillEvidence(firstBuilt.tipHopNodes, paths, {
       cachedDigests: {
         'h9-0': {
           size: h0Size,
           evidence: {
-            hop: 'H0',
-            hopIndex: 0,
-            cid: 'h9-0',
-            fullCid: 'h9-0',
-            title: 'Sentinel Cached Title',
-            isCurrent: false,
+            hop: 'H0', hopIndex: 0, cid: 'h9-0', fullCid: 'h9-0', title: 'Sentinel Cached Title', isCurrent: false,
             checkpoint: { overview: 'CACHED_SENTINEL', doneBullets: [], nextBullets: [], constraintBullets: [] },
-            latestSteps: [],
-            userTurns: ['cached turn'],
-            totalUserTurns: 1,
-            assistantTail: '',
-            artifacts: [],
+            latestSteps: [], userTurns: ['cached turn'], totalUserTurns: 1, assistantTail: '', artifacts: [],
           },
         },
       },
@@ -2353,91 +2161,49 @@ test('Pillar 1 charter-distill & lineage-charter: O(1) sealed cache, structural 
     assert.equal(sentinelEv.hops[0].checkpoint.overview, 'CACHED_SENTINEL', 'reuses sealed hop evidence when file size matches');
     assert.equal(sentinelEv.updatedDigests['h9-0'], undefined, 'cache hit omits unchanged sealed hop from updatedDigests');
 
-    // 2. Volatile tip updates (assistantTail + update_steps + 1 non-decision user turn) keep evidenceHash identical -> zero Flash calls, live currentState updates!
+    // 2. Live update_steps updates currentState deterministically with zero HTTP calls
     writeTx('h9-8', [
       { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>我现在还在考虑要不要调整批大小</USER_REQUEST>' },
-      { step_index: 2, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>先跑 9-hop 最终校验</USER_REQUEST>' },
+      { step_index: 2, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>改为 PORT=9090，先跑 9-hop 最终校验</USER_REQUEST>' },
       { step_index: 3, source: 'SYSTEM', type: 'CHECKPOINT', content: '## Progress\n- Completed hop 8 checkpoint' },
-      { step_index: 4, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>把日志再看一下</USER_REQUEST>' },
-      {
-        step_index: 5,
-        source: 'MODEL',
-        type: 'PLANNER_RESPONSE',
-        content: 'Brand new streaming reply',
-        tool_calls: [{ name: 'update_steps', args: { steps: [{ title: 'Live step beta', status: 'in_progress' }] } }],
-      },
+      { step_index: 4, source: 'MODEL', type: 'PLANNER_RESPONSE', content: 'Brand new streaming reply', tool_calls: [{ name: 'update_steps', args: { steps: [{ title: 'Live step beta', status: 'in_progress' }] } }] },
     ]);
     const volatileRes = syncAndBuildLineageCharter('h9-8', paths, { persist: true, opts: { ...opts, now: t0 + 60_000 } });
-    assert.equal(recordedFlashRequests.length, 1, 'volatile tip updates do NOT re-trigger Flash');
-    assert.equal(volatileRes.currentState, 'Live step beta', 'live update_steps still updates currentState deterministically');
+    assert.equal(volatileRes.currentState, 'Live step beta');
+    assert.equal(fetchCalls, 0);
 
-    // 3. Ancestor view (viewing h9-2) must skip distillation & never clobber 9-hop derivedSummary!
+    // 3. Ancestor view (viewing h9-2) resolves full 9-hop tip view without mutating h9-8
     const ancView = buildCharterViewModel('h9-2', paths, { opts: { ...opts, now: t0 + 90_000 } });
     assert.equal(ancView.view.isAncestorView, true);
     assert.equal(ancView.view.tipCid, 'h9-8');
     assert.equal(ancView.view.hopIndex, 2);
     assert.equal(ancView.view.hopNodes.length, 9);
     assert.equal(ancView.view.hopNodes[2].isCurrent, true);
-    assert.equal(ancView.view.milestones.length, 10, 'ancestor view preserves full 9-hop milestones');
-    assert.equal(recordedFlashRequests.length, 1, 'ancestor view skips background distillation');
 
-    // 4. Mid-hop refresh: >=3 new substantive user turns, only fires once >= 20 min elapsed, using tip_only mode!
-    writeTx('h9-8', [
-      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>我现在还在考虑要不要调整批大小</USER_REQUEST>' },
-      { step_index: 2, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>先跑 9-hop 最终校验</USER_REQUEST>' },
-      { step_index: 3, source: 'SYSTEM', type: 'CHECKPOINT', content: '## Progress\n- Completed hop 8 checkpoint' },
-      { step_index: 4, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>把日志再看一下</USER_REQUEST>' },
-      { step_index: 5, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>补测第二组数据切片</USER_REQUEST>' },
-      { step_index: 6, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>核对指标表第3列</USER_REQUEST>' },
-    ]);
-    syncAndBuildLineageCharter('h9-8', paths, { persist: true, opts: { ...opts, now: t0 + 10 * 60 * 1000 } });
-    assert.equal(recordedFlashRequests.length, 1, 'mid-hop refresh waits until 20 min elapsed');
-
-    syncAndBuildLineageCharter('h9-8', paths, { persist: true, opts: { ...opts, now: t0 + 25 * 60 * 1000 } });
-    assert.equal(recordedFlashRequests.length, 2, 'mid-hop refresh fires after >=3 turns & >=20m');
-    assert.equal(recordedFlashRequests[1].mode, 'tip_only', 'mid-hop refresh runs in tip_only mode');
-    assert.equal(recordedFlashRequests[1].priorSummary.sealedMilestones.length, 8);
-    await new Promise((r) => setTimeout(r, 35));
-
-    const afterTipOnly = syncAndBuildLineageCharter('h9-8', paths, { persist: true, opts: { ...opts, now: t0 + 25 * 60 * 1000 + 50 } });
-    assert.ok(afterTipOnly.milestones.some((m) => m.text === 'Tip-only updated milestone'));
-    assert.equal(afterTipOnly.milestones.filter((m) => m.hopIndex < 8).length, 8, 'sealed milestones frozen verbatim');
-
-    // 5. Adding 10th hop crosses seal boundary (sealedUpToHop 7 < 8) -> full mode runs again & seals H8
+    // 4. 10th hop + dismissing guardrail/tombstone stores dismissedTexts & prevents resurrection across redistill
     registerPendingHandoffNonce({ nonce: '90000009', fromCid: 'h9-8', compactionCount: 2 });
     recordHandoffLineage({ fromCid: 'h9-8', toCid: 'h9-9', nonce: '90000009', fromTitle: 'Hop 8', title: 'Hop 9' }, opts);
     writeTx('h9-9', [
       { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Finalize hop 9 release</USER_REQUEST>' },
     ]);
-    syncAndBuildLineageCharter('h9-9', paths, { persist: true, opts: { ...opts, now: t0 + 30 * 60 * 1000 } });
-    assert.equal(recordedFlashRequests.length, 3);
-    assert.equal(recordedFlashRequests[2].mode, 'full', 'new hop triggers seal-boundary full distillation');
-    await new Promise((r) => setTimeout(r, 35));
-
-    // 6. Dismissing milestone/guardrail/tombstone stores dismissedTexts & redistill from ancestor uses full chain
-    const h9DocBefore = syncAndBuildLineageCharter('h9-9', paths, { opts: { ...opts, skipDistill: true } });
-    const grd0 = h9DocBefore.mergedGuardrails.find((g) => g.source === 'distilled');
-    const tomb0 = h9DocBefore.tombstones.find((t) => t.source === 'distilled');
+    const h9DocBefore = syncAndBuildLineageCharter('h9-9', paths, { persist: true, opts });
+    const grd0 = h9DocBefore.mergedGuardrails.find((g) => g.rule.includes('不要直接开启未经验证的脚本'));
+    const tomb0 = h9DocBefore.tombstones[0];
+    assert.ok(grd0 && tomb0, 'auto guardrail and superseded decision tombstone extracted locally');
     updateLineageCharter({ cascadeId: 'h9-9', op: 'removeGuardrail', id: grd0.id }, paths, opts);
     updateLineageCharter({ cascadeId: 'h9-9', op: 'removeTombstone', id: tomb0.id }, paths, opts);
-    const savedAfterRm = JSON.parse(fs.readFileSync(path.join(stateDir, 'lineage-charter', 'h9-0.json'), 'utf8'));
+    const h99Storage = resolveCharterStorageContext('h9-9', paths);
+    const savedAfterRm = JSON.parse(fs.readFileSync(h99Storage.charterFile, 'utf8'));
     assert.ok(savedAfterRm.dismissedTexts.includes(grd0.rule));
     assert.ok(savedAfterRm.dismissedTexts.includes(tomb0.text));
 
-    // Redistill triggered from ancestor h9-2 distills against all 10 hops (tipHopNodes), not truncated to 3!
-    const ancRedistill = await redistillLineageCharter({ cascadeId: 'h9-2' }, paths, { ...opts, now: t0 + 35 * 60 * 1000 });
-    assert.equal(ancRedistill.ok, true);
-    assert.equal(recordedFlashRequests.at(-1).hopCount, 10);
-    assert.equal(
-      ancRedistill.view.guardrails.some((g) => g.rule.includes('Do not run unverified scripts')),
-      false,
-      'dismissedTexts prevents guardrail resurrection after redistill'
-    );
-    assert.equal(
-      ancRedistill.view.tombstones.some((t) => t.text.includes('Dropped old baseline')),
-      false,
-      'dismissedTexts prevents tombstone resurrection after redistill'
-    );
+    const redistilled = await redistillLineageCharter({ cascadeId: 'h9-9' }, paths, { ...opts, now: t0 + 35 * 60 * 1000 });
+    assert.equal(redistilled.ok, true);
+    assert.equal(redistilled.distillStatus, 'local');
+    assert.equal(redistilled.view.hopNodes.length, 10);
+    assert.equal(redistilled.view.guardrails.some((g) => g.rule.includes('不要直接开启未经验证的脚本')), false, 'dismissedTexts prevents guardrail resurrection');
+    assert.equal(redistilled.view.tombstones.some((t) => t.id === tomb0.id), false, 'dismissedTexts prevents tombstone resurrection');
+    assert.equal(fetchCalls, 0);
 
     // Verify sanitizeDistilledCharterPayload cap directly for 9-hop full rebuild
     const capCheck = sanitizeDistilledCharterPayload(
@@ -2458,19 +2224,16 @@ test('Pillar 1 charter-distill & lineage-charter: O(1) sealed cache, structural 
     assert.equal(capCheck.sealedUpToHop, 7);
     assert.equal(capCheck.sealedMilestones.length, 8);
 
-    // 7. Overflow MAX_STORED_DECISIONS (24) across ancestors -> opening H2 must NOT rescan/resurrect old ancestor decisions or supersede newer tip decisions
-    const overflowDecisions = [];
-    for (let k = 0; k < 28; k += 1) {
-      overflowDecisions.push({
-        hopCid: k < 4 ? 'h9-2' : 'h9-9',
-        stepIdx: 100 + k,
-        topicKey: 'batch_size_choice',
-        userVerdict: `Decision ${k}`,
-        proposalAnchor: `Option ${k}`,
-        isPivot: true,
-        supersededBy: k < 27 ? `h9-9#${100 + k + 1}` : '',
-      });
-    }
+    // 5. Overflow MAX_STORED_DECISIONS (24) across ancestors -> opening H2 must NOT resurrect pruned ancestor decisions or supersede newer tip decisions
+    const overflowDecisions = Array.from({ length: 28 }, (_, k) => ({
+      hopCid: k < 4 ? 'h9-2' : 'h9-9',
+      stepIdx: 100 + k,
+      topicKey: 'batch_size_choice',
+      userVerdict: `Decision ${k}`,
+      proposalAnchor: `Option ${k}`,
+      isPivot: true,
+      supersededBy: k < 27 ? `h9-9#${100 + k + 1}` : '',
+    }));
     writeTx('h9-2', [
       { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Use option old</USER_REQUEST>' },
       { step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', content: 'Option A: batch=16\nWait for confirmation?' },
@@ -2478,14 +2241,14 @@ test('Pillar 1 charter-distill & lineage-charter: O(1) sealed cache, structural 
       { step_index: 4, source: 'SYSTEM', type: 'CHECKPOINT', content: '## Progress\n- Hop 2 locked' },
     ]);
     const h2OverflowSize = fs.statSync(path.join(brainDir, 'h9-2', '.system_generated', 'logs', 'transcript_full.jsonl')).size;
-    const h9DocPath = path.join(stateDir, 'lineage-charter', 'h9-0.json');
-    const preOverflowDoc = JSON.parse(fs.readFileSync(h9DocPath, 'utf8'));
+    const h2DocPath = resolveCharterStorageContext('h9-2', paths).charterFile;
+    const preOverflowDoc = JSON.parse(fs.readFileSync(h2DocPath, 'utf8'));
     preOverflowDoc.hopWatermarks['h9-2'] = { offset: h2OverflowSize, size: h2OverflowSize };
     preOverflowDoc.decisions = overflowDecisions.slice(-24);
-    fs.writeFileSync(h9DocPath, `${JSON.stringify(preOverflowDoc, null, 2)}\n`, 'utf8');
+    fs.writeFileSync(h2DocPath, `${JSON.stringify(preOverflowDoc, null, 2)}\n`, 'utf8');
 
-    const ancOverflowView = buildCharterViewModel('h9-2', paths, { opts: { ...opts, skipDistill: true, now: t0 + 36 * 60 * 1000 } });
-    const postOverflowDoc = JSON.parse(fs.readFileSync(h9DocPath, 'utf8'));
+    const ancOverflowView = buildCharterViewModel('h9-2', paths, { opts: { ...opts, now: t0 + 36 * 60 * 1000 } });
+    const postOverflowDoc = JSON.parse(fs.readFileSync(h2DocPath, 'utf8'));
     assert.equal(postOverflowDoc.decisions.some((d) => d.hopCid === 'h9-2' && d.stepIdx === 3), false, 'ancestor view must not resurrect pruned ancestor decisions');
     const latestTipDec = postOverflowDoc.decisions.find((d) => d.hopCid === 'h9-9' && d.stepIdx === 127);
     assert.equal(latestTipDec?.supersededBy, '', 'tip decision must never be marked superseded by an older ancestor decision');
@@ -2544,43 +2307,15 @@ test('A3 Charter Quantitative Target Retention: strict USER_EXPLICIT extraction,
   assert.equal(mergedOrder.length, 1);
   assert.equal(mergedOrder[0].text, '图像提升>=2.2');
 
-  // 2. End-to-end multi-hop Charter + Flash generalization + handoffPrompt + update + dismiss + userGoalOverride
+  // 2. End-to-end multi-hop Charter + local retention + handoffPrompt + update + dismiss + userGoalOverride
   const { root, stateDir, brainDir, conversationsDir } = createTempHandoffEnv('agy-charter-a3-');
   const configFile = path.join(root, 'suggestions-cfg.json');
   fs.writeFileSync(configFile, JSON.stringify({ apiKey: 'test-a3-key-1234', model: 'gemini-3.8-flash' }), 'utf8');
 
   let flashCalls = 0;
-  const flashInputSeen = [];
-  const charterFetchImpl = async (_url, init) => {
+  const charterFetchImpl = async () => {
     flashCalls += 1;
-    const body = JSON.parse(init.body);
-    const compact = JSON.parse(body.contents[0].parts[0].text);
-    flashInputSeen.push(compact);
-    return {
-      ok: true,
-      json: async () => ({
-        candidates: [
-          {
-            content: {
-              parts: [
-                {
-                  text: JSON.stringify({
-                    goal: '统一提升多模态模型整体评测能力',
-                    currentState: '正在执行多模态指标消融与验证',
-                    milestones: [
-                      { stage: 'H0', title: '完成多模态基线训练准备', status: 'done' },
-                      { stage: 'H1', title: '推进图像与视频指标迭代', status: 'active' },
-                    ],
-                    guardrails: ['保持公平评测口径'],
-                    tombstones: [],
-                  }),
-                },
-              ],
-            },
-          },
-        ],
-      }),
-    };
+    throw new Error('flash_retired_zero_egress');
   };
 
   const opts = { stateDir, brainDir, conversationsDir, configFile, charterFetchImpl };
@@ -2605,18 +2340,13 @@ test('A3 Charter Quantitative Target Retention: strict USER_EXPLICIT extraction,
       { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>先复核视频与图像测试日志</USER_REQUEST>' },
     ]);
 
-    // First build kicks off Flash distillation (which generalizes away >=2.0 & >=1.5)
-    buildCharterViewModel('qt-1', paths, { opts: { ...opts, now: 1_800_000_000_000 } });
-    await new Promise((r) => setTimeout(r, 35));
-    assert.equal(flashCalls, 1);
-    assert.deepEqual(flashInputSeen[0].pinnedTargets, ['要求视频>=2.0', '图像提升>=1.5']);
-
-    const afterFlash = buildCharterViewModel('qt-1', paths, { opts: { ...opts, now: 1_800_000_005_000 } });
-    assert.equal(afterFlash.view.distillStatus, 'ready');
-    assert.equal(afterFlash.view.pinnedTargets.length, 2);
-    assert.match(afterFlash.view.effectiveGoal, /视频>=2\.0/);
-    assert.match(afterFlash.view.effectiveGoal, /图像提升>=1\.5/);
-    assert.doesNotMatch(afterFlash.view.effectiveGoal, /9\.9|8\.8|50%|80%|C\+\+|PR 1/);
+    const afterLocal = buildCharterViewModel('qt-1', paths, { opts: { ...opts, now: 1_800_000_000_000 } });
+    assert.equal(flashCalls, 0);
+    assert.equal(afterLocal.view.distillStatus, 'local');
+    assert.equal(afterLocal.view.pinnedTargets.length, 2);
+    assert.match(afterLocal.view.effectiveGoal, /视频>=2\.0/);
+    assert.match(afterLocal.view.effectiveGoal, /图像提升>=1\.5/);
+    assert.doesNotMatch(afterLocal.view.effectiveGoal, /9\.9|8\.8|50%|80%|C\+\+|PR 1/);
 
     const ho = await createMilestoneHandoff(
       { cascadeId: 'qt-1', userInitiated: true, promptOnly: true },
@@ -2680,6 +2410,7 @@ test('A3 Charter Quantitative Target Retention: strict USER_EXPLICIT extraction,
       { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>继续优化架构</USER_REQUEST>' },
     ]);
     const leg0Size = fs.statSync(path.join(brainDir, 'qt-leg-0', '.system_generated', 'logs', 'transcript_full.jsonl')).size;
+    fs.mkdirSync(path.join(stateDir, 'lineage-charter'), { recursive: true });
     fs.writeFileSync(
       path.join(stateDir, 'lineage-charter', 'qt-leg-0.json'),
       JSON.stringify({
@@ -2921,5 +2652,165 @@ test('Real-corpus hardening: stateDir DI isolation, cleanCharterSnippet bold/bac
     clearPendingHandoffNonces();
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(poisonRoot, { recursive: true, force: true });
+  }
+});
+
+test('Stage 0 contracts: zero-egress HTTP trap, OCC & serialized single-writer, fork isolation + RO legacy adapter, git status truth & cached status polling', async () => {
+  clearPendingHandoffNonces();
+  const { execFileSync } = await import('node:child_process');
+  const { root, stateDir, brainDir, conversationsDir } = createTempHandoffEnv('agy-stage0-');
+  const repoDir = path.join(root, 'repo-s0');
+  fs.mkdirSync(repoDir, { recursive: true });
+  execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir, stdio: 'ignore' });
+  const cfgPath = path.join(stateDir, 'project-suggestions-config.json');
+  fs.writeFileSync(cfgPath, JSON.stringify({ apiKey: ['AIza', 'Stage0TrapKey1234567'].join(''), model: 'gemini-3.8-flash' }), 'utf8');
+
+  const writeTx = (cid, rows) => {
+    const p = path.join(brainDir, cid, '.system_generated', 'logs', 'transcript_full.jsonl');
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`, 'utf8');
+    return p;
+  };
+  const paths = { stateDir, brainDir, conversationsDir };
+  const origFetch = globalThis.fetch;
+  let httpCalls = 0;
+  const trapFetch = async (url) => {
+    httpCalls += 1;
+    throw new Error(`unexpected_http:${String(url)}`);
+  };
+
+  try {
+    // 1. Zero-egress HTTP trap across status, charter, redistill, handoff & title generation
+    globalThis.fetch = trapFetch;
+    const trapOpts = { stateDir, brainDir, conversationsDir, configFile: cfgPath, fetchImpl: trapFetch, charterFetchImpl: trapFetch };
+    writeTx('s0-zero', [
+      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Build zero-egress Stage 0 charter</USER_REQUEST>' },
+      { step_index: 2, source: 'SYSTEM', type: 'CHECKPOINT', content: '## Progress\n- Verified local path' },
+    ]);
+    fs.mkdirSync(path.join(stateDir, 'anchors-data'), { recursive: true });
+    fs.writeFileSync(path.join(stateDir, 'anchors-data', 's0-zero.json'), JSON.stringify({ transcriptCheckpoints: 2 }), 'utf8');
+
+    const stZero = getAnchorsStatus({ cascadeId: 's0-zero', repoRoot: repoDir }, trapOpts);
+    assert.equal(stZero.ok, true);
+    assert.equal(stZero.charterSummary?.distillStatus, 'local');
+    const chZero = getLineageCharter({ cascadeId: 's0-zero', repoRoot: repoDir }, trapOpts);
+    assert.equal(chZero.ok, true);
+    assert.equal(chZero.view.distillStatus, 'local');
+    const redZero = await updateLineageCharterRpc({ cascadeId: 's0-zero', repoRoot: repoDir, op: 'redistill' }, trapOpts);
+    assert.equal(redZero.ok, true);
+    assert.equal(redZero.distillStatus, 'local');
+    const hoZero = await createMilestoneHandoff({ cascadeId: 's0-zero', repoRoot: repoDir, userInitiated: true, promptOnly: true }, { ...trapOpts, gitSnapshotOverride: null, activeParentSchedulesOverride: [] });
+    assert.equal(hoZero.ok, true);
+    const titleZero = await generateHandoffTitle({ oldTitle: 'Stage 0 Task', nextStep: 'Verify', lang: 'zh' }, trapOpts);
+    assert.equal(titleZero.source, 'fallback');
+    assert.equal(httpCalls, 0, 'zero outbound HTTP requests across all Stage 0 entry points');
+
+    // 2. Single-writer serialization & expectedVersion/expectedRevision OCC conflict
+    const v1 = chZero.view.version;
+    const okEdit = await updateLineageCharterRpc({ cascadeId: 's0-zero', repoRoot: repoDir, op: 'setGoal', text: 'Authoritative V2 Goal', expectedVersion: redZero.version }, trapOpts);
+    assert.equal(okEdit.ok, true);
+    assert.ok(okEdit.version > redZero.version);
+    const staleVer = await updateLineageCharterRpc({ cascadeId: 's0-zero', repoRoot: repoDir, op: 'setGoal', text: 'Stale Clobber', expectedVersion: v1 }, trapOpts);
+    assert.equal(staleVer.ok, false);
+    assert.equal(staleVer.error, 'version_conflict');
+    const staleRev = await updateLineageCharterRpc({ cascadeId: 's0-zero', repoRoot: repoDir, op: 'setGoal', text: 'Stale Rev', expectedRevision: 0 }, trapOpts);
+    assert.equal(staleRev.ok, false);
+    assert.equal(staleRev.error, 'version_conflict');
+    assert.equal(getLineageCharter({ cascadeId: 's0-zero', repoRoot: repoDir }, trapOpts).view.effectiveGoal, 'Authoritative V2 Goal');
+
+    const concurrent = await Promise.all(
+      Array.from({ length: 6 }, (_, i) =>
+        updateLineageCharterRpc({ cascadeId: 's0-zero', repoRoot: repoDir, op: 'addGuardrail', text: `Concurrent rule #${i}` }, trapOpts)
+      )
+    );
+    assert.equal(concurrent.every((r) => r.ok), true);
+    const versions = concurrent.map((r) => r.version);
+    assert.equal(new Set(versions).size, 6, 'serialized updates yield strictly monotonic versions');
+    for (let i = 1; i < versions.length; i += 1) assert.ok(versions[i] > versions[i - 1]);
+    const afterConc = getLineageCharter({ cascadeId: 's0-zero', repoRoot: repoDir }, trapOpts);
+    for (let i = 0; i < 6; i += 1) assert.ok(afterConc.view.guardrails.some((g) => g.rule === `Concurrent rule #${i}`));
+
+    // 3. Fork isolation + read-only legacy schema:1 adapter
+    writeTx('fork-root', [{ step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Root fork goal</USER_REQUEST>' }]);
+    registerPendingHandoffNonce({ nonce: 'f0000001', fromCid: 'fork-root', compactionCount: 2 });
+    recordHandoffLineage({ fromCid: 'fork-root', toCid: 'fork-a', nonce: 'f0000001', fromTitle: 'Root', title: 'Fork A' }, trapOpts);
+    registerPendingHandoffNonce({ nonce: 'f0000002', fromCid: 'fork-root', compactionCount: 2 });
+    recordHandoffLineage({ fromCid: 'fork-root', toCid: 'fork-b', nonce: 'f0000002', fromTitle: 'Root', title: 'Fork B' }, trapOpts);
+    writeTx('fork-a', [{ step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Work on fork A</USER_REQUEST>' }]);
+    writeTx('fork-b', [{ step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Work on fork B</USER_REQUEST>' }]);
+
+    const legacyDir = path.join(stateDir, 'lineage-charter');
+    fs.mkdirSync(legacyDir, { recursive: true });
+    const legacyPath = path.join(legacyDir, 'fork-root.json');
+    const legacyRaw = JSON.stringify({
+      schema: 1, rootCid: 'fork-root', revision: 2, rootUserGoal: 'Legacy fork-a goal',
+      hopWatermarks: { 'fork-root': { offset: 1, size: 1 }, 'fork-a': { offset: 1, size: 1 } },
+      userGuardrails: [{ id: 'grd:u:legacy-a', rule: 'Legacy fork-a only guardrail', createdAtMs: 100 }],
+    }, null, 2);
+    fs.writeFileSync(legacyPath, legacyRaw, 'utf8');
+
+    const resA = await updateLineageCharterRpc({ cascadeId: 'fork-a', repoRoot: repoDir, op: 'addGuardrail', text: 'Fork A exclusive rule' }, trapOpts);
+    const resB = await updateLineageCharterRpc({ cascadeId: 'fork-b', repoRoot: repoDir, op: 'addGuardrail', text: 'Fork B exclusive rule' }, trapOpts);
+    assert.equal(resA.ok, true);
+    assert.equal(resB.ok, true);
+    const ctxA = resolveCharterStorageContext('fork-a', paths, { worktreePath: repoDir });
+    const ctxB = resolveCharterStorageContext('fork-b', paths, { worktreePath: repoDir });
+    assert.match(ctxA.storageKey, /^fork-a--[a-f0-9]+$/);
+    assert.match(ctxB.storageKey, /^fork-b--[a-f0-9]+$/);
+    assert.notEqual(ctxA.charterFile, ctxB.charterFile);
+    assert.equal(fs.existsSync(ctxA.charterFile), true);
+    assert.equal(fs.existsSync(ctxB.charterFile), true);
+    assert.ok(resA.view.guardrails.some((g) => g.rule === 'Legacy fork-a only guardrail'));
+    assert.equal(resB.view.guardrails.some((g) => g.rule === 'Legacy fork-a only guardrail'), false, 'legacy fork-a state must not leak to sibling fork-b');
+    assert.equal(resA.view.guardrails.some((g) => g.rule === 'Fork B exclusive rule'), false);
+    assert.equal(resB.view.guardrails.some((g) => g.rule === 'Fork A exclusive rule'), false);
+    assert.equal(fs.readFileSync(legacyPath, 'utf8'), legacyRaw, 'legacy schema:1 file stays strictly read-only');
+
+    // 4. Failed `git status` truth (`dirtyStatus: 'unknown'`, `dirtyCount: null`, never falsely `0`)
+    const snap = await readRepoHandoffSnapshotAsync(
+      { topLevel: repoDir, mainRoot: repoDir },
+      {
+        execGitImpl: async (_cwd, args) => {
+          if (args.includes('--abbrev-ref')) return { ok: true, stdout: 'feat/lineage-v4' };
+          if (args.includes('--short')) return { ok: true, stdout: 'abc1234' };
+          return { ok: false, stdout: '' };
+        },
+      }
+    );
+    assert.equal(snap.branchStatus, 'ok');
+    assert.equal(snap.branch, 'feat/lineage-v4');
+    assert.equal(snap.headStatus, 'ok');
+    assert.equal(snap.headSha, 'abc1234');
+    assert.equal(snap.dirtyStatus, 'unknown');
+    assert.equal(snap.dirtyCount, null);
+    assert.deepEqual(snap.dirtyFiles, []);
+    const hoDirtyUnknown = await createMilestoneHandoff({ cascadeId: 's0-zero', repoRoot: repoDir, userInitiated: true, promptOnly: true }, { ...trapOpts, gitSnapshotOverride: snap, activeParentSchedulesOverride: [] });
+    assert.match(hoDirtyUnknown.handoffPrompt, /unknown \(git status failed\)/);
+
+    // 5. Cached status polling: unchanged sourceStamp serves cache without rewrite; mutated transcript returns cached preview immediately & refreshes in background
+    const pollCid = 's0-poll';
+    const pollTx = writeTx(pollCid, [
+      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Initial poll goal</USER_REQUEST>' },
+      { step_index: 2, source: 'SYSTEM', type: 'CHECKPOINT', content: '## Progress\n- Step 1 done' },
+    ]);
+    fs.writeFileSync(path.join(stateDir, 'anchors-data', `${pollCid}.json`), JSON.stringify({ transcriptCheckpoints: 2 }), 'utf8');
+    const poll1 = getAnchorsStatus({ cascadeId: pollCid, repoRoot: repoDir }, trapOpts);
+    const pollVer1 = poll1.charterSummary.version;
+    assert.equal(readCachedLineageCharterPreview(pollCid, paths, { worktreePath: repoDir }).fresh, true);
+    const poll2 = getAnchorsStatus({ cascadeId: pollCid, repoRoot: repoDir }, trapOpts);
+    assert.equal(poll2.charterSummary.version, pollVer1, 'unchanged sourceStamp hits cached preview without version bump');
+
+    fs.appendFileSync(pollTx, `${JSON.stringify({ step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', content: 'Waiting on Option A or Option B?' })}\n`, 'utf8');
+    const pollStale = getAnchorsStatus({ cascadeId: pollCid, repoRoot: repoDir }, trapOpts);
+    assert.equal(pollStale.charterSummary.version, pollVer1, 'returns cached preview immediately without blocking sync scan');
+    await new Promise((r) => setTimeout(r, 60));
+    const pollRefreshed = getAnchorsStatus({ cascadeId: pollCid, repoRoot: repoDir }, trapOpts);
+    assert.ok(pollRefreshed.charterSummary.version > pollVer1, 'debounced background projection refreshes v4 doc');
+    assert.equal(pollRefreshed.handoffPhase, 'DISCUSS_PENDING');
+    assert.equal(httpCalls, 0);
+  } finally {
+    globalThis.fetch = origFetch;
+    clearPendingHandoffNonces();
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

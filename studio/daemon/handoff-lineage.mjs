@@ -1,23 +1,16 @@
 /**
- * Milestone Handoff Lineage Store & Async AI Title Service (`studio/daemon/handoff-lineage.mjs`).
+ * Milestone Handoff Lineage Store & Deterministic Title Service (`studio/daemon/handoff-lineage.mjs`).
  *
  * - Persists verified `fromCid -> toCid` continuation lineage atomically in `handoff-lineage.json`.
  * - Enforces one-time nonce issuance (`registerPendingHandoffNonce` -> `recordHandoffLineage`) with
  *   idempotent retries and cycle-safe `A -> B -> C` chain resolution.
- * - Provides deterministic chain-incrementing fallback titles (`Foo` -> `Foo · 续` -> `Foo · 续2`)
- *   and non-blocking Gemini Flash async title refinement (strictly zero CoT, bounded 5s timeout).
+ * - Provides deterministic chain-incrementing titles (`Foo` -> `Foo · 续` -> `Foo · 续2`) with
+ *   zero external network egress.
  */
 import { redactSensitiveText } from '../../core/shared/redact.mjs';
 import path from 'node:path';
 import { readJsonOrFallback, writeAtomicUtf8 } from '../../core/daemon/env.mjs';
 import { resolveAnchorPaths } from '../../core/shared/anchor-paths.mjs';
-import { extractLosslessHandoffTranscript } from './handoff-transcript.mjs';
-import {
-  DEFAULT_GEMINI_BASE_URL,
-  DEFAULT_SUGGESTIONS_MODEL,
-  buildThinkingConfig,
-  loadProjectSuggestionsConfig,
-} from './project-suggestions.mjs';
 
 const SAFE_CID_RE = /^[A-Za-z0-9_-]{4,128}$/;
 const NONCE_RE = /^[0-9a-f]{8}$/i;
@@ -26,7 +19,6 @@ const MAX_PENDING_NONCES = 64;
 const MAX_LINEAGE_FROM_ENTRIES = 200;
 const MAX_CHILDREN_PER_FROM = 20;
 const MAX_CHAIN_HOPS = 16;
-const DEFAULT_TITLE_TIMEOUT_MS = 5000;
 
 const pendingNonces = new Map();
 
@@ -384,124 +376,10 @@ export function buildFallbackHandoffTitle({ oldTitle = '', nextStep = '', lang =
   return isZh ? '里程碑交接' : 'Milestone Continuation';
 }
 
-function cleanAiGeneratedTitle(rawTitle) {
-  let s = sanitizeTitleText(rawTitle, 80);
-  s = s
-    .replace(/^[`"'「『【\[#*>\-\s]+/, '')
-    .replace(/[`"'」』】\]#*.\s]+$/, '')
-    .replace(/^(?:title|标题|新标题|续)[:：]\s*/i, '')
-    .trim();
-  if (!s) return '';
-  return s.length > 36 ? s.slice(0, 36).trim() : s;
-}
-
-const TITLE_RESPONSE_SCHEMA = {
-  type: 'OBJECT',
-  required: ['title'],
-  properties: {
-    title: { type: 'STRING' },
-  },
-};
-
-export async function generateHandoffTitle(payload = {}, opts = {}) {
-  const fromCid = getSafeCid(payload.fromCid || payload.cascadeId || payload.cid);
-  const toCid = getSafeCid(payload.toCid || payload.newConversationId);
+export async function generateHandoffTitle(payload = {}, _opts = {}) {
   const oldTitle = sanitizeTitleText(payload.oldTitle || payload.fromTitle || '', 120);
   const nextStep = sanitizeTitleText(payload.nextStep || '', 400);
   const lang = String(payload.lang || 'zh');
-  const isZh = lang.toLowerCase().startsWith('zh');
-
   const fallbackTitle = buildFallbackHandoffTitle({ oldTitle, nextStep, lang });
-  const cfg = loadProjectSuggestionsConfig(opts);
-  const fetchImpl = opts.fetchImpl || globalThis.fetch;
-
-  if (!cfg.apiKey || typeof fetchImpl !== 'function') {
-    return { ok: true, source: 'fallback', title: fallbackTitle, fallbackTitle };
-  }
-
-  let contextSnippet = sanitizeTitleText(payload.contextSnippet || '', 3200);
-  if (!contextSnippet && fromCid) {
-    try {
-      const paths = resolveAnchorPaths(opts);
-      const tx = extractLosslessHandoffTranscript(fromCid, paths, { maxTotalChars: 4000 });
-      const parts = [];
-      if (tx.firstUserGoal) parts.push(`Goal: ${tx.firstUserGoal.slice(0, 400)}`);
-      if (tx.checkpointText) parts.push(`Checkpoint Tail: ${tx.checkpointText.slice(-1400)}`);
-      if (tx.postDialogueText) parts.push(`Recent Dialogue: ${tx.postDialogueText.slice(-1400)}`);
-      contextSnippet = redactSensitiveText(parts.join('\n\n')).slice(0, 3400);
-    } catch {}
-  }
-
-  const cleanModel = cfg.model || DEFAULT_SUGGESTIONS_MODEL;
-  const cleanBase = cfg.baseUrl || DEFAULT_GEMINI_BASE_URL;
-  const url = `${cleanBase}/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`;
-
-  const systemText = [
-    'Generate one ultra-concise, informative conversation sidebar title for a continuation session.',
-    `Language: ${isZh ? 'Simplified Chinese (简体中文)' : 'English'}.`,
-    `Length constraint: ${isZh ? '6-18 Chinese chars (or short mixed technical tokens), max 30 chars total' : '3-6 words, max 36 chars total'}.`,
-    'Prioritize the user next-step focus if given; otherwise summarize the main unfinished task.',
-    'Output plain title text only without quotes, brackets, numbering, or prefixes like "续:" or "Title:".',
-  ].join('\n');
-
-  const userPayload = {
-    previousTitle: oldTitle,
-    nextStepFocus: nextStep,
-    contextExcerpt: contextSnippet,
-  };
-
-  const timeoutMs = Math.max(10, Number(opts.timeoutMs) || DEFAULT_TITLE_TIMEOUT_MS);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-  const generationConfig = {
-    temperature: 0.2,
-    maxOutputTokens: 128,
-    responseMimeType: 'application/json',
-    responseSchema: TITLE_RESPONSE_SCHEMA,
-  };
-  const thinkingConfig = buildThinkingConfig(cleanModel);
-  if (thinkingConfig) generationConfig.thinkingConfig = thinkingConfig;
-
-  try {
-    const resp = await fetchImpl(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': cfg.apiKey,
-      },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemText }] },
-        contents: [{ role: 'user', parts: [{ text: JSON.stringify(userPayload) }] }],
-        generationConfig,
-      }),
-      signal: controller.signal,
-    });
-    if (!resp.ok) {
-      return { ok: true, source: 'fallback', title: fallbackTitle, fallbackTitle, reason: `http_${resp.status}` };
-    }
-    const rawBody = await resp.text().catch(() => '');
-    const parsedResp = JSON.parse(rawBody);
-    const candidateText =
-      parsedResp?.candidates?.[0]?.content?.parts
-        ?.filter((p) => p && p.thought !== true && typeof p.text === 'string')
-        .map((p) => p.text)
-        .join('') || '';
-    const parsedJson = JSON.parse(candidateText);
-    const aiTitle = cleanAiGeneratedTitle(parsedJson?.title);
-    if (!aiTitle) {
-      return { ok: true, source: 'fallback', title: fallbackTitle, fallbackTitle, reason: 'empty_ai_title' };
-    }
-    if (toCid) {
-      try {
-        updateHandoffLineageTitle({ toCid, title: aiTitle }, opts);
-      } catch {}
-    }
-    return { ok: true, source: 'ai', title: aiTitle, fallbackTitle };
-  } catch (err) {
-    const reason = err?.name === 'AbortError' ? 'timeout' : 'ai_error';
-    return { ok: true, source: 'fallback', title: fallbackTitle, fallbackTitle, reason };
-  } finally {
-    clearTimeout(timer);
-  }
+  return { ok: true, source: 'fallback', title: fallbackTitle, fallbackTitle };
 }

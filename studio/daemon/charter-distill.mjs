@@ -1,13 +1,13 @@
 /**
- * Semantic Trajectory Distillation & Clean Fallback Engine (`studio/daemon/charter-distill.mjs`).
+ * Local Deterministic Trajectory Distillation & Clean Fallback Engine (`studio/daemon/charter-distill.mjs`).
  *
  * Acyclic leaf imported by `lineage-charter.mjs`:
  * - Collects structured cross-hop evidence (`CHECKPOINT` sections, latest `update_steps`,
  *   noise-filtered `USER_INPUT` directives, table-stripped assistant conclusions, and brain `.md` titles)
  *   without ever inspecting `thinking` / `rawThinking` / `thought` (Invariant I12).
  * - Filters out status-polling / continue nudges (`进度如何了`, `汇报进度`, `继续推进`, `/compact`, etc.).
- * - Distills coherent `goal`, `currentState`, staged `milestones`, `guardrails`, and `tombstones` via
- *   `gemini-3.8-flash` (`loadProjectSuggestionsConfig`), plus clean deterministic fallback when offline.
+ * - Builds clean deterministic `goal`, `currentState`, and staged `milestones` locally with zero
+ *   external network egress.
  */
 import { parseTranscriptLine, readTranscriptTailSync, transcriptPaths } from '../../core/shared/transcript.mjs';
 import { redactSensitiveText } from '../../core/shared/redact.mjs';
@@ -22,20 +22,12 @@ import {
   sanitizeUntrustedSummaryBlock,
   unwrapHandoffUserRequestLines,
 } from './handoff-transcript.mjs';
-import {
-  DEFAULT_GEMINI_BASE_URL,
-  DEFAULT_SUGGESTIONS_MODEL,
-  buildThinkingConfig,
-  loadProjectSuggestionsConfig,
-} from './project-suggestions.mjs';
 
 export const CHARTER_DISTILL_VERSION = 3;
 export { CHARTER_ID_PREFIXES };
 
 const MAX_TAIL_BYTES = 1536 * 1024;
 const MAX_HEAD_BYTES = 64 * 1024;
-const FLASH_TIMEOUT_MS = 15_000;
-const FLASH_MAX_OUTPUT_TOKENS = 2048;
 
 const VALID_MILESTONE_STATUSES = new Set(['done', 'active', 'pending']);
 
@@ -548,29 +540,6 @@ export function buildCleanFallbackCharter({
   };
 }
 
-const CHARTER_DISTILL_SCHEMA = {
-  type: 'OBJECT',
-  required: ['goal', 'currentState', 'milestones', 'guardrails', 'tombstones'],
-  properties: {
-    goal: { type: 'STRING' },
-    currentState: { type: 'STRING' },
-    milestones: {
-      type: 'ARRAY',
-      items: {
-        type: 'OBJECT',
-        required: ['stage', 'title', 'status'],
-        properties: {
-          stage: { type: 'STRING' },
-          title: { type: 'STRING' },
-          status: { type: 'STRING' },
-        },
-      },
-    },
-    guardrails: { type: 'ARRAY', items: { type: 'STRING' } },
-    tombstones: { type: 'ARRAY', items: { type: 'STRING' } },
-  },
-};
-
 export function sanitizeDistilledCharterPayload(
   rawParsed,
   {
@@ -713,156 +682,4 @@ export function sanitizeDistilledCharterPayload(
     tombstoneIds,
     activeInvariants: guardrails.slice(0, 5),
   };
-}
-
-export async function distillCharterWithFlash(evidence, opts = {}) {
-  const cfg = loadProjectSuggestionsConfig(opts);
-  const fetchImpl = opts.charterFetchImpl || null;
-  if (!cfg?.apiKey) return { ok: false, reason: 'no_api_key' };
-  if (!fetchImpl && process.env.NODE_TEST_CONTEXT) return { ok: false, reason: 'test_guard' };
-
-  const fn = fetchImpl || globalThis.fetch;
-  if (typeof fn !== 'function') return { ok: false, reason: 'fetch_unavailable' };
-  if (!evidence || !Array.isArray(evidence.hops) || evidence.hops.length === 0) {
-    return { ok: false, reason: 'empty_evidence' };
-  }
-
-  const prevDerived = opts.prevDerived && typeof opts.prevDerived === 'object' ? opts.prevDerived : null;
-  const tipHopIndex = Number.isFinite(Number(evidence.tipHopIndex))
-    ? Number(evidence.tipHopIndex)
-    : Math.max(0, evidence.hops.length - 1);
-  const isTipOnly = Boolean(
-    prevDerived?.distillVersion === CHARTER_DISTILL_VERSION &&
-      tipHopIndex >= 1 &&
-      prevDerived.sealedUpToHop === tipHopIndex - 1 &&
-      Array.isArray(prevDerived.sealedMilestones) &&
-      !opts.forceFullSealedRebuild
-  );
-
-  const isZh = evidence.primaryLang === 'zh';
-  const cleanModel = cfg.model || DEFAULT_SUGGESTIONS_MODEL;
-  const cleanBase = cfg.baseUrl || DEFAULT_GEMINI_BASE_URL;
-  const url = `${cleanBase}/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`;
-
-  const milestoneGuidance = isTipOnly
-    ? `- "milestones": ONLY milestones for the active tip hop ("H${tipHopIndex}") and optionally "Next" (up to 6 milestones total). Do NOT repeat \`priorSummary.sealedMilestones\`; they are already frozen.`
-    : `- "milestones": 4 to ${Math.max(12, evidence.hopCount + 4)} ordered phase milestones tracing how the work progressed across hops (\`H0\`, \`H1\`, ..., \`H${tipHopIndex}\`, and \`"Next"\` for planned next steps).`;
-
-  const systemPrompt = [
-    'You synthesize crisp, high-signal multi-hop engineering/research trajectory charters inside an AI IDE.',
-    `Output MUST be written in ${isZh ? 'concise idiomatic Chinese (preserving exact technical/English terms, identifiers, hyperparams, model/dataset names)' : 'concise English'}.`,
-    ...(isTipOnly
-      ? [
-          '',
-          'Incremental `tip_only` mode:',
-          '- Preserve `priorSummary.goal` unless the tip hop explicitly pivots the overarching objective.',
-          `- Emit ONLY tip-hop milestones ("H${tipHopIndex}" and optionally "Next", max 6).`,
-          '- Merge active `guardrails` (<= 6) and `tombstones` (<= 5) across `priorSummary` and `tipHop`, excluding superseded items.',
-        ]
-      : []),
-    '',
-    'Fields to return as strict JSON:',
-    `- "goal": 1 crisp sentence (${isZh ? '<= 55 Chinese chars' : '<= 110 chars'}) capturing the true overarching project objective across all hops.`,
-    '  - When `pinnedTargets` is provided, retain those exact quantitative numbers/comparators (e.g. `>=`, `%`, `pp`, `ms`) verbatim.',
-    `- "currentState": 1 crisp sentence (${isZh ? '<= 65 Chinese chars' : '<= 120 chars'}) stating the latest factual state + immediate next focus.`,
-    milestoneGuidance,
-    '  - Each milestone `{ "stage": "H0"|"H1"|...|"Next", "title": "...", "status": "done"|"active"|"pending" }`.',
-    `  - "title" must be ${isZh ? '12–42 Chinese chars' : '5–14 words'}, concrete, self-contained, and scannable.`,
-    '  - Merge repetitive download/training progress checks on the same task into ONE consolidated milestone.',
-    '- "guardrails": up to 6 active user rules, locked baselines, frozen stage constraints, or formatting invariants (exclude superseded ones).',
-    '- "tombstones": up to 5 falsified directions, broken paths, or superseded parameter values.',
-    '',
-    'Strict Prohibitions:',
-    '- NEVER quote raw user chat noise such as progress polls ("进度如何了", "汇报进度", "继续推进", "/compact") or conversation UUIDs.',
-    '- NEVER stitch fragments with "->" arrows (e.g. avoid "partial snippet -> user reply"). Write clean distilled statements.',
-    '- NEVER copy markdown table pipe lines ("| ... |") or bare patrol timestamps ("13:32:35 CST").',
-    '- Base facts strictly on the provided multi-hop evidence; never invent metrics or unverified results.',
-  ].join('\n');
-
-  const tipHop = evidence.hops[evidence.hops.length - 1];
-  const pinnedTargetTexts = Array.isArray(opts.pinnedTargets)
-    ? opts.pinnedTargets.map((t) => (typeof t === 'string' ? t : t?.text || '')).filter(Boolean).slice(0, 4)
-    : [];
-  const compactInput = isTipOnly
-    ? {
-        mode: 'tip_only',
-        hopCount: evidence.hopCount,
-        tipHopIndex,
-        ...(pinnedTargetTexts.length > 0 ? { pinnedTargets: pinnedTargetTexts } : {}),
-        priorSummary: {
-          goal: prevDerived.goal || '',
-          sealedMilestones: prevDerived.sealedMilestones.map((m) => ({
-            stage: m.stage || `H${m.hopIndex ?? 0}`,
-            title: m.text,
-            status: m.status,
-          })),
-          guardrails: Array.isArray(prevDerived.guardrails) ? prevDerived.guardrails : [],
-          tombstones: Array.isArray(prevDerived.tombstones) ? prevDerived.tombstones : [],
-        },
-        tipHop,
-      }
-    : {
-        mode: 'full',
-        hopCount: evidence.hopCount,
-        ...(pinnedTargetTexts.length > 0 ? { pinnedTargets: pinnedTargetTexts } : {}),
-        hops: evidence.hops,
-      };
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), opts.timeoutMs || FLASH_TIMEOUT_MS);
-  if (typeof timer?.unref === 'function') timer.unref();
-
-  const generationConfig = {
-    temperature: 0.15,
-    maxOutputTokens: FLASH_MAX_OUTPUT_TOKENS,
-    responseMimeType: 'application/json',
-    responseSchema: CHARTER_DISTILL_SCHEMA,
-  };
-  const thinkingConfig = buildThinkingConfig(cleanModel);
-  if (thinkingConfig) generationConfig.thinkingConfig = thinkingConfig;
-
-  try {
-    const res = await fn(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': cfg.apiKey,
-      },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemPrompt }] },
-        contents: [{ role: 'user', parts: [{ text: JSON.stringify(compactInput) }] }],
-        generationConfig,
-      }),
-      signal: controller.signal,
-    });
-    if (!res?.ok) {
-      return { ok: false, reason: `http_${res?.status || 500}` };
-    }
-    const body = await res.json();
-    const rawText =
-      body?.candidates?.[0]?.content?.parts
-        ?.filter((p) => p && p.thought !== true && typeof p.text === 'string')
-        .map((p) => p.text)
-        .join('') || '';
-    if (!rawText) return { ok: false, reason: 'empty_response' };
-
-    const stripped = rawText.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '');
-    const parsed = JSON.parse(stripped);
-    const distilled = sanitizeDistilledCharterPayload(parsed, {
-      evidenceHash: evidence.evidenceHash,
-      hopCount: evidence.hopCount,
-      tipHopIndex,
-      tipUserTurnCount: evidence.tipUserTurnCount || 0,
-      prevDerived,
-      isTipOnly,
-      forceFullSealedRebuild: Boolean(opts.forceFullSealedRebuild),
-      now: opts.now,
-    });
-    if (!distilled) return { ok: false, reason: 'invalid_schema_output' };
-    return { ok: true, distilled };
-  } catch (err) {
-    return { ok: false, reason: err?.name === 'AbortError' ? 'timeout' : 'distill_error' };
-  } finally {
-    clearTimeout(timer);
-  }
 }

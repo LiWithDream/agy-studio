@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { redactSensitiveText } from '../../core/shared/redact.mjs';
 import { parseTranscriptLine } from '../../core/shared/transcript.mjs';
+import { stripHallucinatedSystemTail } from '../shared/eos-leak-guard.mjs';
 import { extractPinnedQuantitativeTargets, mergePinnedTargets } from './charter-evidence.mjs';
 import { isNoiseUserTurn } from './charter-distill.mjs';
 import { sanitizeUntrustedSummaryBlock, unwrapHandoffUserRequestLines } from './handoff-transcript.mjs';
@@ -207,7 +208,8 @@ export function scanHopTranscriptSignals(cid, transcriptPath, { startOffset = 0,
       if (stepIdx > result.lastStepIdx) result.lastStepIdx = stepIdx;
 
       if (step.source === 'MODEL' && step.type === 'PLANNER_RESPONSE') {
-        const content = typeof step.content === 'string' ? step.content.trim() : '';
+        const rawContent = typeof step.content === 'string' ? step.content : '';
+        const content = rawContent ? stripHallucinatedSystemTail(rawContent).trim() : '';
         if (content) {
           prevAssistantContent = content;
           result.lastSubstantiveAssistant = {

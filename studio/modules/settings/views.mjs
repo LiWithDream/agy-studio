@@ -580,7 +580,11 @@ export function renderL2Stream(p, base, { studioPrefs, L, doc }) {
   const hideThinking = p.hideThinkingProse !== false;
   const acMode = p.autoCompactMode === 'auto' ? L('全自动', 'Auto') : p.autoCompactMode === 'off' ? L('关闭', 'Off') : L('半自动', 'Semi');
   const acMin = Math.max(1, Math.round((p.autoCompactMinWaitSec ?? 300) / 60));
-  const acSum = `${acMode} · ≥${p.autoCompactThresholdPct ?? 50}% / ${acMin}m`;
+  const acTokenCap =
+    Number(p.autoCompactHighWaterTokens) > 0
+      ? ` · ≤${Math.round(Number(p.autoCompactHighWaterTokens) / 1000)}k`
+      : '';
+  const acSum = `${acMode} · ≥${p.autoCompactThresholdPct ?? 50}% / ${acMin}m${acTokenCap}`;
   return renderCard(
     [
       ...renderSwitchList(
@@ -590,6 +594,7 @@ export function renderL2Stream(p, base, { studioPrefs, L, doc }) {
           ['hideThinkingProse', '隐藏思考过程正文', 'Hide Thinking Prose', '开启时隐藏英文 Thought 正文与展开箭头，需要查看推理细节时可随时关闭', 'Hides verbose Thought bodies & chevrons; turn off to inspect reasoning', hideThinking],
           ['collapseToolDetails', '自动收起工具细节框', 'Keep Tool Details Collapsed', '执行时保持工具调用组收起为单行，避免细节框自动展开遮挡对话；仍可随时点击查看，等待审批步骤不受影响', 'Prevents running tool groups from auto-expanding over the chat; click any row to inspect, while approval prompts stay open', p.collapseToolDetails !== false],
           ['stepPlanDockEnabled', '置顶步骤计划进度栏', 'Pin Step Plan Progress Bar', '将当前任务的步骤计划收拢为输入框顶檐单行进度条（自动隐藏流内重复卡片，点击可展开完整清单）', 'Consolidates the active step checklist into a compact single-line drawer docked onto the composer top (hiding the duplicate inline card; click to expand)', p.stepPlanDockEnabled !== false],
+          ['quarantineEosLeaks', '自动折叠越界系统消息幻觉', 'Quarantine Hallucinated System Tails', '检测到助手回复末尾出现模型越界伪造的系统消息时自动就地折叠，保留正常正文并可随时点击展开', 'Automatically collapses hallucinated trailing system-message envelopes in assistant replies while keeping normal prose visible; click to expand anytime', p.quarantineEosLeaks !== false],
         ],
         doc
       ),

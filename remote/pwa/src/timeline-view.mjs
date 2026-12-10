@@ -3,6 +3,7 @@
  * Strict invariant: NEVER use unsafe HTML injection APIs; build DOM with createElement + textContent only.
  */
 import { SILENT_RESUME_SENTINEL } from '../../shared/protocol.mjs';
+import { splitHallucinatedSystemTail } from '../../../studio/shared/eos-leak-guard.mjs';
 import {
   appendNodes,
   buildTimelineLoadingSkeleton,
@@ -165,6 +166,27 @@ export function renderStepCard(
   if (step.text) {
     const mdOpts = onOpenArtifact || onDownloadFile ? { onOpenArtifact, onDownloadFile } : null;
     card.appendChild(renderSafeMarkdown(String(step.text), mdOpts));
+  }
+
+  if (roleAttr === 'assistant' && step.eosLeak) {
+    const leakLines = Math.max(1, Number(step.eosLeak.lines || 1));
+    const leakPreview = String(step.eosLeak.preview || '');
+    card.appendChild(
+      makeTrackedDetails(
+        { className: 'rc-activity-group rc-eos-leak-fold' },
+        `eosleak:${step.idx ?? 'x'}`,
+        cid,
+        el('summary', {
+          className: 'rc-activity-summary',
+          text: `已自动折叠模型越界续写片段（约 ${leakLines} 行）`,
+        }),
+        el(
+          'div',
+          { className: compact ? 'rc-activity-body' : 'rc-details-body' },
+          el('pre', { className: 'rc-pre', text: leakPreview })
+        )
+      )
+    );
   }
 
   if ((!compact || roleAttr !== 'assistant') && Array.isArray(step.toolCalls) && step.toolCalls.length > 0) {
@@ -387,7 +409,7 @@ export function renderDetailTimeline({
       if (isInternalSystemStep(step)) {
         continue;
       }
-      if (isActivityStep(step)) {
+      if (!step.eosLeak && isActivityStep(step)) {
         if (!isVisibleActivityStep(step, hideThinkingProse)) {
           continue;
         }
@@ -424,11 +446,21 @@ export function renderDetailTimeline({
     }
     if (lastPlannerText && lastToolCategory) break;
   }
+  const rawStreamText = String(streamText || '');
+  const splitStream = rawStreamText ? splitHallucinatedSystemTail(rawStreamText) : null;
+  const visibleStreamText = splitStream ? splitStream.cleanText : '';
+  const streamLeak = splitStream?.hasLeak
+    ? { lines: Math.max(1, Number(splitStream.leakedLines || 1)), preview: splitStream.leakedText.slice(0, 2048) }
+    : null;
   const duplicatesLastStep =
-    Boolean(streamText) && Boolean(lastPlannerText) && String(streamText).trim() === lastPlannerText;
+    Boolean(rawStreamText) &&
+    Boolean(lastPlannerText) &&
+    (rawStreamText.trim() === lastPlannerText || (Boolean(visibleStreamText) && visibleStreamText.trim() === lastPlannerText));
   const visibleStreamThinking = hideThinkingProse ? '' : streamThinking;
 
-  const hasLiveStreamCard = Boolean(isLiveRunning && (streamText || visibleStreamThinking) && !duplicatesLastStep);
+  const hasLiveStreamCard = Boolean(
+    isLiveRunning && (visibleStreamText || streamLeak || visibleStreamThinking) && !duplicatesLastStep
+  );
   if (hasLiveStreamCard) {
     frag.appendChild(
       el(
@@ -449,7 +481,19 @@ export function renderDetailTimeline({
               el('div', { className: 'rc-activity-body' }, el('pre', { className: 'rc-pre', text: visibleStreamThinking }))
             )
           : null,
-        streamText ? renderSafeMarkdown(String(streamText)) : null
+        visibleStreamText ? renderSafeMarkdown(visibleStreamText) : null,
+        streamLeak
+          ? makeTrackedDetails(
+              { className: 'rc-activity-group rc-eos-leak-fold' },
+              'eosleak:stream',
+              cid,
+              el('summary', {
+                className: 'rc-activity-summary',
+                text: `已自动折叠模型越界续写片段（约 ${streamLeak.lines} 行）`,
+              }),
+              el('div', { className: 'rc-activity-body' }, el('pre', { className: 'rc-pre', text: streamLeak.preview }))
+            )
+          : null
       )
     );
   }

@@ -137,3 +137,22 @@
   border-radius: 6px;
   background: color-mix(in srgb, var(--rc-fg) 9%, transparent);
 }
+
+/* EOS Leak Quarantine Fold in Remote Timeline */
+.rc-activity-group.rc-eos-leak-fold {
+  margin-top: 2px;
+  border: 1px solid var(--rc-border);
+  border-radius: 9px;
+  background: var(--rc-subtle);
+  padding: 2px 6px;
+}
+
+.rc-activity-group.rc-eos-leak-fold > .rc-activity-summary {
+  font-size: 12px;
+  padding: 3px 4px;
+}
+
+.rc-activity-group.rc-eos-leak-fold > .rc-activity-body,
+.rc-activity-group.rc-eos-leak-fold > .rc-details-body {
+  padding: 4px 2px 6px;
+}

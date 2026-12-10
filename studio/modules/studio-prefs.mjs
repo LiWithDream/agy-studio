@@ -108,6 +108,13 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     } else if (docRoot.hasAttribute('data-agy-collapse-tool-details')) {
       docRoot.removeAttribute('data-agy-collapse-tool-details');
     }
+    if (cur.quarantineEosLeaks === false) {
+      if (docRoot.getAttribute('data-agy-quarantine-eos-leaks') !== '0') {
+        docRoot.setAttribute('data-agy-quarantine-eos-leaks', '0');
+      }
+    } else if (docRoot.hasAttribute('data-agy-quarantine-eos-leaks')) {
+      docRoot.removeAttribute('data-agy-quarantine-eos-leaks');
+    }
     const motionVal = cur.motionLevel || 'full';
     if (docRoot.getAttribute('data-agy-motion') !== motionVal) {
       docRoot.setAttribute('data-agy-motion', motionVal);
@@ -861,6 +868,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
         : typeof raw.showEffortBar === 'boolean' ||
             typeof raw.hideThinkingProse === 'boolean' ||
             typeof raw.collapseToolDetails === 'boolean' ||
+            typeof raw.quarantineEosLeaks === 'boolean' ||
             typeof raw.stepPlanDockEnabled === 'boolean' ||
             typeof raw.codexPluginEnabled === 'boolean' ||
             typeof raw.codexExecEnabled === 'boolean' ||

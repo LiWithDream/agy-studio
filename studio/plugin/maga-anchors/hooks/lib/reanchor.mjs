@@ -1044,12 +1044,31 @@ function parseGenMetadataContextRow(data) {
   }
 }
 
-function readLatestContextPct(safeCid, paths) {
-  if (!safeCid || !DatabaseSync || !paths?.conversationsDir) return null;
-  const dbPath = path.join(paths.conversationsDir, `${safeCid}.db`);
-  if (!fs.existsSync(dbPath)) return null;
+function sanitizeHighWaterTokens(val) {
+  if (val === null || val === undefined || val === '') return 0;
+  const n = Number(val);
+  if (!Number.isFinite(n)) return 0;
+  const rounded = Math.round(n);
+  if (rounded <= 0) return 0;
+  return Math.max(120000, Math.min(800000, rounded));
+}
 
-  return withReadOnlySqlite(
+function readAutoCompactHighWaterTokens(paths, opts = {}) {
+  const prefsFile =
+    opts.studioPrefsFile ||
+    paths?.prefsFile ||
+    (paths?.stateDir ? path.join(paths.stateDir, 'studio-prefs.json') : '');
+  if (!prefsFile) return 0;
+  const raw = readJsonSafe(prefsFile, null);
+  return sanitizeHighWaterTokens(raw?.autoCompactHighWaterTokens);
+}
+
+export function readLatestContextUsage(safeCid, paths) {
+  if (!safeCid || !DatabaseSync || !paths?.conversationsDir) return { ctxPct: null, ctxTokens: null };
+  const dbPath = path.join(paths.conversationsDir, `${safeCid}.db`);
+  if (!fs.existsSync(dbPath)) return { ctxPct: null, ctxTokens: null };
+
+  const res = withReadOnlySqlite(
     dbPath,
     (db) => {
       try {
@@ -1068,25 +1087,33 @@ function readLatestContextPct(safeCid, paths) {
           cpRow?.lastPlannerIdx !== undefined &&
           Number(cpRow.lastCpIdx) > Number(cpRow.lastPlannerIdx)
         ) {
-          return null;
+          return { ctxPct: null, ctxTokens: null };
         }
       } catch {}
 
       const hasGen = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gen_metadata'").get();
-      if (!hasGen) return null;
+      if (!hasGen) return { ctxPct: null, ctxTokens: null };
       const rows = db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx DESC LIMIT 5').all();
       for (const row of rows) {
         const parsed = parseGenMetadataContextRow(row?.data);
         if (parsed.ctx > 0) {
           const { override, fallback } = readContextLimitConfig(paths.userConfigFile);
           const limit = override > 0 ? override : parsed.maxCtx > 0 ? parsed.maxCtx : fallback;
-          return limit > 0 ? Math.round((parsed.ctx / limit) * 100) : null;
+          return {
+            ctxPct: limit > 0 ? Math.round((parsed.ctx / limit) * 100) : null,
+            ctxTokens: parsed.ctx,
+          };
         }
       }
-      return null;
+      return { ctxPct: null, ctxTokens: null };
     },
     30
   );
+  return res || { ctxPct: null, ctxTokens: null };
+}
+
+function readLatestContextPct(safeCid, paths) {
+  return readLatestContextUsage(safeCid, paths).ctxPct;
 }
 
 function listHasNominationAfterEpoch(list, epochKey) {
@@ -1209,11 +1236,18 @@ export function evaluateHighWaterCaptureNudge(cid, payload, paths, state, opts =
     return { step: null, dirty: false };
   }
 
-  const ctxPct =
-    typeof opts.ctxPctOverride === 'number' && Number.isFinite(opts.ctxPctOverride)
-      ? opts.ctxPctOverride
-      : readLatestContextPct(safeCid, paths);
-  const highWater = typeof ctxPct === 'number' && ctxPct >= HIGH_WATER_CTX_PCT;
+  const hasPctOverride = typeof opts.ctxPctOverride === 'number' && Number.isFinite(opts.ctxPctOverride);
+  const hasTokensOverride = typeof opts.ctxTokensOverride === 'number' && Number.isFinite(opts.ctxTokensOverride);
+  const usage = hasPctOverride && hasTokensOverride ? null : readLatestContextUsage(safeCid, paths);
+  const ctxPct = hasPctOverride ? opts.ctxPctOverride : usage?.ctxPct ?? null;
+  const ctxTokens = hasTokensOverride ? opts.ctxTokensOverride : usage?.ctxTokens ?? null;
+  const autoCompactHighWaterTokens = readAutoCompactHighWaterTokens(paths, opts);
+  const pctHighWater = typeof ctxPct === 'number' && ctxPct >= HIGH_WATER_CTX_PCT;
+  const tokenHighWater =
+    autoCompactHighWaterTokens >= 120000 &&
+    typeof ctxTokens === 'number' &&
+    ctxTokens >= Math.round(autoCompactHighWaterTokens * 0.85);
+  const highWater = pctHighWater || tokenHighWater;
   const currentEscapes = Math.max(0, Math.trunc(Number(state.actionLoopEscapes || 0)));
   const lastNudgedEscapes = Math.max(0, Math.trunc(Number(state.lastNudgedLoopEscapes || 0)));
   const loopEscaped = currentEscapes > lastNudgedEscapes;
@@ -1238,14 +1272,20 @@ export function evaluateHighWaterCaptureNudge(cid, payload, paths, state, opts =
       epochKey,
       trigger: highWater ? 'high_water' : 'action_loop_escape',
       ctxPct: typeof ctxPct === 'number' ? ctxPct : null,
+      ...(typeof ctxTokens === 'number' ? { ctxTokens } : {}),
     },
     nowMs
   );
 
+  const nudgeText =
+    tokenHighWater && !pctHighWater
+      ? `[AGY Studio · Context >=${Math.round(ctxTokens / 1000)}k tok (approaching ${Math.round(autoCompactHighWaterTokens / 1000)}k cap)] If this session established a non-AGENTS user veto, empirically falsified dead-end, or locked metric anchor worth surviving compaction, call anchor_record once (skip if none).`
+      : HIGH_WATER_NUDGE_TEXT;
+
   return {
     step: {
       systemMessage: {
-        systemMessage: HIGH_WATER_NUDGE_TEXT,
+        systemMessage: nudgeText,
       },
     },
     dirty: true,

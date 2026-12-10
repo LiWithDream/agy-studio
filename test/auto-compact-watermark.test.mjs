@@ -28,6 +28,40 @@ const {
   verifyCommittedCompaction,
 } = await import('../studio/daemon/auto-compact-service.mjs');
 const { sweepAutoCompactRequests } = await import('../studio/daemon/auto-compact-runner.mjs');
+const { extractPlannerResponseTextFromStepPayload } = await import('../core/shared/auto-compact-core.mjs');
+const {
+  evaluateCompactHookEvent,
+  readConversationContextSnapshot,
+} = await import('../studio/plugin/maga-auto-compact/hooks/compact-check.mjs');
+
+function encodeVarint(n) {
+  const bytes = [];
+  let v = Number(n) || 0;
+  if (v < 0) v = 0;
+  while (v >= 0x80) {
+    bytes.push((v & 0x7f) | 0x80);
+    v = Math.floor(v / 128);
+  }
+  bytes.push(v & 0x7f);
+  return Buffer.from(bytes);
+}
+const pbVarint = (fieldNo, val) => Buffer.concat([encodeVarint(fieldNo * 8), encodeVarint(val)]);
+const pbBytes = (fieldNo, payload) => {
+  const buf = Buffer.isBuffer(payload) ? payload : Buffer.from(String(payload), 'utf8');
+  return Buffer.concat([encodeVarint(fieldNo * 8 + 2), encodeVarint(buf.length), buf]);
+};
+const encodeGenMeta = ({ inTok = 0, cacheRead = 0, maxCtx = 1_000_000 }) => {
+  const usage = Buffer.concat([pbVarint(2, inTok), pbVarint(5, cacheRead)]);
+  const chatStart = pbBytes(10, pbVarint(4, maxCtx));
+  return pbBytes(1, Buffer.concat([pbBytes(4, usage), pbBytes(9, chatStart)]));
+};
+const encodePlannerPayload = ({ response = '', modifiedResponse = '', thinking = '' }) => {
+  const parts = [];
+  if (response) parts.push(pbBytes(1, response));
+  if (thinking) parts.push(pbBytes(3, thinking));
+  if (modifiedResponse) parts.push(pbBytes(8, modifiedResponse));
+  return pbBytes(20, Buffer.concat(parts));
+};
 
 function createFixtureDb(conversationsDir, cid, { steps = [] } = {}) {
   fs.mkdirSync(conversationsDir, { recursive: true });
@@ -394,6 +428,173 @@ test('claim-time checkpoint watermark fixes early-completion race, rejects activ
     dbLeg.prepare('UPDATE steps SET status = 3 WHERE idx = 8').run();
     dbLeg.close();
     assert.equal(verifyCommittedCompaction(cidLegacy, { ...dirs, now: tLeg + 9000 }).status, 'verified');
+  } finally {
+    dirs.cleanup();
+  }
+});
+
+test('extractPlannerResponseTextFromStepPayload respects I12 & readConversationContextSnapshot detects EOS leaks fail-soft', () => {
+  const dirs = makeTempDirs('ac-eos-snap-');
+  const leakTail =
+    'Done with step 1.\n\nuser\nThe following is a <SYSTEM_MESSAGE> not actually sent by the user.\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-10T10:00:00Z';
+  const fencedQuote = 'Example envelope:\n```text\nuser\nThe following is a <SYSTEM_MESSAGE> not actually sent by the user.\n```';
+
+  try {
+    // Protobuf extractor: prefers field 8 over 1, falls back to 1, never reads field 3 (CoT — I12)
+    assert.equal(extractPlannerResponseTextFromStepPayload(null), '');
+    assert.equal(extractPlannerResponseTextFromStepPayload(Buffer.from([0xff, 0xff])), '');
+    assert.equal(
+      extractPlannerResponseTextFromStepPayload(encodePlannerPayload({ response: 'orig', modifiedResponse: 'mod', thinking: leakTail })),
+      'mod'
+    );
+    assert.equal(extractPlannerResponseTextFromStepPayload(encodePlannerPayload({ response: 'orig', thinking: leakTail })), 'orig');
+    assert.equal(extractPlannerResponseTextFromStepPayload(encodePlannerPayload({ thinking: leakTail })), '');
+
+    const writeDbWithGen = (cid, steps) => {
+      const dbPath = createFixtureDb(dirs.conversationsDir, cid, { steps });
+      const db = new DatabaseSync(dbPath);
+      db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(4, encodeGenMeta({ inTok: 120_000, cacheRead: 200_000, maxCtx: 1_000_000 }));
+      db.close();
+    };
+
+    // 1. Real EOS leak in modifiedResponse
+    const cidLeak = 'eeeeeeee-1111-4111-8111-111111111101';
+    writeDbWithGen(cidLeak, [{ idx: 1, step_type: 15, status: 3, step_payload: encodePlannerPayload({ modifiedResponse: leakTail }) }]);
+    const snapLeak = readConversationContextSnapshot(cidLeak, dirs);
+    assert.equal(snapLeak?.eosLeakDetected, true);
+    assert.ok((snapLeak?.eosLeakLines || 0) >= 4);
+    assert.equal(snapLeak?.ctx, 320_000);
+    assert.equal(snapLeak?.ctxPct, 32);
+
+    // 2. Quoted <SYSTEM_MESSAGE> in fenced code block + CoT-only leak -> no false positive
+    const cidClean = 'eeeeeeee-1111-4111-8111-111111111102';
+    writeDbWithGen(cidClean, [{ idx: 1, step_type: 15, status: 3, step_payload: encodePlannerPayload({ response: fencedQuote, thinking: leakTail }) }]);
+    const snapClean = readConversationContextSnapshot(cidClean, dirs);
+    assert.equal(snapClean?.eosLeakDetected, false);
+    assert.equal(snapClean?.eosLeakLines, 0);
+
+    // 3. Synthetic DB missing step_payload column -> fail-soft without throwing
+    const cidNoCol = 'eeeeeeee-1111-4111-8111-111111111103';
+    const dbNoCol = new DatabaseSync(path.join(dirs.conversationsDir, `${cidNoCol}.db`));
+    dbNoCol.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER); CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);');
+    dbNoCol.prepare('INSERT INTO steps (idx, step_type, status) VALUES (0, 15, 3)').run();
+    dbNoCol.prepare('INSERT INTO gen_metadata (idx, data) VALUES (1, ?)').run(encodeGenMeta({ inTok: 100_000, cacheRead: 0, maxCtx: 256_000 }));
+    dbNoCol.close();
+    const snapNoCol = readConversationContextSnapshot(cidNoCol, dirs);
+    assert.equal(snapNoCol?.eosLeakDetected, false);
+    assert.equal(snapNoCol?.eosLeakLines, 0);
+  } finally {
+    dirs.cleanup();
+  }
+});
+
+test('evaluateCompactHookEvent enforces EOS leak priority, sticky poisoned epoch, dismissal/upgrade rules & absolute token cap', () => {
+  const dirs = makeTempDirs('ac-eos-hook-');
+  const cid = 'conv_eos_cap_test_1';
+  const stopEv = { hookEventName: 'Stop', conversationId: cid, terminationReason: 'NO_TOOL_CALL' };
+  const optsAt = (now, ctxSnapshot) => ({ ...dirs, now, ctxSnapshot });
+
+  try {
+    // 1. Absolute token cap fires on 1M window at 32% (320k >= 300k cap) with token-cap reason; % trigger keeps % message
+    fs.writeFileSync(
+      dirs.studioPrefsFile,
+      JSON.stringify({
+        ...DEFAULT_STUDIO_PREFS,
+        autoCompactMode: 'auto',
+        autoCompactHighWaterPct: 80,
+        autoCompactHighWaterTokens: 300_000,
+        autoCompactTriggers: { longTimer: true, modelRequest: true, highWater: true },
+      })
+    );
+    evaluateCompactHookEvent(
+      stopEv,
+      optsAt(10_000_000, { isChild: false, alreadyCompacted: false, ctx: 320_000, limit: 1_000_000, ctxPct: 32, lastGenIdx: 10, checkpointCount: 0 })
+    );
+    const tokReq = readAutoCompactRequest(cid, dirs);
+    assert.equal(tokReq?.kind, 'high_water');
+    assert.equal(tokReq?.reason, 'Context reached 320k tokens (>= 300k cap, 32%)');
+
+    // 2. Active high_water request on same genIdx upgrades to eos_leak when EOS leak fires (priority over long_timer & high_water)
+    evaluateCompactHookEvent(
+      stopEv,
+      optsAt(10_002_000, {
+        isChild: false,
+        alreadyCompacted: false,
+        ctx: 320_000,
+        limit: 1_000_000,
+        ctxPct: 32,
+        lastGenIdx: 10,
+        checkpointCount: 0,
+        activeTimer: { waitSec: 900, remainingSec: 900, kind: 'timer' },
+        eosLeakDetected: true,
+        eosLeakLines: 6,
+      })
+    );
+    const eosReq = readAutoCompactRequest(cid, dirs);
+    assert.equal(eosReq?.kind, 'eos_leak');
+    assert.match(eosReq?.reason || '', /6 lines/);
+
+    // 3. Explicit dismissal of eos_leak is respected on same genIdx, whereas dismissal of high_water is overridden by fresh eosLeakDetected
+    writeAutoCompactRequest(cid, { ...eosReq, dismissed: true, dismissedAt: 10_003_000 }, { ...dirs, now: 10_003_000 });
+    evaluateCompactHookEvent(
+      stopEv,
+      optsAt(10_004_000, { isChild: false, alreadyCompacted: false, ctx: 320_000, limit: 1_000_000, ctxPct: 32, lastGenIdx: 10, checkpointCount: 0, eosLeakDetected: true, eosLeakLines: 6 })
+    );
+    assert.equal(readAutoCompactRequest(cid, dirs)?.dismissed, true);
+
+    writeAutoCompactRequest(cid, { ...tokReq, dismissed: true, dismissedAt: 10_003_000 }, { ...dirs, now: 10_003_000 });
+    evaluateCompactHookEvent(
+      stopEv,
+      optsAt(10_005_000, { isChild: false, alreadyCompacted: false, ctx: 320_000, limit: 1_000_000, ctxPct: 32, lastGenIdx: 10, checkpointCount: 0, eosLeakDetected: true, eosLeakLines: 5 })
+    );
+    assert.equal(readAutoCompactRequest(cid, dirs)?.kind, 'eos_leak');
+    assert.equal(readAutoCompactRequest(cid, dirs)?.dismissed, false);
+
+    // 4. Sticky poisoned epoch persists even if deferred by cooldown, fires on next clean turn in same epoch, and clears after compaction
+    const cidSticky = 'conv_eos_sticky_2';
+    const stopSticky = { hookEventName: 'Stop', conversationId: cidSticky, terminationReason: 'NO_TOOL_CALL' };
+    fs.writeFileSync(
+      dirs.studioPrefsFile,
+      JSON.stringify({ ...DEFAULT_STUDIO_PREFS, autoCompactMode: 'semi', autoCompactEosLeakGuard: true, autoCompactTriggers: { longTimer: false, modelRequest: true, highWater: false } })
+    );
+    writeAutoCompactRequest(
+      cidSticky,
+      { schema: 2, id: 'prev_commit', cid: cidSticky, kind: 'high_water', genIdx: 5, lastCommittedAt: 20_000_000, lastCommittedGenIdx: 5, consumed: true, dismissed: false, ts: 19_990_000 },
+      { ...dirs, now: 20_000_000 }
+    );
+    evaluateCompactHookEvent(
+      stopSticky,
+      optsAt(20_030_000, { isChild: false, alreadyCompacted: false, ctx: 90_000, limit: 1_000_000, ctxPct: 9, lastGenIdx: 6, checkpointCount: 2, eosLeakDetected: true, eosLeakLines: 3 })
+    );
+    assert.equal(readAutoCompactRequest(cidSticky, dirs)?.consumed, true, 'deferred during 120s cooldown');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cidSticky}.json`), 'utf8')).eosLeakPoisonedCpCount, 2);
+
+    // Next turn after cooldown WITHOUT fresh leak still fires eos_leak because epoch cp=2 is poisoned
+    evaluateCompactHookEvent(
+      stopSticky,
+      optsAt(20_200_000, { isChild: false, alreadyCompacted: false, ctx: 95_000, limit: 1_000_000, ctxPct: 10, lastGenIdx: 7, checkpointCount: 2, eosLeakDetected: false, eosLeakLines: 0 })
+    );
+    assert.equal(readAutoCompactRequest(cidSticky, dirs)?.kind, 'eos_leak');
+    assert.equal(readAutoCompactRequest(cidSticky, dirs)?.consumed, false);
+
+    // Advancing checkpointCount to 3 clears poisoned epoch cleanly
+    evaluateCompactHookEvent(
+      stopSticky,
+      optsAt(20_210_000, { isChild: false, alreadyCompacted: false, ctx: 40_000, limit: 1_000_000, ctxPct: 4, lastGenIdx: 8, checkpointCount: 3, eosLeakDetected: false, eosLeakLines: 0 })
+    );
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cidSticky}.json`), 'utf8')).eosLeakPoisonedCpCount, -1);
+
+    // 5. Disabling autoCompactEosLeakGuard suppresses eos_leak trigger
+    const cidOff = 'conv_eos_guard_off_3';
+    fs.writeFileSync(
+      dirs.studioPrefsFile,
+      JSON.stringify({ ...DEFAULT_STUDIO_PREFS, autoCompactMode: 'semi', autoCompactEosLeakGuard: false, autoCompactTriggers: { longTimer: false, modelRequest: false, highWater: false } })
+    );
+    evaluateCompactHookEvent(
+      { hookEventName: 'Stop', conversationId: cidOff, terminationReason: 'NO_TOOL_CALL' },
+      optsAt(30_000_000, { isChild: false, alreadyCompacted: false, ctx: 100_000, limit: 1_000_000, ctxPct: 10, lastGenIdx: 2, checkpointCount: 0, eosLeakDetected: true, eosLeakLines: 4 })
+    );
+    assert.equal(readAutoCompactRequest(cidOff, dirs), null);
   } finally {
     dirs.cleanup();
   }

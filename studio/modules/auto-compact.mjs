@@ -340,9 +340,25 @@ export function createAutoCompactRuntime({
       });
   }
 
+  function isTokenCapHighWater(req) {
+    const kind = String(req?.kind || '');
+    if (kind && kind !== 'high_water') return false;
+    const ctxTokens = Number(req?.ctxTokens || 0);
+    if (!Number.isFinite(ctxTokens) || ctxTokens < 1000) return false;
+    const reason = String(req?.reason || '');
+    return /\b(?:cap|tokens?)\b/i.test(reason);
+  }
+
   function formatTooltip(req) {
     const pct = Number(req?.ctxPct || 0);
     const kind = String(req?.kind || '');
+    if (kind === 'eos_leak') {
+      const pctSuffix = pct > 0 ? L(`（${pct}%）`, ` (${pct}%)`) : '';
+      return L(
+        `检测到模型越界续写 <SYSTEM_MESSAGE> 幻觉${pctSuffix}，点击立即执行 /compact 清理污染上下文`,
+        `Detected hallucinated <SYSTEM_MESSAGE> turn-boundary leak${pctSuffix} · click to run /compact and clear polluted context`
+      );
+    }
     if (kind === 'long_timer') {
       const min = Math.max(1, Math.round(Number(req?.waitSec || 0) / 60));
       return L(
@@ -354,6 +370,13 @@ export function createAutoCompactRuntime({
       return L(
         `模型建议压缩上下文 (${pct}%)：${req?.reason || ''}`,
         `Agent requested /compact (${pct}%): ${req?.reason || ''}`
+      );
+    }
+    if (isTokenCapHighWater(req)) {
+      const tokK = Math.round(Number(req.ctxTokens) / 1000);
+      return L(
+        `上下文已达 ${tokK}k tokens（${pct}%），点击立即执行 /compact`,
+        `Context reached ${tokK}k tokens (${pct}%) · click to run /compact`
       );
     }
     return L(
@@ -387,7 +410,16 @@ export function createAutoCompactRuntime({
       return { available: false, mode, cid, request: req, label: '', tip: '', inFlight: inFlightClaim };
     }
     const pct = Number(req.ctxPct || 0);
-    const label = pct > 0 ? L(`建议压缩 (${pct}%)`, `Compact (${pct}%)`) : L('建议压缩', 'Compact');
+    const kind = String(req.kind || '');
+    let label;
+    if (kind === 'eos_leak') {
+      label = L('建议压缩 (越界清理)', 'Compact (Leak Cleanup)');
+    } else if (isTokenCapHighWater(req)) {
+      const tokK = Math.round(Number(req.ctxTokens) / 1000);
+      label = L(`建议压缩 (${tokK}k)`, `Compact (${tokK}k)`);
+    } else {
+      label = pct > 0 ? L(`建议压缩 (${pct}%)`, `Compact (${pct}%)`) : L('建议压缩', 'Compact');
+    }
     return {
       available: true,
       mode,

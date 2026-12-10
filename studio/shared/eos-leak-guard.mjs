@@ -16,11 +16,11 @@ const FAST_NEEDLES = ['<SYSTEM_MESSAGE>', 'not actually sent by the user'];
 // High-precision multi-signal Antigravity system-envelope leak patterns (applied to code-masked text).
 const HALLUCINATED_TAIL_PATTERNS = [
   // 1. Bare role-switch line followed by Antigravity's exact system-message disclaimer
-  /(?:^|\r?\n)[ \t]*(?:user|system|model|assistant)[ \t]*\r?\n+[ \t]*The following is a <SYSTEM_MESSAGE> not actually sent by the user\./i,
+  /(?:^|\r?\n)[ \t]*(?:user|system|model|assistant)[ \t]*(?:\r?\n)+[ \t]*The following is a <SYSTEM_MESSAGE> not actually sent by the user\./i,
   // 2. Full two-sentence Antigravity disclaimer directly followed by a <SYSTEM_MESSAGE> tag
   /(?:^|\r?\n)[ \t]*The following is a <SYSTEM_MESSAGE> not actually sent by the user\.\s+It is provided by the system as important information to pay attention to\.[\s\r\n]*<SYSTEM_MESSAGE>/i,
   // 3. Bare role-switch line directly followed by <SYSTEM_MESSAGE> [Message|board] envelope
-  /(?:^|\r?\n)[ \t]*(?:user|system)[ \t]*\r?\n+[ \t]*<SYSTEM_MESSAGE>[\s\r\n]*\[(?:Message|board)\b/i,
+  /(?:^|\r?\n)[ \t]*(?:user|system)[ \t]*(?:\r?\n)+[ \t]*<SYSTEM_MESSAGE>[\s\r\n]*\[(?:Message|board)\b/i,
   // 4. Bare unquoted <SYSTEM_MESSAGE> [Message] timestamp=ISO... envelope on a fresh line
   /(?:^|\r?\n)[ \t]*<SYSTEM_MESSAGE>[\s\r\n]*\[Message\]\s+timestamp=\d{4}-\d{2}-\d{2}T/i,
 ];
@@ -120,7 +120,16 @@ function maskMarkdownCodeSpans(text) {
       let closeIdx = -1;
       let scan = k;
       while (scan < n) {
-        if (text[scan] === '\n' && scan + 1 < n && text[scan + 1] === '\n') {
+        if (
+          (text[scan] === '\n' &&
+            scan + 1 < n &&
+            (text[scan + 1] === '\n' || (text[scan + 1] === '\r' && scan + 2 < n && text[scan + 2] === '\n'))) ||
+          (text[scan] === '\r' &&
+            scan + 3 < n &&
+            text[scan + 1] === '\n' &&
+            text[scan + 2] === '\r' &&
+            text[scan + 3] === '\n')
+        ) {
           break;
         }
         if (text[scan] === '`') {

@@ -163,14 +163,27 @@ export function renderStepCard(
     );
   }
 
-  if (step.text) {
-    const mdOpts = onOpenArtifact || onDownloadFile ? { onOpenArtifact, onDownloadFile } : null;
-    card.appendChild(renderSafeMarkdown(String(step.text), mdOpts));
+  let displayText = step.text ? String(step.text) : '';
+  let displayEosLeak = roleAttr === 'assistant' ? step.eosLeak || null : null;
+  if (roleAttr === 'assistant' && !displayEosLeak && displayText) {
+    const split = splitHallucinatedSystemTail(displayText);
+    if (split.hasLeak) {
+      displayText = split.cleanText;
+      displayEosLeak = {
+        lines: Math.max(1, Number(split.leakedLines || 1)),
+        preview: split.leakedText.slice(0, 2048),
+      };
+    }
   }
 
-  if (roleAttr === 'assistant' && step.eosLeak) {
-    const leakLines = Math.max(1, Number(step.eosLeak.lines || 1));
-    const leakPreview = String(step.eosLeak.preview || '');
+  if (displayText) {
+    const mdOpts = onOpenArtifact || onDownloadFile ? { onOpenArtifact, onDownloadFile } : null;
+    card.appendChild(renderSafeMarkdown(displayText, mdOpts));
+  }
+
+  if (roleAttr === 'assistant' && displayEosLeak) {
+    const leakLines = Math.max(1, Number(displayEosLeak.lines || 1));
+    const leakPreview = String(displayEosLeak.preview || '');
     card.appendChild(
       makeTrackedDetails(
         { className: 'rc-activity-group rc-eos-leak-fold' },
@@ -201,7 +214,7 @@ export function renderStepCard(
   }
 
   const showAssistantCopy =
-    useCompactChatBubble && roleAttr === 'assistant' && Boolean(String(step.text || '').trim());
+    useCompactChatBubble && roleAttr === 'assistant' && Boolean(String(displayText || '').trim());
   if (useCompactChatBubble && (step.createdAt || !isDoneStep || showAssistantCopy)) {
     const copyReplyBtn = showAssistantCopy
       ? el('button', {
@@ -209,7 +222,7 @@ export function renderStepCard(
           className: 'rc-step-copy',
           title: '复制整条回复',
           text: '复制',
-          onClick: () => copyTextWithFeedback(copyReplyBtn, String(step.text)),
+          onClick: () => copyTextWithFeedback(copyReplyBtn, displayText),
         })
       : null;
     card.appendChild(
@@ -438,7 +451,8 @@ export function renderDetailTimeline({
   for (let i = steps.length - 1; i >= 0; i--) {
     const s = steps[i];
     if (!lastPlannerText && (s?.type === 'PLANNER_RESPONSE' || s?.type === '15')) {
-      lastPlannerText = String(s.text || '').trim();
+      const rawLast = String(s.text || '');
+      lastPlannerText = (!s.eosLeak && rawLast ? splitHallucinatedSystemTail(rawLast).cleanText : rawLast).trim();
     }
     if (!lastToolCategory && Array.isArray(s?.toolCalls) && s.toolCalls.length > 0) {
       const tc = s.toolCalls[s.toolCalls.length - 1];

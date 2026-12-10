@@ -1,4 +1,4 @@
-// @generated from core/shared@591a3576a99f113d45d4eed5bd8cbda9de02fc03 DO NOT EDIT
+// @generated from core/shared@c7ed43f5f8e560fb93178f37af46d47863cf12fa DO NOT EDIT
 // core/shared/auto-compact-core.mjs
 import os from "node:os";
 import path from "node:path";
@@ -7,11 +7,11 @@ import path from "node:path";
 var FAST_NEEDLES = ["<SYSTEM_MESSAGE>", "not actually sent by the user"];
 var HALLUCINATED_TAIL_PATTERNS = [
   // 1. Bare role-switch line followed by Antigravity's exact system-message disclaimer
-  /(?:^|\r?\n)[ \t]*(?:user|system|model|assistant)[ \t]*\r?\n+[ \t]*The following is a <SYSTEM_MESSAGE> not actually sent by the user\./i,
+  /(?:^|\r?\n)[ \t]*(?:user|system|model|assistant)[ \t]*(?:\r?\n)+[ \t]*The following is a <SYSTEM_MESSAGE> not actually sent by the user\./i,
   // 2. Full two-sentence Antigravity disclaimer directly followed by a <SYSTEM_MESSAGE> tag
   /(?:^|\r?\n)[ \t]*The following is a <SYSTEM_MESSAGE> not actually sent by the user\.\s+It is provided by the system as important information to pay attention to\.[\s\r\n]*<SYSTEM_MESSAGE>/i,
   // 3. Bare role-switch line directly followed by <SYSTEM_MESSAGE> [Message|board] envelope
-  /(?:^|\r?\n)[ \t]*(?:user|system)[ \t]*\r?\n+[ \t]*<SYSTEM_MESSAGE>[\s\r\n]*\[(?:Message|board)\b/i,
+  /(?:^|\r?\n)[ \t]*(?:user|system)[ \t]*(?:\r?\n)+[ \t]*<SYSTEM_MESSAGE>[\s\r\n]*\[(?:Message|board)\b/i,
   // 4. Bare unquoted <SYSTEM_MESSAGE> [Message] timestamp=ISO... envelope on a fresh line
   /(?:^|\r?\n)[ \t]*<SYSTEM_MESSAGE>[\s\r\n]*\[Message\]\s+timestamp=\d{4}-\d{2}-\d{2}T/i
 ];
@@ -89,7 +89,7 @@ function maskMarkdownCodeSpans(text) {
       let closeIdx = -1;
       let scan = k;
       while (scan < n) {
-        if (text[scan] === "\n" && scan + 1 < n && text[scan + 1] === "\n") {
+        if (text[scan] === "\n" && scan + 1 < n && (text[scan + 1] === "\n" || text[scan + 1] === "\r" && scan + 2 < n && text[scan + 2] === "\n") || text[scan] === "\r" && scan + 3 < n && text[scan + 1] === "\n" && text[scan + 2] === "\r" && text[scan + 3] === "\n") {
           break;
         }
         if (text[scan] === "`") {

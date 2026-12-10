@@ -1446,11 +1446,11 @@ test('Regression EOS-Cap: token-cap high-water nudge (85% of cap) & charter-scan
   const [cidTok, cidCharter] = ['v4-tok-nudge-1', 'v4-charter-eos-1'];
   try {
     // 1. Token cap 0 preserves default pct-only behavior; cap 300k fires at >= 255k (85%) even at 26% ctxPct
-    fs.writeFileSync(env.prefsFile, JSON.stringify({ anchorsMode: 'semi', autoCompactHighWaterTokens: 0 }), 'utf8');
+    fs.writeFileSync(env.prefsFile, JSON.stringify({ anchorsMode: 'semi', autoCompactMode: 'auto', autoCompactTriggers: { highWater: true }, autoCompactHighWaterTokens: 0 }), 'utf8');
     const st0 = {};
     assert.equal(evaluateHighWaterCaptureNudge(cidTok, {}, env.paths, st0, { ...env.opts, ctxPctOverride: 26, ctxTokensOverride: 260_000, completedCheckpointIdx: 0 }).step, null);
 
-    fs.writeFileSync(env.prefsFile, JSON.stringify({ anchorsMode: 'semi', autoCompactHighWaterTokens: 300_000 }), 'utf8');
+    fs.writeFileSync(env.prefsFile, JSON.stringify({ anchorsMode: 'semi', autoCompactMode: 'auto', autoCompactTriggers: { highWater: true }, autoCompactHighWaterTokens: 300_000 }), 'utf8');
     assert.equal(evaluateHighWaterCaptureNudge(cidTok, {}, env.paths, st0, { ...env.opts, ctxPctOverride: 25, ctxTokensOverride: 250_000, completedCheckpointIdx: 0 }).step, null);
     const tokNudge = evaluateHighWaterCaptureNudge(cidTok, {}, env.paths, st0, { ...env.opts, ctxPctOverride: 26, ctxTokensOverride: 255_000, completedCheckpointIdx: 0 });
     assert.ok(tokNudge.step?.systemMessage?.systemMessage?.includes('anchor_record'));

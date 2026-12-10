@@ -11,19 +11,35 @@ import {
 } from '../../../studio/shared/eos-leak-guard.mjs';
 
 const ROOT_SEL = '[data-testid="planner-response-text"], [data-markdown-root]';
-const EXCLUDE_ROOT_ANCESTOR_SEL =
-  '[data-testid="user-message-content"], .agy-user-bubble, [contenteditable="true"], [data-lexical-editor="true"], [data-maga-own]';
+const EXCLUDE_ROOT_ANCESTOR_SEL = [
+  '[data-testid="user-message-content"]',
+  '.agy-user-bubble',
+  '[data-testid="system-message-row"]',
+  '[data-testid="thinking-collapsible-trigger"] + div',
+  '[data-testid="tool-group-collapsible"] + div',
+  '[contenteditable="true"]',
+  '[data-lexical-editor="true"]',
+  '[data-maga-own]',
+].join(', ');
 const SKIP_WALK_TAGS = new Set([
   'CODE',
   'PRE',
   'KBD',
   'SAMP',
+  'BLOCKQUOTE',
+  'TD',
+  'TH',
   'SCRIPT',
   'STYLE',
   'SVG',
   'TEXTAREA',
   'INPUT',
 ]);
+const BR_SPLIT_OPEN_TAG_RE = /<SYSTEM_MESSAGE>[ \t]*$/i;
+const BR_SPLIT_NEXT_ENVELOPE_RE =
+  /^[ \t]*\[(?:Message\]\s+timestamp=\d{4}-\d{2}-\d{2}T|board\]\s+the latest message is\b)/i;
+const BARE_ROLE_SUFFIX_RE = /(?:^|[\r\n])[ \t]*(?:user|system|model|assistant)[ \t]*[\r\n]*$/i;
+const SOFT_ROLE_SUFFIX_RE = /(?:[。！？.!?）】\]])\s+(?:user|system|model|assistant)[ \t]*$/i;
 const VISIBLE_LEAF_TAGS = new Set([
   'CODE',
   'PRE',
@@ -89,6 +105,59 @@ export function createEosLeakQuarantine({ isEnabled, L } = {}) {
     };
     walk(root);
     return out;
+  }
+
+  function findBrSplitSystemEnvelopeIndex(tNode, orig) {
+    if (!orig || !orig.includes('<SYSTEM_MESSAGE>')) {
+      return { matched: false, index: -1 };
+    }
+    const openMatch = BR_SPLIT_OPEN_TAG_RE.exec(orig);
+    if (!openMatch) {
+      return { matched: false, index: -1 };
+    }
+    let seenBr = false;
+    let sib = tNode.nextSibling;
+    while (sib) {
+      if (sib.nodeType === 1 && sib.tagName === 'BR') {
+        seenBr = true;
+        sib = sib.nextSibling;
+        continue;
+      }
+      if (sib.nodeType === 3 && readLogicalText(sib).trim() === '') {
+        sib = sib.nextSibling;
+        continue;
+      }
+      break;
+    }
+    if (!seenBr || !sib) {
+      return { matched: false, index: -1 };
+    }
+    let nextText = '';
+    if (sib.nodeType === 3) {
+      nextText = readLogicalText(sib);
+    } else if (
+      sib.nodeType === 1 &&
+      !SKIP_WALK_TAGS.has(sib.tagName) &&
+      !sib.hasAttribute?.('data-maga-own') &&
+      !sib.querySelector?.('code, pre, kbd, samp, blockquote, td, th, [data-maga-own]')
+    ) {
+      nextText = sib.textContent || '';
+    }
+    if (!BR_SPLIT_NEXT_ENVELOPE_RE.test(nextText)) {
+      return { matched: false, index: -1 };
+    }
+    let idx = openMatch.index;
+    const before = orig.slice(0, idx);
+    const roleTail = before.match(BARE_ROLE_SUFFIX_RE);
+    if (roleTail && roleTail.index !== undefined) {
+      idx = roleTail.index;
+    } else {
+      const softRole = before.match(SOFT_ROLE_SUFFIX_RE);
+      if (softRole && softRole.index !== undefined) {
+        idx = softRole.index + 1;
+      }
+    }
+    return { matched: true, index: idx };
   }
 
   function findFoldBar(root) {
@@ -171,6 +240,13 @@ export function createEosLeakQuarantine({ isEnabled, L } = {}) {
         matchNode = tNode;
         matchOrig = orig;
         matchIndex = hit.index;
+        break;
+      }
+      const brHit = findBrSplitSystemEnvelopeIndex(tNode, orig);
+      if (brHit.matched) {
+        matchNode = tNode;
+        matchOrig = orig;
+        matchIndex = brHit.index;
         break;
       }
     }
@@ -275,7 +351,7 @@ export function createEosLeakQuarantine({ isEnabled, L } = {}) {
         prevEl &&
         BARE_ROLE_BLOCK_TAGS.has(prevEl.tagName) &&
         !prevEl.hasAttribute?.('data-maga-own') &&
-        !prevEl.querySelector?.('code, pre, kbd, samp, img, svg, table, [data-maga-own]') &&
+        !prevEl.querySelector?.('code, pre, kbd, samp, blockquote, img, svg, table, [data-maga-own]') &&
         isBareRoleOnlyText(prevEl.textContent || '')
       ) {
         tailEls.add(prevEl);

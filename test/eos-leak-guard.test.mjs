@@ -30,7 +30,9 @@ import { createEosLeakQuarantine } from '../user/src/modules/eos-leak-quarantine
 import { extractStepRecord } from '../user/src/modules/remote-tap-helpers.mjs';
 import { renderL3AutoCompact } from '../studio/modules/settings/views-autonomy.mjs';
 import { renderL2Stream } from '../studio/modules/settings/views.mjs';
-import { renderDetailTimeline } from '../remote/pwa/src/timeline-view.mjs';
+import { renderDetailTimeline, renderStepCard } from '../remote/pwa/src/timeline-view.mjs';
+import { readConversationSnapshotFromDisk } from '../core/daemon/remote/disk-fallback.mjs';
+import { createAutoCompactRuntime } from '../studio/modules/auto-compact.mjs';
 
 const REAL_LEAK_SAMPLE = [
   '主干合并、推送、部署与守护进程重启已成功，在线体检已通过，正等待桌面端实时冒烟收尾后清理隔离工作树。',
@@ -131,6 +133,27 @@ test('L0 eos-leak-guard detects real role-crossover leaks while ignoring quoted 
   assert.equal(softDom.slice(0, domHit.index).trim(), '等待收尾。');
   assert.equal(isBareRoleOnlyText(' user '), true);
   assert.equal(isBareRoleOnlyText('username'), false);
+
+  // Finding #4: CRLF paragraph break (\r\n\r\n) terminates unclosed inline backtick so subsequent leak is still detected
+  const crlfUnclosedTick = [
+    '说明中有一个未闭合的反引号 `foo',
+    '',
+    'user',
+    '',
+    'The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.',
+    '<SYSTEM_MESSAGE>',
+    '[Message] timestamp=2026-12-10T16:12:41Z sender=system trailing `bar`',
+    '</SYSTEM_MESSAGE>',
+  ].join('\r\n');
+  const crlfSplit = splitHallucinatedSystemTail(crlfUnclosedTick);
+  assert.equal(crlfSplit.hasLeak, true);
+  assert.equal(crlfSplit.cleanText, '说明中有一个未闭合的反引号 `foo');
+  assert.match(crlfSplit.leakedText, /^user\r\n\r\nThe following is a <SYSTEM_MESSAGE>/);
+
+  // Closed inline backtick containing a single CRLF inside one paragraph MUST still mask quoted text
+  const crlfClosedInline =
+    '示例：`user\r\nThe following is a <SYSTEM_MESSAGE> not actually sent by the user.` 仅作引用说明。';
+  assert.equal(findHallucinatedSystemTailIndex(crlfClosedInline).matched, false);
 });
 
 test('prefs-schema sanitizes autoCompactHighWaterTokens, autoCompactEosLeakGuard, and quarantineEosLeaks', () => {
@@ -301,13 +324,13 @@ test('compact-check triggers high_water on absolute token cap and sticky eos_lea
   }
 });
 
-test('reanchor high-water capture nudge fires at 85% of autoCompactHighWaterTokens before token-cap compaction', () => {
+test('reanchor high-water capture nudge fires at 85% of autoCompactHighWaterTokens only when highWater trigger is active', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-reanchor-tokcap-'));
   try {
     const cid = '22222222-3333-4444-5555-666666666666';
     const stateDir = path.join(tmp, 'state');
+    const prefsFile = path.join(stateDir, 'studio-prefs.json');
     fs.mkdirSync(stateDir, { recursive: true });
-    fs.writeFileSync(path.join(stateDir, 'studio-prefs.json'), JSON.stringify({ autoCompactHighWaterTokens: 300000 }));
     const paths = {
       stateDir,
       conversationsDir: path.join(tmp, 'conversations'),
@@ -315,6 +338,53 @@ test('reanchor high-water capture nudge fires at 85% of autoCompactHighWaterToke
       pluginDataDir: path.join(tmp, 'plugin-data'),
     };
     const state = {};
+
+    // Finding #3: fleet -> guarded switch leaves autoCompactHighWaterTokens=300000 while setting highWater=false:
+    // MUST suppress token-cap nudge AND MUST NOT consume the one-shot per-epoch slot.
+    fs.writeFileSync(
+      prefsFile,
+      JSON.stringify({
+        autoCompactMode: 'semi',
+        autoCompactTriggers: { longTimer: true, modelRequest: true, highWater: false },
+        autoCompactHighWaterTokens: 300000,
+      })
+    );
+    const guardedRes = evaluateHighWaterCaptureNudge(
+      cid,
+      {},
+      paths,
+      state,
+      { completedCheckpointIdx: 0, ctxPctOverride: 51, ctxTokensOverride: 260000, now: 500 }
+    );
+    assert.equal(guardedRes.step, null);
+
+    // autoCompactMode === 'off' also suppresses token-cap nudge without burning the slot
+    fs.writeFileSync(
+      prefsFile,
+      JSON.stringify({
+        autoCompactMode: 'off',
+        autoCompactTriggers: { longTimer: true, modelRequest: true, highWater: true },
+        autoCompactHighWaterTokens: 300000,
+      })
+    );
+    const offRes = evaluateHighWaterCaptureNudge(
+      cid,
+      {},
+      paths,
+      state,
+      { completedCheckpointIdx: 0, ctxPctOverride: 51, ctxTokensOverride: 260000, now: 750 }
+    );
+    assert.equal(offRes.step, null);
+
+    // Enabling autoCompactMode !== 'off' + highWater: true activates token-cap nudge on the same state object
+    fs.writeFileSync(
+      prefsFile,
+      JSON.stringify({
+        autoCompactMode: 'auto',
+        autoCompactTriggers: { longTimer: true, modelRequest: true, highWater: true },
+        autoCompactHighWaterTokens: 300000,
+      })
+    );
     // 240k < 255k (85% of 300k) and 47% < 65%: should NOT nudge
     const lowRes = evaluateHighWaterCaptureNudge(
       cid,
@@ -325,7 +395,7 @@ test('reanchor high-water capture nudge fires at 85% of autoCompactHighWaterToke
     );
     assert.equal(lowRes.step, null);
 
-    // 260k >= 255k (85% of 300k) even though 51% < 65%: MUST nudge once
+    // 260k >= 255k (85% of 300k) even though 51% < 65%: MUST nudge once (slot was not burned above)
     const hitRes = evaluateHighWaterCaptureNudge(
       cid,
       {},
@@ -389,15 +459,52 @@ The following is a &lt;SYSTEM_MESSAGE&gt; not actually sent by the user. It is p
         <p>&lt;SYSTEM_MESSAGE&gt; fake pid 17357 &lt;/SYSTEM_MESSAGE&gt;</p>
       </div>
     </div>
+    <div data-step-index="261">
+      <div data-testid="planner-response-text" id="leaked-br-envelope">
+        <p>已完成校验。<br>&lt;SYSTEM_MESSAGE&gt;<br>[Message] timestamp=2026-12-10T16:12:41Z sender=system<br>&lt;/SYSTEM_MESSAGE&gt;</p>
+      </div>
+    </div>
+    <div data-step-index="262">
+      <div data-testid="planner-response-text" id="leaked-br-board">
+        <p>汇总完成。<br>user<br>&lt;SYSTEM_MESSAGE&gt;<br>[board] the latest message is from worker-1<br>&lt;/SYSTEM_MESSAGE&gt;</p>
+      </div>
+    </div>
     <div data-step-index="330">
       <div data-testid="planner-response-text" id="safe-prose">
         <p>根因是模型续写了 <code>The following is a &lt;SYSTEM_MESSAGE&gt; not actually sent by the user.</code> 模板。</p>
         <pre><code>user\nThe following is a &lt;SYSTEM_MESSAGE&gt; not actually sent by the user.</code></pre>
+        <blockquote><p>user\nThe following is a &lt;SYSTEM_MESSAGE&gt; not actually sent by the user. It is provided by the system as important information to pay attention to.</p></blockquote>
+        <table>
+          <thead><tr><th>The following is a &lt;SYSTEM_MESSAGE&gt; not actually sent by the user. It is provided by the system as important information to pay attention to.</th></tr></thead>
+          <tbody><tr><td>&lt;SYSTEM_MESSAGE&gt;<br>[Message] timestamp=2026-12-10T16:12:41Z sender=system</td></tr></tbody>
+        </table>
+        <p>引用标签 &lt;SYSTEM_MESSAGE&gt;<br>普通说明文本不是系统信封。</p>
       </div>
     </div>
     <div data-testid="user-message-content" id="user-bubble">
       <div data-markdown-root="true">
         <p>user\nThe following is a &lt;SYSTEM_MESSAGE&gt; not actually sent by the user. It is provided by the system as important information to pay attention to.</p>
+      </div>
+    </div>
+    <div data-testid="system-message-row" id="real-system-row">
+      <div data-markdown-root="true">
+        <p>The following is a &lt;SYSTEM_MESSAGE&gt; not actually sent by the user. It is provided by the system as important information to pay attention to.</p>
+      </div>
+    </div>
+    <div id="cot-container">
+      <button data-testid="thinking-collapsible-trigger">Thought</button>
+      <div>
+        <div data-markdown-root="true">
+          <p>The following is a &lt;SYSTEM_MESSAGE&gt; not actually sent by the user. It is provided by the system as important information to pay attention to.</p>
+        </div>
+      </div>
+    </div>
+    <div id="tool-container">
+      <button data-testid="tool-group-collapsible">Tools</button>
+      <div>
+        <div data-markdown-root="true">
+          <p>The following is a &lt;SYSTEM_MESSAGE&gt; not actually sent by the user. It is provided by the system as important information to pay attention to.</p>
+        </div>
       </div>
     </div>
   </body></html>`);
@@ -446,14 +553,40 @@ The following is a &lt;SYSTEM_MESSAGE&gt; not actually sent by the user. It is p
     assert.equal(leakedBr.getAttribute('data-ag-leak-quarantined'), 'true');
     assert.equal(leakedBr.querySelector('p').textContent.trim(), '正在等待冒烟完成。');
 
-    // 3. Prose explanation with <code>/<pre> is untouched
+    // 2b. Finding #4: <br>-split `<SYSTEM_MESSAGE><br>[Message] timestamp=...` and `[board] the latest message is...`
+    const leakedBrEnv = dom.window.document.getElementById('leaked-br-envelope');
+    assert.equal(leakedBrEnv.getAttribute('data-ag-leak-quarantined'), 'true');
+    assert.equal(leakedBrEnv.querySelector('p').textContent.trim(), '已完成校验。');
+    const leakedBrBoard = dom.window.document.getElementById('leaked-br-board');
+    assert.equal(leakedBrBoard.getAttribute('data-ag-leak-quarantined'), 'true');
+    assert.equal(leakedBrBoard.querySelector('p').textContent.trim(), '汇总完成。');
+    // Re-sync while collapsed must remain idempotently quarantined!
+    quarantine.sync();
+    assert.equal(leakedBrEnv.getAttribute('data-ag-leak-quarantined'), 'true');
+    assert.equal(leakedBrEnv.querySelector('p').textContent.trim(), '已完成校验。');
+    assert.equal(leakedBrBoard.getAttribute('data-ag-leak-quarantined'), 'true');
+    assert.equal(leakedBrBoard.querySelector('p').textContent.trim(), '汇总完成。');
+    // Expanding <br>-split leak restores full text reversibly
+    leakedBrEnv.querySelector('.ag-leak-fold-bar').click();
+    assert.equal(leakedBrEnv.getAttribute('data-ag-leak-collapsed'), 'false');
+    assert.equal(leakedBrEnv.querySelector('p').textContent.includes('[Message] timestamp=2026-12-10T16:12:41Z'), true);
+    leakedBrEnv.querySelector('.ag-leak-fold-bar').click();
+    assert.equal(leakedBrEnv.getAttribute('data-ag-leak-collapsed'), 'true');
+
+    // 3. Prose explanation with <code>/<pre>/<blockquote>/<td>/<th> and benign <br> is untouched
     const safeProse = dom.window.document.getElementById('safe-prose');
     assert.equal(safeProse.hasAttribute('data-ag-leak-quarantined'), false);
     assert.equal(safeProse.querySelector('.ag-leak-fold-bar'), null);
 
-    // 4. User bubble is NEVER touched
+    // 4. User bubble, real system row, CoT drawer, and tool drawer are NEVER touched (Finding #1)
     const userRoot = dom.window.document.querySelector('#user-bubble [data-markdown-root]');
     assert.equal(userRoot.hasAttribute('data-ag-leak-quarantined'), false);
+    const systemRoot = dom.window.document.querySelector('#real-system-row [data-markdown-root]');
+    assert.equal(systemRoot.hasAttribute('data-ag-leak-quarantined'), false);
+    const cotRoot = dom.window.document.querySelector('#cot-container [data-markdown-root]');
+    assert.equal(cotRoot.hasAttribute('data-ag-leak-quarantined'), false);
+    const toolRoot = dom.window.document.querySelector('#tool-container [data-markdown-root]');
+    assert.equal(toolRoot.hasAttribute('data-ag-leak-quarantined'), false);
 
     // 5. Disabling & sync (or dispose) restores all original text nodes and strips all attrs/buttons
     enabled = false;
@@ -462,6 +595,8 @@ The following is a &lt;SYSTEM_MESSAGE&gt; not actually sent by the user. It is p
     assert.equal(leakedSoft.querySelector('.ag-leak-fold-bar'), null);
     assert.equal(p1.textContent.includes('The following is a <SYSTEM_MESSAGE>'), true);
     assert.equal(leakedBr.querySelector('p').textContent.includes('user'), true);
+    assert.equal(leakedBrEnv.querySelector('p').textContent.includes('[Message] timestamp=2026-12-10T16:12:41Z'), true);
+    assert.equal(leakedBrBoard.querySelector('p').textContent.includes('[board] the latest message is'), true);
 
     quarantine.dispose();
   } finally {
@@ -579,4 +714,203 @@ test('Remote extractStepRecord splits PLANNER_RESPONSE eosLeak & Settings UI exp
   );
   assert.ok(streamCard.querySelector('[data-ms-key="quarantineEosLeaks"]'));
   assert.match(streamCard.textContent, /300k/);
+});
+
+test('Auto-compact controller formats distinct Chinese/English tooltips & labels for eos_leak and token-cap high_water (Finding #2)', async () => {
+  const cid = '55555555-6666-7777-8888-999999999999';
+  const dom = new JSDOM('<!doctype html><html data-ag-ux-lang="zh"><body><div id="antigravity.agentSidePanelInputBox"><div data-lexical-editor="true"></div></div></body></html>', {
+    url: `https://example.local/c/${cid}`,
+  });
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevLoc = globalThis.location;
+  globalThis.document = dom.window.document;
+  globalThis.window = dom.window;
+  globalThis.location = dom.window.location;
+
+  let currentReq = null;
+  dom.window.__agProjectCall = async (action) => {
+    if (action === 'compact.status.get' || action === 'getAutoCompactStatus') {
+      return { ok: true, request: currentReq };
+    }
+    return { ok: true };
+  };
+  dom.window.__agClaudeUxBridge = { detectCompactStatus: () => 'idle' };
+
+  const runtime = createAutoCompactRuntime({
+    studioPrefs: { get: () => ({ autoCompactMode: 'semi' }), subscribe: () => () => {} },
+    settleDelayMs: 5,
+    retryDelayMs: 0,
+  });
+
+  const tick = () => new Promise((r) => setTimeout(r, 15));
+
+  try {
+    // 1. eos_leak in Chinese & English
+    currentReq = {
+      id: 'req-eos-1',
+      cid,
+      kind: 'eos_leak',
+      mode: 'semi',
+      ctxPct: 29,
+      ctxTokens: 150000,
+      reason: 'Detected hallucinated system-message tail (6 lines) at 29% context',
+      ts: Date.now(),
+    };
+    runtime.sync();
+    await tick();
+
+    const zhEos = runtime.getSignal(cid);
+    assert.equal(zhEos.available, true);
+    assert.match(zhEos.label, /越界清理/);
+    assert.match(zhEos.tip, /<SYSTEM_MESSAGE>/);
+    assert.match(zhEos.tip, /清理污染上下文/);
+
+    dom.window.document.documentElement.setAttribute('data-ag-ux-lang', 'en');
+    const enEos = runtime.getSignal(cid);
+    assert.match(enEos.label, /Leak Cleanup/i);
+    assert.match(enEos.tip, /hallucinated <SYSTEM_MESSAGE> turn-boundary leak/i);
+
+    // 2. token-cap high_water in Chinese & English
+    dom.window.document.documentElement.setAttribute('data-ag-ux-lang', 'zh');
+    currentReq = {
+      id: 'req-tok-1',
+      cid,
+      kind: 'high_water',
+      mode: 'semi',
+      ctxPct: 31,
+      ctxTokens: 310000,
+      reason: 'Context reached 310k tokens (>= 300k cap, 31%)',
+      ts: Date.now(),
+    };
+    // Trigger route change refetch cleanly
+    runtime.write(null, { enabled: true, mode: 'semi', cid: 'other-cid', box: null, running: false, busy: false, editorEmpty: true });
+    runtime.write(null, { enabled: true, mode: 'semi', cid, box: null, running: false, busy: false, editorEmpty: true });
+    await tick();
+
+    const zhTok = runtime.getSignal(cid);
+    assert.equal(zhTok.available, true);
+    assert.match(zhTok.label, /310k/);
+    assert.match(zhTok.tip, /310k tokens（31%）/);
+
+    dom.window.document.documentElement.setAttribute('data-ag-ux-lang', 'en');
+    const enTok = runtime.getSignal(cid);
+    assert.match(enTok.label, /310k/);
+    assert.match(enTok.tip, /310k tokens \(31%\)/);
+  } finally {
+    runtime.dispose();
+    dom.window.close();
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+    globalThis.location = prevLoc;
+  }
+});
+
+test('Disk fallback splits PLANNER_RESPONSE eosLeak & Remote PWA timeline-view has belt-and-suspenders fallback (Finding #5)', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-disk-eos-'));
+  const cidDb = '66666666-7777-8888-9999-aaaaaaaaaaaa';
+  const cidTx = '77777777-8888-9999-aaaa-bbbbbbbbbbbb';
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  let tlDom = null;
+  try {
+    const convDir = path.join(tmp, 'conversations');
+    const txLogsDir = path.join(tmp, 'brain', cidTx, '.system_generated', 'logs');
+    fs.mkdirSync(convDir, { recursive: true });
+    fs.mkdirSync(txLogsDir, { recursive: true });
+
+    // 1. SQLite disk-fallback path splits text+eosLeak and leak-only PLANNER_RESPONSE steps
+    const dbPath = path.join(convDir, `${cidDb}.db`);
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE steps (
+        idx INTEGER PRIMARY KEY,
+        step_type INTEGER,
+        status INTEGER,
+        metadata BLOB,
+        error_details BLOB,
+        step_payload BLOB
+      );
+    `);
+    const leakOnlySample =
+      'user\nThe following is a <SYSTEM_MESSAGE> not actually sent by the user.\n<SYSTEM_MESSAGE>\n[board] disk leak only\n</SYSTEM_MESSAGE>';
+    const hugeLeakSample = `${REAL_LEAK_SAMPLE}\n${'x'.repeat(3000)}`;
+    db.prepare('INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?, 15, 3, ?)').run(
+      1,
+      buildPlannerStepPayload({ response: hugeLeakSample })
+    );
+    db.prepare('INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?, 15, 3, ?)').run(
+      2,
+      buildPlannerStepPayload({ response: leakOnlySample })
+    );
+    db.close();
+
+    const dbSnap = readConversationSnapshotFromDisk(cidDb, { antigravityDir: tmp });
+    assert.equal(dbSnap.source, 'disk');
+    assert.equal(dbSnap.steps.length, 2);
+    assert.equal(
+      dbSnap.steps[0].text,
+      '主干合并、推送、部署与守护进程重启已成功，在线体检已通过，正等待桌面端实时冒烟收尾后清理隔离工作树。'
+    );
+    assert.ok(dbSnap.steps[0].eosLeak);
+    assert.ok(dbSnap.steps[0].eosLeak.lines >= 6);
+    assert.ok(dbSnap.steps[0].eosLeak.preview.length <= 2048);
+
+    assert.equal(dbSnap.steps[1].text, '');
+    assert.ok(dbSnap.steps[1].eosLeak);
+    assert.match(dbSnap.steps[1].eosLeak.preview, /disk leak only/);
+
+    // 2. Transcript-only disk-fallback path also splits PLANNER_RESPONSE eosLeak
+    fs.writeFileSync(
+      path.join(txLogsDir, 'transcript.jsonl'),
+      `${JSON.stringify({ step_index: 5, type: 'PLANNER_RESPONSE', status: 'DONE', content: REAL_LEAK_SAMPLE })}\n`,
+      'utf8'
+    );
+    const txSnap = readConversationSnapshotFromDisk(cidTx, { antigravityDir: tmp });
+    assert.equal(txSnap.steps.length, 1);
+    assert.equal(txSnap.steps[0].text.includes('<SYSTEM_MESSAGE>'), false);
+    assert.ok(txSnap.steps[0].eosLeak);
+    assert.match(txSnap.steps[0].eosLeak.preview, /<SYSTEM_MESSAGE>/);
+
+    // 3. Remote PWA timeline-view belt-and-suspenders fallback splits unsplit cached assistant step (no step.eosLeak)
+    tlDom = new JSDOM('<!doctype html><html><body><h1 id="t"></h1><div id="s"></div><div id="tl"></div></body></html>');
+    globalThis.document = tlDom.window.document;
+    globalThis.window = tlDom.window;
+
+    const legacyMixedStep = {
+      idx: 400,
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      text: REAL_LEAK_SAMPLE,
+      toolCalls: [],
+    };
+    const legacyLeakOnlyStep = {
+      idx: 401,
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      text: leakOnlySample,
+      toolCalls: [],
+    };
+    const cardMixed = renderStepCard(legacyMixedStep, { compact: true, cid: cidDb });
+    const mdNode = cardMixed.querySelector('.rc-md');
+    assert.ok(mdNode);
+    assert.equal(mdNode.textContent.includes('<SYSTEM_MESSAGE>'), false);
+    assert.match(mdNode.textContent, /主干合并、推送、部署与守护进程重启已成功/);
+    const foldMixed = cardMixed.querySelector('.rc-eos-leak-fold');
+    assert.ok(foldMixed);
+    assert.equal(foldMixed.open, false);
+    assert.match(foldMixed.querySelector('pre')?.textContent || '', /<SYSTEM_MESSAGE>/);
+
+    const cardLeakOnly = renderStepCard(legacyLeakOnlyStep, { compact: true, cid: cidDb });
+    assert.equal(cardLeakOnly.querySelector('.rc-md'), null);
+    assert.equal(cardLeakOnly.querySelector('.rc-step-copy'), null);
+    const foldOnly = cardLeakOnly.querySelector('.rc-eos-leak-fold');
+    assert.ok(foldOnly);
+    assert.match(foldOnly.querySelector('pre')?.textContent || '', /disk leak only/);
+  } finally {
+    tlDom?.window?.close();
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

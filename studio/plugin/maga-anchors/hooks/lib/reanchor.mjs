@@ -1060,7 +1060,9 @@ function readAutoCompactHighWaterTokens(paths, opts = {}) {
     (paths?.stateDir ? path.join(paths.stateDir, 'studio-prefs.json') : '');
   if (!prefsFile) return 0;
   const raw = readJsonSafe(prefsFile, null);
-  return sanitizeHighWaterTokens(raw?.autoCompactHighWaterTokens);
+  if (!raw || typeof raw !== 'object') return 0;
+  if (raw.autoCompactMode === 'off' || raw.autoCompactTriggers?.highWater !== true) return 0;
+  return sanitizeHighWaterTokens(raw.autoCompactHighWaterTokens);
 }
 
 export function readLatestContextUsage(safeCid, paths) {

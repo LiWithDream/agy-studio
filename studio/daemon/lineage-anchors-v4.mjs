@@ -454,14 +454,23 @@ export function publishPostCompactionReanchorPacket(cidRaw, doc, paths = {}, opt
   const dismissedSet = new Set(Array.isArray(doc?.dismissedIds) ? doc.dismissedIds : []);
   const resolvedSet = new Set(Array.isArray(doc?.resolvedIds) ? doc.resolvedIds : []);
   const rawItems = Array.isArray(opts.activeItems) ? opts.activeItems : Array.isArray(doc?.v4Items) ? doc.v4Items : [];
-  const activeItems = rawItems.filter((it) => it && it.id && !dismissedSet.has(it.id) && !resolvedSet.has(it.id));
+  const verifiedWorktree = normalizeWorktreePathForStorage(opts.verifiedWorktree || doc?.worktreePath || '');
+  const filteredActive = filterAgainstActiveWorktreeRules(
+    rawItems
+      .map((it) => normalizeV4Item(it, cid))
+      .filter((it) => it && it.id && !dismissedSet.has(it.id) && !resolvedSet.has(it.id)),
+    verifiedWorktree
+  );
+  const activeItems = [...filteredActive]
+    .sort((a, b) => ((KIND_PRIORITY[a.kind] ?? 9) - (KIND_PRIORITY[b.kind] ?? 9)) || ((Number(b.stepIdx) || 0) - (Number(a.stepIdx) || 0)) || ((Number(b.createdAtMs) || 0) - (Number(a.createdAtMs) || 0)))
+    .slice(0, 12);
   const cp = readLatestCompletedCheckpoint(cid, paths, opts);
-  const diffed = diffItemsAgainstCheckpoint(activeItems, cp.checkpointText);
+  const diffed = diffItemsAgainstCheckpoint(filteredActive, cp.checkpointText);
   const packet = {
-    schema: 4, cid, verifiedWorktree: normalizeWorktreePathForStorage(opts.verifiedWorktree || doc?.worktreePath || ''),
+    schema: 4, cid, verifiedWorktree,
     completedCheckpointIdx: cp.completedCheckpointIdx, ...(cp.completedCount > 0 ? { compactionCount: cp.completedCount } : {}),
     checkpointDigest: cp.checkpointDigest, evidenceWatermark: String(opts.evidenceWatermark || ''),
-    memoryVersion: Number(doc?.version) || 0, tokenEstimate: diffed.tokenEstimate, items: diffed.items,
+    memoryVersion: Number(doc?.version) || 0, tokenEstimate: diffed.tokenEstimate, items: diffed.items, activeItems,
     publishedAtMs: Number(opts.now) > 0 ? Math.floor(Number(opts.now)) : Date.now(),
   };
   const filePath = getReanchorPacketFilePath(cid, paths.stateDir);
@@ -476,7 +485,18 @@ export const getEscortReceiptsFilePath = (cidRaw, stateDir) => v4SubPath(stateDi
 
 export function hasV4ArtifactForCid(cidRaw, paths = {}) {
   const cid = getSafeCid(cidRaw);
-  return Boolean(cid && paths?.stateDir && ['receipts', 'reanchor', 'escort'].some((sub) => fs.existsSync(v4SubPath(paths.stateDir, sub, cid))));
+  if (!cid || !paths?.stateDir) return false;
+  if (['receipts', 'reanchor', 'escort'].some((sub) => fs.existsSync(v4SubPath(paths.stateDir, sub, cid)))) return true;
+  try {
+    const v4Dir = path.join(paths.stateDir, LINEAGE_V4_DIR_NAME);
+    if (fs.existsSync(v4Dir)) {
+      const prefix = `${cid}--`;
+      for (const ent of fs.readdirSync(v4Dir, { withFileTypes: true })) {
+        if (ent.isFile() && ent.name.startsWith(prefix) && ent.name.endsWith('.json')) return true;
+      }
+    }
+  } catch {}
+  return false;
 }
 
 function isInjectedReceiptEvent(e) {
@@ -525,7 +545,7 @@ export function readEscortReceipts(cidRaw, paths = {}) {
   };
   return {
     latestReceipt,
-    receipts: injectedEvents.slice(-5),
+    receipts: injectedEvents.slice(-5).map((e) => enrichReceiptWithPacketItems(cid, paths.stateDir, e)),
     stats: raw.stats && typeof raw.stats === 'object' && !Array.isArray(raw.stats) ? { ...computed, ...raw.stats } : computed,
   };
 }
@@ -634,14 +654,23 @@ export function escortRepoPitfallsForChat(cidRaw, repoRoot, ids, paths = {}, opt
   if (!repoHash) return { ok: false, error: 'missing_repo_root' };
   const now = Number(opts.now) > 0 ? Math.floor(Number(opts.now)) : Date.now();
   const active = listActiveRepoPitfalls(repoRoot, paths, { excludeCid: cid, now, limit: 24 });
+  const pitState = loadPrunedRepoPitfalls(v4SubPath(paths.stateDir, 'repo-pitfalls', repoHash), mainRoot, now);
   const selected = Array.isArray(ids) && ids.length > 0
     ? [...new Set(ids.map((x) => String(x || '').trim()))].map((id) => active.find((it) => it.id === id)).filter(Boolean).slice(0, MAX_REANCHOR_ITEMS)
     : active.slice(0, MAX_REANCHOR_ITEMS);
   const escortFile = v4SubPath(paths.stateDir, 'escort', cid);
-  const escortRevision = (Number(readJsonOrFallback(escortFile, null)?.escortRevision) || 0) + 1;
-  try { writeJsonAtomicSafe(escortFile, { schema: 4, cid, repoRoot: mainRoot, repoHash, escortRevision, items: selected, requestedAtMs: now }); }
+  const existingDoc = readJsonOrFallback(escortFile, null);
+  const existingItems = existingDoc?.schema === 4 && Array.isArray(existingDoc.items)
+    ? existingDoc.items.filter((it) => it && typeof it === 'object' && it.id && !pitState.dismissedSet.has(it.id) && (!it.expiresAtMs || now <= Number(it.expiresAtMs)))
+    : [];
+  const mergedById = new Map();
+  for (const it of existingItems) mergedById.set(String(it.id), it);
+  for (const it of selected) mergedById.set(String(it.id), it);
+  const mergedItems = Array.from(mergedById.values()).slice(-MAX_REANCHOR_ITEMS);
+  const escortRevision = (Number(existingDoc?.escortRevision) || 0) + 1;
+  try { writeJsonAtomicSafe(escortFile, { schema: 4, cid, repoRoot: mainRoot, repoHash, escortRevision, items: mergedItems, requestedAtMs: now }); }
   catch (err) { return { ok: false, error: String(err?.message || err).slice(0, 120) }; }
-  return { ok: true, escortRevision, count: selected.length, items: selected };
+  return { ok: true, escortRevision, count: mergedItems.length, items: mergedItems };
 }
 
 /* ---------- Charter Hydration, Sync, Handoff & Opus Diff-Scoped Helpers ---------- */
@@ -654,6 +683,8 @@ export function hydrateV4CharterFields(doc, charterFile) {
     : Array.isArray(doc.resolvedIds) ? doc.resolvedIds : [];
   doc.v4Items = (isV4 && Array.isArray(raw.v4Items) ? raw.v4Items : Array.isArray(doc.v4Items) ? doc.v4Items : [])
     .map((it) => normalizeV4Item(it, doc.cid)).filter(Boolean).slice(-MAX_STORED_V4_ITEMS);
+  const rawStep = isV4 ? Number(raw.lastAnchorRecordStepIdx || 0) : Number(doc.lastAnchorRecordStepIdx || 0);
+  doc.lastAnchorRecordStepIdx = Number.isFinite(rawStep) && rawStep > 0 ? Math.floor(rawStep) : 0;
   return doc;
 }
 
@@ -701,6 +732,13 @@ export function syncV4AnchorsForCharter(cidRaw, doc, paths = {}, { gitRoots = nu
   const repoRoot = activeSubWorktree?.mainRoot || gitRoots?.mainRoot || gitRoots?.topLevel || verifiedWorktree;
   const extracted = extractVerifiedAnchorNominations(cid, paths, opts);
   const prevJson = JSON.stringify(doc.v4Items);
+  const prevAnchorStep = Number(doc.lastAnchorRecordStepIdx || 0);
+  let maxAnchorStep = prevAnchorStep;
+  for (const it of extracted.items) {
+    if (it && it.source === 'anchor_record' && Number(it.stepIdx) > maxAnchorStep) {
+      maxAnchorStep = Math.floor(Number(it.stepIdx));
+    }
+  }
   const merged = new Map();
   for (const it of [...filterAgainstActiveWorktreeRules(doc.v4Items, verifiedWorktree), ...filterAgainstActiveWorktreeRules(extracted.items, verifiedWorktree)]) {
     const norm = normalizeV4Item(it, cid);
@@ -708,7 +746,8 @@ export function syncV4AnchorsForCharter(cidRaw, doc, paths = {}, { gitRoots = nu
   }
   const nextItems = Array.from(merged.values()).slice(-MAX_STORED_V4_ITEMS);
   doc.v4Items = nextItems;
-  const dirty = JSON.stringify(nextItems) !== prevJson;
+  if (maxAnchorStep > 0) doc.lastAnchorRecordStepIdx = maxAnchorStep;
+  const dirty = JSON.stringify(nextItems) !== prevJson || maxAnchorStep !== prevAnchorStep;
   if (persist !== false) {
     if (repoRoot) syncRepoPitfalls(repoRoot, cid, nextItems, paths, opts);
     publishPostCompactionReanchorPacket(cid, doc, paths, { verifiedWorktree, evidenceWatermark: extracted.evidenceWatermark, activeItems: nextItems, ...opts });

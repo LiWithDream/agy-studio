@@ -150,7 +150,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     const wtSig = wt
       ? `${wt.branch || ''}:${wt.branchStatus || ''}:${wt.headSha || ''}:${wt.dirtyStatus || ''}:${wt.dirtyCount ?? 'null'}:${wt.topLevel || ''}`
       : '';
-    return `${sig.enabled ? 1 : 0}|${sig.statusReady ? 1 : 0}|${sig.cid}|${sig.compactionCount}|${sig.recommended ? 1 : 0}|${sig.handedOff ? 1 : 0}|${sig.phase || ''}|${tgt}|${anc}|${drifts}|${schedCnt}|${optSig}|${sig.parentModelLabel || ''}|${sig.activeWorktreeRoot || ''}|${sig.stripDismissed ? 1 : 0}|${meta}|${sig.repoRoot}|${sig.projectName}|${sig.composerDraft}|${sig.inFlight ? 1 : 0}|${fb}|${sig.legacyAnchorsFile || ''}|${cs}|${pitSig}|${wtSig}|${sig.charterLoading ? 1 : 0}|${sig.charterForceVisible ? 1 : 0}|${sig.charterStripDismissed ? 1 : 0}|${sig.charterSaveNotice || ''}|${pendingExpandCharterCid === sig.cid ? 1 : 0}`;
+    return `${sig.enabled ? 1 : 0}|${sig.statusReady ? 1 : 0}|${sig.cid}|${sig.compactionCount}|${sig.recommended ? 1 : 0}|${sig.handedOff ? 1 : 0}|${sig.phase || ''}|${tgt}|${anc}|${drifts}|${schedCnt}|${optSig}|${sig.parentModelLabel || ''}|${sig.activeWorktreeRoot || ''}|${sig.stripDismissed ? 1 : 0}|${meta}|${sig.repoRoot}|${sig.projectName}|${sig.composerDraft}|${sig.inFlight ? 1 : 0}|${fb}|${sig.legacyAnchorsFile || ''}|${cs}|${pitSig}|${wtSig}|${sig.charterLoading ? 1 : 0}|${sig.charterForceVisible ? 1 : 0}|${sig.charterStripDismissed ? 1 : 0}|${sig.radarStripDismissed ? 1 : 0}|${sig.charterSaveNotice || ''}|${pendingExpandCharterCid === sig.cid ? 1 : 0}`;
   }
 
   function emitChange(force = false, precomputedSig = null) {
@@ -927,6 +927,8 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
         handedOff: false,
         handoffTarget: null,
         stripDismissed: false,
+        charterStripDismissed: false,
+        radarStripDismissed: false,
         handoffMeta: null,
         repoRoot: '',
         projectName: '',
@@ -984,6 +986,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
       ancestorStripDismissed: Boolean(immediateParent && isStripDismissed(cid, `anc:${immediateParent.cid}`)),
       stripDismissed: Boolean(target && isStripDismissed(cid, target.cid)),
       charterStripDismissed: isStripDismissed(cid, 'charter'),
+      radarStripDismissed: isStripDismissed(cid, 'radar'),
       charterForceVisible,
       charterSummary,
       charterView: charterState?.view || null,

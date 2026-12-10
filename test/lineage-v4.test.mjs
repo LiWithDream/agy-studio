@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from '../core/shared/sqlite.mjs';
 import {
   createMilestoneHandoff,
@@ -25,6 +26,7 @@ import {
 } from '../studio/daemon/lineage-anchors-v4.mjs';
 import {
   buildCharterViewModel,
+  computeCharterSourceStamp,
   redistillLineageCharter,
   syncAndBuildLineageCharter,
   updateLineageCharterSerialized,
@@ -34,12 +36,15 @@ import {
   writeOpusGateProposal,
 } from '../studio/daemon/opus-gate-service.mjs';
 import {
+  evaluateActionLoopPostToolUse,
   evaluatePreInvocationCharterSync,
   evaluateStopBoundary,
 } from '../studio/plugin/maga-anchors/hooks/anchor-guard.mjs';
 import {
   evaluateHighWaterCaptureNudge,
   evaluatePostCompactionReanchor,
+  hasRecordedNominationInEpoch,
+  isAnchorRecordToolCall,
 } from '../studio/plugin/maga-anchors/hooks/lib/reanchor.mjs';
 import {
   dispatchJsonRpcMessage,
@@ -1077,5 +1082,359 @@ test('Contract 12: Stage 2 git-common-dir 72h Repo Pitfall Radar + Opus diff-sco
   } finally {
     fs.rmSync(env.root, { recursive: true, force: true });
     fs.rmSync(git.root, { recursive: true, force: true });
+  }
+});
+
+test('Regression P0-A: pre-compaction baselining + live CHECKPOINT diff decouples re-anchor from 3.5s UI poll & SQLite stamp', () => {
+  const env = makeTempEnv('agy-v4-reg-p0a-');
+  const [cidLive, cidLegacy] = ['v4-live-first-cp', 'v4-preinstall-legacy'];
+  try {
+    createConvDb(env.conversationsDir, cidLive, { rootId: cidLive, checkpoints: [] });
+    const tfPath = writeTranscript(env.brainDir, cidLive, [
+      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'Never use Redis; lock batch_size=32' },
+      {
+        step_index: 2,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        tool_calls: [
+          { id: 'tc-live-1', name: 'anchor_record', args: { kind: 'user_veto', statement: 'Never use Redis cache in daemon', evidence_ref: 'turn#1' } },
+          { id: 'tc-live-2', name: 'anchor_record', args: { kind: 'quant_anchor', statement: 'Keep batch size locked at 32', metric_or_key: 'batch_size', value: '32', evidence_ref: 'turn#1' } },
+        ],
+      },
+    ]);
+
+    // 1. Pre-compaction PreInvocation marks v4BoundaryBaselined = true even when completedCheckpointIdx === 0
+    const pre0 = evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cidLive, cwd: env.root, transcriptPath: tfPath }, env.opts);
+    assert.deepEqual(pre0, {});
+    const st0 = JSON.parse(fs.readFileSync(path.join(env.pluginDataDir, `${cidLive}.json`), 'utf8'));
+    assert.equal(st0.v4BoundaryBaselined, true);
+
+    // 2. Daemon syncs pre-compaction -> reanchor/<cid>.json has completedCheckpointIdx: 0 + activeItems
+    const charter0 = syncAndBuildLineageCharter(cidLive, env.paths, { persist: true, opts: env.opts });
+    assert.equal(charter0.v4Items.length, 2);
+    const pkt0 = JSON.parse(fs.readFileSync(getReanchorPacketFilePath(cidLive, env.stateDir), 'utf8'));
+    assert.equal(pkt0.completedCheckpointIdx, 0);
+    assert.equal(pkt0.activeItems.length, 2);
+    const stampBefore = computeCharterSourceStamp(cidLive, env.paths).sourceStamp;
+
+    // 3. First compaction completes at idx=20 (covers batch_size=32, omits Redis veto) BEFORE daemon re-polls!
+    createConvDb(env.conversationsDir, cidLive, {
+      rootId: cidLive,
+      checkpoints: [{ idx: 20, status: 3, text: 'Compaction #1 summary: locked batch_size=32 for training.' }],
+    });
+    fs.appendFileSync(tfPath, `${JSON.stringify({ step_index: 20, source: 'SYSTEM', type: 'CHECKPOINT', content: 'Compaction #1 summary: locked batch_size=32 for training.' })}\n`, 'utf8');
+    const stampAfter = computeCharterSourceStamp(cidLive, env.paths).sourceStamp;
+    assert.notEqual(stampAfter, stampBefore, 'computeCharterSourceStamp must reflect SQLite .db mutation');
+
+    // 4. Immediate PreInvocation fires live re-anchor even while reanchor/<cid>.json still says completedCheckpointIdx: 0
+    const pre1 = evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cidLive, cwd: env.root, transcriptPath: tfPath }, env.opts);
+    assert.equal(pre1.injectSteps?.length, 1);
+    const sysMsg = pre1.injectSteps[0].systemMessage.systemMessage;
+    assert.match(sysMsg, /Checkpoint #20/);
+    assert.match(sysMsg, /Never use Redis cache in daemon/);
+    assert.equal(sysMsg.includes('batch_size=32'), false, 'live CHECKPOINT diff must omit covered quant_anchor');
+    assert.deepEqual(evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cidLive, cwd: env.root, transcriptPath: tfPath }, env.opts), {});
+
+    // 5. True pre-install legacy session (no v4BoundaryBaselined, no v4 files, idx=25) still baselines without firing
+    createConvDb(env.conversationsDir, cidLegacy, { rootId: cidLegacy, checkpoints: [{ idx: 25, status: 3, text: 'Old summary.' }] });
+    const legState = {};
+    const legRes = evaluatePostCompactionReanchor(cidLegacy, { cwd: env.root }, env.paths, legState, env.opts);
+    assert.equal(legRes.step, null);
+    assert.equal(legRes.reason, 'baselined');
+    assert.equal(legState.lastProcessedCheckpointIdx, 25);
+  } finally {
+    fs.rmSync(env.root, { recursive: true, force: true });
+  }
+});
+
+test('Regression P0-B: dual-dir plugin_data/maga-anchors lastAnchorRecordEpoch=0 unlocks Hop-0 projection & repo-pitfalls sync', () => {
+  const env = makeTempEnv('agy-v4-reg-p0b-');
+  const git = makeTempGitRepoWithWorktrees('agy-v4-reg-p0b-git-');
+  const [cidA, cidB] = ['v4-hop0-native-a', 'v4-hop0-peer-b'];
+  const baseNow = 1_770_100_000_000;
+  try {
+    createConvDb(env.conversationsDir, cidA, { rootId: cidA, checkpoints: [] });
+    writeTranscript(env.brainDir, cidA, [
+      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'Record repo pitfall on Hop-0' },
+      {
+        step_index: 2,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        tool_calls: [{
+          id: 'tc-hop0-1',
+          name: 'anchor_record',
+          args: { kind: 'verified_dead_end', scope: 'repo', statement: 'Avoid --no-sandbox on macOS runner', tried: 'chrome --no-sandbox', why_failed: 'crashpad exit 5', evidence_ref: 'cmd#2' },
+        }],
+      },
+    ]);
+    // Write ONLY to native Antigravity plugin_data/maga-anchors (NOT stateDir/anchors-data)
+    const nativePluginDataDir = path.join(env.root, 'plugin_data', 'maga-anchors');
+    fs.mkdirSync(nativePluginDataDir, { recursive: true });
+    fs.writeFileSync(path.join(nativePluginDataDir, `${cidA}.json`), JSON.stringify({ lastAnchorRecordEpoch: 0, transcriptCheckpoints: 0 }), 'utf8');
+
+    const daemonOpts = {
+      antigravityDir: env.root,
+      stateDir: env.stateDir,
+      brainDir: env.brainDir,
+      conversationsDir: env.conversationsDir,
+      pluginsDir: env.pluginsDir,
+      prefsFile: env.prefsFile,
+      configFile: env.configFile,
+      syncImmediate: true,
+      now: baseNow,
+    };
+    const statusA = getAnchorsStatus({ cascadeId: cidA, repoRoot: git.wtA }, daemonOpts);
+    assert.equal(statusA.compactionCount, 0);
+    assert.equal(statusA.charterSummary?.hasSignal, true);
+    assert.equal(statusA.charterSummary?.deadEndCount, 1);
+
+    const statusB = getAnchorsStatus({ cascadeId: cidB, repoRoot: git.wtB }, { ...daemonOpts, now: baseNow + 1000 });
+    assert.equal(statusB.repoPitfalls.length, 1);
+    assert.match(statusB.repoPitfalls[0].statement, /--no-sandbox/);
+  } finally {
+    fs.rmSync(env.root, { recursive: true, force: true });
+    fs.rmSync(git.root, { recursive: true, force: true });
+  }
+});
+
+test('Regression P1-A: v4Items nomination detection + lastAnchorRecordStepIdx + PostToolUse call_mcp_tool tracking', () => {
+  const env = makeTempEnv('agy-v4-reg-p1a-');
+  const [cidDoc, cidTool] = ['v4-p1a-doc', 'v4-p1a-tool'];
+  try {
+    createConvDb(env.conversationsDir, cidDoc, { rootId: cidDoc });
+    writeTranscript(env.brainDir, cidDoc, [
+      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'Lock max_retries=3' },
+      {
+        step_index: 5,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        tool_calls: [{ id: 'tc-p1a', name: 'anchor_record', args: { kind: 'quant_anchor', statement: 'Cap retries at 3', metric_or_key: 'max_retries', value: '3', evidence_ref: 'turn#1' } }],
+      },
+    ]);
+    const built = syncAndBuildLineageCharter(cidDoc, env.paths, { persist: true, opts: env.opts });
+    const v4Files = fs.readdirSync(path.join(env.stateDir, 'lineage-v4')).filter((f) => f.startsWith(`${cidDoc}--`));
+    assert.equal(v4Files.length, 1);
+    const savedDoc = JSON.parse(fs.readFileSync(path.join(env.stateDir, 'lineage-v4', v4Files[0]), 'utf8'));
+    assert.equal(savedDoc.lastAnchorRecordStepIdx, 5);
+    assert.equal(built.v4Items.length, 1);
+
+    // Even if lastAnchorRecordStepIdx is stripped, hasRecordedNominationInEpoch still detects `v4Items`
+    delete savedDoc.lastAnchorRecordStepIdx;
+    fs.writeFileSync(path.join(env.stateDir, 'lineage-v4', v4Files[0]), JSON.stringify(savedDoc), 'utf8');
+    assert.equal(hasRecordedNominationInEpoch(cidDoc, env.paths, {}, 0), true);
+    assert.equal(hasRecordedNominationInEpoch(cidDoc, env.paths, {}, 10), false);
+    const suppressed = evaluateHighWaterCaptureNudge(cidDoc, {}, env.paths, {}, { ...env.opts, ctxPctOverride: 80, completedCheckpointIdx: 0 });
+    assert.equal(suppressed.step, null, 'v4Items in current epoch must suppress high-water capture nudge');
+
+    // PostToolUse recognizes wrapped call_mcp_tool(maga-anchors/anchor_record) and ignores unrelated MCP tools
+    assert.equal(isAnchorRecordToolCall({ name: 'call_mcp_tool', args: { ServerName: 'maga-anchors', ToolName: 'anchor_record' } }), true);
+    assert.equal(isAnchorRecordToolCall({ name: 'call_mcp_tool', args: { ServerName: 'other-srv', ToolName: 'anchor_record' } }), false);
+    createConvDb(env.conversationsDir, cidTool, { rootId: cidTool, checkpoints: [{ idx: 14, status: 3, text: 'cp' }] });
+    evaluateActionLoopPostToolUse(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cidTool,
+        toolCall: { name: 'call_mcp_tool', args: { ServerName: 'maga-anchors', ToolName: 'anchor_record', Arguments: { kind: 'user_veto' } } },
+        toolResult: { isError: false, output: '{"ok":true}' },
+      },
+      env.opts
+    );
+    const st = JSON.parse(fs.readFileSync(path.join(env.pluginDataDir, `${cidTool}.json`), 'utf8'));
+    assert.equal(st.lastAnchorRecordEpoch, 14);
+  } finally {
+    fs.rmSync(env.root, { recursive: true, force: true });
+  }
+});
+
+test('Regression P1-B: immutable receipt snapshot survives dismiss_v4_item + reanchor republish before finalize', async () => {
+  const env = makeTempEnv('agy-v4-reg-p1b-');
+  const cid = 'v4-imm-receipt';
+  try {
+    createConvDb(env.conversationsDir, cid, { rootId: cid, checkpoints: [{ idx: 18, status: 3, text: 'Summary omitting both anchors.' }] });
+    writeTranscript(env.brainDir, cid, [
+      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'Two critical rules' },
+      {
+        step_index: 2,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        tool_calls: [
+          { id: 'tc-im-1', name: 'anchor_record', args: { kind: 'user_veto', statement: 'Never enable telemetry uploads', evidence_ref: 'turn#1' } },
+          { id: 'tc-im-2', name: 'anchor_record', args: { kind: 'quant_anchor', statement: 'Lock timeout at 40ms', metric_or_key: 'timeout_ms', value: '40', evidence_ref: 'turn#1' } },
+        ],
+      },
+      { step_index: 18, source: 'SYSTEM', type: 'CHECKPOINT', content: 'Summary omitting both anchors.' },
+    ]);
+
+    const init = syncAndBuildLineageCharter(cid, env.paths, { persist: true, opts: env.opts });
+    const [item1, item2] = init.v4Items;
+    const pre = evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cid, cwd: env.root }, env.opts);
+    assert.equal(pre.injectSteps?.length, 1);
+
+    const upd = await updateLineageCharterSerialized({ cascadeId: cid, op: 'dismiss_v4_item', id: item1.id }, env.paths, env.opts);
+    assert.equal(upd.ok, true);
+    assert.deepEqual(upd.view.v4Items.map((x) => x.id), [item2.id]);
+
+    const pktAfter = JSON.parse(fs.readFileSync(getReanchorPacketFilePath(cid, env.stateDir), 'utf8'));
+    assert.deepEqual(pktAfter.items.map((x) => x.id), [item2.id]);
+    assert.deepEqual(pktAfter.activeItems.map((x) => x.id), [item2.id]);
+
+    const rec = readEscortReceipts(cid, env.paths);
+    assert.deepEqual(rec.latestReceipt?.items?.map((x) => x.id), [item1.id, item2.id], 'immutable receipt snapshot must keep both originally injected items');
+    assert.deepEqual(upd.view.latestReceipt?.items?.map((x) => x.id), [item1.id, item2.id]);
+  } finally {
+    fs.rmSync(env.root, { recursive: true, force: true });
+  }
+});
+
+test('Regression P1-C: sequential per-item escort_repo_pitfalls merges unconsumed items instead of overwriting', async () => {
+  const env = makeTempEnv('agy-v4-reg-p1c-');
+  const git = makeTempGitRepoWithWorktrees('agy-v4-reg-p1c-git-');
+  const [cidA, cidB] = ['v4-esc-src', 'v4-esc-dst'];
+  const baseNow = 1_770_200_000_000;
+  try {
+    createConvDb(env.conversationsDir, cidA, { rootId: cidA });
+    createConvDb(env.conversationsDir, cidB, { rootId: cidB });
+    writeTranscript(env.brainDir, cidA, [
+      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'Record two pitfalls' },
+      {
+        step_index: 2,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        tool_calls: [
+          { id: 'tc-m1', name: 'anchor_record', args: { kind: 'verified_dead_end', scope: 'repo', statement: 'Avoid flag --broken-a', tried: 'cmd --broken-a', why_failed: 'exit 2', evidence_ref: 'cmd#1' } },
+          { id: 'tc-m2', name: 'anchor_record', args: { kind: 'verified_dead_end', scope: 'repo', statement: 'Avoid flag --broken-b', tried: 'cmd --broken-b', why_failed: 'exit 3', evidence_ref: 'cmd#2' } },
+        ],
+      },
+    ]);
+    syncAndBuildLineageCharter(cidA, env.paths, { gitRoots: { mainRoot: git.mainRoot, topLevel: git.wtA }, persist: true, opts: { ...env.opts, now: baseNow } });
+    const pits = listActiveRepoPitfalls(git.wtB, env.paths, { excludeCid: cidB, now: baseNow + 1000 });
+    assert.equal(pits.length, 2);
+
+    const optB = { ...env.opts, gitRoots: { mainRoot: git.mainRoot, topLevel: git.wtB }, now: baseNow + 2000 };
+    const e1 = await updateLineageCharterSerialized({ cascadeId: cidB, op: 'escort_repo_pitfalls', ids: [pits[0].id] }, env.paths, optB);
+    assert.equal(e1.ok, true);
+    assert.equal(e1.escortRevision, 1);
+    assert.equal(e1.count, 1);
+
+    const e2 = await updateLineageCharterSerialized({ cascadeId: cidB, op: 'escort_repo_pitfalls', ids: [pits[1].id] }, env.paths, { ...optB, now: baseNow + 3000 });
+    assert.equal(e2.ok, true);
+    assert.equal(e2.escortRevision, 2);
+    assert.equal(e2.count, 2);
+
+    const escDoc = JSON.parse(fs.readFileSync(path.join(env.stateDir, 'lineage-v4', 'escort', `${cidB}.json`), 'utf8'));
+    assert.deepEqual(escDoc.items.map((x) => x.id).sort(), [pits[0].id, pits[1].id].sort());
+
+    const pre = evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cidB, cwd: git.wtB }, { ...env.opts, now: baseNow + 4000 });
+    assert.equal(pre.injectSteps?.length, 1);
+    const msg = pre.injectSteps[0].systemMessage.systemMessage;
+    assert.match(msg, /--broken-a/);
+    assert.match(msg, /--broken-b/);
+    assert.equal(readEscortReceipts(cidB, env.paths).latestReceipt?.items?.length, 2);
+  } finally {
+    fs.rmSync(env.root, { recursive: true, force: true });
+    fs.rmSync(git.root, { recursive: true, force: true });
+  }
+});
+
+test('Regression P1-D: dismissing radar-only Hop-0 uses radar key without silencing future compaction receipt + repo_escort dismiss route', async () => {
+  const { JSDOM } = await import('jsdom');
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const [{ createAnchorsPillRuntime }, { createHandoffLineageBarRuntime }, { createLineageCharterCardView }] = await Promise.all([
+    import(pathToFileURL(path.join(repoRoot, 'studio', 'modules', 'anchors-pill.mjs')).href),
+    import(pathToFileURL(path.join(repoRoot, 'studio', 'modules', 'handoff-lineage-bar.mjs')).href),
+    import(pathToFileURL(path.join(repoRoot, 'studio', 'modules', 'lineage-charter-card.mjs')).href),
+  ]);
+
+  const dom = new JSDOM(
+    '<!DOCTYPE html><html data-ag-ux-lang="zh-CN"><body><div class="chat-col"><div id="antigravity.agentSidePanelInputBox"><div data-lexical-editor="true"></div></div></div><div id="card-host"></div></body></html>',
+    { url: 'http://localhost/c/hop0-radar-chat' }
+  );
+  const [prevWin, prevDoc, prevLoc] = [globalThis.window, globalThis.document, globalThis.location];
+  const prevLsDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.location = dom.window.location;
+  Object.defineProperty(globalThis, 'localStorage', { value: dom.window.localStorage, configurable: true, writable: true });
+
+  try {
+    let latestReceipt = null;
+    const pitfalls = [{ id: 'pit:rad1', kind: 'verified_dead_end', tried: 'bad cmd', whyFailed: 'exit 1', ageHours: 1, sourceCid: 'other123', escorted: false }];
+    dom.window.__ag_last_metrics = { cascadeId: 'hop0-radar-chat', metrics: { compactionCount: 0 } };
+    dom.window.__agProjectCall = async (action) => {
+      if (action === 'anchors.status.get' || action === 'getAnchorsStatus') {
+        return {
+          ok: true,
+          compactionCount: latestReceipt ? 1 : 0,
+          handoffRecommended: false,
+          handoffLineage: null,
+          charterSummary: { revision: 0, hasSignal: Boolean(latestReceipt), vetoCount: 0, deadEndCount: 0, quantAnchorCount: 0, latestReceipt },
+          repoPitfalls: pitfalls,
+          repoRoot: '/tmp/repo',
+        };
+      }
+      return { ok: true };
+    };
+    dom.window.__agClaudeUxBridge = {
+      resolveActiveConversationContext: (cid) => ({ cid, projectId: 'p1', projectName: 'MAGA', repoRoot: '/tmp/repo', title: 'Hop0' }),
+    };
+
+    const prefsStub = { get: () => ({ anchorsMode: 'semi' }) };
+    let barRt = null;
+    const anchorsRt = createAnchorsPillRuntime({ studioPrefs: prefsStub, onStateChange: () => barRt?.sync?.() });
+    barRt = createHandoffLineageBarRuntime({ handoffController: anchorsRt });
+    try {
+      anchorsRt.sync();
+      await new Promise((r) => setTimeout(r, 25));
+      barRt.sync();
+
+      const bar = dom.window.document.getElementById('agy-handoff-lineage-bar');
+      assert.equal(bar.hidden, false);
+      assert.equal(bar.querySelector('.agy-hlb-top')?.hidden, true, 'radar-only Hop-0 collapses into compact radar strip');
+
+      // Dismiss radar -> sets radarStripDismissed, leaves charterStripDismissed false
+      bar.querySelector('.agy-hlb-dismiss').click();
+      await new Promise((r) => setTimeout(r, 150));
+      assert.equal(anchorsRt.getSignal().radarStripDismissed, true);
+      assert.equal(anchorsRt.getSignal().charterStripDismissed, false);
+      assert.equal(bar.hidden, true);
+
+      // Subsequent compaction reanchor_injected receipt arrives on the same chat -> bar re-appears!
+      latestReceipt = { id: 'rcpt:cp1:1', type: 'reanchor_injected', compactionNum: 1, itemCount: 1, items: [{ id: 'v4:v:1', kind: 'user_veto', statement: 'Keep pure DOM' }] };
+      anchorsRt.fetchStatus('hop0-radar-chat', true);
+      await new Promise((r) => setTimeout(r, 25));
+      barRt.sync();
+      assert.equal(bar.hidden, false, 'dismissing radar must NOT silence subsequent reanchor_injected receipt');
+      assert.match(bar.querySelector('.agy-hlb-receipt-chip')?.textContent || '', /压缩 #1 已补注 1 条/);
+
+      // Repo-escort receipt dismiss button routes to onDismissRepoPitfall (not onDismissV4Item)
+      const calls = [];
+      const card = createLineageCharterCardView({
+        onDismissRepoPitfall: (id) => { calls.push(['repo', id]); return Promise.resolve(true); },
+        onDismissV4Item: (id) => { calls.push(['v4', id]); return Promise.resolve(true); },
+      });
+      dom.window.document.getElementById('card-host').appendChild(card.el);
+      card.render({
+        cid: 'hop0-radar-chat',
+        expanded: true,
+        isZh: true,
+        view: {
+          latestReceipt: { type: 'escort_injected', escortRevision: 1, itemCount: 1, items: [{ id: 'pit:rad1', kind: 'verified_dead_end', statement: 'Avoid bad cmd', tried: 'bad cmd', whyFailed: 'exit 1' }] },
+          v4Items: [],
+        },
+        repoPitfalls: [],
+      });
+      card.el.querySelector('.agy-hlb-v4-act.is-dismiss').click();
+      await new Promise((r) => setTimeout(r, 10));
+      assert.deepEqual(calls, [['repo', 'pit:rad1']]);
+    } finally {
+      barRt.dispose();
+      anchorsRt.dispose();
+    }
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.location = prevLoc;
+    if (prevLsDesc) Object.defineProperty(globalThis, 'localStorage', prevLsDesc);
+    else delete globalThis.localStorage;
   }
 });

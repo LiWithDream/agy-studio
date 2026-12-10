@@ -36,7 +36,19 @@ const MAX_ESCORT_ITEMS = 4;
 const MAX_ESCORT_CHARS = 1200;
 const MAX_RECEIPT_EVENTS = 64;
 const MAX_TX_TAIL_BYTES = 512 * 1024;
+const MAX_CP_TEXT_TAIL_BYTES = 256 * 1024;
 const HIGH_WATER_CTX_PCT = 65;
+
+const KIND_PRIORITY = Object.freeze({ user_veto: 0, verified_dead_end: 1, quant_anchor: 2 });
+const PROHIBITIVE_RE = /\b(?:never|don['’]?t|do\s+not|forbid(?:den)?|must\s+not|cannot|can['’]?t|prohibit(?:ed)?)\b|严禁|禁止|不要|别再|切勿|不准|不得/i;
+const NUMBER_RE = /(?:^|[^0-9.])((?:<=|>=|<|>)?\s*\d+(?:\.\d+)?(?:e[+-]?\d+)?(?:%|ms|s|kb|mb|gb)?)/gi;
+const GENERIC_DIFF_TOKENS = new Set([
+  'index', 'main', 'test', 'tests', 'spec', 'utils', 'util', 'helper', 'helpers', 'common', 'shared',
+  'types', 'type', 'config', 'service', 'module', 'modules', 'core', 'studio', 'daemon', 'hooks', 'hook',
+  'files', 'file', 'script', 'scripts', 'readme', 'package', 'json', 'dist', 'build', 'docs', 'data',
+  'state', 'client', 'server', 'base', 'view', 'panel', 'card', 'list', 'item', 'items', 'model', 'store',
+  'cache', 'error', 'check', 'guard', 'sync', 'start', 'setup', 'init',
+]);
 
 const HIGH_WATER_NUDGE_TEXT =
   '[AGY Studio · Context >=65%] If this session established a non-AGENTS user veto, empirically falsified dead-end, or locked metric anchor worth surviving compaction, call anchor_record once (skip if none).';
@@ -311,7 +323,12 @@ function normalizeAnchorItem(raw, defaultKind = 'user_veto') {
       : defaultKind;
   const statement = cleanInline(raw.statement ?? raw.text ?? '', 220);
   if (!statement) return null;
+  const id = typeof raw.id === 'string' ? raw.id.trim().slice(0, 120) : '';
+  const stepRaw = Number(raw.sourceStepIdx ?? raw.stepIdx ?? raw.step_index ?? 0);
+  const sourceStepIdx = Number.isFinite(stepRaw) && stepRaw > 0 ? Math.floor(stepRaw) : 0;
+  const scope = raw.scope === 'repo' ? 'repo' : raw.scope === 'chat' ? 'chat' : 'session';
   return {
+    ...(id ? { id } : {}),
     kind,
     statement,
     evidenceRef: cleanInline(raw.evidenceRef ?? raw.evidence_ref ?? '', 120),
@@ -320,7 +337,321 @@ function normalizeAnchorItem(raw, defaultKind = 'user_veto') {
     reopenIf: cleanInline(raw.reopenIf ?? raw.reopen_if ?? '', 120),
     metricOrKey: cleanInline(raw.metricOrKey ?? raw.metric_or_key ?? '', 80),
     value: cleanInline(raw.value ?? '', 80),
+    sourceStepIdx,
+    scope,
   };
+}
+
+function snapshotReceiptItems(included) {
+  return included.map((it) => ({
+    id: it.id || '',
+    kind: it.kind,
+    statement: it.statement,
+    tried: it.tried,
+    whyFailed: it.whyFailed,
+    reopenIf: it.reopenIf,
+    metricOrKey: it.metricOrKey,
+    value: it.value,
+    evidenceRef: it.evidenceRef,
+    sourceStepIdx: it.sourceStepIdx || 0,
+    scope: it.scope || 'session',
+  }));
+}
+
+function tokenizeForDiff(rawText) {
+  const tokens = new Set();
+  const s = String(rawText || '')
+    .toLowerCase()
+    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, ' ')
+    .replace(/\[chat\]/gi, ' ');
+  if (!s.trim()) return tokens;
+  const asciiMatches = s.match(/[a-z0-9]{2,}/g);
+  if (asciiMatches) {
+    for (const tok of asciiMatches) tokens.add(tok);
+  }
+  const cjkRuns = s.match(/[\u4e00-\u9fff]+/g);
+  if (cjkRuns) {
+    for (const run of cjkRuns) {
+      if (run.length === 1) {
+        tokens.add(run);
+      } else {
+        for (let i = 0; i < run.length - 1; i += 1) tokens.add(run.slice(i, i + 2));
+      }
+    }
+  }
+  return tokens;
+}
+
+function collectNumberSet(text) {
+  const out = new Set();
+  const s = String(text || '');
+  NUMBER_RE.lastIndex = 0;
+  for (let m = NUMBER_RE.exec(s); m !== null; m = NUMBER_RE.exec(s)) {
+    if (m[1]) out.add(m[1].replace(/\s+/g, '').toLowerCase());
+  }
+  return out;
+}
+
+function analyzeDiffClause(rawText) {
+  const text = String(rawText || '')
+    .replace(/^\s*(?:[#>*+-]+|\d+\.)\s*/, '')
+    .replace(/[*`]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!text) return null;
+  return {
+    text,
+    lower: text.toLowerCase(),
+    tokens: tokenizeForDiff(text),
+    prohibitive: PROHIBITIVE_RE.test(text),
+    numbers: collectNumberSet(text),
+  };
+}
+
+function splitDiffClauses(cpStr) {
+  const clauses = [];
+  const seen = new Set();
+  const push = (str) => {
+    const c = analyzeDiffClause(str);
+    if (c && c.tokens.size >= 2 && !seen.has(c.lower)) {
+      seen.add(c.lower);
+      clauses.push(c);
+    }
+  };
+  const lines = String(cpStr || '').split(/\r?\n/);
+  const nonEmpty = [];
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('```') || /^<!--/.test(trimmed)) continue;
+    nonEmpty.push(trimmed);
+    push(trimmed);
+    const subParts = trimmed.split(/[；;。]+/);
+    if (subParts.length > 1) subParts.forEach(push);
+  }
+  for (let i = 0; i < nonEmpty.length - 1; i += 1) {
+    push(`${nonEmpty[i]} ${nonEmpty[i + 1]}`);
+  }
+  return clauses;
+}
+
+function tokenOverlapMetrics(a, b) {
+  if (a.size === 0 || b.size === 0) return { jaccard: 0, containment: 0 };
+  let inter = 0;
+  for (const tok of a) if (b.has(tok)) inter += 1;
+  const union = a.size + b.size - inter;
+  return { jaccard: union > 0 ? inter / union : 0, containment: inter / a.size };
+}
+
+function isItemCoveredByCheckpointText(item, cpClauses, cpLowerFull) {
+  if (cpClauses.length === 0) return true;
+  const combined =
+    item.kind === 'quant_anchor'
+      ? `${item.metricOrKey || ''} ${item.value || ''} ${item.statement || ''}`
+      : item.kind === 'verified_dead_end'
+        ? `${item.statement || ''} ${item.tried || ''}`
+        : item.statement || '';
+  const itemInfo = analyzeDiffClause(combined);
+  if (!itemInfo || itemInfo.tokens.size === 0) return true;
+  const targets = new Set(item.metricOrKey ? [String(item.metricOrKey).toLowerCase()] : []);
+  for (const m of `${item.statement || ''} ${item.tried || ''}`.matchAll(/\b[A-Za-z][A-Za-z0-9_.-]{1,32}\b/g)) {
+    const tok = m[0].toLowerCase();
+    if ((/\d|[_.-]/.test(tok) || tok.length >= 6) && !GENERIC_DIFF_TOKENS.has(tok)) targets.add(tok);
+  }
+  const targetArr = [...targets];
+  for (const clause of cpClauses) {
+    if (itemInfo.prohibitive !== clause.prohibitive) continue;
+    let allNumsCovered = true;
+    for (const num of itemInfo.numbers) {
+      if (!clause.numbers.has(num)) {
+        allNumsCovered = false;
+        break;
+      }
+    }
+    if (!allNumsCovered) continue;
+    if (
+      item.kind === 'quant_anchor' &&
+      item.metricOrKey &&
+      item.value &&
+      clause.lower.includes(item.metricOrKey.toLowerCase()) &&
+      clause.lower.includes(item.value.toLowerCase())
+    ) {
+      return true;
+    }
+    const { jaccard, containment } = tokenOverlapMetrics(itemInfo.tokens, clause.tokens);
+    if (itemInfo.tokens.size >= 2 && (containment >= 0.65 || jaccard >= 0.55)) return true;
+    if (targetArr.length > 0 && targetArr.every((t) => clause.lower.includes(t)) && containment >= 0.3) return true;
+  }
+  return Boolean(
+    item.kind === 'quant_anchor' &&
+      !itemInfo.prohibitive &&
+      item.metricOrKey &&
+      item.value &&
+      cpLowerFull.includes(item.metricOrKey.toLowerCase()) &&
+      cpLowerFull.includes(item.value.toLowerCase())
+  );
+}
+
+export function diffItemsAgainstCheckpointText(items, checkpointText = '') {
+  const cpStr = String(checkpointText || '').trim();
+  if (!cpStr) return [];
+  const cpClauses = splitDiffClauses(cpStr);
+  if (cpClauses.length === 0) return [];
+  const cpLowerFull = cpStr.toLowerCase();
+  const normalized = (Array.isArray(items) ? items : [])
+    .filter((it) => it && typeof it === 'object' && !it.dismissed && !it.resolved)
+    .map((it) => normalizeAnchorItem(it))
+    .filter(Boolean);
+  const omitted = normalized.filter((it) => !isItemCoveredByCheckpointText(it, cpClauses, cpLowerFull));
+  omitted.sort(
+    (a, b) =>
+      (KIND_PRIORITY[a.kind] ?? 9) - (KIND_PRIORITY[b.kind] ?? 9) ||
+      (Number(b.sourceStepIdx) || 0) - (Number(a.sourceStepIdx) || 0)
+  );
+  return omitted;
+}
+
+function findV4SessionFiles(paths, safeCid) {
+  if (!paths?.stateDir || !safeCid) return [];
+  const v4Dir = path.join(paths.stateDir, LINEAGE_V4_DIR);
+  try {
+    if (!fs.existsSync(v4Dir)) return [];
+    const prefix = `${safeCid}--`;
+    const matched = fs
+      .readdirSync(v4Dir, { withFileTypes: true })
+      .filter((ent) => ent.isFile() && ent.name.startsWith(prefix) && ent.name.endsWith('.json'))
+      .map((ent) => path.join(v4Dir, ent.name));
+    matched.sort((a, b) => {
+      const ma = fs.statSync(a, { throwIfNoEntry: false })?.mtimeMs || 0;
+      const mb = fs.statSync(b, { throwIfNoEntry: false })?.mtimeMs || 0;
+      return mb - ma;
+    });
+    return matched;
+  } catch {
+    return [];
+  }
+}
+
+function loadActiveV4ItemsFromSessionFiles(sessionFiles, safeCid, payloadCwd) {
+  let worktreeMismatch = false;
+  let matchedAnyDoc = false;
+  for (const filePath of sessionFiles) {
+    const doc = readJsonSafe(filePath, null);
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc) || doc.schema !== 4) continue;
+    if (getSafeCid(doc.cid) !== safeCid) continue;
+    const docWt = typeof doc.worktreePath === 'string' ? doc.worktreePath.trim() : '';
+    if (docWt && payloadCwd && !worktreesMatch(docWt, payloadCwd)) {
+      worktreeMismatch = true;
+      continue;
+    }
+    matchedAnyDoc = true;
+    const blocked = new Set([
+      ...(Array.isArray(doc.dismissedIds) ? doc.dismissedIds : []),
+      ...(Array.isArray(doc.resolvedIds) ? doc.resolvedIds : []),
+    ]);
+    const rawItems = Array.isArray(doc.v4Items) ? doc.v4Items : [];
+    const items = rawItems
+      .filter((it) => it && typeof it === 'object' && !it.dismissed && !it.resolved && (!it.id || !blocked.has(it.id)))
+      .map((it) => normalizeAnchorItem(it))
+      .filter(Boolean);
+    if (items.length > 0) {
+      return { items, worktreeMismatch: false, matchedAnyDoc: true };
+    }
+  }
+  return { items: [], worktreeMismatch, matchedAnyDoc };
+}
+
+function readLatestCheckpointTextFromTranscript(transcriptFullPath, targetIdx, minExclusiveIdx = 0) {
+  if (!transcriptFullPath || !fs.existsSync(transcriptFullPath)) return '';
+  let fd = null;
+  try {
+    const st = fs.statSync(transcriptFullPath);
+    if (!st.isFile() || st.size <= 0) return '';
+    const startOffset = st.size > MAX_CP_TEXT_TAIL_BYTES ? st.size - MAX_CP_TEXT_TAIL_BYTES : 0;
+    const readLen = st.size - startOffset;
+    const buf = Buffer.alloc(readLen);
+    fd = fs.openSync(transcriptFullPath, 'r');
+    const bytesRead = fs.readSync(fd, buf, 0, readLen, startOffset);
+    if (bytesRead <= 0) return '';
+    const slice = buf.subarray(0, bytesRead);
+    const lastNl = slice.lastIndexOf(0x0a);
+    const endIdx = lastNl === -1 ? bytesRead : lastNl + 1;
+    let startIdx = 0;
+    if (startOffset > 0) {
+      const firstNl = slice.indexOf(0x0a);
+      if (firstNl === -1 || firstNl >= endIdx) return '';
+      startIdx = firstNl + 1;
+    }
+    const lines = slice.subarray(startIdx, endIdx).toString('utf8').split(/\r?\n/).filter(Boolean);
+    let bestIdx = -1;
+    let bestText = '';
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const line = lines[i];
+      if (!line.includes('"CHECKPOINT"')) continue;
+      try {
+        const parsed = JSON.parse(line);
+        if (!parsed || typeof parsed !== 'object' || parsed.type !== 'CHECKPOINT') continue;
+        const content = typeof parsed.content === 'string' ? parsed.content.trim() : '';
+        if (!content) continue;
+        const idx = Math.trunc(Number(parsed.step_index ?? parsed.stepIdx ?? 0));
+        if (targetIdx > 0 && idx === targetIdx) return content;
+        if (Number.isFinite(idx) && idx > minExclusiveIdx && (targetIdx <= 0 || idx <= targetIdx)) {
+          if (idx > bestIdx) {
+            bestIdx = idx;
+            bestText = content;
+          }
+        }
+      } catch {}
+    }
+    return bestText;
+  } catch {
+    return '';
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
+function readCompletedCheckpointTextFromSqlite(safeCid, paths, targetIdx) {
+  if (!safeCid || !DatabaseSync || !paths?.conversationsDir || !(targetIdx > 0)) return '';
+  const dbPath = path.join(paths.conversationsDir, `${safeCid}.db`);
+  if (!fs.existsSync(dbPath)) return '';
+  return (
+    withReadOnlySqlite(
+      dbPath,
+      (db) => {
+        let row = null;
+        try {
+          row = db
+            .prepare('SELECT step_payload FROM steps WHERE step_type = 23 AND status = 3 AND idx = ? LIMIT 1')
+            .get(targetIdx);
+        } catch {
+          return '';
+        }
+        const rawP = row?.step_payload;
+        if (rawP instanceof Uint8Array || Buffer.isBuffer(rawP)) {
+          return Buffer.from(rawP)
+            .toString('utf8')
+            .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]+/g, ' ')
+            .trim();
+        }
+        return typeof rawP === 'string' ? rawP.trim() : '';
+      },
+      40
+    ) || ''
+  );
+}
+
+function readLocalCompletedCheckpointText(safeCid, payload, paths, opts, targetIdx, prevProcessedIdx) {
+  if (typeof opts.checkpointText === 'string' && opts.checkpointText.trim()) {
+    return opts.checkpointText.trim();
+  }
+  const tfPath = resolveTranscriptFullPath(safeCid, paths, payload?.transcriptPath || opts.transcriptPath || '');
+  const fromTx = tfPath ? readLatestCheckpointTextFromTranscript(tfPath, targetIdx, prevProcessedIdx) : '';
+  if (fromTx) return fromTx;
+  return readCompletedCheckpointTextFromSqlite(safeCid, paths, targetIdx);
 }
 
 function formatBullet(item) {
@@ -410,28 +741,38 @@ export function evaluatePostCompactionReanchor(cid, payload, paths, state, opts 
   const completedCount = Number(cp.completedCount || 0);
 
   if (completedCheckpointIdx <= 0) {
+    if (state.v4BoundaryBaselined !== true) {
+      state.v4BoundaryBaselined = true;
+      return { step: null, dirty: true, completedCheckpointIdx: 0 };
+    }
     return { step: null, dirty: false, completedCheckpointIdx: 0 };
   }
 
   const packetFile = path.join(paths.stateDir, LINEAGE_V4_DIR, REANCHOR_SUBDIR, `${safeCid}.json`);
   const packet = readJsonSafe(packetFile, null);
-  const packetMatchesBoundary = Boolean(
+  const packetValidForCid = Boolean(
     packet &&
       typeof packet === 'object' &&
       !Array.isArray(packet) &&
       packet.schema === 4 &&
-      getSafeCid(packet.cid) === safeCid &&
-      Number(packet.completedCheckpointIdx) === completedCheckpointIdx
+      getSafeCid(packet.cid) === safeCid
   );
+  const packetMatchesBoundary = Boolean(
+    packetValidForCid && Number(packet.completedCheckpointIdx) === completedCheckpointIdx
+  );
+  const v4SessionFiles = findV4SessionFiles(paths, safeCid);
+  const hasV4Presence = packetValidForCid || v4SessionFiles.length > 0;
 
-  // Baseline already-running sessions on first install so pre-install checkpoints never replay stale history.
-  if (state.v4BoundaryBaselined !== true && !packetMatchesBoundary) {
+  // Baseline already-running sessions on first install ONLY when neither observed pre-compaction
+  // nor any v4 session file (`reanchor/<cid>.json` or `lineage-v4/<cid>--*.json`) exists.
+  if (state.v4BoundaryBaselined !== true && !hasV4Presence) {
     state.lastProcessedCheckpointIdx = completedCheckpointIdx;
     state.v4BoundaryBaselined = true;
     return { step: null, dirty: true, completedCheckpointIdx, reason: 'baselined' };
   }
 
-  if (completedCheckpointIdx <= Number(state.lastProcessedCheckpointIdx || 0)) {
+  const prevProcessedIdx = Number(state.lastProcessedCheckpointIdx || 0);
+  if (completedCheckpointIdx <= prevProcessedIdx) {
     return { step: null, dirty: false, completedCheckpointIdx };
   }
 
@@ -439,54 +780,128 @@ export function evaluatePostCompactionReanchor(cid, payload, paths, state, opts 
   state.lastProcessedCheckpointIdx = completedCheckpointIdx;
   state.v4BoundaryBaselined = true;
 
-  if (!packet || typeof packet !== 'object' || Array.isArray(packet)) {
-    appendReceiptEvent(
-      paths,
-      safeCid,
-      { type: 'reanchor_missed', reason: 'packet_missing', completedCheckpointIdx, completedCount },
-      nowMs
-    );
-    return { step: null, dirty: true, completedCheckpointIdx, reason: 'packet_missing' };
-  }
-
-  if (!packetMatchesBoundary) {
-    appendReceiptEvent(
-      paths,
-      safeCid,
-      {
-        type: 'reanchor_abstained',
-        reason: 'packet_boundary_mismatch',
-        completedCheckpointIdx,
-        packetCheckpointIdx: Number(packet.completedCheckpointIdx || 0),
-        packetSchema: packet.schema ?? null,
-      },
-      nowMs
-    );
-    return { step: null, dirty: true, completedCheckpointIdx, reason: 'packet_boundary_mismatch' };
-  }
-
-  const packetWt = typeof packet.verifiedWorktree === 'string' ? packet.verifiedWorktree.trim() : '';
   const payloadCwd = typeof payload?.cwd === 'string' ? payload.cwd.trim() : '';
-  if (packetWt && payloadCwd && !worktreesMatch(packetWt, payloadCwd)) {
-    appendReceiptEvent(
-      paths,
-      safeCid,
-      { type: 'reanchor_abstained', reason: 'worktree_mismatch', completedCheckpointIdx },
-      nowMs
+  let items = [];
+  let usedLiveFallback = false;
+
+  if (packetMatchesBoundary && Array.isArray(packet.items)) {
+    const packetWt = typeof packet.verifiedWorktree === 'string' ? packet.verifiedWorktree.trim() : '';
+    if (packetWt && payloadCwd && !worktreesMatch(packetWt, payloadCwd)) {
+      appendReceiptEvent(
+        paths,
+        safeCid,
+        { type: 'reanchor_abstained', reason: 'worktree_mismatch', completedCheckpointIdx },
+        nowMs
+      );
+      return { step: null, dirty: true, completedCheckpointIdx, reason: 'worktree_mismatch' };
+    }
+    items = packet.items.map((it) => normalizeAnchorItem(it)).filter(Boolean);
+  } else {
+    const packetIsOlder = packetValidForCid && Number(packet.completedCheckpointIdx || 0) < completedCheckpointIdx;
+    const packetIsFutureOrInvalid = Boolean(
+      packet && typeof packet === 'object' && !Array.isArray(packet) && !packetIsOlder
     );
-    return { step: null, dirty: true, completedCheckpointIdx, reason: 'worktree_mismatch' };
+
+    if (packetIsFutureOrInvalid && v4SessionFiles.length === 0) {
+      appendReceiptEvent(
+        paths,
+        safeCid,
+        {
+          type: 'reanchor_abstained',
+          reason: 'packet_boundary_mismatch',
+          completedCheckpointIdx,
+          packetCheckpointIdx: Number(packet.completedCheckpointIdx || 0),
+          packetSchema: packet.schema ?? null,
+        },
+        nowMs
+      );
+      return { step: null, dirty: true, completedCheckpointIdx, reason: 'packet_boundary_mismatch' };
+    }
+
+    if (!packetIsOlder && v4SessionFiles.length === 0) {
+      appendReceiptEvent(
+        paths,
+        safeCid,
+        { type: 'reanchor_missed', reason: 'packet_missing', completedCheckpointIdx, completedCount },
+        nowMs
+      );
+      return { step: null, dirty: true, completedCheckpointIdx, reason: 'packet_missing' };
+    }
+
+    let candidateItems = [];
+    if (packetIsOlder) {
+      const packetWt = typeof packet.verifiedWorktree === 'string' ? packet.verifiedWorktree.trim() : '';
+      if (packetWt && payloadCwd && !worktreesMatch(packetWt, payloadCwd)) {
+        appendReceiptEvent(
+          paths,
+          safeCid,
+          { type: 'reanchor_abstained', reason: 'worktree_mismatch', completedCheckpointIdx },
+          nowMs
+        );
+        return { step: null, dirty: true, completedCheckpointIdx, reason: 'worktree_mismatch' };
+      }
+      if (Array.isArray(packet.activeItems)) {
+        candidateItems = packet.activeItems.map((it) => normalizeAnchorItem(it)).filter(Boolean);
+      } else if (Array.isArray(packet.items) && packet.items.length > 0) {
+        candidateItems = packet.items.map((it) => normalizeAnchorItem(it)).filter(Boolean);
+      }
+    }
+
+    if (candidateItems.length === 0 && (!packetIsOlder || !Array.isArray(packet.activeItems))) {
+      const loadedFromDocs = loadActiveV4ItemsFromSessionFiles(v4SessionFiles, safeCid, payloadCwd);
+      if (loadedFromDocs.worktreeMismatch && !loadedFromDocs.matchedAnyDoc) {
+        appendReceiptEvent(
+          paths,
+          safeCid,
+          { type: 'reanchor_abstained', reason: 'worktree_mismatch', completedCheckpointIdx },
+          nowMs
+        );
+        return { step: null, dirty: true, completedCheckpointIdx, reason: 'worktree_mismatch' };
+      }
+      candidateItems = loadedFromDocs.items;
+    }
+
+    if (candidateItems.length === 0) {
+      appendReceiptEvent(
+        paths,
+        safeCid,
+        { type: 'reanchor_abstained', reason: 'empty_items', completedCheckpointIdx },
+        nowMs
+      );
+      return { step: null, dirty: true, completedCheckpointIdx, reason: 'empty_items' };
+    }
+
+    const cpText = readLocalCompletedCheckpointText(
+      safeCid,
+      payload,
+      paths,
+      opts,
+      completedCheckpointIdx,
+      prevProcessedIdx
+    );
+    if (!cpText) {
+      appendReceiptEvent(
+        paths,
+        safeCid,
+        { type: 'reanchor_abstained', reason: 'checkpoint_text_unavailable', completedCheckpointIdx },
+        nowMs
+      );
+      return { step: null, dirty: true, completedCheckpointIdx, reason: 'checkpoint_text_unavailable' };
+    }
+
+    usedLiveFallback = true;
+    items = diffItemsAgainstCheckpointText(candidateItems, cpText);
   }
 
-  const rawItems = Array.isArray(packet.items) ? packet.items : [];
-  const items = rawItems.map((it) => normalizeAnchorItem(it)).filter(Boolean);
   if (items.length === 0) {
+    const abstainReason = usedLiveFallback ? 'checkpoint_covered' : 'empty_items';
     appendReceiptEvent(
       paths,
       safeCid,
-      { type: 'reanchor_abstained', reason: 'empty_items', completedCheckpointIdx },
+      { type: 'reanchor_abstained', reason: abstainReason, completedCheckpointIdx },
       nowMs
     );
-    return { step: null, dirty: true, completedCheckpointIdx, reason: 'empty_items' };
+    return { step: null, dirty: true, completedCheckpointIdx, reason: abstainReason };
   }
 
   const header = `[AGY Studio · Post-Compaction Re-Anchor (Checkpoint #${completedCheckpointIdx})]`;
@@ -502,7 +917,8 @@ export function evaluatePostCompactionReanchor(cid, payload, paths, state, opts 
   }
 
   const zh = isZhUiConfigured(paths, opts);
-  const compactionNum = Math.max(1, Math.trunc(Number(packet.compactionNum || packet.compactionCount || completedCount || 1)));
+  const packetCompactionNum = packetMatchesBoundary ? Number(packet.compactionNum || packet.compactionCount || 0) : 0;
+  const compactionNum = Math.max(1, Math.trunc(packetCompactionNum || completedCount || 1));
   const { summary: kindSummary, counts: kindCounts } = formatKindSummary(included, zh);
   const pill = zh
     ? `⚡ **谱系护航**：压缩 #${compactionNum} 已补注 **${included.length}** 条原生摘要遗漏项（${kindSummary}）`
@@ -518,6 +934,7 @@ export function evaluatePostCompactionReanchor(cid, payload, paths, state, opts 
       itemCount: included.length,
       charCount: text.length,
       kinds: kindCounts,
+      items: snapshotReceiptItems(included),
     },
     nowMs
   );
@@ -582,6 +999,7 @@ export function evaluateOptInRepoEscort(cid, paths, state, opts = {}) {
       escortRevision,
       itemCount: included.length,
       charCount: text.length,
+      items: snapshotReceiptItems(included),
     },
     nowMs
   );
@@ -682,7 +1100,7 @@ function listHasNominationAfterEpoch(list, epochKey) {
       item.kind === 'verified_dead_end' ||
       item.kind === 'quant_anchor';
     if (!isAnchorNom) continue;
-    const stepIdx = Number(item.stepIdx ?? item.step_index ?? item.checkpointIdx ?? NaN);
+    const stepIdx = Number(item.stepIdx ?? item.sourceStepIdx ?? item.step_index ?? item.checkpointIdx ?? NaN);
     if (Number.isFinite(stepIdx) && stepIdx > 0) {
       if (stepIdx > epochKey) return true;
     } else if (epochKey === 0) {
@@ -692,7 +1110,7 @@ function listHasNominationAfterEpoch(list, epochKey) {
   return false;
 }
 
-function hasRecordedNominationInEpoch(safeCid, paths, state, epochKey) {
+export function hasRecordedNominationInEpoch(safeCid, paths, state, epochKey) {
   if (Number(state?.lastAnchorRecordEpoch ?? -1) >= epochKey) {
     return true;
   }
@@ -721,13 +1139,35 @@ function hasRecordedNominationInEpoch(safeCid, paths, state, epochKey) {
         if (!doc || typeof doc !== 'object') continue;
         const latestStep = Number(doc.lastNominationStepIdx ?? doc.lastAnchorRecordStepIdx ?? 0);
         if (Number.isFinite(latestStep) && latestStep > epochKey) return true;
-        for (const key of ['nominations', 'anchorRecords', 'sessionFacts', 'verifiedFacts']) {
+        for (const key of ['v4Items', 'nominations', 'anchorRecords', 'sessionFacts', 'verifiedFacts']) {
           if (listHasNominationAfterEpoch(doc[key], epochKey)) return true;
         }
       }
     }
   } catch {}
 
+  return false;
+}
+
+export function isAnchorRecordToolCall(toolCall) {
+  if (!toolCall || typeof toolCall !== 'object') return false;
+  const name = String(toolCall.name || '').trim().toLowerCase();
+  if (!name) return false;
+  if (name === 'anchor_record' || /(?:^|[_:/-])anchor_record$/.test(name)) return true;
+  if (name === 'call_mcp_tool') {
+    let args = toolCall.args ?? toolCall.arguments;
+    if (typeof args === 'string') {
+      try {
+        args = JSON.parse(args);
+      } catch {
+        return false;
+      }
+    }
+    if (!args || typeof args !== 'object') return false;
+    const server = String(args.ServerName ?? args.serverName ?? '').trim().toLowerCase();
+    const tool = String(args.ToolName ?? args.toolName ?? '').trim().toLowerCase();
+    return server === 'maga-anchors' && tool === 'anchor_record';
+  }
   return false;
 }
 

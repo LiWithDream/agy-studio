@@ -42,6 +42,7 @@ import {
   evaluateHighWaterCaptureNudge,
   evaluateOptInRepoEscort,
   evaluatePostCompactionReanchor,
+  isAnchorRecordToolCall,
   recordAnchorToolPostUse,
 } from './lib/reanchor.mjs';
 
@@ -920,7 +921,7 @@ export function evaluateActionLoopPostToolUse(payload, opts = {}) {
         state.killedCronTaskIds = pruneBoundedTimestampMap(state.killedCronTaskIds, MAX_KNOWN_CRON_TASKS);
         dirty = true;
       }
-    } else if (toolName === 'anchor_record' || toolName.endsWith('_anchor_record')) {
+    } else if (isAnchorRecordToolCall(payload?.toolCall)) {
       if (recordAnchorToolPostUse(cid, payload, paths, state, opts)) dirty = true;
     }
     // 30-min deduplicated consent: if user approved a lockedFile edit and it succeeded,

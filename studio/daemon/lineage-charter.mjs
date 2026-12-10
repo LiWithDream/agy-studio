@@ -120,7 +120,8 @@ export function computeCharterSourceStamp(cidRaw, paths, { gitRoots = null, work
   const linFile = path.join(paths.stateDir, 'handoff-lineage.json');
   const wtFile = path.join(paths.stateDir, 'conv-worktrees', `${cid}.json`);
   const recFile = getEscortReceiptsFilePath(cid, paths.stateDir);
-  const sourceStamp = `${readFileStampSync(txFull)}|${readFileStampSync(linFile)}|${readFileStampSync(wtFile)}|${readFileStampSync(recFile)}`;
+  const dbFile = paths.conversationsDir ? path.join(paths.conversationsDir, `${cid}.db`) : '';
+  const sourceStamp = `${readFileStampSync(txFull)}|${readFileStampSync(linFile)}|${readFileStampSync(wtFile)}|${readFileStampSync(recFile)}|${readFileStampSync(dbFile)}|${readFileStampSync(dbFile ? `${dbFile}-wal` : '')}`;
   const charterFileStamp = readFileStampSync(resolvedFile);
   return { sourceStamp, charterFileStamp };
 }
@@ -1377,6 +1378,14 @@ export function updateLineageCharter(payload = {}, paths, opts = {}) {
   doc.updatedAtMs = now;
   const predictedVersion = currentVersion + 1;
   doc.version = predictedVersion;
+  if (republishReanchor) {
+    publishPostCompactionReanchorPacket(cid, doc, paths, {
+      verifiedWorktree: internal.activeSubWorktree?.topLevel || gitRoots?.topLevel || storage.worktreePath || '',
+      activeItems: doc.v4Items,
+      forcePublish: true,
+      ...opts,
+    });
+  }
 
   const updatedRes = finalizeCharterResult({
     cid,
@@ -1408,14 +1417,6 @@ export function updateLineageCharter(payload = {}, paths, opts = {}) {
   }
   doc.version = writeRes.version;
   updatedRes.version = writeRes.version;
-  if (republishReanchor) {
-    publishPostCompactionReanchorPacket(cid, doc, paths, {
-      verifiedWorktree: internal.activeSubWorktree?.topLevel || gitRoots?.topLevel || storage.worktreePath || '',
-      activeItems: doc.v4Items,
-      forcePublish: true,
-      ...opts,
-    });
-  }
   const { summary, view } = charterResultToSummaryAndView(cid, updatedRes, gitRoots);
   preview.summary = summary;
   const charterFileStamp = readFileStampSync(storage.charterFile);

@@ -372,7 +372,7 @@ export function createLineageCharterCardView({
     runActionButton(escortAllBtn, () => triggerEscortPitfalls(null));
   });
 
-  function renderV4Row(item, { tr, mode = 'anchor' }) {
+  function renderV4Row(item, { tr, mode = 'anchor', isRepoReceipt = false }) {
     const badgeMeta = getKindBadgeMeta(item.kind, tr);
     const { main, reopenIf, detailTitle } = formatV4ItemContent(item);
     if (!main) return null;
@@ -399,11 +399,13 @@ export function createLineageCharterCardView({
       if (item.id) {
         const rmBtn = makeEl('button', 'agy-hlb-v4-act is-dismiss', tr('× 误报/划掉', '× Dismiss'));
         rmBtn.type = 'button';
-        rmBtn.title = tr('误报或已过时，划掉后下轮不再补注', 'Dismiss false positive (excluded next turn)');
+        rmBtn.title = isRepoReceipt
+          ? tr('忽略此同仓避坑（从 72h 雷达移除）', 'Dismiss repo pitfall (remove from 72h radar)')
+          : tr('误报或已过时，划掉后下轮不再补注', 'Dismiss false positive (excluded next turn)');
         rmBtn.addEventListener('click', (e) => {
           e.preventDefault();
           e.stopPropagation();
-          runActionButton(rmBtn, () => triggerDismissV4(item.id));
+          runActionButton(rmBtn, () => (isRepoReceipt ? triggerDismissPitfall(item.id) : triggerDismissV4(item.id)));
         });
         actions.appendChild(rmBtn);
       }
@@ -589,7 +591,7 @@ export function createLineageCharterCardView({
       secReceipt.hidden = false;
       setLeafText(receiptTitle, formatEscortReceiptHeader(receipt, tr));
       for (const item of receipt.items) {
-        const row = renderV4Row(item, { tr, mode: 'receipt' });
+        const row = renderV4Row(item, { tr, mode: 'receipt', isRepoReceipt: Boolean(receipt.isRepoPitfall) });
         if (row) receiptList.appendChild(row);
       }
       receiptList.hidden = receiptList.childNodes.length === 0;

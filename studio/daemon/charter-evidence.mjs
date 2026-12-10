@@ -359,6 +359,10 @@ export function normalizeStoredCharterDoc(
     dismissedIds: dismissedIds.slice(-MAX_DISMISSED_IDS_EVIDENCE),
     resolvedIds: resolvedIds.slice(-MAX_DISMISSED_IDS_EVIDENCE),
     v4Items,
+    lastAnchorRecordStepIdx:
+      isV4 && Number.isFinite(Number(stored.lastAnchorRecordStepIdx))
+        ? Math.max(0, Math.floor(Number(stored.lastAnchorRecordStepIdx)))
+        : 0,
     dismissedTexts: dismissedTexts.slice(-MAX_DISMISSED_IDS_EVIDENCE),
     phaseOverride: valid && VALID_PHASE_OVERRIDES_EVIDENCE.has(stored.phaseOverride) ? stored.phaseOverride : '',
     lastUserEditSummary: valid && typeof stored.lastUserEditSummary === 'string' ? stored.lastUserEditSummary.slice(0, 240) : '',

@@ -310,13 +310,43 @@ function scheduleBackgroundCharterProjection(charterFile, cid, paths, gitRoots, 
   return true;
 }
 
+function readMergedConvAnchorState(cid, paths) {
+  if (!cid || !paths) return { transcriptCheckpoints: 0, lastAnchorRecordEpoch: -1 };
+  const candidates = [];
+  const seen = new Set();
+  const push = (fp) => {
+    if (!fp) return;
+    const key = path.resolve(fp);
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push(fp);
+  };
+  if (paths.antigravityDir) push(path.join(paths.antigravityDir, 'plugin_data', PLUGIN_NAME, `${cid}.json`));
+  if (paths.pluginDataDir) push(path.join(paths.pluginDataDir, `${cid}.json`));
+  if (paths.anchorsDataDir) push(path.join(paths.anchorsDataDir, `${cid}.json`));
+
+  let transcriptCheckpoints = 0;
+  let lastAnchorRecordEpoch = -1;
+  for (const fp of candidates) {
+    const raw = readJsonSafeOrNull(fp);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const txCp = Number(raw.transcriptCheckpoints);
+    if (Number.isFinite(txCp) && txCp > transcriptCheckpoints) transcriptCheckpoints = txCp;
+    const epoch = raw.lastAnchorRecordEpoch;
+    if (epoch !== null && epoch !== undefined && epoch !== '' && Number.isFinite(Number(epoch))) {
+      lastAnchorRecordEpoch = Math.max(lastAnchorRecordEpoch, Number(epoch));
+    }
+  }
+  return { transcriptCheckpoints, lastAnchorRecordEpoch };
+}
+
 export function getAnchorsStatus(payload = {}, opts = {}) {
   const paths = resolveAnchorPaths(opts);
   const cid = getSafeCid(payload.cascadeId || payload.cid);
   const pluginInstalled = isAnchorsPluginInstalled(opts);
-  const convState = cid ? readJsonSafeOrNull(path.join(paths.pluginDataDir, `${cid}.json`)) : null;
+  const convState = cid ? readMergedConvAnchorState(cid, paths) : { transcriptCheckpoints: 0, lastAnchorRecordEpoch: -1 };
   const compactionCount = cid
-    ? Math.max(readCachedCompactionGenerationCount(cid, paths, opts), Number(convState?.transcriptCheckpoints) || 0)
+    ? Math.max(readCachedCompactionGenerationCount(cid, paths, opts), convState.transcriptCheckpoints)
     : 0;
 
   const { gitRoots, canonicalRepo } = resolveCharterGitRoots(cid, payload.repoRoot, paths);
@@ -330,7 +360,7 @@ export function getAnchorsStatus(payload = {}, opts = {}) {
     cid && hasStoredCharterForCid(cid, paths, { gitRoots, lineage: handoffLineage, opts })
   );
   const hasV4Signal = Boolean(
-    cid && (hasV4ArtifactForCid(cid, paths) || Number(convState?.lastAnchorRecordEpoch ?? -1) >= 0)
+    cid && (hasV4ArtifactForCid(cid, paths) || convState.lastAnchorRecordEpoch >= 0)
   );
   const shouldInspectHandoffContext = Boolean(
     cid &&

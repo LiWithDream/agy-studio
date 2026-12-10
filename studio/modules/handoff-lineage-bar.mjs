@@ -461,14 +461,34 @@ export function createHandoffLineageBarRuntime({ handoffController, onVisibility
           Boolean(handoff?.charterForceVisible))
     );
     const isCharterMode = isAncestorMode || hasHop0Signal;
+    const counts = getHardFactCounts(cs);
+    const isDiscuss = Boolean(isCharterMode && (cs?.phase || handoff?.phase) === 'DISCUSS_PENDING');
+    const showRadarBar = Boolean(!forwardTarget?.cid && unescortedPitfalls.length > 0);
+    const isRadarOnlyHop0 = Boolean(
+      hasHop0Signal &&
+        showRadarBar &&
+        !receipt &&
+        counts.total === 0 &&
+        !cs?.rootGoal &&
+        !isDiscuss &&
+        !handoff?.charterForceVisible
+    );
     const activeTarget = forwardTarget?.cid ? forwardTarget : parentTarget;
     const dismissKeyTarget =
-      isAncestorMode && activeTarget ? `anc:${activeTarget.cid}` : hasHop0Signal ? 'charter' : activeTarget?.cid || '';
+      isAncestorMode && activeTarget
+        ? `anc:${activeTarget.cid}`
+        : isRadarOnlyHop0
+          ? 'radar'
+          : hasHop0Signal
+            ? 'charter'
+            : activeTarget?.cid || '';
     const isDismissed = isAncestorMode
       ? Boolean(handoff?.ancestorStripDismissed)
-      : hasHop0Signal
-        ? Boolean(handoff?.charterStripDismissed)
-        : Boolean(handoff?.stripDismissed);
+      : isRadarOnlyHop0
+        ? Boolean(handoff?.radarStripDismissed)
+        : hasHop0Signal
+          ? Boolean(handoff?.charterStripDismissed)
+          : Boolean(handoff?.stripDismissed);
     const visible = Boolean(cid && mainBox && handoff?.enabled && (activeTarget?.cid || hasHop0Signal) && !isDismissed);
     const existingBar = barEl || document.getElementById(HANDOFF_LINEAGE_BAR_ID);
     const wasVisible = Boolean(existingBar && !existingBar.hidden);
@@ -525,18 +545,6 @@ export function createHandoffLineageBarRuntime({ handoffController, onVisibility
     const hopNum = Number(handoff?.hopIndex || ancestors.length || 1);
     const langTag = isZh ? 'zh' : 'en';
     const modeAttr = forwardTarget?.cid ? 'forward' : isAncestorMode ? 'ancestor' : 'charter';
-    const counts = getHardFactCounts(cs);
-    const isDiscuss = Boolean(isCharterMode && (cs?.phase || handoff?.phase) === 'DISCUSS_PENDING');
-    const showRadarBar = Boolean(!forwardTarget?.cid && unescortedPitfalls.length > 0);
-    const isRadarOnlyHop0 = Boolean(
-      hasHop0Signal &&
-        showRadarBar &&
-        !receipt &&
-        counts.total === 0 &&
-        !cs?.rootGoal &&
-        !isDiscuss &&
-        !handoff?.charterForceVisible
-    );
 
     const csSig = cs
       ? `${cs.revision || 0}:${cs.hasSignal ? 1 : 0}:${counts.vetoCount}:${counts.deadEndCount}:${counts.quantCount}:${isDiscuss ? 1 : 0}:${cs.rootGoal || ''}`

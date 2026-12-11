@@ -1,12 +1,7 @@
 /**
  * Headless Interrupted-Task Resume Controller & Subtle Timeline Divider:
- * 1. Detects when the active main conversation terminated abnormally mid-task via daemon
- *    RPC `getResumeState` and exposes live signal state to `#agy-autonomy-pill`.
- * 2. Suppresses false positives during intentional waiting states (subagents, timers,
- *    swarm_wait, user approval) via live DOM status, subagent metrics, and React store.
- * 3. Eliminates missed detections via busy->idle settle retries, pendingForce queueing,
- *    store subscription, metrics change detection, and visibilitychange recovery.
- * 4. Silent submit & Style B timeline divider (`─── ▸ Resumed ───`).
+ * Detects abnormal mid-task termination via daemon RPC `getResumeState`, suppresses
+ * waiting-state false positives, and renders Style B timeline divider (`─── ▸ Resumed ───`).
  */
 import {
   createDismissedStore,
@@ -29,9 +24,19 @@ import {
   L,
   readLiveSummaryFromStore,
 } from '../core/env.mjs';
+import { bindVisibilityChange, createSignalEmitter } from '../core/ui-helpers.mjs';
 import { desktopRpc } from '../shared/rpc-client.mjs';
 
 const ABNORMAL_TERM_REASONS = new Set([1, 2, 3, 6, 11]);
+const REASON_COPY = {
+  aborted: ['上次任务在运行中意外中断', 'Previous task was interrupted mid-run'],
+  mid_tool: ['上次工具执行后未继续完成', 'Interrupted right after a tool step'],
+  canceled: ['上次执行被暂停', 'Previous run was stopped'],
+  interrupted: ['上次执行被中断', 'Previous run was interrupted'],
+  error: ['上次执行遇到错误而停止', 'Previous run stopped due to an error'],
+  max_steps: ['上次任务达到步数或额度上限而停止', 'Previous run stopped at step/budget limit'],
+  unanswered: ['上一条指令尚未得到回复', 'Last message did not receive a reply'],
+};
 
 export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
   const RESUME_SENTINEL = '\u2063\u200B\u2063';
@@ -43,44 +48,35 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
   let lastMetricsSig = '';
   let lastLiveSig = '';
   let lastSubStoreSig = '';
-  let lastEmittedSignalSig = '';
   let kernelMarkDirty = null;
   let subscribedStore = null;
   let unsubStore = null;
-  let visibilityBound = false;
+  let offVisibility = null;
   const stateGuard = createGenerationRpcGuard({ maxSize: 48 });
   const timers = createTimerBag(() => disposed);
   const dismissed = createDismissedStore('agy_studio_resume_dismissed_v1', 120);
   const scannedSteps = new WeakSet();
 
   const isEnabled = () => studioPrefs?.get?.()?.resumeBannerEnabled !== false;
+  const reasonText = (r) => L(...(REASON_COPY[r] || ['检测到未完成任务，点击继续', 'Unfinished task detected — click to resume']));
+  const computeSignalSig = (sig) => (!sig?.available ? `${sig?.enabled ? 1 : 0}|0|${sig?.cid || ''}` : `1|1|${sig.cid}|${sig.lastIdx}|${sig.reason}|${isZhUi() ? 'zh' : 'en'}`);
 
-  function emitChange(force = false) {
-    if (disposed) return;
-    const sig = computeSignalSig(getSignal());
-    if (!force && sig === lastEmittedSignalSig) return;
-    lastEmittedSignalSig = sig;
-    try {
-      onStateChange?.();
-    } catch {}
-  }
-
-  const offStudioPrefs = studioPrefs?.subscribe?.(() => {
-    if (disposed) return;
-    emitChange();
+  const { emit: emitChange, syncSig } = createSignalEmitter({
+    isDisposed: () => disposed,
+    computeSig: () => computeSignalSig(getSignal()),
+    onStateChange,
   });
 
+  const offStudioPrefs = studioPrefs?.subscribe?.(() => { if (!disposed) emitChange(); });
+
   function readLiveConversationSummary(cid) {
-    if (!cid) return null;
-    const store = subscribedStore || findLiveTrajectoryStore();
-    return readLiveSummaryFromStore(store, cid);
+    return cid ? readLiveSummaryFromStore(subscribedStore || findLiveTrajectoryStore(), cid) : null;
   }
 
   function ensureStoreSubscription() {
     if (disposed) return;
     const store = findLiveTrajectoryStore();
-    if (!store || typeof store.subscribe !== 'function') return;
-    if (subscribedStore === store && unsubStore) return;
+    if (!store || typeof store.subscribe !== 'function' || (subscribedStore === store && unsubStore)) return;
     unsubStore?.();
     unsubStore = null;
     subscribedStore = store;
@@ -109,13 +105,13 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
     const st = m.stats || {};
     const mk = m.metrics || {};
     const children = Array.isArray(st.children) ? st.children : [];
-    const runningCnt = children.filter((c) => c && c.running && !c.killed).length;
-    if (!m.hasData && children.length === 0 && st.turns == null && st.calls == null && mk.genIdx == null) return '';
+    const runningCnt = children.filter((c) => c?.running && !c.killed).length;
+    if (!m.hasData && !children.length && st.turns == null && st.calls == null && mk.genIdx == null) return '';
     return `${st.turns ?? ''}|${st.calls ?? ''}|${mk.genIdx ?? ''}|${children.length}|${runningCnt}`;
   }
 
-  function getLiveBusyFlags(cid = getActiveRouteCid()) {
-    const running = isComposerRunning();
+  function getLiveBusyFlags(cid = getActiveRouteCid(), runningArg = undefined) {
+    const running = runningArg !== undefined ? Boolean(runningArg) : isComposerRunning();
     const idleStatusWaiting = hasVisibleIdleStatusText();
     const subagentRunning = hasRunningSubagentFromMetrics(cid);
     const liveSummary = cid ? readLiveConversationSummary(cid) : null;
@@ -124,30 +120,8 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
     return { running, idleStatusWaiting, subagentRunning, liveSummary, busy, liveIdle };
   }
 
-  function reasonText(reason) {
-    switch (reason) {
-      case 'aborted':
-        return L('上次任务在运行中意外中断', 'Previous task was interrupted mid-run');
-      case 'mid_tool':
-        return L('上次工具执行后未继续完成', 'Interrupted right after a tool step');
-      case 'canceled':
-        return L('上次执行被暂停', 'Previous run was stopped');
-      case 'interrupted':
-        return L('上次执行被中断', 'Previous run was interrupted');
-      case 'error':
-        return L('上次执行遇到错误而停止', 'Previous run stopped due to an error');
-      case 'max_steps':
-        return L('上次任务达到步数或额度上限而停止', 'Previous run stopped at step/budget limit');
-      case 'unanswered':
-        return L('上一条指令尚未得到回复', 'Last message did not receive a reply');
-      default:
-        return L('检测到未完成任务，点击继续', 'Unfinished task detected — click to resume');
-    }
-  }
-
   function dismissCurrent(cid = getActiveRouteCid(), lastIdxArg = null) {
-    const curData = stateGuard.get(cid)?.data || null;
-    const lastIdx = lastIdxArg !== null && lastIdxArg !== undefined ? lastIdxArg : curData?.lastIdx;
+    const lastIdx = lastIdxArg !== null && lastIdxArg !== undefined ? lastIdxArg : stateGuard.get(cid)?.data?.lastIdx;
     if (!cid || lastIdx == null || lastIdx < 0) return false;
     dismissed.mark(`${cid}:${lastIdx}`);
     emitChange(true);
@@ -157,27 +131,14 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
   function submitViaEditorFallback(box, prompt) {
     const editor = insertComposerText(box, prompt);
     if (!editor) return;
-
     const clickSend = (attempt = 0) => {
       if (disposed || isComposerRunning(box) || isComposerEditorEmpty(box)) return;
       const sendBtn = findComposerSendButton(box, { allowFallback: true });
-      if (sendBtn) {
-        sendBtn.click();
-        return;
-      }
+      if (sendBtn) { sendBtn.click(); return; }
       if (attempt >= 12) {
         try {
           editor.focus();
-          editor.dispatchEvent(
-            new KeyboardEvent('keydown', {
-              key: 'Enter',
-              code: 'Enter',
-              keyCode: 13,
-              which: 13,
-              bubbles: true,
-              cancelable: true,
-            })
-          );
+          editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
         } catch {}
         return;
       }
@@ -188,99 +149,57 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
 
   function triggerResume(cidArg = getActiveRouteCid(), lastIdxArg = null) {
     const cid = cidArg || getActiveRouteCid();
-    const curData = stateGuard.get(cid)?.data || null;
-    const lastIdx = lastIdxArg !== null && lastIdxArg !== undefined ? lastIdxArg : curData?.lastIdx;
+    const lastIdx = lastIdxArg !== null && lastIdxArg !== undefined ? lastIdxArg : stateGuard.get(cid)?.data?.lastIdx;
     const box = getMainComposerBox();
     if (!box || !cid || lastIdx == null || lastIdx < 0) return false;
-
     dismissCurrent(cid, lastIdx);
 
     const prompt = `${RESUME_SENTINEL}Please resume from where the task was interrupted — quickly verify the current state and continue the remaining steps.`;
-
     const handleSubmit = findAgentHandleSubmit(box, 8);
     if (handleSubmit) {
       try {
-        const res = handleSubmit(
-          [{ chunk: { case: 'text', value: prompt } }],
-          [],
-          () => {},
-          undefined,
-          undefined,
-          undefined
-        );
-        Promise.resolve(res).catch(() => {});
-        timers.after(() => {
-          if (!isComposerRunning() && getActiveRouteCid() === cid) {
-            submitViaEditorFallback(box, prompt);
-          }
-        }, 450);
+        Promise.resolve(handleSubmit([{ chunk: { case: 'text', value: prompt } }], [], () => {}, undefined, undefined, undefined)).catch(() => {});
+        timers.after(() => { if (!isComposerRunning() && getActiveRouteCid() === cid) submitViaEditorFallback(box, prompt); }, 450);
         return true;
       } catch {}
     }
-
     submitViaEditorFallback(box, prompt);
     return true;
   }
 
   function getSignal(cidArg = getActiveRouteCid(), plan = null) {
     const enabled = isEnabled();
-    const cid = plan ? plan.cid : cidArg;
-    if (!enabled || !cid) {
-      return { enabled, available: false, cid: cid || '', lastIdx: -1, reason: '', reasonText: '', tip: '' };
-    }
+    const cid = (plan ? plan.cid : cidArg) || '';
+    const empty = (lastIdx = -1) => ({ enabled, available: false, cid, lastIdx, reason: '', reasonText: '', tip: '' });
+    if (!enabled || !cid) return empty();
     const box = plan ? plan.box : getMainComposerBox();
     const busy = plan ? plan.busy : getLiveBusyFlags(cid).busy;
     const editorEmpty = plan ? plan.editorEmpty : isComposerEditorEmpty(box);
     const data = stateGuard.get(cid)?.data || null;
-    if (busy || !editorEmpty || !data || !data.interrupted) {
-      return { enabled, available: false, cid, lastIdx: -1, reason: '', reasonText: '', tip: '' };
-    }
+    if (busy || !editorEmpty || !data?.interrupted) return empty();
     const key = `${cid}:${data.lastIdx}`;
-    if (dismissed.has(key)) {
-      return { enabled, available: false, cid, lastIdx: Number(data.lastIdx ?? -1), reason: '', reasonText: '', tip: '' };
-    }
+    const lastIdx = Number(data.lastIdx ?? -1);
+    if (dismissed.has(key)) return empty(lastIdx);
     const rText = reasonText(data.reason);
-    return {
-      enabled,
-      available: true,
-      cid,
-      key,
-      lastIdx: Number(data.lastIdx ?? -1),
-      reason: String(data.reason || ''),
-      reasonText: rText,
-      tip: `${rText} · ${L('点击自动续跑', 'Click to resume')}`,
-    };
-  }
-
-  function computeSignalSig(sig) {
-    if (!sig || !sig.available) return `${sig?.enabled ? 1 : 0}|0|${sig?.cid || ''}`;
-    return `1|1|${sig.cid}|${sig.lastIdx}|${sig.reason}|${isZhUi() ? 'zh' : 'en'}`;
+    return { enabled, available: true, cid, key, lastIdx, reason: String(data.reason || ''), reasonText: rText, tip: `${rText} · ${L('点击自动续跑', 'Click to resume')}` };
   }
 
   function readStepTags() {
-    const steps = document.querySelectorAll('[data-testid="conversation-view"] [data-testid="user-input-step"]');
     const dividerLabel = L('已从中断处继续', 'Resumed');
     const updates = [];
-    for (const step of steps) {
+    for (const step of document.querySelectorAll('[data-testid="conversation-view"] [data-testid="user-input-step"]')) {
       if (scannedSteps.has(step)) continue;
-      if (step.getAttribute('data-agy-resumed-step') === '1') {
-        updates.push({ step, label: dividerLabel });
-        continue;
-      }
-      const content = step.querySelector('[data-testid="user-message-content"]');
-      if (!content) continue;
-      const txt = content.textContent || '';
-      if (txt.startsWith(RESUME_SENTINEL) || LEGACY_RESUME_RE.test(txt.trim())) {
-        updates.push({ step, label: dividerLabel });
-      } else if (txt.trim()) {
-        scannedSteps.add(step);
-      }
+      if (step.getAttribute('data-agy-resumed-step') === '1') { updates.push({ step, label: dividerLabel }); continue; }
+      const txt = step.querySelector('[data-testid="user-message-content"]')?.textContent || '';
+      if (!txt) continue;
+      if (txt.startsWith(RESUME_SENTINEL) || LEGACY_RESUME_RE.test(txt.trim())) updates.push({ step, label: dividerLabel });
+      else if (txt.trim()) scannedSteps.add(step);
     }
     return updates;
   }
 
   function writeStepTags(updates) {
-    if (!updates || !updates.length) return;
+    if (!updates?.length) return;
     for (const { step, label } of updates) {
       setAttr(step, 'data-agy-resumed-step', '1');
       setAttr(step, 'data-agy-resumed-label', label);
@@ -289,22 +208,11 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
 
   function scheduleSettleRetry(cid, delayMs, nextRetryLeft, retryOnClean = false) {
     if (disposed || !cid) return;
-    timers.schedule(
-      'settle',
-      () => {
-        if (!isEnabled() || getActiveRouteCid() !== cid) return;
-        const flags = getLiveBusyFlags(cid);
-        if (!flags.busy) {
-          fetchResumeState(cid, {
-            force: true,
-            liveIdle: flags.liveIdle,
-            retryLeft: nextRetryLeft,
-            retryOnClean,
-          });
-        }
-      },
-      delayMs
-    );
+    timers.schedule('settle', () => {
+      if (!isEnabled() || getActiveRouteCid() !== cid) return;
+      const flags = getLiveBusyFlags(cid);
+      if (!flags.busy) fetchResumeState(cid, { force: true, liveIdle: flags.liveIdle, retryLeft: nextRetryLeft, retryOnClean });
+    }, delayMs);
   }
 
   function fetchResumeState(cid, { force = false, supersede = false, liveIdle = false, retryLeft = 0, retryOnClean = false } = {}) {
@@ -325,22 +233,16 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
       return;
     }
 
-    const myGen = stateGuard.begin(cid, {
-      force: true,
-      extra: { pendingForce: false, pendingOpts: null },
-    });
+    const myGen = stateGuard.begin(cid, { force: true, extra: { pendingForce: false, pendingOpts: null } });
     if (!myGen) return;
 
     let resolvedRes = null;
-    const rpcPayload = liveIdle ? { cascadeId: cid, liveIdle: true } : { cascadeId: cid };
     desktopRpc.conversation.resumeState
-      .get(rpcPayload)
+      .get(liveIdle ? { cascadeId: cid, liveIdle: true } : { cascadeId: cid })
       .then((res) => {
         if (disposed || !stateGuard.isCurrent(cid, myGen)) return;
         resolvedRes = res;
-        if (res && res.ok && !getLiveBusyFlags(cid).busy) {
-          stateGuard.patch(cid, { data: res, ts: Date.now() });
-        }
+        if (res?.ok && !getLiveBusyFlags(cid).busy) stateGuard.patch(cid, { data: res, ts: Date.now() });
       })
       .finally(() => {
         const cur = stateGuard.get(cid);
@@ -368,8 +270,7 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
           if (!flags.busy) {
             const res = resolvedRes;
             const needRetry =
-              !res ||
-              !res.ok ||
+              !res?.ok ||
               res.active === true ||
               (!res.interrupted &&
                 flags.liveSummary &&
@@ -377,34 +278,27 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
                   flags.liveSummary.interrupted ||
                   ABNORMAL_TERM_REASONS.has(flags.liveSummary.termReason))) ||
               (!res.interrupted && retryOnClean);
-            if (needRetry) {
-              scheduleSettleRetry(cid, retryLeft >= 2 ? 750 : 1500, retryLeft - 1, false);
-            }
+            if (needRetry) scheduleSettleRetry(cid, retryLeft >= 2 ? 750 : 1500, retryLeft - 1, false);
           }
         }
-
         emitChange();
       });
   }
 
-  const onVisibilityChange = () => {
-    if (disposed || typeof document === 'undefined' || document.hidden) return;
-    const cid = getActiveRouteCid();
-    if (!cid || !isEnabled()) return;
-    if (kernelMarkDirty) {
-      kernelMarkDirty(['composer'], true);
-    } else {
-      const flags = getLiveBusyFlags(cid);
-      if (!flags.busy) fetchResumeState(cid, { force: true, liveIdle: flags.liveIdle, retryLeft: 1 });
-    }
-  };
-
   function mount({ markDirty } = {}) {
     if (disposed) return;
     if (typeof markDirty === 'function') kernelMarkDirty = markDirty;
-    if (!visibilityBound && typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
-      document.addEventListener('visibilitychange', onVisibilityChange);
-      visibilityBound = true;
+    if (!offVisibility) {
+      offVisibility = bindVisibilityChange(() => {
+        if (disposed || document.hidden) return;
+        const cid = getActiveRouteCid();
+        if (!cid || !isEnabled()) return;
+        if (kernelMarkDirty) kernelMarkDirty(['composer'], true);
+        else {
+          const flags = getLiveBusyFlags(cid);
+          if (!flags.busy) fetchResumeState(cid, { force: true, liveIdle: flags.liveIdle, retryLeft: 1 });
+        }
+      });
     }
     ensureStoreSubscription();
   }
@@ -412,31 +306,16 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
   function read(snapshot = null) {
     if (disposed) return null;
     const topics = snapshot?.topics;
-    const shouldScanSteps =
-      !topics || topics.has('all') || topics.has('stream') || topics.has('route') || topics.has('prefs');
-    const stepTags = shouldScanSteps ? readStepTags() : null;
+    const stepTags = !topics || topics.has('all') || topics.has('stream') || topics.has('route') || topics.has('prefs') ? readStepTags() : null;
     const enabled = isEnabled();
     const cid = snapshot ? snapshot.cid : getActiveRouteCid();
     const box = snapshot ? snapshot.mainBox : getMainComposerBox();
-    const running = snapshot ? snapshot.isRunning : isComposerRunning();
-    const idleStatusWaiting = hasVisibleIdleStatusText();
-    const subagentRunning = hasRunningSubagentFromMetrics(cid);
-    const liveSummary = cid ? readLiveConversationSummary(cid) : null;
-    const busy = Boolean(running || idleStatusWaiting || subagentRunning || liveSummary?.isBusy);
-    const liveIdle = Boolean(!running && !idleStatusWaiting && !subagentRunning && liveSummary?.isFullyIdle);
-    const metricsSig = getMetricsSig(cid);
-    const liveSig = liveSummary?.sig || '';
-    const editorEmpty = enabled && cid ? isComposerEditorEmpty(box) : true;
+    const { running, busy, liveIdle, liveSummary } = getLiveBusyFlags(cid, snapshot ? snapshot.isRunning : undefined);
     return {
-      enabled,
-      cid,
-      box,
-      running,
-      busy,
-      liveIdle,
-      metricsSig,
-      liveSig,
-      editorEmpty,
+      enabled, cid, box, running, busy, liveIdle,
+      metricsSig: getMetricsSig(cid),
+      liveSig: liveSummary?.sig || '',
+      editorEmpty: enabled && cid ? isComposerEditorEmpty(box) : true,
       stepTags,
     };
   }
@@ -450,45 +329,29 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
 
     const autonomyRunsInFlush = Boolean(
       snapshot &&
-        (!snapshot.topics ||
-          snapshot.topics.has('all') ||
-          snapshot.topics.has('composer') ||
-          snapshot.topics.has('route') ||
-          snapshot.topics.has('prefs') ||
-          snapshot.topics.has('metrics') ||
-          snapshot.topics.has('subagent'))
+        (!snapshot.topics || ['all', 'composer', 'route', 'prefs', 'metrics', 'subagent'].some((t) => snapshot.topics.has(t)))
     );
 
     if (!plan.enabled) {
       timers.clear('settle');
-      const nextSig = computeSignalSig(getSignal(plan.cid, plan));
-      if (autonomyRunsInFlush) lastEmittedSignalSig = nextSig;
-      else emitChange();
+      syncSig(computeSignalSig(getSignal(plan.cid, plan)), autonomyRunsInFlush);
       return;
     }
 
     const { cid, busy, liveIdle, metricsSig, liveSig } = plan;
     if (cid !== prevCid) {
-      prevCid = cid;
-      prevBusy = null;
-      lastMetricsSig = '';
-      lastLiveSig = '';
+      prevCid = cid; prevBusy = null; lastMetricsSig = ''; lastLiveSig = '';
       timers.clear('settle');
-      if (cid && busy) {
-        stateGuard.invalidate(cid, { pendingForce: false, pendingOpts: null });
-      } else if (cid && !busy) {
-        fetchResumeState(cid, { force: true, supersede: true, liveIdle, retryLeft: 1 });
-      }
+      if (cid && busy) stateGuard.invalidate(cid, { pendingForce: false, pendingOpts: null });
+      else if (cid) fetchResumeState(cid, { force: true, supersede: true, liveIdle, retryLeft: 1 });
     } else if (busy) {
       timers.clear('settle');
       stateGuard.invalidate(cid, { pendingForce: false, pendingOpts: null });
-    } else if (prevBusy === true && !busy && cid) {
+    } else if (prevBusy === true && cid) {
       scheduleSettleRetry(cid, 350, 2, true);
-    } else if (cid && !busy) {
+    } else if (cid) {
       const cur = stateGuard.get(cid);
-      if (!cur) {
-        fetchResumeState(cid, { force: true, liveIdle, retryLeft: 1 });
-      } else if (!timers.has('settle') && ((metricsSig && metricsSig !== lastMetricsSig) || (liveSig && liveSig !== lastLiveSig))) {
+      if (!cur || (!timers.has('settle') && ((metricsSig && metricsSig !== lastMetricsSig) || (liveSig && liveSig !== lastLiveSig)))) {
         fetchResumeState(cid, { force: true, liveIdle, retryLeft: 1 });
       }
     }
@@ -496,30 +359,18 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
     prevBusy = busy;
     lastMetricsSig = metricsSig;
     lastLiveSig = liveSig;
-    if (autonomyRunsInFlush) {
-      lastEmittedSignalSig = computeSignalSig(getSignal(cid, plan));
-    } else {
-      emitChange();
-    }
+    syncSig(computeSignalSig(getSignal(cid, plan)), autonomyRunsInFlush);
   }
 
-  function sync() {
-    if (disposed) return;
-    write(null, read(null));
-  }
+  function sync() { if (!disposed) write(null, read(null)); }
 
   function dispose() {
     if (disposed) return;
     disposed = true;
     stateGuard.clear();
     offStudioPrefs?.();
-    unsubStore?.();
-    unsubStore = null;
-    subscribedStore = null;
-    if (visibilityBound && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-      visibilityBound = false;
-    }
+    unsubStore?.(); unsubStore = null; subscribedStore = null;
+    offVisibility?.(); offVisibility = null;
     timers.clearAll();
     document.querySelectorAll('[data-agy-resumed-step="1"]').forEach((el) => {
       el.removeAttribute('data-agy-resumed-step');
@@ -529,13 +380,6 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
 
   return {
     topics: ['composer', 'stream', 'route', 'metrics', 'subagent', 'prefs'],
-    mount,
-    read,
-    write,
-    sync,
-    dispose,
-    getSignal,
-    triggerResume,
-    dismissResume: dismissCurrent,
+    mount, read, write, sync, dispose, getSignal, triggerResume, dismissResume: dismissCurrent,
   };
 }

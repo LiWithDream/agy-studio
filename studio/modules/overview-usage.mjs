@@ -1,14 +1,15 @@
 /**
  * Internalized Daily & Per-Model Token Usage Card for MAGA's Right Overview Panel.
- * Features:
- * - Slim, baseline-anchored stacked bars across Day (14d), Week (12w), and Month (12m)
- * - Instant floating interactive hover tooltip across chart bars, KPI tiles, and model rows
- * - Incremental SQLite usage history via unified daemon's getUsageStats action
+ * Slim stacked bars (14d / 12w / 12m), floating hover tooltip, and incremental SQLite usage stats.
  */
-
 import { markOwn } from '../core/dom.mjs';
 import { isZhUi, L } from '../core/env.mjs';
-import { h } from '../shared/dom-kit.mjs';
+import {
+  anchorOverviewCard,
+  bindWindowEvent,
+  createUsageUiStateStore,
+  isOverviewPanelOpen,
+} from '../core/ui-helpers.mjs';
 import { desktopRpc } from '../shared/rpc-client.mjs';
 import {
   SPANS,
@@ -16,16 +17,15 @@ import {
   localDay,
   computeTotals,
   createModelColorResolver,
-  buildChevronSvg,
-  buildRefreshIconSvg,
   buildUsageBody,
-  resolveUsageInteraction,
+  buildUsageCardHeader,
+  bindUsageCardShell,
+  applyUsageCardAction,
   createSharedUsageTooltip,
 } from './usage-card-core.mjs';
 
 export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
   const CARD_ID = 'agy-ov-usage-card';
-  const STORAGE_KEY = 'agy_studio_usage_ui_v1';
   const CACHE_TTL_MS = 25000;
 
   let disposed = false;
@@ -39,52 +39,25 @@ export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
   const lastTurnSigByCid = new Map();
   const colorForModel = createModelColorResolver(motionThemes);
   const tooltip = createSharedUsageTooltip();
+  const { state: uiState, save: saveUiState, getDefaultPeriod } = createUsageUiStateStore({
+    storageKey: 'agy_studio_usage_ui_v1',
+    studioPrefs,
+    validPeriods: SPANS,
+  });
+  let lastDefaultPeriod = getDefaultPeriod();
+  let lastIsZh = isZhUi();
 
   function removeCardElement() {
     tooltip.hide();
-    if (cardEl) {
-      try { cardEl.remove(); } catch {}
-      cardEl = null;
-    }
+    if (cardEl) { try { cardEl.remove(); } catch {} cardEl = null; }
     lastRenderSig = '';
     lastDataRef = null;
     lastRenderCtx = null;
   }
 
-  const defaultPeriodPref = () => {
-    const p = studioPrefs?.get?.()?.overviewUsageDefaultPeriod;
-    return SPANS[p] ? p : 'day';
-  };
-  let lastDefaultPeriod = defaultPeriodPref();
-  let lastIsZh = isZhUi();
-  const uiState = loadUiState();
-
-  function loadUiState() {
-    try {
-      const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
-      return {
-        open: typeof parsed.open === 'boolean' ? parsed.open : true,
-        period: SPANS[parsed.period] ? parsed.period : defaultPeriodPref(),
-        shift: 0,
-        selectedBarIdx: null,
-      };
-    } catch {
-      return { open: true, period: defaultPeriodPref(), shift: 0, selectedBarIdx: null };
-    }
-  }
-
-  function saveUiState() {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ open: uiState.open, period: uiState.period }));
-    } catch {}
-  }
-
   const offStudioPrefs = studioPrefs?.subscribe?.((nextPrefs) => {
     if (disposed) return;
-    if (nextPrefs.overviewUsageEnabled === false) {
-      removeCardElement();
-      return;
-    }
+    if (nextPrefs.overviewUsageEnabled === false) { removeCardElement(); return; }
     const nextDef = SPANS[nextPrefs.overviewUsageDefaultPeriod] ? nextPrefs.overviewUsageDefaultPeriod : 'day';
     let needRerender = false;
     if (nextDef !== lastDefaultPeriod) {
@@ -96,10 +69,7 @@ export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
       needRerender = true;
     }
     const curZh = isZhUi();
-    if (curZh !== lastIsZh) {
-      lastIsZh = curZh;
-      needRerender = true;
-    }
+    if (curZh !== lastIsZh) { lastIsZh = curZh; needRerender = true; }
     if (needRerender && cardEl) renderCard();
     sync();
   });
@@ -133,75 +103,23 @@ export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
     lastRenderSig = nextSig;
     lastDataRef = usageData;
 
-    const todayBadge = usageData && todayTotals ? `${L('今日', 'Today')} ${fmtTokens(todayTotals.today)}` : L('读取中…', 'Loading…');
-    const refreshLbl = L('刷新用量统计', 'Refresh usage stats');
-    const hdrEl = h(
-      'div',
-      { className: 'ag-ov-card-hdr', doc },
-      h(
-        'button',
-        { type: 'button', className: 'ag-ov-hdr-toggle', 'data-agy-usage-action': 'toggle', doc },
-        buildChevronSvg(uiState.open, doc),
-        h('span', { doc }, L('用量统计', 'Token Usage'))
-      ),
-      h(
-        'div',
-        { className: 'agy-usage-hdr-right', doc },
-        h('span', { className: 'ag-ov-muted ag-ov-tabular', doc }, todayBadge),
-        h(
-          'button',
-          {
-            doc,
-            type: 'button',
-            className: 'ag-ov-icon-btn',
-            'data-agy-usage-action': 'refresh',
-            title: refreshLbl,
-            'aria-label': refreshLbl,
-          },
-          buildRefreshIconSvg(fetchInFlight, doc)
-        )
-      )
-    );
+    const hdrEl = buildUsageCardHeader({
+      doc,
+      open: uiState.open,
+      title: L('用量统计', 'Token Usage'),
+      badgeText: usageData && todayTotals ? `${L('今日', 'Today')} ${fmtTokens(todayTotals.today)}` : L('读取中…', 'Loading…'),
+      refreshLabel: L('刷新用量统计', 'Refresh usage stats'),
+      spinning: fetchInFlight,
+    });
     cardEl.replaceChildren(...(bodyEl ? [hdrEl, bodyEl] : [hdrEl]));
   }
 
   function applyInteraction(act) {
-    if (!act) return;
-    if (act.type === 'toggle') {
-      uiState.open = !uiState.open;
-      saveUiState();
-      renderCard();
-      if (uiState.open && !usageData) fetchUsage(false);
-      return;
-    }
-    if (act.type === 'refresh') {
-      fetchUsage(true);
-      return;
-    }
-    if (act.type === 'period' || act.type === 'kpi') {
-      uiState.period = act.period;
-      uiState.shift = 0;
-      uiState.selectedBarIdx = null;
-      saveUiState();
-      renderCard();
-      return;
-    }
-    if (act.type === 'shift') {
-      uiState.shift = Math.min(0, uiState.shift + act.delta);
-      uiState.selectedBarIdx = null;
-      renderCard();
-      return;
-    }
-    if (act.type === 'bar') {
-      uiState.selectedBarIdx = act.index;
-      renderCard();
-      return;
-    }
-    if (act.type === 'reset') {
-      uiState.shift = 0;
-      uiState.selectedBarIdx = null;
-      renderCard();
-    }
+    applyUsageCardAction(act, uiState, saveUiState, {
+      onRender: renderCard,
+      onToggleOpen: () => { renderCard(); if (uiState.open && !usageData) fetchUsage(false); },
+      onRefresh: () => fetchUsage(true),
+    });
   }
 
   function ensureCardElement() {
@@ -212,22 +130,7 @@ export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
     markOwn(cardEl);
     cardEl.setAttribute('data-ov-card', 'usage');
     cardEl.setAttribute('data-ag-i18n-ignore', '1');
-
-    cardEl.addEventListener('click', (e) => {
-      applyInteraction(resolveUsageInteraction(e.target, cardEl));
-    });
-    cardEl.addEventListener('keydown', (e) => {
-      if (e.key !== 'Enter' && e.key !== ' ') return;
-      const barEl = e.target?.closest?.('[data-agy-usage-bar]');
-      if (!barEl || !cardEl.contains(barEl) || e.target?.closest?.('button')) return;
-      const act = resolveUsageInteraction(barEl, cardEl);
-      if (act?.type === 'bar') {
-        e.preventDefault();
-        applyInteraction(act);
-      }
-    });
-
-    tooltip.bindCardInteractions(cardEl, () => lastRenderCtx);
+    bindUsageCardShell(cardEl, { onInteract: applyInteraction, tooltip, getRenderCtx: () => lastRenderCtx });
     renderCard();
     return cardEl;
   }
@@ -238,92 +141,61 @@ export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
   }
 
   function fetchUsage(force = false) {
-    if (disposed || fetchInFlight) return;
-    if (!desktopRpc.isAvailable()) return;
-    const now = Date.now();
-    if (!force && usageData && now - lastFetchTs < CACHE_TTL_MS) return;
-
+    if (disposed || fetchInFlight || !desktopRpc.isAvailable()) return;
+    if (!force && usageData && Date.now() - lastFetchTs < CACHE_TTL_MS) return;
     fetchInFlight = true;
     const shouldSpin = force || !usageData;
     if (shouldSpin) setRefreshSpin(true);
     let dataUpdated = false;
-    const activeId = window.__ag_last_metrics?.cascadeId || '';
     desktopRpc.studio.usage
-      .get({ force, activeId })
+      .get({ force, activeId: window.__ag_last_metrics?.cascadeId || '' })
       .then((res) => {
-        if (disposed) return;
-        if (res && res.ok) {
-          usageData = res;
-          lastFetchTs = Date.now();
-          dataUpdated = true;
-        }
+        if (disposed || !res?.ok) return;
+        usageData = res;
+        lastFetchTs = Date.now();
+        dataUpdated = true;
       })
       .finally(() => {
         fetchInFlight = false;
-        if (!disposed) {
-          if (dataUpdated || !usageData) renderCard();
-          else if (shouldSpin) setRefreshSpin(false);
-        }
+        if (disposed) return;
+        if (dataUpdated || !usageData) renderCard();
+        else if (shouldSpin) setRefreshSpin(false);
       });
   }
 
   function anchorCardInSections(sections) {
     if (!sections) return;
-    const el = ensureCardElement();
-    const quotaCard = sections.querySelector(':scope > [data-ov-card="quota"]');
-    if (quotaCard) {
-      if (el.parentElement !== sections || quotaCard.nextElementSibling !== el) {
-        quotaCard.insertAdjacentElement('afterend', el);
-      }
-    } else if (el.parentElement !== sections) {
-      sections.appendChild(el);
-    }
+    anchorOverviewCard(sections, ensureCardElement(), sections.querySelector(':scope > [data-ov-card="quota"]'));
   }
 
-  const onOverviewRendered = () => {
+  const offOverviewRendered = bindWindowEvent('agy:overview-rendered', () => {
     if (disposed || studioPrefs?.get?.()?.overviewUsageEnabled === false) return;
     const sections = document.getElementById('ag-claude-ov-sections');
-    if (sections && sections.isConnected) {
-      anchorCardInSections(sections);
-    }
-  };
-  window.addEventListener('agy:overview-rendered', onOverviewRendered);
+    if (sections?.isConnected) anchorCardInSections(sections);
+  });
 
   function read(snapshot = null) {
     if (disposed) return null;
-    const enabled = studioPrefs?.get?.()?.overviewUsageEnabled !== false;
-    if (!enabled) return { enabled: false };
-    const overviewOpen = snapshot
-      ? snapshot.overviewOpen
-      : (() => {
-          const panel = document.querySelector('[data-testid="overview-panel"]');
-          return Boolean(panel && !panel.hidden && panel.getAttribute('aria-hidden') !== 'true');
-        })();
-    if (!overviewOpen) return { enabled: true, overviewOpen: false };
-    const sections = document.getElementById('ag-claude-ov-sections');
-    const curZh = snapshot ? snapshot.isZh : isZhUi();
-    const metrics = snapshot ? snapshot.metrics : (typeof window !== 'undefined' ? window.__ag_last_metrics || null : null);
-    return { enabled: true, overviewOpen: true, sections, curZh, metrics, now: snapshot ? snapshot.now : Date.now() };
+    if (studioPrefs?.get?.()?.overviewUsageEnabled === false) return { enabled: false };
+    if (!isOverviewPanelOpen(snapshot)) return { enabled: true, overviewOpen: false };
+    return {
+      enabled: true,
+      overviewOpen: true,
+      sections: document.getElementById('ag-claude-ov-sections'),
+      curZh: snapshot ? snapshot.isZh : isZhUi(),
+      metrics: snapshot ? snapshot.metrics : (typeof window !== 'undefined' ? window.__ag_last_metrics || null : null),
+      now: snapshot ? snapshot.now : Date.now(),
+    };
   }
 
   function write(snapshot = null, planArg = undefined) {
     if (disposed) return;
     const plan = planArg !== undefined ? planArg : read(snapshot);
     if (!plan) return;
-    if (!plan.enabled) {
-      removeCardElement();
-      return;
-    }
-    if (!plan.overviewOpen) {
-      tooltip.hide();
-      return;
-    }
-    if (plan.curZh !== lastIsZh) {
-      lastIsZh = plan.curZh;
-      if (cardEl) renderCard();
-    }
+    if (!plan.enabled) { removeCardElement(); return; }
+    if (!plan.overviewOpen) { tooltip.hide(); return; }
+    if (plan.curZh !== lastIsZh) { lastIsZh = plan.curZh; if (cardEl) renderCard(); }
     if (!plan.sections) return;
-
     anchorCardInSections(plan.sections);
 
     const m = plan.metrics;
@@ -340,31 +212,19 @@ export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
         turnChanged = true;
       }
     }
-
-    if (!usageData || turnChanged || plan.now - lastFetchTs >= CACHE_TTL_MS) {
-      fetchUsage(turnChanged);
-    }
+    if (!usageData || turnChanged || plan.now - lastFetchTs >= CACHE_TTL_MS) fetchUsage(turnChanged);
   }
 
-  function sync() {
-    if (disposed) return;
-    write(null, read(null));
-  }
+  function sync() { if (!disposed) write(null, read(null)); }
 
   function dispose() {
     if (disposed) return;
     disposed = true;
     offStudioPrefs?.();
-    window.removeEventListener('agy:overview-rendered', onOverviewRendered);
+    offOverviewRendered();
     tooltip.dispose();
     removeCardElement();
   }
 
-  return {
-    topics: ['overview', 'route', 'metrics', 'prefs'],
-    read,
-    write,
-    sync,
-    dispose,
-  };
+  return { topics: ['overview', 'route', 'metrics', 'prefs'], read, write, sync, dispose };
 }

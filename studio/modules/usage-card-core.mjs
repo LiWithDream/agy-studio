@@ -4,7 +4,14 @@
  */
 import { markOwn } from '../core/dom.mjs';
 import { isZhUi, L } from '../core/env.mjs';
-import { fragmentWithDoc, h, svgEl } from '../shared/dom-kit.mjs';
+import {
+  bindWindowEvent,
+  buildOverviewChevronSvg as buildChevronSvg,
+  buildOverviewRefreshSvg as buildRefreshIconSvg,
+} from '../core/ui-helpers.mjs';
+import { createDomKit } from '../shared/dom-kit.mjs';
+
+export { buildChevronSvg, buildRefreshIconSvg };
 
 export const TOOLTIP_ID = 'agy-usage-tooltip';
 export const COUNTERS = ['uncached', 'cacheRead', 'cacheWrite', 'output'];
@@ -115,12 +122,7 @@ export function buildPeriodSpans(today, period, shift) {
     const last = addMonths(today.slice(0, 7), count * shift);
     return Array.from({ length: count }, (_, i) => {
       const m = addMonths(last, i - count + 1);
-      return {
-        from: `${m}-01`,
-        to: addDays(`${addMonths(m, 1)}-01`, -1),
-        name: m,
-        label: `${Number(m.slice(5))}`,
-      };
+      return { from: `${m}-01`, to: addDays(`${addMonths(m, 1)}-01`, -1), name: m, label: `${Number(m.slice(5))}` };
     });
   }
   const step = period === 'week' ? 7 : 1;
@@ -158,11 +160,11 @@ export function computeModelView(data, today, period, shift, colorForModel, sele
 
   const series = Array.from({ length: MAX_SLOTS + 1 }, (_, idx) => {
     const key = idx < MAX_SLOTS ? ranked[idx] : null;
-    const labelName = key === null ? null : (key === undefined ? undefined : familyLabel.get(key)?.name ?? '');
+    const name = key === null ? null : (key === undefined ? undefined : familyLabel.get(key)?.name ?? '');
     return {
       key,
-      name: labelName,
-      color: key === null ? 'rgba(142, 142, 147, 0.65)' : colorForModel(labelName, idx),
+      name,
+      color: key === null ? 'rgba(142, 142, 147, 0.65)' : colorForModel(name, idx),
       ...emptyParts(),
       tiersMap: new Map(),
     };
@@ -181,8 +183,7 @@ export function computeModelView(data, today, period, shift, colorForModel, sele
     const bar = bars.find((b) => b.from <= day.date && day.date <= b.to);
     if (!bar) continue;
     for (const m of day.models || []) {
-      const parsed = splitModelName(m.name);
-      const slot = slotOf.get(parsed.key);
+      const slot = slotOf.get(splitModelName(m.name).key);
       if (slot === undefined) continue;
       const tok = tokensOf(m);
       bar.parts[slot] += tok;
@@ -198,14 +199,11 @@ export function computeModelView(data, today, period, shift, colorForModel, sele
   } else if (safeShift === 0) {
     activeIndex = Math.max(0, bars.length - 1);
   } else {
-    let rightmostNonEmpty = -1;
+    let rightmost = -1;
     for (let i = bars.length - 1; i >= 0; i -= 1) {
-      if (bars[i].tokens > 0) {
-        rightmostNonEmpty = i;
-        break;
-      }
+      if (bars[i].tokens > 0) { rightmost = i; break; }
     }
-    activeIndex = rightmostNonEmpty >= 0 ? rightmostNonEmpty : Math.max(0, bars.length - 1);
+    activeIndex = rightmost >= 0 ? rightmost : Math.max(0, bars.length - 1);
   }
 
   const activeBar = bars[activeIndex] || null;
@@ -249,16 +247,8 @@ export function computeModelView(data, today, period, shift, colorForModel, sele
 
   const first = bars[0];
   const last = bars[bars.length - 1];
-  const start = period === 'month' ? first.name : first.from.slice(5);
-  const end = period === 'month' ? last.name : last.to.slice(5);
   const activeParts = activeBar
-    ? {
-        requests: activeBar.requests,
-        uncached: activeBar.uncached,
-        cacheRead: activeBar.cacheRead,
-        cacheWrite: activeBar.cacheWrite,
-        output: activeBar.output,
-      }
+    ? { requests: activeBar.requests, uncached: activeBar.uncached, cacheRead: activeBar.cacheRead, cacheWrite: activeBar.cacheWrite, output: activeBar.output }
     : emptyParts();
 
   return {
@@ -275,7 +265,7 @@ export function computeModelView(data, today, period, shift, colorForModel, sele
     windowRequests: pageParts.requests,
     windowParts: pageParts,
     models,
-    range: `${start} – ${end}`,
+    range: `${period === 'month' ? first.name : first.from.slice(5)} – ${period === 'month' ? last.name : last.to.slice(5)}`,
     older: days.length > 0 && first.from > days[0].date,
     newer: safeShift < 0,
   };
@@ -286,8 +276,7 @@ export function resolveUsageInteraction(targetEl, cardEl) {
   const btn = targetEl.closest?.('button');
   if (btn && (!cardEl || cardEl.contains(btn))) {
     const action = btn.getAttribute('data-agy-usage-action');
-    if (action === 'toggle') return { type: 'toggle' };
-    if (action === 'refresh') return { type: 'refresh' };
+    if (action === 'toggle' || action === 'refresh') return { type: action };
     if (action === 'reset-current') return { type: 'reset' };
     const period = btn.getAttribute('data-agy-usage-period');
     if (period && SPANS[period]) return { type: 'period', period };
@@ -308,51 +297,103 @@ export function resolveUsageInteraction(targetEl, cardEl) {
   return null;
 }
 
-export function buildChevronSvg(open, doc) {
-  return svgEl(
-    'svg',
-    {
-      doc,
-      className: 'ag-ov-chev',
-      'data-open': open ? 'true' : 'false',
-      width: '12',
-      height: '12',
-      viewBox: '0 0 12 12',
-      fill: 'none',
-      stroke: 'currentColor',
-      'stroke-width': '1.5',
-      'stroke-linecap': 'round',
-      'stroke-linejoin': 'round',
-      'aria-hidden': 'true',
-    },
-    svgEl('path', { doc, d: 'M4.5 2.5L8 6L4.5 9.5' })
-  );
-}
-
-export function buildRefreshIconSvg(spinning, doc) {
-  return svgEl(
-    'svg',
-    {
-      doc,
-      className: spinning ? 'ag-ov-spinning' : undefined,
-      width: '12',
-      height: '12',
-      viewBox: '0 0 16 16',
-      fill: 'none',
-      stroke: 'currentColor',
-      'stroke-width': '1.5',
-      'stroke-linecap': 'round',
-      'stroke-linejoin': 'round',
-    },
-    svgEl('path', { doc, d: 'M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.9h-2.9' })
-  );
-}
-
 export function formatShareLabel(pct) {
   if (typeof pct !== 'number' || !Number.isFinite(pct) || pct <= 0) return '';
-  if (pct < 1) return '<1%';
-  return `${Math.min(100, Math.round(pct))}%`;
+  return pct < 1 ? '<1%' : `${Math.min(100, Math.round(pct))}%`;
 }
+
+export function buildUsageCardHeader({
+  doc,
+  open,
+  title,
+  badgeText,
+  extraRightEl = null,
+  refreshLabel,
+  spinning = false,
+  showRefresh = true,
+}) {
+  const { h } = createDomKit(doc);
+  return h(
+    'div',
+    { className: 'ag-ov-card-hdr' },
+    h(
+      'button',
+      { type: 'button', className: 'ag-ov-hdr-toggle', 'data-agy-usage-action': 'toggle' },
+      buildChevronSvg(open, doc),
+      h('span', null, title)
+    ),
+    h(
+      'div',
+      { className: 'agy-usage-hdr-right' },
+      extraRightEl,
+      h('span', { className: 'ag-ov-muted ag-ov-tabular' }, badgeText),
+      showRefresh
+        ? h(
+            'button',
+            {
+              type: 'button',
+              className: 'ag-ov-icon-btn',
+              'data-agy-usage-action': 'refresh',
+              title: refreshLabel,
+              'aria-label': refreshLabel,
+            },
+            buildRefreshIconSvg(spinning, doc)
+          )
+        : null
+    )
+  );
+}
+
+export function bindUsageCardShell(cardEl, { onInteract, tooltip, getRenderCtx }) {
+  cardEl.addEventListener('click', (e) => {
+    onInteract(resolveUsageInteraction(e.target, cardEl));
+  });
+  cardEl.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const barEl = e.target?.closest?.('[data-agy-usage-bar]');
+    if (!barEl || !cardEl.contains(barEl) || e.target?.closest?.('button')) return;
+    const act = resolveUsageInteraction(barEl, cardEl);
+    if (act?.type === 'bar') {
+      e.preventDefault();
+      onInteract(act);
+    }
+  });
+  tooltip.bindCardInteractions(cardEl, getRenderCtx);
+}
+
+export function applyUsageCardAction(act, uiState, saveUiState, { onRender, onToggleOpen, onRefresh }) {
+  if (!act) return;
+  if (act.type === 'toggle') {
+    uiState.open = !uiState.open;
+    saveUiState();
+    onToggleOpen?.();
+  } else if (act.type === 'refresh') {
+    onRefresh?.();
+  } else if (act.type === 'period' || act.type === 'kpi') {
+    uiState.period = act.period;
+    uiState.shift = 0;
+    uiState.selectedBarIdx = null;
+    saveUiState();
+    onRender?.();
+  } else if (act.type === 'shift') {
+    uiState.shift = Math.min(0, uiState.shift + act.delta);
+    uiState.selectedBarIdx = null;
+    onRender?.();
+  } else if (act.type === 'bar') {
+    uiState.selectedBarIdx = act.index;
+    onRender?.();
+  } else if (act.type === 'reset') {
+    uiState.shift = 0;
+    uiState.selectedBarIdx = null;
+    onRender?.();
+  }
+}
+
+const PERIOD_COPY = {
+  day: { cur: ['今日明细', 'Today'], reset: ['回到今日', 'Today'], empty: ['今日暂无用量', 'No usage today'], foot: ['今日', 'Today'] },
+  week: { cur: ['本周明细', 'This Week'], reset: ['回到本周', 'This week'], empty: ['本周暂无用量', 'No usage this week'], foot: ['本周', 'Week'] },
+  month: { cur: ['本月明细', 'This Month'], reset: ['回到本月', 'This month'], empty: ['本月暂无用量', 'No usage this month'], foot: ['本月', 'Month'] },
+};
 
 export function buildUsageBody({
   data,
@@ -366,27 +407,20 @@ export function buildUsageBody({
   shareOfGlobalPct = null,
   doc,
 }) {
+  const { h } = createDomKit(doc);
   const totals = computeTotals(data, today);
   if (!data) {
     return {
       totals,
       renderCtx: null,
-      bodyEl: h(
-        'div',
-        { className: 'ag-ov-card-body', doc },
-        h('div', { className: 'agy-usage-empty', doc }, loadingText || L('正在统计本机对话用量…', 'Scanning local conversations…'))
-      ),
+      bodyEl: h('div', { className: 'ag-ov-card-body' }, h('div', { className: 'agy-usage-empty' }, loadingText || L('正在统计本机对话用量…', 'Scanning local conversations…'))),
     };
   }
   if (!(data.days || []).length && !totals.all) {
     return {
       totals,
       renderCtx: null,
-      bodyEl: h(
-        'div',
-        { className: 'ag-ov-card-body', doc },
-        h('div', { className: 'agy-usage-empty', doc }, emptyText || L('暂无用量记录', 'No usage recorded yet'))
-      ),
+      bodyEl: h('div', { className: 'ag-ov-card-body' }, h('div', { className: 'agy-usage-empty' }, emptyText || L('暂无用量记录', 'No usage recorded yet'))),
     };
   }
 
@@ -394,23 +428,21 @@ export function buildUsageBody({
   const nameOf = (e) => (e.name === null ? L('其他模型', 'Other') : e.name || L('未知模型', 'Unknown'));
   const renderCtx = { totals, view, nameOf };
   const zh = isZhUi();
+  const pCopy = PERIOD_COPY[period] || PERIOD_COPY.day;
 
-  const kpi = (key, label, val) => {
-    const isActive = view.isCurrentBucket && KPI_TO_PERIOD[key] === period;
-    return h(
+  const kpi = (key, label, val) =>
+    h(
       'button',
       {
-        doc,
         type: 'button',
         className: 'agy-usage-kpi',
         'data-agy-usage-kpi': key,
         'data-agy-tip-kpi': key,
-        'aria-pressed': isActive ? 'true' : 'false',
+        'aria-pressed': view.isCurrentBucket && KPI_TO_PERIOD[key] === period ? 'true' : 'false',
       },
-      h('span', { className: 'agy-usage-kpi-lbl', doc }, label),
-      h('span', { className: 'agy-usage-kpi-val', doc }, fmtTokens(val))
+      h('span', { className: 'agy-usage-kpi-lbl' }, label),
+      h('span', { className: 'agy-usage-kpi-val' }, fmtTokens(val))
     );
-  };
 
   const stride = period === 'week' ? 3 : 2;
   const barEls = view.bars.map((item, idx) => {
@@ -418,39 +450,28 @@ export function buildUsageBody({
     const colEl = item.tokens
       ? h(
           'div',
-          { className: 'agy-usage-bar-stack', style: { height: `${pct}%` }, doc },
+          { className: 'agy-usage-bar-stack', style: { height: `${pct}%` } },
           item.parts.map((tok, sIdx) =>
-            tok
-              ? h('i', {
-                  doc,
-                  style: {
-                    flex: `${Math.max(1, Math.round((tok / item.tokens) * 1000))} 0 0`,
-                    background: view.series[sIdx].color,
-                  },
-                })
-              : null
+            tok ? h('i', { style: { flex: `${Math.max(1, Math.round((tok / item.tokens) * 1000))} 0 0`, background: view.series[sIdx].color } }) : null
           )
         )
-      : h('span', { className: 'agy-usage-bar-zero', doc });
+      : h('span', { className: 'agy-usage-bar-zero' });
     const showX = (view.bars.length - 1 - idx) % stride === 0;
-    const xLabel = showX ? (period === 'month' && zh ? `${item.label}月` : item.label) : '';
     const isActive = idx === view.activeIndex;
-    const barAria = item.fullName || item.name || '';
     return h(
       'div',
       {
-        doc,
         className: 'agy-usage-bar',
         role: 'button',
         tabindex: '0',
         'data-agy-usage-bar': idx,
         'data-agy-tip-bar': idx,
-        'aria-label': barAria,
+        'aria-label': item.fullName || item.name || '',
         'aria-pressed': isActive ? 'true' : 'false',
         'data-agy-active': isActive ? '1' : null,
       },
-      h('div', { className: 'agy-usage-bar-track', doc }, colEl),
-      h('span', { className: 'agy-usage-bar-x', doc }, xLabel)
+      h('div', { className: 'agy-usage-bar-track' }, colEl),
+      h('span', { className: 'agy-usage-bar-x' }, showX ? (period === 'month' && zh ? `${item.label}月` : item.label) : '')
     );
   });
 
@@ -458,201 +479,102 @@ export function buildUsageBody({
   let breakdownTitle = '';
   let breakdownRightEl = null;
   if (view.isCurrentBucket) {
-    breakdownTitle = period === 'day'
-      ? L('今日明细', 'Today')
-      : period === 'week'
-        ? L('本周明细', 'This Week')
-        : L('本月明细', 'This Month');
-    const currentDateMeta = activeBar
-      ? (period === 'day' ? activeBar.from.slice(5) : activeBar.name)
-      : '';
-    if (currentDateMeta) {
-      breakdownRightEl = h('span', { className: 'agy-usage-breakdown-meta', doc }, currentDateMeta);
-    }
+    breakdownTitle = L(...pCopy.cur);
+    const meta = activeBar ? (period === 'day' ? activeBar.from.slice(5) : activeBar.name) : '';
+    if (meta) breakdownRightEl = h('span', { className: 'agy-usage-breakdown-meta' }, meta);
   } else {
-    const slotTag = activeBar
-      ? (period === 'day' ? (zh ? activeBar.from.slice(5) : activeBar.from) : activeBar.name)
-      : '';
-    breakdownTitle = slotTag
-      ? (zh ? `${slotTag} 明细` : slotTag)
-      : L('区间明细', 'Selection');
-    const resetLabel = period === 'day'
-      ? L('回到今日', 'Today')
-      : period === 'week'
-        ? L('回到本周', 'This week')
-        : L('回到本月', 'This month');
-    breakdownRightEl = h(
-      'button',
-      { type: 'button', className: 'agy-usage-reset-btn', 'data-agy-usage-action': 'reset-current', doc },
-      resetLabel
-    );
+    const slotTag = activeBar ? (period === 'day' ? (zh ? activeBar.from.slice(5) : activeBar.from) : activeBar.name) : '';
+    breakdownTitle = slotTag ? (zh ? `${slotTag} 明细` : slotTag) : L('区间明细', 'Selection');
+    breakdownRightEl = h('button', { type: 'button', className: 'agy-usage-reset-btn', 'data-agy-usage-action': 'reset-current' }, L(...pCopy.reset));
   }
-
-  const emptyBucketMsg = view.isCurrentBucket
-    ? (period === 'day'
-        ? L('今日暂无用量', 'No usage today')
-        : period === 'week'
-          ? L('本周暂无用量', 'No usage this week')
-          : L('本月暂无用量', 'No usage this month'))
-    : L('该时段暂无用量', 'No usage in this slot');
 
   const modelsEl = view.models.length
     ? h(
         'div',
-        { className: 'agy-usage-models', doc },
+        { className: 'agy-usage-models' },
         view.models.map((entry, idx) => {
           const share = view.tokens > 0 ? Math.max(1, Math.round((entry.tokens / view.tokens) * 100)) : 0;
           return h(
             'div',
-            { className: 'agy-usage-model-row', 'data-agy-tip-model': idx, doc },
+            { className: 'agy-usage-model-row', 'data-agy-tip-model': idx },
             h(
               'div',
-              { className: 'agy-usage-model-top', doc },
-              h(
-                'span',
-                { className: 'agy-usage-model-left', doc },
-                h('span', { className: 'agy-usage-dot', style: { background: entry.color }, doc }),
-                h('span', { className: 'agy-usage-model-name', doc }, nameOf(entry))
-              ),
-              h(
-                'span',
-                { className: 'agy-usage-model-right', doc },
-                h('span', { className: 'agy-usage-model-share', doc }, `${share}%`),
-                h('span', { className: 'agy-usage-model-tok', doc }, fmtTokens(entry.tokens))
-              )
+              { className: 'agy-usage-model-top' },
+              h('span', { className: 'agy-usage-model-left' }, h('span', { className: 'agy-usage-dot', style: { background: entry.color } }), h('span', { className: 'agy-usage-model-name' }, nameOf(entry))),
+              h('span', { className: 'agy-usage-model-right' }, h('span', { className: 'agy-usage-model-share' }, `${share}%`), h('span', { className: 'agy-usage-model-tok' }, fmtTokens(entry.tokens)))
             ),
-            h(
-              'div',
-              { className: 'agy-usage-model-track', doc },
-              h('div', { className: 'agy-usage-model-fill', style: { width: `${share}%`, background: entry.color }, doc })
-            )
+            h('div', { className: 'agy-usage-model-track' }, h('div', { className: 'agy-usage-model-fill', style: { width: `${share}%`, background: entry.color } }))
           );
         })
       )
-    : h('div', { className: 'agy-usage-empty', doc }, emptyBucketMsg);
+    : h('div', { className: 'agy-usage-empty' }, view.isCurrentBucket ? L(...pCopy.empty) : L('该时段暂无用量', 'No usage in this slot'));
 
-  const breakdownEl = h(
-    'div',
-    { className: 'agy-usage-breakdown', doc },
-    h(
-      'div',
-      { className: 'agy-usage-breakdown-hdr', doc },
-      h('span', { className: 'agy-usage-breakdown-title', doc }, breakdownTitle),
-      breakdownRightEl
-    ),
-    modelsEl
+  const segBtns = [['day', L('按日', 'D')], ['week', L('按周', 'W')], ['month', L('按月', 'M')]].map(([val, lbl]) =>
+    h('button', { type: 'button', 'data-agy-usage-period': val, 'aria-pressed': period === val ? 'true' : 'false' }, lbl)
   );
-
-  const segBtns = [
-    ['day', L('按日', 'D')],
-    ['week', L('按周', 'W')],
-    ['month', L('按月', 'M')],
-  ].map(([val, lbl]) =>
-    h(
-      'button',
-      {
-        doc,
-        type: 'button',
-        'data-agy-usage-period': val,
-        'aria-pressed': period === val ? 'true' : 'false',
-      },
-      lbl
-    )
-  );
-
   const shareLbl = totals.all > 0 ? formatShareLabel(shareOfGlobalPct) : '';
-  const shareEl = shareLbl
-    ? h('span', { className: 'agy-usage-share-tag', doc }, ` · ${zh ? `占全局 ${shareLbl}` : `${shareLbl} of all`}`)
-    : null;
-
-  const footScope = view.isCurrentBucket
-    ? (period === 'day' ? L('今日', 'Today') : period === 'week' ? L('本周', 'Week') : L('本月', 'Month'))
-    : L('已选', 'Selected');
+  const shareEl = shareLbl ? h('span', { className: 'agy-usage-share-tag' }, ` · ${zh ? `占全局 ${shareLbl}` : `${shareLbl} of all`}`) : null;
+  const footScope = view.isCurrentBucket ? L(...pCopy.foot) : L('已选', 'Selected');
 
   const bodyEl = h(
     'div',
-    { className: 'ag-ov-card-body', doc },
+    { className: 'ag-ov-card-body' },
+    h('div', { className: 'agy-usage-kpi-grid' }, kpi('today', L('今日', 'Today'), totals.today), kpi('week', L('本周', 'Week'), totals.week), kpi('month', L('本月', 'Month'), totals.month)),
     h(
       'div',
-      { className: 'agy-usage-kpi-grid', doc },
-      kpi('today', L('今日', 'Today'), totals.today),
-      kpi('week', L('本周', 'Week'), totals.week),
-      kpi('month', L('本月', 'Month'), totals.month)
-    ),
-    h(
-      'div',
-      { className: 'agy-usage-toolbar', doc },
-      h('span', { className: 'agy-usage-seg', 'data-lang': zh ? 'zh' : 'en', role: 'group', doc }, segBtns),
+      { className: 'agy-usage-toolbar' },
+      h('span', { className: 'agy-usage-seg', 'data-lang': zh ? 'zh' : 'en', role: 'group' }, segBtns),
       h(
         'span',
-        { className: 'agy-usage-nav', doc },
-        h(
-          'button',
-          { type: 'button', 'data-agy-usage-shift': '-1', 'aria-label': L('更早', 'Older'), disabled: !view.older, doc },
-          '‹'
-        ),
-        h('span', { className: 'agy-usage-range', doc }, view.range),
-        h(
-          'button',
-          { type: 'button', 'data-agy-usage-shift': '1', 'aria-label': L('更晚', 'Newer'), disabled: !view.newer, doc },
-          '›'
-        )
+        { className: 'agy-usage-nav' },
+        h('button', { type: 'button', 'data-agy-usage-shift': '-1', 'aria-label': L('更早', 'Older'), disabled: !view.older }, '‹'),
+        h('span', { className: 'agy-usage-range' }, view.range),
+        h('button', { type: 'button', 'data-agy-usage-shift': '1', 'aria-label': L('更晚', 'Newer'), disabled: !view.newer }, '›')
       )
     ),
     h(
       'div',
-      { className: 'agy-usage-chart', 'data-period': period, doc },
+      { className: 'agy-usage-chart', 'data-period': period },
+      h('div', { className: 'agy-usage-chart-meta' }, h('span', { className: 'agy-usage-ymax' }, view.max > 0 ? fmtTokens(view.max) : '')),
       h(
         'div',
-        { className: 'agy-usage-chart-meta', doc },
-        h('span', { className: 'agy-usage-ymax', doc }, view.max > 0 ? fmtTokens(view.max) : '')
-      ),
-      h(
-        'div',
-        { className: 'agy-usage-plot', doc },
-        h(
-          'div',
-          { className: 'agy-usage-grid', 'aria-hidden': 'true', doc },
-          h('span', { className: 'agy-usage-grid-line', doc }),
-          h('span', { className: 'agy-usage-grid-line', doc }),
-          h('span', { className: 'agy-usage-grid-line is-base', doc })
-        ),
-        h('div', { className: 'agy-usage-bars', doc }, barEls)
+        { className: 'agy-usage-plot' },
+        h('div', { className: 'agy-usage-grid', 'aria-hidden': 'true' }, h('span', { className: 'agy-usage-grid-line' }), h('span', { className: 'agy-usage-grid-line' }), h('span', { className: 'agy-usage-grid-line is-base' })),
+        h('div', { className: 'agy-usage-bars' }, barEls)
       )
     ),
-    breakdownEl,
+    h('div', { className: 'agy-usage-breakdown' }, h('div', { className: 'agy-usage-breakdown-hdr' }, h('span', { className: 'agy-usage-breakdown-title' }, breakdownTitle), breakdownRightEl), modelsEl),
     h(
       'div',
-      { className: 'agy-usage-foot', doc },
-      h('span', { doc }, `${footScope} ${fmtTokens(view.tokens)} · ${reqFmt(view.requests)}`),
-      h('span', { 'data-agy-tip-kpi': 'all', doc }, `${L('累计', 'All')} ${fmtTokens(totals.all)}`, shareEl)
+      { className: 'agy-usage-foot' },
+      h('span', null, `${footScope} ${fmtTokens(view.tokens)} · ${reqFmt(view.requests)}`),
+      h('span', { 'data-agy-tip-kpi': 'all' }, `${L('累计', 'All')} ${fmtTokens(totals.all)}`, shareEl)
     )
   );
 
   return { totals, renderCtx, bodyEl };
 }
 
-function buildTokenGrid(bucket, doc) {
-  const kv = (k, v) =>
-    h(
-      'div',
-      { className: 'agy-utt-kv', doc },
-      h('span', { className: 'agy-utt-k', doc }, k),
-      h('span', { className: 'agy-utt-v', doc }, fmtTokens(v))
-    );
-  return h(
-    'div',
-    { className: 'agy-utt-grid', doc },
-    kv(L('非缓存', 'Uncached'), bucket.uncached),
-    kv(L('缓存读', 'Cache rd'), bucket.cacheRead),
-    kv(L('缓存写', 'Cache wr'), bucket.cacheWrite),
-    kv(L('输出', 'Output'), bucket.output)
-  );
-}
-
 function buildTooltipFragment(targetEl, renderCtx, doc) {
   if (!renderCtx) return null;
+  const { h, fragment } = createDomKit(doc);
   const { totals, view, nameOf } = renderCtx;
+
+  const kv = (k, v) => h('div', { className: 'agy-utt-kv' }, h('span', { className: 'agy-utt-k' }, k), h('span', { className: 'agy-utt-v' }, fmtTokens(v)));
+  const tipRow = (dotStyle, name, tok, total) =>
+    h(
+      'div',
+      { className: 'agy-utt-row' },
+      h('span', { className: 'agy-utt-row-l' }, h('span', { className: 'agy-utt-dot', style: dotStyle }), h('span', { className: 'agy-utt-name' }, name)),
+      h('span', { className: 'agy-utt-val' }, h('strong', null, fmtTokens(tok)), ` · ${Math.max(1, Math.round((tok / total) * 100))}%`)
+    );
+  const tipCard = (title, requests, tokens, rows, bucket) =>
+    fragment(
+      h('div', { className: 'agy-utt-hdr' }, h('span', { className: 'agy-utt-title' }, title), h('span', { className: 'agy-utt-sub' }, reqFmt(requests))),
+      h('div', { className: 'agy-utt-total' }, h('b', null, fmtTokens(tokens)), h('span', { className: 'agy-utt-sub' }, `${exact(tokens)} tokens`)),
+      rows?.length ? h('div', { className: 'agy-utt-list' }, rows) : null,
+      h('div', { className: 'agy-utt-grid' }, kv(L('非缓存', 'Uncached'), bucket.uncached), kv(L('缓存读', 'Cache rd'), bucket.cacheRead), kv(L('缓存写', 'Cache wr'), bucket.cacheWrite), kv(L('输出', 'Output'), bucket.output))
+    );
 
   const barIdx = targetEl.getAttribute('data-agy-tip-bar');
   if (barIdx !== null) {
@@ -660,116 +582,34 @@ function buildTooltipFragment(targetEl, renderCtx, doc) {
     if (!item) return null;
     const heading = item.fullName || item.name;
     if (!item.tokens) {
-      return fragmentWithDoc(
-        doc,
-        h('div', { className: 'agy-utt-hdr', doc }, h('span', { className: 'agy-utt-title', doc }, heading)),
-        h('div', { className: 'agy-utt-empty', doc }, L('该时段无用量记录', 'No token usage recorded'))
+      return fragment(
+        h('div', { className: 'agy-utt-hdr' }, h('span', { className: 'agy-utt-title' }, heading)),
+        h('div', { className: 'agy-utt-empty' }, L('该时段无用量记录', 'No token usage recorded'))
       );
     }
     const rows = item.parts
       .map((tok, sIdx) => ({ tok, s: view.series[sIdx] }))
       .filter((x) => x.tok > 0)
       .sort((a, b) => b.tok - a.tok)
-      .map(({ tok, s }) => {
-        const pct = Math.max(1, Math.round((tok / item.tokens) * 100));
-        return h(
-          'div',
-          { className: 'agy-utt-row', doc },
-          h(
-            'span',
-            { className: 'agy-utt-row-l', doc },
-            h('span', { className: 'agy-utt-dot', style: { background: s.color }, doc }),
-            h('span', { className: 'agy-utt-name', doc }, nameOf(s))
-          ),
-          h('span', { className: 'agy-utt-val', doc }, h('strong', { doc }, fmtTokens(tok)), ` · ${pct}%`)
-        );
-      });
-    return fragmentWithDoc(
-      doc,
-      h(
-        'div',
-        { className: 'agy-utt-hdr', doc },
-        h('span', { className: 'agy-utt-title', doc }, heading),
-        h('span', { className: 'agy-utt-sub', doc }, reqFmt(item.requests))
-      ),
-      h(
-        'div',
-        { className: 'agy-utt-total', doc },
-        h('b', { doc }, fmtTokens(item.tokens)),
-        h('span', { className: 'agy-utt-sub', doc }, `${exact(item.tokens)} tokens`)
-      ),
-      rows.length ? h('div', { className: 'agy-utt-list', doc }, rows) : null,
-      buildTokenGrid(item, doc)
-    );
+      .map(({ tok, s }) => tipRow({ background: s.color }, nameOf(s), tok, item.tokens));
+    return tipCard(heading, item.requests, item.tokens, rows, item);
   }
 
   const kpiKey = targetEl.getAttribute('data-agy-tip-kpi');
   if (kpiKey && totals.parts[kpiKey]) {
-    const part = totals.parts[kpiKey];
-    const val = totals[kpiKey] || 0;
-    const titles = {
-      today: L('今日用量', 'Today'),
-      week: L('本周用量', 'This Week'),
-      month: L('本月用量', 'This Month'),
-      all: L('累计用量', 'All Time'),
-    };
-    return fragmentWithDoc(
-      doc,
-      h(
-        'div',
-        { className: 'agy-utt-hdr', doc },
-        h('span', { className: 'agy-utt-title', doc }, titles[kpiKey] || kpiKey),
-        h('span', { className: 'agy-utt-sub', doc }, reqFmt(part.requests))
-      ),
-      h(
-        'div',
-        { className: 'agy-utt-total', doc },
-        h('b', { doc }, fmtTokens(val)),
-        h('span', { className: 'agy-utt-sub', doc }, `${exact(val)} tokens`)
-      ),
-      buildTokenGrid(part, doc)
-    );
+    const titles = { today: L('今日用量', 'Today'), week: L('本周用量', 'This Week'), month: L('本月用量', 'This Month'), all: L('累计用量', 'All Time') };
+    return tipCard(titles[kpiKey] || kpiKey, totals.parts[kpiKey].requests, totals[kpiKey] || 0, null, totals.parts[kpiKey]);
   }
 
   const modelIdx = targetEl.getAttribute('data-agy-tip-model');
   if (modelIdx !== null) {
     const entry = view.models[Number(modelIdx)];
     if (!entry) return null;
-    const tierRows = entry.tiers
+    const rows = entry.tiers
       .filter((t) => t.tier || entry.tiers.length > 1)
-      .map((t) => {
-        const pct = Math.max(1, Math.round((t.tokens / entry.tokens) * 100));
-        return h(
-          'div',
-          { className: 'agy-utt-row', doc },
-          h(
-            'span',
-            { className: 'agy-utt-row-l', doc },
-            h('span', { className: 'agy-utt-dot', style: { background: entry.color, opacity: '.75' }, doc }),
-            h('span', { className: 'agy-utt-name', doc }, t.tier || L('默认', 'Default'))
-          ),
-          h('span', { className: 'agy-utt-val', doc }, h('strong', { doc }, fmtTokens(t.tokens)), ` · ${pct}%`)
-        );
-      });
-    return fragmentWithDoc(
-      doc,
-      h(
-        'div',
-        { className: 'agy-utt-hdr', doc },
-        h('span', { className: 'agy-utt-title', doc }, nameOf(entry)),
-        h('span', { className: 'agy-utt-sub', doc }, reqFmt(entry.requests))
-      ),
-      h(
-        'div',
-        { className: 'agy-utt-total', doc },
-        h('b', { doc }, fmtTokens(entry.tokens)),
-        h('span', { className: 'agy-utt-sub', doc }, `${exact(entry.tokens)} tokens`)
-      ),
-      tierRows.length ? h('div', { className: 'agy-utt-list', doc }, tierRows) : null,
-      buildTokenGrid(entry, doc)
-    );
+      .map((t) => tipRow({ background: entry.color, opacity: '.75' }, t.tier || L('默认', 'Default'), t.tokens, entry.tokens));
+    return tipCard(nameOf(entry), entry.requests, entry.tokens, rows, entry);
   }
-
   return null;
 }
 
@@ -794,32 +634,23 @@ export function createSharedUsageTooltip() {
     if (el) el.removeAttribute('data-visible');
   }
 
-  const onViewportChange = () => hide();
-  window.addEventListener('scroll', onViewportChange, { capture: true, passive: true });
-  window.addEventListener('resize', onViewportChange);
+  const offScroll = bindWindowEvent('scroll', hide, { capture: true, passive: true });
+  const offResize = bindWindowEvent('resize', hide);
 
   function showFor(targetEl, renderCtx) {
     const tt = ensureTooltipEl();
     if (!tt) return;
     const frag = buildTooltipFragment(targetEl, renderCtx, tt.ownerDocument);
-    if (!frag) {
-      hide();
-      return;
-    }
+    if (!frag) { hide(); return; }
     tt.replaceChildren(frag);
 
     const r = targetEl.getBoundingClientRect();
     const ttW = tt.offsetWidth || 248;
     const ttH = tt.offsetHeight || 136;
     const margin = 12;
-
-    let left = Math.round(r.left + r.width / 2 - ttW / 2);
-    left = Math.max(margin, Math.min(left, window.innerWidth - ttW - margin));
-
+    const left = Math.max(margin, Math.min(Math.round(r.left + r.width / 2 - ttW / 2), window.innerWidth - ttW - margin));
     let top = Math.round(r.top - ttH - 8);
-    if (top < margin) {
-      top = Math.min(window.innerHeight - ttH - margin, Math.round(r.bottom + 8));
-    }
+    if (top < margin) top = Math.min(window.innerHeight - ttH - margin, Math.round(r.bottom + 8));
 
     tt.style.setProperty('--agy-tt-x', `${left}px`);
     tt.style.setProperty('--agy-tt-y', `${top}px`);
@@ -831,10 +662,7 @@ export function createSharedUsageTooltip() {
     cardEl.addEventListener('pointerover', (e) => {
       const target = e.target?.closest?.('[data-agy-tip-bar], [data-agy-tip-kpi], [data-agy-tip-model]');
       if (!target || !cardEl.contains(target)) {
-        if (activeTipTarget) {
-          activeTipTarget = null;
-          hide();
-        }
+        if (activeTipTarget) { activeTipTarget = null; hide(); }
         return;
       }
       if (target !== activeTipTarget) {
@@ -842,15 +670,12 @@ export function createSharedUsageTooltip() {
         showFor(target, getRenderCtx());
       }
     });
-    cardEl.addEventListener('pointerleave', () => {
-      activeTipTarget = null;
-      hide();
-    });
+    cardEl.addEventListener('pointerleave', () => { activeTipTarget = null; hide(); });
   }
 
   function dispose() {
-    window.removeEventListener('scroll', onViewportChange, { capture: true });
-    window.removeEventListener('resize', onViewportChange);
+    offScroll();
+    offResize();
     hide();
     if (tooltipEl) {
       try { tooltipEl.remove(); } catch {}

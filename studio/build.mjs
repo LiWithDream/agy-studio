@@ -236,7 +236,8 @@ export async function buildStudioBundle({ allowPrebuilt = true } = {}) {
   new Function('ctx', jsBlock);
 
   const combinedCss = STYLE_FILES.map((file) => {
-    const body = readFileSync(path.join(STYLES_DIR, file), 'utf8').trim();
+    const raw = readFileSync(path.join(STYLES_DIR, file), 'utf8');
+    const body = raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\n{3,}/g, '\n\n').trim();
     return `/* --- studio/styles/${file} --- */\n${body}`;
   }).join('\n\n');
 

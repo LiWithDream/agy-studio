@@ -9,6 +9,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   CASE_INSENSITIVE_FS,
+  findGitRootsNoSpawn,
   getSafeCid,
   isInsideDirPath,
   isZhUiConfigured,
@@ -16,6 +17,7 @@ import {
   redactSensitiveText,
   resolveAnchorPaths,
   resolveExistingPrefixRealpath,
+  sha1Short,
   writeAtomicJson,
 } from './anchor-paths.mjs';
 
@@ -38,8 +40,8 @@ const REANCHOR_SUBDIR = 'reanchor';
 const ESCORT_SUBDIR = 'escort';
 const RECEIPTS_SUBDIR = 'receipts';
 const NOMINATIONS_SUBDIR = 'nominations';
-const MAX_REANCHOR_ITEMS = 4;
-const MAX_REANCHOR_CHARS = 1500;
+const MAX_REANCHOR_ITEMS = 6;
+const MAX_REANCHOR_CHARS = 2200;
 const MAX_ESCORT_ITEMS = 4;
 const MAX_ESCORT_CHARS = 1200;
 const MAX_RECEIPT_EVENTS = 64;
@@ -47,6 +49,7 @@ const MAX_TX_TAIL_BYTES = 512 * 1024;
 const MAX_CP_TEXT_TAIL_BYTES = 256 * 1024;
 const HIGH_WATER_CTX_PCT = 65;
 
+const VALID_ANCHOR_KINDS = new Set(['user_veto', 'verified_dead_end', 'quant_anchor']);
 const KIND_PRIORITY = Object.freeze({ user_veto: 0, verified_dead_end: 1, quant_anchor: 2 });
 const PROHIBITIVE_RE = /\b(?:never|don['’]?t|do\s+not|forbid(?:den)?|must\s+not|cannot|can['’]?t|prohibit(?:ed)?)\b|严禁|禁止|不要|别再|切勿|不准|不得/i;
 const NUMBER_RE = /(?:^|[^0-9.])((?:<=|>=|<|>)?\s*\d+(?:\.\d+)?(?:e[+-]?\d+)?(?:%|ms|s|kb|mb|gb)?)/gi;
@@ -58,8 +61,9 @@ const GENERIC_DIFF_TOKENS = new Set([
   'cache', 'error', 'check', 'guard', 'sync', 'start', 'setup', 'init',
 ]);
 
-const HIGH_WATER_NUDGE_TEXT =
-  '[AGY Studio · Context >=65%] If this session established a non-AGENTS user veto, empirically falsified dead-end, or locked metric anchor worth surviving compaction, call anchor_record once (skip if none).';
+const HIGH_WATER_NUDGE_BODY =
+  'If this session established a non-AGENTS user veto/decision, empirically falsified dead-end, or locked metric anchor worth surviving compaction, call anchor_record once with a concise user-language statement plus rich structured detail/evidence fields (skip if none).';
+const HIGH_WATER_NUDGE_TEXT = `[AGY Studio · Context >=65%] ${HIGH_WATER_NUDGE_BODY}`;
 
 function hasSqliteSidecars(dbPath) {
   for (const suffix of ['-wal', '-shm', '-journal']) {
@@ -154,25 +158,97 @@ function cleanInline(raw, maxLen = 220) {
   return maxLen > 0 ? clean.slice(0, maxLen) : clean;
 }
 
+function isFilesystemRootPath(normPath) {
+  return !normPath || normPath === '/' || /^[a-z]:$/i.test(normPath);
+}
+
 function normalizeComparablePath(rawPath) {
   const trimmed = typeof rawPath === 'string' ? rawPath.trim() : '';
   if (!trimmed) return '';
+  if (/^[A-Za-z]:[\\/]*$/.test(trimmed)) return trimmed.slice(0, 2).toLowerCase();
   let resolved = resolveExistingPrefixRealpath(trimmed).replace(/\\/g, '/').replace(/\/+$/, '');
   if (!resolved && trimmed.startsWith('/')) resolved = '/';
   return CASE_INSENSITIVE_FS ? resolved.toLowerCase() : resolved;
 }
 
-function worktreesMatch(packetWorktree, payloadCwd) {
-  const rawWt = typeof packetWorktree === 'string' ? packetWorktree.trim() : '';
+function recordHostWorkspaceRootIfUnset(state, rawCwd) {
+  if (!state || typeof state !== 'object') return false;
+  const existing = typeof state.hostWorkspaceRoot === 'string' ? state.hostWorkspaceRoot.trim() : '';
+  if (existing) return false;
+  const trimmed = typeof rawCwd === 'string' ? rawCwd.trim() : '';
+  if (!trimmed || (!path.isAbsolute(trimmed) && !/^[A-Za-z]:[\\/]/.test(trimmed))) return false;
+  const real = resolveExistingPrefixRealpath(trimmed);
+  const norm = normalizeComparablePath(real);
+  if (isFilesystemRootPath(norm)) return false;
+  state.hostWorkspaceRoot = real;
+  return true;
+}
+
+function resolveAuthenticatedRepoRoot(obj, targetWt, fallbackRepoRoot = '') {
+  for (const raw of [obj?.verifiedRepoRoot, obj?.repoRoot, obj?.mainRoot, obj?.git?.repoRoot, fallbackRepoRoot]) {
+    if (typeof raw === 'string' && raw.trim()) return raw.trim();
+  }
+  const cleanWt = typeof targetWt === 'string' ? targetWt.trim() : '';
+  if (cleanWt && fs.existsSync(cleanWt)) {
+    const wtGit = findGitRootsNoSpawn(cleanWt);
+    if (wtGit?.mainRoot && normalizeComparablePath(wtGit.topLevel) === normalizeComparablePath(cleanWt)) {
+      return wtGit.mainRoot;
+    }
+  }
+  return '';
+}
+
+function buildMatchTelemetry(matchBranch, payloadCwd, targetWt) {
+  const out = {};
+  if (matchBranch) out.matchBranch = matchBranch;
+  const normCwd = normalizeComparablePath(payloadCwd);
+  const normWt = normalizeComparablePath(targetWt);
+  if (normCwd) out.cwdHash = sha1Short(normCwd);
+  if (normWt) out.wtHash = sha1Short(normWt);
+  return out;
+}
+
+export function worktreesMatch(targetWt, payloadCwd, opts = {}) {
+  const rawWt = typeof targetWt === 'string' ? targetWt.trim() : '';
   const rawCwd = typeof payloadCwd === 'string' ? payloadCwd.trim() : '';
-  if (!rawWt || !rawCwd) return true;
+  if (!rawWt || !rawCwd) return { matched: true, branch: 'empty' };
   const normWt = normalizeComparablePath(rawWt);
   const normCwd = normalizeComparablePath(rawCwd);
-  if (!normWt || !normCwd) return true;
-  if (normCwd === normWt) return true;
-  if (normWt === '/') return true;
-  if (normCwd.startsWith(`${normWt}/`)) return true;
-  return isInsideDirPath(rawCwd, rawWt);
+  if (!normWt || !normCwd) return { matched: true, branch: 'empty' };
+
+  // (a) exact_wt: exact path match (even for '/' / 'c:'), OR payloadCwd inside non-root targetWt
+  // without crossing into an unrelated nested git repo
+  if (normCwd === normWt) return { matched: true, branch: 'exact_wt' };
+  const cwdGit = findGitRootsNoSpawn(rawCwd);
+  if (!isFilesystemRootPath(normWt) && isInsideDirPath(rawCwd, rawWt)) {
+    if (!cwdGit || normalizeComparablePath(cwdGit.topLevel) === normWt) {
+      return { matched: true, branch: 'exact_wt' };
+    }
+  }
+
+  // (b) git_main_root: verifiedRepoRoot matches the genuine .git mainRoot of payloadCwd
+  const rawRepoRoot = typeof opts?.verifiedRepoRoot === 'string' ? opts.verifiedRepoRoot.trim() : '';
+  const normRepoRoot = rawRepoRoot ? normalizeComparablePath(rawRepoRoot) : '';
+  if (normRepoRoot && !isFilesystemRootPath(normRepoRoot) && cwdGit?.mainRoot) {
+    if (normalizeComparablePath(cwdGit.mainRoot) === normRepoRoot) {
+      return { matched: true, branch: 'git_main_root' };
+    }
+  }
+
+  // (c) host_workspace: host-recorded state.hostWorkspaceRoot equals payloadCwd
+  // AND targetWt (or verifiedRepoRoot) lives inside hostWorkspaceRoot
+  const rawHostRoot = typeof opts?.hostWorkspaceRoot === 'string' ? opts.hostWorkspaceRoot.trim() : '';
+  const normHostRoot = rawHostRoot ? normalizeComparablePath(rawHostRoot) : '';
+  if (normHostRoot && !isFilesystemRootPath(normHostRoot) && normCwd === normHostRoot) {
+    const wtInside = !isFilesystemRootPath(normWt) && isInsideDirPath(rawWt, rawHostRoot);
+    const repoInside =
+      Boolean(rawRepoRoot && !isFilesystemRootPath(normRepoRoot)) && isInsideDirPath(rawRepoRoot, rawHostRoot);
+    if (wtInside || repoInside) {
+      return { matched: true, branch: 'host_workspace' };
+    }
+  }
+
+  return { matched: false, branch: 'mismatch' };
 }
 
 function resolveTranscriptFullPath(cid, paths, transcriptPath = '') {
@@ -189,62 +265,57 @@ function resolveTranscriptFullPath(cid, paths, transcriptPath = '') {
   return '';
 }
 
-function readCompletedCheckpointsFromTranscript(transcriptFullPath) {
-  if (!transcriptFullPath || !fs.existsSync(transcriptFullPath)) {
-    return { completedCheckpointIdx: 0, completedCount: 0, source: 'none' };
-  }
+function readTranscriptTailLines(transcriptFullPath, maxBytes) {
+  if (!transcriptFullPath || !fs.existsSync(transcriptFullPath)) return [];
   let fd = null;
   try {
     const st = fs.statSync(transcriptFullPath);
-    if (!st.isFile() || st.size <= 0) return { completedCheckpointIdx: 0, completedCount: 0, source: 'none' };
-    const startOffset = st.size > MAX_TX_TAIL_BYTES ? st.size - MAX_TX_TAIL_BYTES : 0;
+    if (!st.isFile() || st.size <= 0) return [];
+    const startOffset = st.size > maxBytes ? st.size - maxBytes : 0;
     const readLen = st.size - startOffset;
     const buf = Buffer.alloc(readLen);
     fd = fs.openSync(transcriptFullPath, 'r');
     const bytesRead = fs.readSync(fd, buf, 0, readLen, startOffset);
-    if (bytesRead <= 0) return { completedCheckpointIdx: 0, completedCount: 0, source: 'none' };
-
+    if (bytesRead <= 0) return [];
     const slice = buf.subarray(0, bytesRead);
     const lastNl = slice.lastIndexOf(0x0a);
     const endIdx = lastNl === -1 ? bytesRead : lastNl + 1;
     let startIdx = 0;
     if (startOffset > 0) {
       const firstNl = slice.indexOf(0x0a);
-      if (firstNl === -1 || firstNl >= endIdx) {
-        return { completedCheckpointIdx: 0, completedCount: 0, source: 'none' };
-      }
+      if (firstNl === -1 || firstNl >= endIdx) return [];
       startIdx = firstNl + 1;
     }
-
-    const lines = slice.subarray(startIdx, endIdx).toString('utf8').split(/\r?\n/).filter(Boolean);
-    const seenStepIdxs = new Set();
-    let maxIdx = 0;
-    for (const line of lines) {
-      if (!line.includes('"CHECKPOINT"')) continue;
-      try {
-        const parsed = JSON.parse(line);
-        if (parsed && typeof parsed === 'object' && parsed.type === 'CHECKPOINT') {
-          const idx = Math.trunc(Number(parsed.step_index ?? parsed.stepIdx ?? 0));
-          if (Number.isFinite(idx) && idx > 0) {
-            seenStepIdxs.add(idx);
-            if (idx > maxIdx) maxIdx = idx;
-          }
-        }
-      } catch {}
-    }
-    if (maxIdx > 0) {
-      return { completedCheckpointIdx: maxIdx, completedCount: seenStepIdxs.size, source: 'transcript' };
-    }
-    return { completedCheckpointIdx: 0, completedCount: 0, source: 'none' };
+    return slice.subarray(startIdx, endIdx).toString('utf8').split(/\r?\n/).filter(Boolean);
   } catch {
-    return { completedCheckpointIdx: 0, completedCount: 0, source: 'none' };
+    return [];
   } finally {
     if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {}
+      try { fs.closeSync(fd); } catch {}
     }
   }
+}
+
+function readCompletedCheckpointsFromTranscript(transcriptFullPath) {
+  const lines = readTranscriptTailLines(transcriptFullPath, MAX_TX_TAIL_BYTES);
+  const seenStepIdxs = new Set();
+  let maxIdx = 0;
+  for (const line of lines) {
+    if (!line.includes('"CHECKPOINT"')) continue;
+    try {
+      const parsed = JSON.parse(line);
+      if (parsed && typeof parsed === 'object' && parsed.type === 'CHECKPOINT') {
+        const idx = Math.trunc(Number(parsed.step_index ?? parsed.stepIdx ?? 0));
+        if (Number.isFinite(idx) && idx > 0) {
+          seenStepIdxs.add(idx);
+          if (idx > maxIdx) maxIdx = idx;
+        }
+      }
+    } catch {}
+  }
+  return maxIdx > 0
+    ? { completedCheckpointIdx: maxIdx, completedCount: seenStepIdxs.size, source: 'transcript' }
+    : { completedCheckpointIdx: 0, completedCount: 0, source: 'none' };
 }
 
 export function readCompletedCheckpointState(cid, opts = {}) {
@@ -323,13 +394,11 @@ function appendReceiptEvent(paths, cid, event, nowMs = Date.now()) {
   } catch {}
 }
 
-function normalizeAnchorItem(raw, defaultKind = 'user_veto') {
+function normalizeAnchorItem(raw, defaultKind = '') {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const kindRaw = String(raw.kind || defaultKind).trim();
-  const kind =
-    kindRaw === 'user_veto' || kindRaw === 'verified_dead_end' || kindRaw === 'quant_anchor'
-      ? kindRaw
-      : defaultKind;
+  const explicitKind = typeof raw.kind === 'string' ? raw.kind.trim() : '';
+  const kind = explicitKind || (VALID_ANCHOR_KINDS.has(defaultKind) ? defaultKind : '');
+  if (!VALID_ANCHOR_KINDS.has(kind)) return null;
   const statement = cleanInline(raw.statement ?? raw.text ?? '', 220);
   if (!statement) return null;
   const id = typeof raw.id === 'string' ? raw.id.trim().slice(0, 120) : '';
@@ -340,6 +409,7 @@ function normalizeAnchorItem(raw, defaultKind = 'user_veto') {
     ...(id ? { id } : {}),
     kind,
     statement,
+    detail: cleanInline(raw.detail ?? '', 480),
     evidenceRef: cleanInline(raw.evidenceRef ?? raw.evidence_ref ?? '', 120),
     tried: cleanInline(raw.tried ?? '', 140),
     whyFailed: cleanInline(raw.whyFailed ?? raw.why_failed ?? '', 160),
@@ -356,6 +426,7 @@ function snapshotReceiptItems(included) {
     id: it.id || '',
     kind: it.kind,
     statement: it.statement,
+    ...(it.detail ? { detail: it.detail } : {}),
     tried: it.tried,
     whyFailed: it.whyFailed,
     reopenIf: it.reopenIf,
@@ -428,17 +499,22 @@ function splitDiffClauses(cpStr) {
     }
   };
   const lines = String(cpStr || '').split(/\r?\n/);
-  const nonEmpty = [];
+  let prevLine = '';
   for (const rawLine of lines) {
     const trimmed = rawLine.trim();
-    if (!trimmed || trimmed.startsWith('```') || /^<!--/.test(trimmed)) continue;
-    nonEmpty.push(trimmed);
-    push(trimmed);
-    const subParts = trimmed.split(/[；;。]+/);
+    if (!trimmed || trimmed.startsWith('```') || /^<!--/.test(trimmed)) {
+      prevLine = '';
+      continue;
+    }
+    const subParts = trimmed.split(/[；;。]+/).map((s) => s.trim()).filter(Boolean);
     if (subParts.length > 1) subParts.forEach(push);
-  }
-  for (let i = 0; i < nonEmpty.length - 1; i += 1) {
-    push(`${nonEmpty[i]} ${nonEmpty[i + 1]}`);
+    else push(trimmed);
+    const startsNewBlock = /^(?:#{1,6}\s|[-*+]\s|\d+\.\s)/.test(trimmed);
+    const prevEndedSentence = /[.!?。；;！？]$/.test(prevLine);
+    if (prevLine && !startsNewBlock && !prevEndedSentence) {
+      push(`${prevLine} ${trimmed}`);
+    }
+    prevLine = trimmed;
   }
   return clauses;
 }
@@ -451,8 +527,11 @@ function tokenOverlapMetrics(a, b) {
   return { jaccard: union > 0 ? inter / union : 0, containment: inter / a.size };
 }
 
-function isItemCoveredByCheckpointText(item, cpClauses, cpLowerFull) {
+function isItemCoveredByCheckpointText(item, cpClauses) {
   if (cpClauses.length === 0) return true;
+  const hasQuantPair = item.kind === 'quant_anchor' && Boolean(item.metricOrKey && item.value);
+  const keyLower = hasQuantPair ? item.metricOrKey.toLowerCase() : '';
+  const valLower = hasQuantPair ? item.value.toLowerCase() : '';
   const combined =
     item.kind === 'quant_anchor'
       ? `${item.metricOrKey || ''} ${item.value || ''} ${item.statement || ''}`
@@ -467,8 +546,8 @@ function isItemCoveredByCheckpointText(item, cpClauses, cpLowerFull) {
     if ((/\d|[_.-]/.test(tok) || tok.length >= 6) && !GENERIC_DIFF_TOKENS.has(tok)) targets.add(tok);
   }
   const targetArr = [...targets];
+  const conjSplitRe = /[,，]+|\s+(?:and|but)\s+|(?:并且|但是|同时)/i;
   for (const clause of cpClauses) {
-    if (itemInfo.prohibitive !== clause.prohibitive) continue;
     let allNumsCovered = true;
     for (const num of itemInfo.numbers) {
       if (!clause.numbers.has(num)) {
@@ -477,27 +556,23 @@ function isItemCoveredByCheckpointText(item, cpClauses, cpLowerFull) {
       }
     }
     if (!allNumsCovered) continue;
-    if (
-      item.kind === 'quant_anchor' &&
-      item.metricOrKey &&
-      item.value &&
-      clause.lower.includes(item.metricOrKey.toLowerCase()) &&
-      clause.lower.includes(item.value.toLowerCase())
-    ) {
-      return true;
+    if (hasQuantPair) {
+      if (clause.lower.includes(keyLower) && clause.lower.includes(valLower)) {
+        if (itemInfo.prohibitive === clause.prohibitive) return true;
+        const parts = clause.text.split(conjSplitRe);
+        if (parts.length > 1 && parts.some((p) => {
+          const low = p.toLowerCase();
+          return low.includes(keyLower) && low.includes(valLower) && PROHIBITIVE_RE.test(p) === itemInfo.prohibitive;
+        })) return true;
+      }
+      continue;
     }
+    if (itemInfo.prohibitive !== clause.prohibitive) continue;
     const { jaccard, containment } = tokenOverlapMetrics(itemInfo.tokens, clause.tokens);
     if (itemInfo.tokens.size >= 2 && (containment >= 0.65 || jaccard >= 0.55)) return true;
     if (targetArr.length > 0 && targetArr.every((t) => clause.lower.includes(t)) && containment >= 0.3) return true;
   }
-  return Boolean(
-    item.kind === 'quant_anchor' &&
-      !itemInfo.prohibitive &&
-      item.metricOrKey &&
-      item.value &&
-      cpLowerFull.includes(item.metricOrKey.toLowerCase()) &&
-      cpLowerFull.includes(item.value.toLowerCase())
-  );
+  return false;
 }
 
 export function diffItemsAgainstCheckpointText(items, checkpointText = '') {
@@ -505,12 +580,11 @@ export function diffItemsAgainstCheckpointText(items, checkpointText = '') {
   if (!cpStr) return [];
   const cpClauses = splitDiffClauses(cpStr);
   if (cpClauses.length === 0) return [];
-  const cpLowerFull = cpStr.toLowerCase();
   const normalized = (Array.isArray(items) ? items : [])
     .filter((it) => it && typeof it === 'object' && !it.dismissed && !it.resolved)
     .map((it) => normalizeAnchorItem(it))
     .filter(Boolean);
-  const omitted = normalized.filter((it) => !isItemCoveredByCheckpointText(it, cpClauses, cpLowerFull));
+  const omitted = normalized.filter((it) => !isItemCoveredByCheckpointText(it, cpClauses));
   omitted.sort(
     (a, b) =>
       (KIND_PRIORITY[a.kind] ?? 9) - (KIND_PRIORITY[b.kind] ?? 9) ||
@@ -540,87 +614,143 @@ function findV4SessionFiles(paths, safeCid) {
   }
 }
 
-function loadActiveV4ItemsFromSessionFiles(sessionFiles, safeCid, payloadCwd) {
-  let worktreeMismatch = false;
+function readConvBoundWorktree(paths, safeCid) {
+  if (!paths?.stateDir || !safeCid) return { worktreePath: '', repoRoot: '' };
+  const convWt = readJsonSafe(path.join(paths.stateDir, 'conv-worktrees', `${safeCid}.json`), null);
+  if (!convWt || typeof convWt !== 'object' || Array.isArray(convWt)) {
+    return { worktreePath: '', repoRoot: '' };
+  }
+  const worktreePath =
+    (typeof convWt.worktreePath === 'string' && convWt.worktreePath.trim()) ||
+    (typeof convWt.repoRoot === 'string' && convWt.repoRoot.trim()) ||
+    (typeof convWt.mainRoot === 'string' && convWt.mainRoot.trim()) ||
+    '';
+  const repoRoot =
+    (typeof convWt.repoRoot === 'string' && convWt.repoRoot.trim()) ||
+    (typeof convWt.mainRoot === 'string' && convWt.mainRoot.trim()) ||
+    '';
+  return { worktreePath, repoRoot };
+}
+
+function extractActiveDocItems(doc) {
+  const blocked = new Set([
+    ...(Array.isArray(doc.dismissedIds) ? doc.dismissedIds : []),
+    ...(Array.isArray(doc.resolvedIds) ? doc.resolvedIds : []),
+  ]);
+  const rawItems = Array.isArray(doc.v4Items) ? doc.v4Items : [];
+  return rawItems
+    .filter((it) => it && typeof it === 'object' && !it.dismissed && !it.resolved && (!it.id || !blocked.has(it.id)))
+    .map((it) => normalizeAnchorItem(it))
+    .filter(Boolean);
+}
+
+function loadExactBoundCharterDoc(paths, safeCid, payloadCwd, hostWorkspaceRoot = '') {
+  const bound = readConvBoundWorktree(paths, safeCid);
+  const normBoundWt = bound.worktreePath ? normalizeComparablePath(bound.worktreePath) : '';
+  if (!normBoundWt) return { found: false, filePath: '', matched: false, items: [], matchBranch: '', targetWt: '' };
+  const filePath = path.join(paths.stateDir, LINEAGE_V4_DIR, `${safeCid}--${sha1Short(normBoundWt)}.json`);
+  const doc = readJsonSafe(filePath, null);
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc) || doc.schema !== 4 || getSafeCid(doc.cid) !== safeCid) {
+    return { found: false, filePath, matched: false, items: [], matchBranch: '', targetWt: bound.worktreePath };
+  }
+  const docWt = (typeof doc.worktreePath === 'string' && doc.worktreePath.trim()) || bound.worktreePath;
+  const docRepoRoot = resolveAuthenticatedRepoRoot(doc, docWt, bound.repoRoot);
+  const match = worktreesMatch(docWt, payloadCwd, { verifiedRepoRoot: docRepoRoot, hostWorkspaceRoot });
+  if (!match.matched) {
+    return { found: true, filePath, matched: false, items: [], matchBranch: match.branch, targetWt: docWt };
+  }
+  return {
+    found: true,
+    filePath,
+    matched: true,
+    items: extractActiveDocItems(doc),
+    matchBranch: match.branch,
+    targetWt: docWt,
+  };
+}
+
+function loadActiveV4ItemsFromSessionFiles(sessionFiles, safeCid, payloadCwd, opts = {}) {
+  const hostWorkspaceRoot = typeof opts.hostWorkspaceRoot === 'string' ? opts.hostWorkspaceRoot.trim() : '';
+  const bound =
+    opts.boundResult || (opts.paths ? loadExactBoundCharterDoc(opts.paths, safeCid, payloadCwd, hostWorkspaceRoot) : null);
+  if (bound?.found && bound.matched) {
+    return {
+      items: bound.items,
+      worktreeMismatch: false,
+      matchedAnyDoc: true,
+      authoritative: true,
+      matchBranch: bound.matchBranch,
+      targetWt: bound.targetWt,
+    };
+  }
+  let worktreeMismatch = Boolean(bound?.found && !bound.matched);
+  let mismatchWt = worktreeMismatch ? bound.targetWt : '';
   let matchedAnyDoc = false;
+  let matchedBranch = '';
+  let matchedWt = '';
+  const skipNorm = bound?.filePath ? normalizeComparablePath(bound.filePath) : '';
+
   for (const filePath of sessionFiles) {
+    if (skipNorm && normalizeComparablePath(filePath) === skipNorm) continue;
     const doc = readJsonSafe(filePath, null);
     if (!doc || typeof doc !== 'object' || Array.isArray(doc) || doc.schema !== 4) continue;
     if (getSafeCid(doc.cid) !== safeCid) continue;
     const docWt = typeof doc.worktreePath === 'string' ? doc.worktreePath.trim() : '';
-    if (docWt && payloadCwd && !worktreesMatch(docWt, payloadCwd)) {
+    const docRepoRoot = resolveAuthenticatedRepoRoot(doc, docWt);
+    const match = worktreesMatch(docWt, payloadCwd, { verifiedRepoRoot: docRepoRoot, hostWorkspaceRoot });
+    if (!match.matched) {
       worktreeMismatch = true;
+      if (!mismatchWt) mismatchWt = docWt;
       continue;
     }
     matchedAnyDoc = true;
-    const blocked = new Set([
-      ...(Array.isArray(doc.dismissedIds) ? doc.dismissedIds : []),
-      ...(Array.isArray(doc.resolvedIds) ? doc.resolvedIds : []),
-    ]);
-    const rawItems = Array.isArray(doc.v4Items) ? doc.v4Items : [];
-    const items = rawItems
-      .filter((it) => it && typeof it === 'object' && !it.dismissed && !it.resolved && (!it.id || !blocked.has(it.id)))
-      .map((it) => normalizeAnchorItem(it))
-      .filter(Boolean);
+    if (!matchedBranch) {
+      matchedBranch = match.branch;
+      matchedWt = docWt;
+    }
+    const items = extractActiveDocItems(doc);
     if (items.length > 0) {
-      return { items, worktreeMismatch: false, matchedAnyDoc: true };
+      return {
+        items,
+        worktreeMismatch: false,
+        matchedAnyDoc: true,
+        authoritative: false,
+        matchBranch: match.branch,
+        targetWt: docWt,
+      };
     }
   }
-  return { items: [], worktreeMismatch, matchedAnyDoc };
+  return {
+    items: [],
+    worktreeMismatch,
+    matchedAnyDoc,
+    authoritative: false,
+    matchBranch: matchedAnyDoc ? matchedBranch : worktreeMismatch ? 'mismatch' : '',
+    targetWt: matchedAnyDoc ? matchedWt : mismatchWt,
+  };
 }
 
 function readLatestCheckpointTextFromTranscript(transcriptFullPath, targetIdx, minExclusiveIdx = 0) {
-  if (!transcriptFullPath || !fs.existsSync(transcriptFullPath)) return '';
-  let fd = null;
-  try {
-    const st = fs.statSync(transcriptFullPath);
-    if (!st.isFile() || st.size <= 0) return '';
-    const startOffset = st.size > MAX_CP_TEXT_TAIL_BYTES ? st.size - MAX_CP_TEXT_TAIL_BYTES : 0;
-    const readLen = st.size - startOffset;
-    const buf = Buffer.alloc(readLen);
-    fd = fs.openSync(transcriptFullPath, 'r');
-    const bytesRead = fs.readSync(fd, buf, 0, readLen, startOffset);
-    if (bytesRead <= 0) return '';
-    const slice = buf.subarray(0, bytesRead);
-    const lastNl = slice.lastIndexOf(0x0a);
-    const endIdx = lastNl === -1 ? bytesRead : lastNl + 1;
-    let startIdx = 0;
-    if (startOffset > 0) {
-      const firstNl = slice.indexOf(0x0a);
-      if (firstNl === -1 || firstNl >= endIdx) return '';
-      startIdx = firstNl + 1;
-    }
-    const lines = slice.subarray(startIdx, endIdx).toString('utf8').split(/\r?\n/).filter(Boolean);
-    let bestIdx = -1;
-    let bestText = '';
-    for (let i = lines.length - 1; i >= 0; i -= 1) {
-      const line = lines[i];
-      if (!line.includes('"CHECKPOINT"')) continue;
-      try {
-        const parsed = JSON.parse(line);
-        if (!parsed || typeof parsed !== 'object' || parsed.type !== 'CHECKPOINT') continue;
-        const content = typeof parsed.content === 'string' ? parsed.content.trim() : '';
-        if (!content) continue;
-        const idx = Math.trunc(Number(parsed.step_index ?? parsed.stepIdx ?? 0));
-        if (targetIdx > 0 && idx === targetIdx) return content;
-        if (Number.isFinite(idx) && idx > minExclusiveIdx && (targetIdx <= 0 || idx <= targetIdx)) {
-          if (idx > bestIdx) {
-            bestIdx = idx;
-            bestText = content;
-          }
-        }
-      } catch {}
-    }
-    return bestText;
-  } catch {
-    return '';
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {}
-    }
+  const lines = readTranscriptTailLines(transcriptFullPath, MAX_CP_TEXT_TAIL_BYTES);
+  let bestIdx = -1;
+  let bestText = '';
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i];
+    if (!line.includes('"CHECKPOINT"')) continue;
+    try {
+      const parsed = JSON.parse(line);
+      if (!parsed || typeof parsed !== 'object' || parsed.type !== 'CHECKPOINT') continue;
+      const content = typeof parsed.content === 'string' ? parsed.content.trim() : '';
+      if (!content) continue;
+      const idx = Math.trunc(Number(parsed.step_index ?? parsed.stepIdx ?? 0));
+      if (targetIdx > 0 && idx === targetIdx) return content;
+      if (Number.isFinite(idx) && idx > minExclusiveIdx && (targetIdx <= 0 || idx <= targetIdx) && idx > bestIdx) {
+        bestIdx = idx;
+        bestText = content;
+      }
+    } catch {}
   }
+  return bestText;
 }
 
 function readCompletedCheckpointTextFromSqlite(safeCid, paths, targetIdx) {
@@ -663,10 +793,12 @@ function readLocalCompletedCheckpointText(safeCid, payload, paths, opts, targetI
   return readCompletedCheckpointTextFromSqlite(safeCid, paths, targetIdx);
 }
 
-function formatBullet(item) {
+function formatBulletParts(item, zh = false) {
   const refSuffix = item.evidenceRef ? ` [ref: ${item.evidenceRef}]` : '';
+  let core = '';
   if (item.kind === 'verified_dead_end') {
-    const detail =
+    const label = zh ? '[已排除]' : '[Ruled-Out]';
+    const qual =
       item.tried && item.whyFailed
         ? ` (tried: ${item.tried} -> ${item.whyFailed})`
         : item.whyFailed
@@ -675,35 +807,88 @@ function formatBullet(item) {
             ? ` (tried: ${item.tried})`
             : '';
     const reopen = item.reopenIf ? ` [reopen if: ${item.reopenIf}]` : '';
-    return `- [Dead-End] ${item.statement}${detail}${reopen}${refSuffix}`;
+    core = `- ${label} ${item.statement}${qual}${reopen}${refSuffix}`;
+  } else if (item.kind === 'quant_anchor') {
+    const label = zh ? '[指标]' : '[Metric]';
+    const kv = item.metricOrKey && item.value ? ` (${item.metricOrKey}=${item.value})` : '';
+    core = `- ${label} ${item.statement}${kv}${refSuffix}`;
+  } else {
+    const label = zh ? '[约定]' : '[Decision]';
+    core = `- ${label} ${item.statement}${refSuffix}`;
   }
-  if (item.kind === 'quant_anchor') {
-    const kv = item.metricOrKey && item.value ? `${item.metricOrKey}=${item.value} — ` : '';
-    return `- [Quant Anchor] ${kv}${item.statement}${refSuffix}`;
-  }
-  return `- [User Veto] ${item.statement}${refSuffix}`;
+  const safeCore = redactSensitiveText(core);
+  const rawDetail = item.detail ? redactSensitiveText(item.detail) : '';
+  const detail = rawDetail && rawDetail !== item.statement ? rawDetail : '';
+  const detailPrefix = zh ? ' | 详情: ' : ' | detail: ';
+  return { core: safeCore, detail, detailPrefix };
 }
 
-function assembleBoundedMessage(header, items, maxItems, maxChars) {
+export function formatBullet(item, opts = {}) {
+  const zh = Boolean(opts?.zh);
+  const maxChars = Number(opts?.maxChars || 0);
+  const { core, detail, detailPrefix } = formatBulletParts(item, zh);
+  if (!detail) return maxChars > 0 && core.length > maxChars && maxChars >= 4 ? `${core.slice(0, maxChars - 3)}...` : core;
+  const full = `${core}${detailPrefix}${detail}`;
+  if (!(maxChars > 0) || full.length <= maxChars) return full;
+  if (core.length <= maxChars) {
+    const avail = maxChars - core.length - detailPrefix.length;
+    if (avail >= 16) return `${core}${detailPrefix}${detail.slice(0, avail - 3)}...`;
+    return core;
+  }
+  return maxChars >= 4 ? `${core.slice(0, maxChars - 3)}...` : core.slice(0, Math.max(0, maxChars));
+}
+
+function assembleBoundedMessage(header, items, maxItems, maxChars, opts = {}) {
+  const zh = Boolean(opts?.zh);
   const safeHeader = redactSensitiveText(header);
+  const candidates = items.slice(0, maxItems).map((item) => ({ item, ...formatBulletParts(item, zh) }));
+
+  const fullTotal = candidates.reduce(
+    (sum, c) => sum + 1 + c.core.length + (c.detail ? c.detailPrefix.length + c.detail.length : 0),
+    safeHeader.length
+  );
+  let detailCap = Infinity;
+  if (fullTotal > maxChars) {
+    const coreTotal = candidates.reduce((sum, c) => sum + 1 + c.core.length, safeHeader.length);
+    const withDetail = candidates.filter((c) => c.detail);
+    if (coreTotal <= maxChars && withDetail.length > 0) {
+      const overhead = withDetail.reduce((sum, c) => sum + c.detailPrefix.length, 0);
+      const avail = maxChars - coreTotal - overhead;
+      detailCap = avail >= withDetail.length * 16 ? Math.floor(avail / withDetail.length) : 0;
+    } else {
+      detailCap = 0;
+    }
+  }
+
   const lines = [safeHeader];
   const included = [];
   let charCount = safeHeader.length;
 
-  for (const item of items.slice(0, maxItems)) {
-    const bullet = redactSensitiveText(formatBullet(item));
-    const candidateLen = charCount + 1 + bullet.length;
-    if (candidateLen <= maxChars) {
-      lines.push(bullet);
-      included.push(item);
-      charCount = candidateLen;
-    } else {
-      const remaining = maxChars - charCount - 1;
-      if (included.length === 0 && remaining >= 24) {
-        lines.push(`${bullet.slice(0, remaining - 3)}...`);
-        included.push(item);
-        charCount = maxChars;
+  for (const c of candidates) {
+    const remaining = maxChars - charCount - 1;
+    if (remaining <= 0) break;
+    let bullet = c.core;
+    if (c.detail && detailCap > 0) {
+      const cappedDetail =
+        c.detail.length > detailCap && detailCap >= 16 ? `${c.detail.slice(0, detailCap - 3)}...` : c.detail;
+      const withDet = `${c.core}${c.detailPrefix}${cappedDetail}`;
+      if (withDet.length <= remaining) {
+        bullet = withDet;
+      } else if (c.core.length <= remaining) {
+        const avail = remaining - c.core.length - c.detailPrefix.length;
+        if (avail >= 16) bullet = `${c.core}${c.detailPrefix}${c.detail.slice(0, avail - 3)}...`;
       }
+    }
+    if (bullet.length <= remaining) {
+      lines.push(bullet);
+      included.push(c.item);
+      charCount += 1 + bullet.length;
+    } else if (included.length === 0 && remaining >= 24) {
+      lines.push(`${c.core.slice(0, remaining - 3)}...`);
+      included.push(c.item);
+      charCount = maxChars;
+      break;
+    } else {
       break;
     }
   }
@@ -722,14 +907,14 @@ function formatKindSummary(items, zh) {
   }
   const parts = [];
   if (zh) {
-    if (counts.user_veto > 0) parts.push(`用户否定×${counts.user_veto}`);
-    if (counts.verified_dead_end > 0) parts.push(`实测死路×${counts.verified_dead_end}`);
-    if (counts.quant_anchor > 0) parts.push(`定量锚点×${counts.quant_anchor}`);
+    if (counts.user_veto > 0) parts.push(`约定×${counts.user_veto}`);
+    if (counts.verified_dead_end > 0) parts.push(`已排除×${counts.verified_dead_end}`);
+    if (counts.quant_anchor > 0) parts.push(`指标×${counts.quant_anchor}`);
     return { summary: parts.join('、') || `${items.length}项`, counts };
   }
-  if (counts.user_veto > 0) parts.push(`${counts.user_veto} veto`);
-  if (counts.verified_dead_end > 0) parts.push(`${counts.verified_dead_end} dead-end`);
-  if (counts.quant_anchor > 0) parts.push(`${counts.quant_anchor} quant`);
+  if (counts.user_veto > 0) parts.push(`${counts.user_veto} decision`);
+  if (counts.verified_dead_end > 0) parts.push(`${counts.verified_dead_end} ruled-out`);
+  if (counts.quant_anchor > 0) parts.push(`${counts.quant_anchor} metric`);
   return { summary: parts.join(', ') || `${items.length} item(s)`, counts };
 }
 
@@ -738,6 +923,10 @@ export function evaluatePostCompactionReanchor(cid, payload, paths, state, opts 
   if (!safeCid || !paths?.stateDir || !state || typeof state !== 'object') {
     return { step: null, dirty: false, completedCheckpointIdx: 0 };
   }
+
+  const payloadCwd = typeof payload?.cwd === 'string' ? payload.cwd.trim() : '';
+  let stateDirty = recordHostWorkspaceRootIfUnset(state, payloadCwd);
+  const hostWorkspaceRoot = typeof state.hostWorkspaceRoot === 'string' ? state.hostWorkspaceRoot.trim() : '';
 
   const nowMs = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
   const cp = readCompletedCheckpointState(safeCid, {
@@ -752,9 +941,9 @@ export function evaluatePostCompactionReanchor(cid, payload, paths, state, opts 
   if (completedCheckpointIdx <= 0) {
     if (state.v4BoundaryBaselined !== true) {
       state.v4BoundaryBaselined = true;
-      return { step: null, dirty: true, completedCheckpointIdx: 0 };
+      stateDirty = true;
     }
-    return { step: null, dirty: false, completedCheckpointIdx: 0 };
+    return { step: null, dirty: stateDirty, completedCheckpointIdx: 0 };
   }
 
   const packetFile = path.join(paths.stateDir, LINEAGE_V4_DIR, REANCHOR_SUBDIR, `${safeCid}.json`);
@@ -782,151 +971,131 @@ export function evaluatePostCompactionReanchor(cid, payload, paths, state, opts 
 
   const prevProcessedIdx = Number(state.lastProcessedCheckpointIdx || 0);
   if (completedCheckpointIdx <= prevProcessedIdx) {
-    return { step: null, dirty: false, completedCheckpointIdx };
+    return { step: null, dirty: stateDirty, completedCheckpointIdx };
   }
 
-  // One-shot boundary discipline: close this checkpoint immediately so missed/stale packets never retry mid-stream.
-  state.lastProcessedCheckpointIdx = completedCheckpointIdx;
-  state.v4BoundaryBaselined = true;
+  const closeCheckpoint = () => {
+    state.lastProcessedCheckpointIdx = completedCheckpointIdx;
+    state.v4BoundaryBaselined = true;
+  };
+  const abstain = (reason, extra = {}, branch = '', wt = '') => {
+    closeCheckpoint();
+    appendReceiptEvent(
+      paths,
+      safeCid,
+      { type: 'reanchor_abstained', reason, completedCheckpointIdx, ...extra, ...buildMatchTelemetry(branch, payloadCwd, wt) },
+      nowMs
+    );
+    return { step: null, dirty: true, completedCheckpointIdx, reason };
+  };
 
-  const payloadCwd = typeof payload?.cwd === 'string' ? payload.cwd.trim() : '';
+  const boundCharter = loadExactBoundCharterDoc(paths, safeCid, payloadCwd, hostWorkspaceRoot);
+  const packetWt = packetValidForCid && typeof packet.verifiedWorktree === 'string' ? packet.verifiedWorktree.trim() : '';
+  const packetRepoRoot = packetValidForCid ? resolveAuthenticatedRepoRoot(packet, packetWt) : '';
+
   let items = [];
   let usedLiveFallback = false;
+  let matchBranch = '';
+  let matchedWt = '';
+  let packetMismatch = null;
+  let usedBoundaryPacket = false;
 
   if (packetMatchesBoundary && Array.isArray(packet.items)) {
-    const packetWt = typeof packet.verifiedWorktree === 'string' ? packet.verifiedWorktree.trim() : '';
-    if (packetWt && payloadCwd && !worktreesMatch(packetWt, payloadCwd)) {
-      appendReceiptEvent(
-        paths,
-        safeCid,
-        { type: 'reanchor_abstained', reason: 'worktree_mismatch', completedCheckpointIdx },
-        nowMs
-      );
-      return { step: null, dirty: true, completedCheckpointIdx, reason: 'worktree_mismatch' };
+    const pktMatch = worktreesMatch(packetWt, payloadCwd, { verifiedRepoRoot: packetRepoRoot, hostWorkspaceRoot });
+    const supersededByBound = Boolean(
+      boundCharter.found && boundCharter.matched && packetWt &&
+        normalizeComparablePath(packetWt) !== normalizeComparablePath(boundCharter.targetWt)
+    );
+    if (pktMatch.matched && !supersededByBound) {
+      usedBoundaryPacket = true;
+      matchBranch = pktMatch.branch;
+      matchedWt = packetWt;
+      items = packet.items.map((it) => normalizeAnchorItem(it)).filter(Boolean);
+    } else if (!pktMatch.matched) {
+      packetMismatch = { targetWt: packetWt, branch: pktMatch.branch };
     }
-    items = packet.items.map((it) => normalizeAnchorItem(it)).filter(Boolean);
-  } else {
+  }
+
+  if (!usedBoundaryPacket) {
     const packetIsOlder = packetValidForCid && Number(packet.completedCheckpointIdx || 0) < completedCheckpointIdx;
     const packetIsFutureOrInvalid = Boolean(
-      packet && typeof packet === 'object' && !Array.isArray(packet) && !packetIsOlder
+      packet && typeof packet === 'object' && !Array.isArray(packet) && !packetIsOlder && !packetMatchesBoundary
     );
 
     if (packetIsFutureOrInvalid && v4SessionFiles.length === 0) {
-      appendReceiptEvent(
-        paths,
-        safeCid,
-        {
-          type: 'reanchor_abstained',
-          reason: 'packet_boundary_mismatch',
-          completedCheckpointIdx,
-          packetCheckpointIdx: Number(packet.completedCheckpointIdx || 0),
-          packetSchema: packet.schema ?? null,
-        },
-        nowMs
-      );
-      return { step: null, dirty: true, completedCheckpointIdx, reason: 'packet_boundary_mismatch' };
+      return abstain('packet_boundary_mismatch', {
+        packetCheckpointIdx: Number(packet.completedCheckpointIdx || 0),
+        packetSchema: packet.schema ?? null,
+      });
     }
 
-    if (!packetIsOlder && v4SessionFiles.length === 0) {
-      appendReceiptEvent(
-        paths,
-        safeCid,
-        { type: 'reanchor_missed', reason: 'packet_missing', completedCheckpointIdx, completedCount },
-        nowMs
-      );
+    if (!packetIsOlder && !packetMismatch && v4SessionFiles.length === 0) {
+      closeCheckpoint();
+      appendReceiptEvent(paths, safeCid, { type: 'reanchor_missed', reason: 'packet_missing', completedCheckpointIdx, completedCount }, nowMs);
       return { step: null, dirty: true, completedCheckpointIdx, reason: 'packet_missing' };
     }
 
     let candidateItems = [];
-    if (packetIsOlder) {
-      const packetWt = typeof packet.verifiedWorktree === 'string' ? packet.verifiedWorktree.trim() : '';
-      if (packetWt && payloadCwd && !worktreesMatch(packetWt, payloadCwd)) {
-        appendReceiptEvent(
-          paths,
-          safeCid,
-          { type: 'reanchor_abstained', reason: 'worktree_mismatch', completedCheckpointIdx },
-          nowMs
-        );
-        return { step: null, dirty: true, completedCheckpointIdx, reason: 'worktree_mismatch' };
-      }
-      if (Array.isArray(packet.activeItems)) {
-        candidateItems = packet.activeItems.map((it) => normalizeAnchorItem(it)).filter(Boolean);
-      } else if (Array.isArray(packet.items) && packet.items.length > 0) {
-        candidateItems = packet.items.map((it) => normalizeAnchorItem(it)).filter(Boolean);
+    let resolvedFromSource = false;
+
+    // 1. Exact bound charter (`conv-worktrees/<cid>.json` -> `<cid>--<wtHash>.json`) is authoritative even when empty.
+    if (boundCharter.found && boundCharter.matched) {
+      candidateItems = boundCharter.items;
+      matchBranch = boundCharter.matchBranch;
+      matchedWt = boundCharter.targetWt;
+      resolvedFromSource = true;
+    }
+
+    // 2. Older CID-wide packet (only when no matching bound charter exists; never abort before checking session docs).
+    if (!resolvedFromSource && packetIsOlder) {
+      const pktMatch = worktreesMatch(packetWt, payloadCwd, { verifiedRepoRoot: packetRepoRoot, hostWorkspaceRoot });
+      if (pktMatch.matched) {
+        matchBranch = pktMatch.branch;
+        matchedWt = packetWt;
+        if (Array.isArray(packet.activeItems)) {
+          candidateItems = packet.activeItems.map((it) => normalizeAnchorItem(it)).filter(Boolean);
+          resolvedFromSource = true;
+        } else if (Array.isArray(packet.items) && packet.items.length > 0) {
+          candidateItems = packet.items.map((it) => normalizeAnchorItem(it)).filter(Boolean);
+          resolvedFromSource = true;
+        }
+      } else {
+        packetMismatch = { targetWt: packetWt, branch: pktMatch.branch };
       }
     }
 
-    if (candidateItems.length === 0 && (!packetIsOlder || !Array.isArray(packet.activeItems))) {
-      const loadedFromDocs = loadActiveV4ItemsFromSessionFiles(v4SessionFiles, safeCid, payloadCwd);
-      if (loadedFromDocs.worktreeMismatch && !loadedFromDocs.matchedAnyDoc) {
-        appendReceiptEvent(
-          paths,
-          safeCid,
-          { type: 'reanchor_abstained', reason: 'worktree_mismatch', completedCheckpointIdx },
-          nowMs
-        );
-        return { step: null, dirty: true, completedCheckpointIdx, reason: 'worktree_mismatch' };
+    // 3. Remaining matching session charter files.
+    if (!resolvedFromSource) {
+      const loadedFromDocs = loadActiveV4ItemsFromSessionFiles(v4SessionFiles, safeCid, payloadCwd, {
+        hostWorkspaceRoot,
+        boundResult: boundCharter,
+      });
+      if (!loadedFromDocs.matchedAnyDoc && (loadedFromDocs.worktreeMismatch || packetMismatch)) {
+        return abstain('worktree_mismatch', {}, 'mismatch', loadedFromDocs.targetWt || packetMismatch?.targetWt || '');
       }
       candidateItems = loadedFromDocs.items;
+      if (loadedFromDocs.matchBranch) matchBranch = loadedFromDocs.matchBranch;
+      if (loadedFromDocs.targetWt) matchedWt = loadedFromDocs.targetWt;
     }
 
-    if (candidateItems.length === 0) {
-      appendReceiptEvent(
-        paths,
-        safeCid,
-        { type: 'reanchor_abstained', reason: 'empty_items', completedCheckpointIdx },
-        nowMs
-      );
-      return { step: null, dirty: true, completedCheckpointIdx, reason: 'empty_items' };
-    }
+    if (candidateItems.length === 0) return abstain('empty_items', {}, matchBranch, matchedWt);
 
-    const cpText = readLocalCompletedCheckpointText(
-      safeCid,
-      payload,
-      paths,
-      opts,
-      completedCheckpointIdx,
-      prevProcessedIdx
-    );
-    if (!cpText) {
-      appendReceiptEvent(
-        paths,
-        safeCid,
-        { type: 'reanchor_abstained', reason: 'checkpoint_text_unavailable', completedCheckpointIdx },
-        nowMs
-      );
-      return { step: null, dirty: true, completedCheckpointIdx, reason: 'checkpoint_text_unavailable' };
-    }
+    const cpText = readLocalCompletedCheckpointText(safeCid, payload, paths, opts, completedCheckpointIdx, prevProcessedIdx);
+    if (!cpText) return abstain('checkpoint_text_unavailable', {}, matchBranch, matchedWt);
 
     usedLiveFallback = true;
     items = diffItemsAgainstCheckpointText(candidateItems, cpText);
   }
 
-  if (items.length === 0) {
-    const abstainReason = usedLiveFallback ? 'checkpoint_covered' : 'empty_items';
-    appendReceiptEvent(
-      paths,
-      safeCid,
-      { type: 'reanchor_abstained', reason: abstainReason, completedCheckpointIdx },
-      nowMs
-    );
-    return { step: null, dirty: true, completedCheckpointIdx, reason: abstainReason };
-  }
-
-  const header = `[AGY Studio · Post-Compaction Re-Anchor (Checkpoint #${completedCheckpointIdx})]`;
-  const { text, included } = assembleBoundedMessage(header, items, MAX_REANCHOR_ITEMS, MAX_REANCHOR_CHARS);
-  if (included.length === 0) {
-    appendReceiptEvent(
-      paths,
-      safeCid,
-      { type: 'reanchor_abstained', reason: 'empty_rendered', completedCheckpointIdx },
-      nowMs
-    );
-    return { step: null, dirty: true, completedCheckpointIdx, reason: 'empty_rendered' };
-  }
+  if (items.length === 0) return abstain(usedLiveFallback ? 'checkpoint_covered' : 'empty_items', {}, matchBranch, matchedWt);
 
   const zh = isZhUiConfigured(paths, opts);
-  const packetCompactionNum = packetMatchesBoundary ? Number(packet.compactionNum || packet.compactionCount || 0) : 0;
+  const header = `[AGY Studio · Post-Compaction Re-Anchor (Checkpoint #${completedCheckpointIdx})]`;
+  const { text, included } = assembleBoundedMessage(header, items, MAX_REANCHOR_ITEMS, MAX_REANCHOR_CHARS, { zh });
+  if (included.length === 0) return abstain('empty_rendered', {}, matchBranch, matchedWt);
+
+  closeCheckpoint();
+  const packetCompactionNum = usedBoundaryPacket ? Number(packet.compactionNum || packet.compactionCount || 0) : 0;
   const compactionNum = Math.max(1, Math.trunc(packetCompactionNum || completedCount || 1));
   const { summary: kindSummary, counts: kindCounts } = formatKindSummary(included, zh);
   const pill = zh
@@ -943,18 +1112,14 @@ export function evaluatePostCompactionReanchor(cid, payload, paths, state, opts 
       itemCount: included.length,
       charCount: text.length,
       kinds: kindCounts,
+      ...buildMatchTelemetry(matchBranch, payloadCwd, matchedWt),
       items: snapshotReceiptItems(included),
     },
     nowMs
   );
 
   return {
-    step: {
-      systemMessage: {
-        systemMessage: text,
-        metadata: { user_markdown: pill },
-      },
-    },
+    step: { systemMessage: { systemMessage: text, metadata: { user_markdown: pill } } },
     dirty: true,
     completedCheckpointIdx,
     injectedCount: included.length,
@@ -967,34 +1132,36 @@ export function evaluateOptInRepoEscort(cid, paths, state, opts = {}) {
     return { step: null, dirty: false };
   }
 
+  const hostDirty = recordHostWorkspaceRootIfUnset(state, opts?.cwd || opts?.payload?.cwd || '');
+
   const escortFile = path.join(paths.stateDir, LINEAGE_V4_DIR, ESCORT_SUBDIR, `${safeCid}.json`);
   const escort = readJsonSafe(escortFile, null);
   if (!escort || typeof escort !== 'object' || Array.isArray(escort)) {
-    return { step: null, dirty: false };
+    return { step: null, dirty: hostDirty };
   }
   if (escort.schema !== 4 || getSafeCid(escort.cid) !== safeCid) {
-    return { step: null, dirty: false };
+    return { step: null, dirty: hostDirty };
   }
 
   const escortRevision = Number(escort.escortRevision || 0);
   if (!Number.isFinite(escortRevision) || escortRevision <= Number(state.consumedEscortRevision || 0)) {
-    return { step: null, dirty: false };
+    return { step: null, dirty: hostDirty };
   }
 
   const rawItems = Array.isArray(escort.items) ? escort.items : [];
   const items = rawItems.map((it) => normalizeAnchorItem(it, 'verified_dead_end')).filter(Boolean);
   if (items.length === 0) {
-    return { step: null, dirty: false };
+    return { step: null, dirty: hostDirty };
   }
 
+  const zh = isZhUiConfigured(paths, opts);
   const header = '[AGY Studio · Opt-In Repo Dead-End Brief]';
-  const { text, included } = assembleBoundedMessage(header, items, MAX_ESCORT_ITEMS, MAX_ESCORT_CHARS);
+  const { text, included } = assembleBoundedMessage(header, items, MAX_ESCORT_ITEMS, MAX_ESCORT_CHARS, { zh });
   if (included.length === 0) {
-    return { step: null, dirty: false };
+    return { step: null, dirty: hostDirty };
   }
 
   state.consumedEscortRevision = escortRevision;
-  const zh = isZhUiConfigured(paths, opts);
   const pill = zh
     ? `⚡ **同仓避坑护航**：已载入 **${included.length}** 条近 72h 实测死路`
     : `⚡ **Repo Pitfall Escort**: Loaded **${included.length}** verified 72h repo dead-end(s)`;
@@ -1235,6 +1402,8 @@ export function evaluateHighWaterCaptureNudge(cid, payload, paths, state, opts =
     return { step: null, dirty: false };
   }
 
+  const hostDirty = recordHostWorkspaceRootIfUnset(state, payload?.cwd || opts?.cwd || '');
+
   const completedCheckpointIdx =
     typeof opts.completedCheckpointIdx === 'number' && Number.isFinite(opts.completedCheckpointIdx)
       ? Math.max(0, Math.trunc(opts.completedCheckpointIdx))
@@ -1247,7 +1416,7 @@ export function evaluateHighWaterCaptureNudge(cid, payload, paths, state, opts =
   const epochKey = Math.max(0, Math.trunc(Number(completedCheckpointIdx || 0)));
 
   if (Number(state.lastNudgedCaptureEpoch ?? -1) >= epochKey) {
-    return { step: null, dirty: false };
+    return { step: null, dirty: hostDirty };
   }
 
   const hasPctOverride = typeof opts.ctxPctOverride === 'number' && Number.isFinite(opts.ctxPctOverride);
@@ -1267,11 +1436,11 @@ export function evaluateHighWaterCaptureNudge(cid, payload, paths, state, opts =
   const loopEscaped = currentEscapes > lastNudgedEscapes;
 
   if (!highWater && !loopEscaped) {
-    return { step: null, dirty: false };
+    return { step: null, dirty: hostDirty };
   }
 
   if (hasRecordedNominationInEpoch(safeCid, paths, state, epochKey)) {
-    return { step: null, dirty: false };
+    return { step: null, dirty: hostDirty };
   }
 
   state.lastNudgedCaptureEpoch = epochKey;
@@ -1293,7 +1462,7 @@ export function evaluateHighWaterCaptureNudge(cid, payload, paths, state, opts =
 
   const nudgeText =
     tokenHighWater && !pctHighWater
-      ? `[AGY Studio · Context >=${Math.round(ctxTokens / 1000)}k tok (approaching ${Math.round(autoCompactHighWaterTokens / 1000)}k cap)] If this session established a non-AGENTS user veto, empirically falsified dead-end, or locked metric anchor worth surviving compaction, call anchor_record once (skip if none).`
+      ? `[AGY Studio · Context >=${Math.round(ctxTokens / 1000)}k tok (approaching ${Math.round(autoCompactHighWaterTokens / 1000)}k cap)] ${HIGH_WATER_NUDGE_BODY}`
       : HIGH_WATER_NUDGE_TEXT;
 
   return {

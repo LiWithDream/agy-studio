@@ -1148,10 +1148,10 @@ test('Live Lineage v4 UI: zero-pixel empty Hop-0 bar, non-zero hard-fact chips, 
       hopNodes: [{ hopIndex: 0, cid: 'hop-ui-0', title: '初始会话', isCurrent: false }, { hopIndex: 1, cid: 'hop-ui-1', title: '当前会话', isCurrent: true }],
       rootGoal: 'Build v4 escort bar', effectiveGoal: 'Build v4 escort bar', phase: 'EXECUTING', activeWorktreeRoot: '/tmp/wt-live',
       workspaceTruth: { branch: 'feat/lineage-v4', topLevel: '/tmp/wt-live', headSha: 'a1b2c3d4', dirtyCount: 0, isWorktree: true },
-      latestReceipt: { id: 'rcpt:cp2:1', kind: 'reanchor_injected', compactionNumber: 2, count: 1, items: [{ id: 'v4:veto:1', kind: 'user_veto', statement: 'Zero :has() selectors', evidenceRef: '#S3' }] },
+      latestReceipt: { id: 'rcpt:cp2:1', kind: 'reanchor_injected', compactionNumber: 2, count: 1, items: [{ id: 'v4:veto:1', kind: 'user_veto', statement: '严禁使用 :has() 选择器', evidenceRef: '#S3' }] },
       v4Items: [
-        { id: 'v4:veto:1', kind: 'user_veto', statement: 'Zero :has() selectors', evidenceRef: '#S3' },
-        { id: 'v4:dead:1', kind: 'verified_dead_end', tried: 'Old inline CRUD bar', whyFailed: 'Form clutter on every turn', reopenIf: 'explicit editor mode', evidenceRef: '#S5' },
+        { id: 'v4:veto:1', kind: 'user_veto', statement: '严禁使用 :has() 选择器', evidenceRef: '#S3' },
+        { id: 'v4:dead:1', kind: 'verified_dead_end', statement: '旧版内联表单条会导致每轮界面杂乱', tried: 'Old inline CRUD bar', whyFailed: 'Form clutter on every turn', reopenIf: 'explicit editor mode', evidenceRef: '#S5' },
       ],
     };
     const makeSummary = () => ({
@@ -1226,19 +1226,20 @@ test('Live Lineage v4 UI: zero-pixel empty Hop-0 bar, non-zero hard-fact chips, 
       assert.equal(bar.getAttribute('data-agy-charter'), '1');
       assert.equal(bar.querySelector('.agy-hlb-target')?.textContent, '初始会话');
       assert.equal((bar.textContent || '').includes('Build v4 escort bar'), false);
-      assert.equal(bar.querySelector('.agy-hlb-receipt-chip')?.textContent, '⚡ 压缩 #2 已补注 1 条');
-      assert.equal(bar.querySelector('.agy-hlb-chip-veto')?.textContent, '1 否决');
-      assert.equal(bar.querySelector('.agy-hlb-chip-dead')?.textContent, '1 死路');
-      assert.equal(bar.querySelector('.agy-hlb-chip-quant')?.hidden, true);
-      assert.equal(bar.querySelector('.agy-hlb-radar-bar')?.hidden, false);
-      assert.match(bar.querySelector('.agy-hlb-radar-text')?.textContent || '', /同仓近 72h 捕获 1 条实测死路/);
+      assert.equal(bar.querySelector('.agy-hlb-receipt-chip')?.textContent, '⚡ 压缩 #2 已续接 1 项');
+      assert.equal(bar.querySelector('.agy-hlb-chip-agree')?.textContent, '1 约定');
+      assert.equal(bar.querySelector('.agy-hlb-chip-dead')?.textContent, '1 已排除');
+      assert.equal(bar.querySelector('.agy-hlb-chip-ms')?.hidden, true);
+      assert.equal(bar.querySelector('.agy-hlb-radar-bar')?.hidden, true);
+      assert.equal(bar.querySelector('.agy-hlb-radar-pill')?.hidden, false);
+      assert.equal(bar.querySelector('.agy-hlb-radar-pill')?.textContent, '同仓避坑 1');
 
       // 3. Open Autonomy popover -> verify v4 preview & click Inspect expands drawer (zero CRUD inputs)
       const pill = dom.window.document.getElementById('agy-autonomy-pill');
       pill.getBoundingClientRect = () => ({ left: 40, top: 600, right: 160, bottom: 628, width: 120, height: 28 });
       pill.querySelector('.agy-auto-main').click();
       const menu = dom.window.document.getElementById('agy-autonomy-menu');
-      assert.match(menu.querySelector('.agy-am-cp-stats')?.textContent || '', /1 否决 · 1 死路 · ⚡ 压缩 #2 已补注 1 条/);
+      assert.match(menu.querySelector('.agy-am-cp-stats')?.textContent || '', /1 约定 · 1 已排除 · ⚡ 压缩 #2 已续接 1 项/);
       const inspectBtn = menu.querySelector('[data-agy-auto-action="handoff-inspect-charter"]');
       assert.ok(inspectBtn);
       inspectBtn.click();
@@ -1250,16 +1251,16 @@ test('Live Lineage v4 UI: zero-pixel empty Hop-0 bar, non-zero hard-fact chips, 
       assert.equal(drawer.hidden, false);
       assert.equal(drawer.querySelector('.agy-hlb-sec-goal')?.hidden, true);
       assert.equal(drawer.querySelectorAll('input, textarea').length, 0);
-      assert.match(drawer.textContent, /Zero :has\(\) selectors/);
-      assert.match(drawer.textContent, /Old inline CRUD bar → Form clutter on every turn/);
+      assert.match(drawer.textContent, /严禁使用 :has\(\) 选择器/);
+      assert.match(drawer.textContent, /旧版内联表单条会导致每轮界面杂乱/);
       assert.match(drawer.textContent, /⎇ feat\/lineage-v4/);
 
       // 4. One-click Repo Pitfall Radar escort + v4 resolve_v4_item & dismiss_v4_item actions
-      bar.querySelector('.agy-hlb-radar-escort')?.click();
+      drawer.querySelector('.agy-hlb-sec-pitfalls .agy-hlb-radar-btn')?.click();
       await new Promise((r) => setTimeout(r, 30));
       assert.equal(mutations.some((m) => m.op === 'escort_repo_pitfalls'), true);
-      assert.equal(bar.querySelector('.agy-hlb-radar-bar')?.hidden, true);
-      assert.match(drawer.querySelector('.agy-hlb-sec-pitfalls')?.textContent || '', /已护航 ✓/);
+      assert.equal(bar.querySelector('.agy-hlb-radar-pill')?.hidden, true);
+      assert.match(drawer.querySelector('.agy-hlb-sec-pitfalls')?.textContent || '', /已带入 ✓/);
 
       drawer.querySelector('.agy-hlb-sec-anchors .agy-hlb-v4-act.is-resolve')?.click();
       await new Promise((r) => setTimeout(r, 30));
@@ -1305,8 +1306,8 @@ test('Live Lineage v4 Card UI renders hide-empty Escort Receipt, Verified Sessio
         latestReceipt: { id: 'rcpt:cp3:1', kind: 'reanchor_injected', compactionNumber: 3, count: 1, items: [{ id: 'v4:veto:s15', kind: 'user_veto', statement: '严禁修改 S1.5 冻结权重', evidenceRef: '#S8' }] },
         v4Items: [
           { id: 'v4:veto:s15', kind: 'user_veto', statement: '严禁修改 S1.5 冻结权重', evidenceRef: '#S8' },
-          { id: 'v4:dead:bs', kind: 'verified_dead_end', tried: 'GBS=512', whyFailed: 'OOM on 8x80GB', reopenIf: '启用 activation offload', evidenceRef: '#S12' },
-          { id: 'v4:qa:lr', kind: 'quant_anchor', metricOrKey: 'lr', value: '1e-5', evidenceRef: '#S14' },
+          { id: 'v4:dead:bs', kind: 'verified_dead_end', statement: '全局批量 512 在 8x80GB 上显存溢出', tried: 'GBS=512', whyFailed: 'OOM on 8x80GB', reopenIf: '启用 activation offload', evidenceRef: '#S12' },
+          { id: 'v4:qa:lr', kind: 'quant_anchor', statement: '学习率锁定为 1e-5', metricOrKey: 'lr', value: '1e-5', evidenceRef: '#S14' },
         ],
         repoPitfalls: [],
         workspaceTruth: { branch: 'feat/s2', topLevel: '/tmp/wt-s2', headSha: 'deadbeef', dirtyCount: 2, isWorktree: true },
@@ -1317,11 +1318,11 @@ test('Live Lineage v4 Card UI renders hide-empty Escort Receipt, Verified Sessio
     assert.equal(card.el.querySelector('.agy-hlb-sec-goal')?.hidden, true);
     assert.equal(card.el.querySelectorAll('input, textarea').length, 0);
     assert.equal(card.el.querySelector('.agy-hlb-sec-receipt')?.hidden, false);
-    assert.equal(card.el.querySelector('.agy-hlb-receipt-title')?.textContent, '⚡ 压缩 #3 已补注 1 条原生摘要遗漏项');
+    assert.equal(card.el.querySelector('.agy-hlb-receipt-title')?.textContent, '⚡ 压缩 #3 已续接 1 项原生摘要遗漏');
     assert.equal(card.el.querySelector('.agy-hlb-sec-pitfalls')?.hidden, true);
     assert.equal(card.el.querySelectorAll('.agy-hlb-sec-anchors .agy-hlb-v4-item').length, 3);
-    assert.match(card.el.querySelector('.agy-hlb-sec-anchors')?.textContent || '', /GBS=512 → OOM on 8x80GB/);
-    assert.match(card.el.querySelector('.agy-hlb-sec-anchors')?.textContent || '', /重开条件：启用 activation offload/);
+    assert.match(card.el.querySelector('.agy-hlb-sec-anchors')?.textContent || '', /全局批量 512 在 8x80GB 上显存溢出/);
+    assert.match(card.el.querySelector('.agy-hlb-sec-anchors')?.textContent || '', /重开条件.*启用 activation offload/);
     assert.match(card.el.querySelector('.agy-hlb-sec-anchors')?.textContent || '', /lr = 1e-5/);
     assert.match(card.el.querySelector('.agy-hlb-truth-row')?.textContent || '', /⎇ feat\/s2/);
     assert.match(card.el.querySelector('.agy-hlb-truth-row')?.textContent || '', /2 项未提交/);
@@ -1385,7 +1386,7 @@ test('Live Lineage v4 Card UI renders Repo Pitfall Radar (escort/dismiss), inval
     const pitRows = [...secPit.querySelectorAll('.agy-hlb-v4-item')];
     assert.equal(pitRows.length, 2);
     assert.match(pitRows[0].textContent || '', /pip install flash-attn → ABI mismatch/);
-    assert.match(pitRows[1].textContent || '', /Escorted ✓/);
+    assert.match(pitRows[1].textContent || '', /Active ✓/);
 
     pitRows[0].querySelector('.agy-hlb-radar-btn')?.click();
     secPit.querySelector('.agy-hlb-sec-hdr .agy-hlb-radar-btn')?.click();
@@ -1395,7 +1396,7 @@ test('Live Lineage v4 Card UI renders Repo Pitfall Radar (escort/dismiss), inval
 
     // Updating quant_anchor value (same count/revision) invalidates viewSig and re-renders
     card.render({ cid: 'ui-radar-1', expanded: true, loading: false, isZh: false, view: { ...baseView, v4Items: [{ id: 'v4:qa:1', kind: 'quant_anchor', metricOrKey: 'video_gain', value: '>=2.5', evidenceRef: '#S4' }] } });
-    assert.equal(card.el.querySelector('.agy-hlb-sec-anchors .agy-hlb-v4-main')?.textContent, 'video_gain = >=2.5');
+    assert.equal(card.el.querySelector('.agy-hlb-sec-anchors .agy-hlb-v4-main')?.textContent, 'video gain = >=2.5');
     assert.equal(secPit.hidden, true);
 
     // 1. Hop-0 schema:4 doc with v4Items: [] + old regex guardrails & raw Turn 1 rootGoal hides secGoal/secAnchors and renders clean empty note (ZH & EN)
@@ -1406,9 +1407,9 @@ test('Live Lineage v4 Card UI renders Repo Pitfall Radar (escort/dismiss), inval
     assert.equal((card.el.textContent || '').includes('接下来我想关注的一个点'), false);
     assert.equal((card.el.textContent || '').includes('旧正则误抓约束'), false);
     assert.equal(card.el.querySelector('.agy-hlb-empty')?.hidden, false);
-    assert.equal(card.el.querySelector('.agy-hlb-empty')?.textContent, '本会话暂无已验证硬事实 — 遇到明确否决、实证死路或关键指标时会自动捕获');
+    assert.equal(card.el.querySelector('.agy-hlb-empty')?.textContent, '本会话暂无任务谱系记录 — 遇到阶段进展、关键约定、已排除方案或核心指标时会自动捕获');
     card.render({ cid: 'ui-radar-1', expanded: true, loading: false, isZh: false, view: noisyV4View });
-    assert.equal(card.el.querySelector('.agy-hlb-empty')?.textContent, 'No verified session anchors yet — captured automatically on user vetoes, verified dead-ends, or locked metrics');
+    assert.equal(card.el.querySelector('.agy-hlb-empty')?.textContent, 'No task lineage records yet — captured automatically on milestones, key agreements, ruled-out approaches, or locked metrics');
     // Explicit userGoalOverride still renders in secGoal
     card.render({ cid: 'ui-radar-1', expanded: true, loading: false, isZh: true, view: { ...noisyV4View, userGoalOverride: '显式锁定目标' } });
     assert.equal(card.el.querySelector('.agy-hlb-sec-goal')?.hidden, false);
@@ -1424,13 +1425,13 @@ test('Live Lineage v4 Card UI renders Repo Pitfall Radar (escort/dismiss), inval
       barRt.write(null, { cid: 'hop0-snr', isZh: true, mainBox, handoff: barSignal });
       const barEl = dom.window.document.getElementById('agy-handoff-lineage-bar');
       assert.equal(barEl.getAttribute('data-lineage-mode'), 'charter');
-      assert.equal(barEl.querySelector('.agy-hlb-tag')?.textContent, '硬事实');
+      assert.equal(barEl.querySelector('.agy-hlb-tag')?.textContent, '任务谱系');
       assert.equal(barEl.querySelector('.agy-hlb-prefix')?.hidden, true);
-      assert.equal(barEl.querySelector('.agy-hlb-target')?.textContent, '暂无已验证硬事实');
-      assert.equal(barEl.querySelector('.agy-hlb-chip-veto')?.hidden, true);
+      assert.equal(barEl.querySelector('.agy-hlb-target')?.textContent, '暂无任务谱系记录');
+      assert.equal(barEl.querySelector('.agy-hlb-chip-agree')?.hidden, true);
       assert.equal((barEl.textContent || '').includes('接下来我想关注的一个点'), false);
       barEl.querySelector('.agy-hlb-expand')?.click();
-      assert.equal(barEl.querySelector('.agy-hlb-drawer .agy-hlb-empty')?.textContent, '本会话暂无已验证硬事实 — 遇到明确否决、实证死路或关键指标时会自动捕获');
+      assert.equal(barEl.querySelector('.agy-hlb-drawer .agy-hlb-empty')?.textContent, '本会话暂无任务谱系记录 — 遇到阶段进展、关键约定、已排除方案或核心指标时会自动捕获');
       assert.equal(barEl.querySelector('.agy-hlb-drawer .agy-hlb-sec-anchors')?.hidden, true);
 
       // 3b. Hop-0 with verified hard-fact counts hides prefix/target (compact chips only); DISCUSS_PENDING shows alignment copy
@@ -1438,7 +1439,7 @@ test('Live Lineage v4 Card UI renders Repo Pitfall Radar (escort/dismiss), inval
       barRt.write(null, { cid: 'hop0-v4', isZh: true, mainBox, handoff: barSignal });
       assert.equal(barEl.querySelector('.agy-hlb-target')?.hidden, true);
       assert.equal(barEl.querySelector('.agy-hlb-text')?.classList.contains('is-compact'), true);
-      assert.equal(barEl.querySelector('.agy-hlb-chip-veto')?.textContent, '1 否决');
+      assert.equal(barEl.querySelector('.agy-hlb-chip-agree')?.textContent, '1 约定');
       barSignal = { ...barSignal, cid: 'hop0-disc', charterSummary: { schema: 4, v4ItemCount: 0, vetoCount: 0, deadEndCount: 0, quantAnchorCount: 0, phase: 'DISCUSS_PENDING', rootGoal: '接下来我想关注的一个点...', hasSignal: true } };
       barRt.write(null, { cid: 'hop0-disc', isZh: true, mainBox, handoff: barSignal });
       assert.equal(barEl.querySelector('.agy-hlb-target')?.textContent, '等待讨论确认方案');

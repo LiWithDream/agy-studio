@@ -13,6 +13,7 @@ export {
   isZhUiConfigured,
   isAnchorsEnabled,
   isSafeBoundedRegex,
+  findGitRootsNoSpawn,
   findFastUpwardLocks,
   normalizeLocksSchema,
   resolveExistingPrefixRealpath,

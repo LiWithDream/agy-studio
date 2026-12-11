@@ -307,6 +307,12 @@ function buildFastPendingV4Preview(cid, paths, { cached, gitRoots, handoffLineag
   const vetoCount = v4Items.filter((it) => it.kind === 'user_veto').length;
   const deadEndCount = v4Items.filter((it) => it.kind === 'verified_dead_end').length;
   const quantAnchorCount = v4Items.filter((it) => it.kind === 'quant_anchor').length;
+  const agreementCount = vetoCount + quantAnchorCount;
+  const milestones = (validV4 && Array.isArray(diskDoc.milestones) ? diskDoc.milestones : []).filter(
+    (m) => m && m.id && !dismissedSet.has(m.id)
+  );
+  const milestoneCount = milestones.length;
+  const milestoneDoneCount = milestones.filter((m) => m.status === 'done').length;
   const latestReceipt = readEscortReceipts(cid, paths).latestReceipt || null;
   const hopIndex = Array.isArray(handoffLineage?.ancestors) ? handoffLineage.ancestors.length : 0;
   const hopCount = Math.max(hopIndex + 1, Array.isArray(handoffLineage?.chain) ? handoffLineage.chain.length : 1);
@@ -339,9 +345,12 @@ function buildFastPendingV4Preview(cid, paths, { cached, gitRoots, handoffLineag
       vetoCount,
       deadEndCount,
       quantAnchorCount,
+      agreementCount,
+      milestoneCount,
+      milestoneDoneCount,
       latestReceipt,
       repoPitfallCount: Array.isArray(repoPitfalls) ? repoPitfalls.length : 0,
-      hasSignal: Boolean(v4Items.length > 0 || latestReceipt || hopCount >= 2 || revision > 0),
+      hasSignal: Boolean(v4Items.length > 0 || milestoneCount > 0 || latestReceipt || hopCount >= 2 || revision > 0),
       pending: true,
     },
   };

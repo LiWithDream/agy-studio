@@ -14,7 +14,11 @@ export * from './repo-profile.mjs';`,
 export * from './shell-parser.mjs';`,
     },
   ],
-  'maga-anchors': [{ output: 'hooks/lib/core.gen.mjs', entry: "export * from './anchor-paths.mjs';" }],
+  'maga-anchors': [{
+    output: 'hooks/lib/core.gen.mjs',
+    entry: `export * from './anchor-paths.mjs';
+export { findGitRootsNoSpawn } from './git-paths.mjs';`,
+  }],
   'maga-auto-compact': [{
     output: 'hooks/core.gen.mjs',
     entry: `export * from './auto-compact-core.mjs';

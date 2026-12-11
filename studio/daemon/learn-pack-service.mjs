@@ -32,16 +32,31 @@ import {
   loadConversationWorktreeMap,
   normalizeRealPath,
 } from '../../core/daemon/worktrees.mjs';
-import { getRealPathPreserveCase } from '../../core/shared/git-paths.mjs';
+import { findGitRootsNoSpawn, getRealPathPreserveCase } from '../../core/shared/git-paths.mjs';
+import { getSafeCid } from '../../core/shared/proto-wire.mjs';
+import { redactSensitiveText } from '../../core/shared/redact.mjs';
 import { readAuthorizedProjectCatalog } from './inbox-git-scan.mjs';
 import {
   DEFAULT_MAX_HARVEST_BYTES,
   DEFAULT_MAX_USER_TURNS,
   extractCorrectionOutcomePairs,
   harvestTranscriptSignals,
+  isLearnEchoTranscript,
   scanRuleStructuralRot,
 } from './learn-harvest.mjs';
 import { renderLearnPackArchiveMarkdown, renderLearnPackPromptWithMeta } from './learn-prompt.mjs';
+import {
+  LINEAGE_V4_DIR_NAME,
+  V4_ANCHOR_KINDS,
+  computeLogicalAnchorKey,
+  filterAgainstActiveWorktreeRules,
+  listActiveRepoPitfalls,
+  normalizeCharterInlineText,
+  normalizeV4Item,
+  normalizeWorktreePathForStorage,
+  readRepoPitfallsSnapshotReadOnly,
+  verifyPrimaryParentChat,
+} from './lineage-anchors-v4.mjs';
 import { isSubagentConversationFromDb } from './opus-gate-service.mjs';
 import { sanitizeInline } from './receipt-transcript.mjs';
 
@@ -390,24 +405,317 @@ function yieldEventLoop() {
 function pruneOldArchiveFiles(packsDir, maxFiles = MAX_LEARN_PACK_ARCHIVES) {
   try {
     if (!fs.existsSync(packsDir)) return;
-    const files = fs
-      .readdirSync(packsDir, { withFileTypes: true })
-      .filter((ent) => ent.isFile() && ent.name.endsWith('.md'))
-      .map((ent) => {
-        const abs = path.join(packsDir, ent.name);
-        let mtimeMs = 0;
+    for (const ext of ['.md', '.json']) {
+      const files = fs
+        .readdirSync(packsDir, { withFileTypes: true })
+        .filter((ent) => ent.isFile() && ent.name.endsWith(ext))
+        .map((ent) => {
+          const abs = path.join(packsDir, ent.name);
+          let mtimeMs = 0;
+          try {
+            mtimeMs = fs.statSync(abs).mtimeMs || 0;
+          } catch {}
+          return { abs, mtimeMs };
+        })
+        .sort((a, b) => b.mtimeMs - a.mtimeMs);
+      for (const stale of files.slice(maxFiles)) {
         try {
-          mtimeMs = fs.statSync(abs).mtimeMs || 0;
+          fs.rmSync(stale.abs, { force: true });
         } catch {}
-        return { abs, mtimeMs };
-      })
-      .sort((a, b) => b.mtimeMs - a.mtimeMs);
-    for (const stale of files.slice(maxFiles)) {
-      try {
-        fs.rmSync(stale.abs, { force: true });
-      } catch {}
+      }
     }
   } catch {}
+}
+
+const VALID_TIER0_KIND_SET = new Set(V4_ANCHOR_KINDS);
+const MAX_DISMISSED_NEG_SIGNALS = 6;
+
+function isDisallowedLearnTier0Item(raw) {
+  if (!raw || typeof raw !== 'object') return true;
+  const kind = typeof raw.kind === 'string' ? raw.kind.trim() : '';
+  const source = typeof raw.source === 'string' ? raw.source.trim() : '';
+  const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+  if (kind === 'milestone' || source === 'update_steps' || id.startsWith('ms:')) return true;
+  if (source === 'learn_pivot' || id.startsWith('v4:pivot:')) return true;
+  return !VALID_TIER0_KIND_SET.has(kind);
+}
+
+function assertZeroMilestonesInLearnOutput(items) {
+  for (const it of items) {
+    if (!it || it.kind === 'milestone' || it.source === 'update_steps' || String(it.id || '').startsWith('ms:')) {
+      throw new Error('learn_pack_invariant_violation:milestone_leaked_into_tier0');
+    }
+  }
+}
+
+export function collectVerifiedLineageSignalsForLearn({
+  repoRoot = '',
+  stateDir = '',
+  windowStartMs = 0,
+  nowMs = Date.now(),
+  excludeCids = [],
+  primaryParentCheckFn = null,
+  conversationsDir = '',
+} = {}) {
+  const empty = {
+    verifiedRepoRoot: '',
+    tier0Verified: [],
+    tier0Candidates: [],
+    dismissedNegativeSignals: [],
+    olderTier0Count: 0,
+  };
+  if (!repoRoot || !stateDir) return empty;
+  const targetGit = findGitRootsNoSpawn(repoRoot);
+  if (!targetGit?.mainRoot) return empty;
+  const targetMainRoot = normalizeWorktreePathForStorage(targetGit.mainRoot);
+  if (!targetMainRoot) return empty;
+
+  const floorMs = Number(windowStartMs) > 0 ? Math.floor(Number(windowStartMs)) : 0;
+  const ceilMs = Number(nowMs) > 0 ? Math.floor(Number(nowMs)) : Date.now();
+  const excludeSet = new Set(
+    (Array.isArray(excludeCids) ? excludeCids : []).map((x) => String(x || '').trim()).filter(Boolean)
+  );
+  const primaryMemo = new Map();
+  const isAllowedPrimary = (rawCid) => {
+    const cid = getSafeCid(rawCid);
+    if (!cid || excludeSet.has(cid)) return false;
+    if (primaryMemo.has(cid)) return primaryMemo.get(cid);
+    let ok = false;
+    if (typeof primaryParentCheckFn === 'function') {
+      ok = Boolean(primaryParentCheckFn(cid));
+    } else if (conversationsDir && fs.existsSync(path.join(conversationsDir, `${cid}.db`))) {
+      ok = Boolean(verifyPrimaryParentChat(cid, { conversationsDir }).isPrimary);
+    } else {
+      ok = !isSubagentConversationFromDb(cid, { conversationsDir });
+    }
+    primaryMemo.set(cid, ok);
+    return ok;
+  };
+
+  const negativeByLower = new Map();
+  const addNegativeStatement = (rawStmt, idHint = '') => {
+    if (typeof idHint === 'string' && idHint.trim().startsWith('ms:')) return;
+    const clean = normalizeCharterInlineText(redactSensitiveText(String(rawStmt || '')), 200);
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (!negativeByLower.has(key)) negativeByLower.set(key, clean);
+  };
+
+  // 1. Read repo-pitfalls/<repoHash>.json strictly read-only (never mutate disk during Learn Pack)
+  const pitSnapshot = readRepoPitfallsSnapshotReadOnly(targetGit.mainRoot, { stateDir }, { now: ceilMs });
+  const activeRepoPitfalls = listActiveRepoPitfalls(targetGit.mainRoot, { stateDir }, { now: ceilMs, limit: 24, readOnly: true });
+  const pitfallDismissedSet = new Set(pitSnapshot.dismissedIds || []);
+  for (const dId of pitfallDismissedSet) {
+    if (pitSnapshot.dismissedStatements?.[dId]) addNegativeStatement(pitSnapshot.dismissedStatements[dId], dId);
+    const matchedRaw = (pitSnapshot.rawItems || []).find((it) => it && it.id === dId);
+    if (matchedRaw && !isDisallowedLearnTier0Item(matchedRaw)) addNegativeStatement(matchedRaw.statement, dId);
+  }
+
+  // 2. Scan lineage-v4/<cid>--*.json docs whose verified canonical mainRoot matches target repo
+  const matchedDocs = [];
+  const dismissedByCid = new Map();
+  const resolvedByCid = new Map();
+  const knownStatementById = new Map();
+  const addCidId = (map, cid, id) => {
+    if (!cid || !id) return;
+    let set = map.get(cid);
+    if (!set) {
+      set = new Set();
+      map.set(cid, set);
+    }
+    set.add(id);
+  };
+
+  const v4Dir = path.join(stateDir, LINEAGE_V4_DIR_NAME);
+  if (fs.existsSync(v4Dir)) {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(v4Dir, { withFileTypes: true });
+    } catch {}
+    for (const ent of entries) {
+      if (!ent.isFile() || !ent.name.endsWith('.json') || !ent.name.includes('--')) continue;
+      const base = ent.name.slice(0, -5);
+      const sepIdx = base.indexOf('--');
+      if (sepIdx <= 0) continue;
+      const fileCid = getSafeCid(base.slice(0, sepIdx));
+      if (!fileCid || !isAllowedPrimary(fileCid)) continue;
+      const doc = readJsonOrFallback(path.join(v4Dir, ent.name), null);
+      if (!doc || typeof doc !== 'object' || doc.schema !== 4) continue;
+      const docCid = getSafeCid(doc.cid) || fileCid;
+      if (docCid !== fileCid || !isAllowedPrimary(docCid)) continue;
+      if (doc.rootUserGoal && isLearnEchoTranscript(doc.rootUserGoal)) continue;
+
+      const wtCandidate = typeof doc.worktreePath === 'string' ? doc.worktreePath.trim() : '';
+      const fallbackVerified = typeof doc.verifiedRepoRoot === 'string' ? doc.verifiedRepoRoot.trim() : '';
+      const docGit = (wtCandidate ? findGitRootsNoSpawn(wtCandidate) : null)
+        || (fallbackVerified ? findGitRootsNoSpawn(fallbackVerified) : null);
+      if (!docGit?.mainRoot) continue;
+      if (normalizeWorktreePathForStorage(docGit.mainRoot) !== targetMainRoot) continue;
+
+      for (const id of Array.isArray(doc.dismissedIds) ? doc.dismissedIds : []) {
+        const cleanId = typeof id === 'string' ? id.trim() : '';
+        if (cleanId) addCidId(dismissedByCid, docCid, cleanId);
+      }
+      for (const id of Array.isArray(doc.resolvedIds) ? doc.resolvedIds : []) {
+        const cleanId = typeof id === 'string' ? id.trim() : '';
+        if (cleanId) addCidId(resolvedByCid, docCid, cleanId);
+      }
+      if (doc.dismissedStatements && typeof doc.dismissedStatements === 'object' && !Array.isArray(doc.dismissedStatements)) {
+        for (const [dId, dStmt] of Object.entries(doc.dismissedStatements)) {
+          addNegativeStatement(dStmt, dId);
+        }
+      }
+      for (const raw of Array.isArray(doc.v4Items) ? doc.v4Items : []) {
+        if (isDisallowedLearnTier0Item(raw)) continue;
+        if (raw.id && raw.statement) knownStatementById.set(String(raw.id), String(raw.statement));
+      }
+      matchedDocs.push({ docCid, doc });
+    }
+  }
+
+  // Surface any dismissedIds whose statement can be resolved from known sibling items
+  for (const dSet of dismissedByCid.values()) {
+    for (const dId of dSet) {
+      if (dId.startsWith('ms:')) continue;
+      if (knownStatementById.has(dId)) addNegativeStatement(knownStatementById.get(dId), dId);
+    }
+  }
+
+  let olderTier0Count = 0;
+  const groups = new Map(); // logicalKey -> merged group
+  const absorbCandidate = (raw, fallbackCid, fromRepoPitfall = false) => {
+    if (isDisallowedLearnTier0Item(raw)) return;
+    const norm = normalizeV4Item(raw, fallbackCid, { includeRevisions: false });
+    if (!norm || isDisallowedLearnTier0Item(norm)) return;
+    const originCid = getSafeCid(norm.cid) || fallbackCid;
+    if (!originCid || !isAllowedPrimary(originCid)) return;
+
+    const allIds = [norm.id, ...(Array.isArray(raw.supersededIds) ? raw.supersededIds : [])].filter(Boolean);
+    const isDismissed = allIds.some(
+      (id) => pitfallDismissedSet.has(id) || dismissedByCid.get(originCid)?.has(id) || dismissedByCid.get(fallbackCid)?.has(id)
+    );
+    if (isDismissed) {
+      addNegativeStatement(norm.statement, norm.id);
+      return;
+    }
+    const isResolved = allIds.some(
+      (id) => resolvedByCid.get(originCid)?.has(id) || resolvedByCid.get(fallbackCid)?.has(id)
+    );
+    if (isResolved) return;
+
+    const itemTs = Number(norm.createdAtMs) || 0;
+    if (itemTs <= 0) return;
+    if (itemTs <= floorMs) {
+      olderTier0Count += 1;
+      return;
+    }
+    if (itemTs > ceilMs) return;
+
+    const logicalKey = computeLogicalAnchorKey(norm);
+    if (!logicalKey) return;
+    const effectiveScope = fromRepoPitfall || norm.scope === 'repo' ? 'repo' : 'session';
+    const prev = groups.get(logicalKey);
+    if (!prev) {
+      groups.set(logicalKey, {
+        logicalKey,
+        item: { ...norm, cid: originCid, scope: effectiveScope },
+        originCids: new Set([originCid]),
+        lastTs: itemTs,
+      });
+      return;
+    }
+    prev.originCids.add(originCid);
+    if (effectiveScope === 'repo') prev.item.scope = 'repo';
+    if (norm.reopenIf && !prev.item.reopenIf) prev.item.reopenIf = norm.reopenIf;
+    if (norm.detail && !prev.item.detail) prev.item.detail = norm.detail;
+    if (itemTs > prev.lastTs) {
+      prev.lastTs = itemTs;
+      prev.item = {
+        ...norm,
+        cid: originCid,
+        scope: prev.item.scope === 'repo' || effectiveScope === 'repo' ? 'repo' : 'session',
+        ...((norm.reopenIf || prev.item.reopenIf) ? { reopenIf: norm.reopenIf || prev.item.reopenIf } : {}),
+        ...((norm.detail || prev.item.detail) ? { detail: norm.detail || prev.item.detail } : {}),
+      };
+    }
+  };
+
+  for (const pit of activeRepoPitfalls) {
+    absorbCandidate(pit, getSafeCid(pit?.cid), true);
+  }
+  for (const { docCid, doc } of matchedDocs) {
+    // Strictly read doc.v4Items ONLY — NEVER read doc.milestones!
+    for (const raw of Array.isArray(doc.v4Items) ? doc.v4Items : []) {
+      absorbCandidate(raw, docCid, false);
+    }
+  }
+
+  const groupedItems = [...groups.values()].map((g) => ({
+    ...g.item,
+    logicalKey: g.logicalKey,
+    cids: [...g.originCids].sort(),
+    chatCount: g.originCids.size,
+    createdAtMs: g.lastTs,
+    lastTs: g.lastTs,
+  }));
+
+  const uncovItems = filterAgainstActiveWorktreeRules(groupedItems, repoRoot);
+  const tier0Verified = [];
+  const tier0Candidates = [];
+  for (const it of uncovItems) {
+    if (isDisallowedLearnTier0Item(it)) continue;
+    if (it.kind === 'quant_anchor') {
+      tier0Candidates.push({
+        ...it,
+        tier: 'tier0_candidate',
+        classification: 'reference_metric',
+        isRecurring: false,
+      });
+      continue;
+    }
+    const isRepoDeadEnd = it.kind === 'verified_dead_end' && it.scope === 'repo';
+    const isCorroborated = it.chatCount >= 2;
+    if (isRepoDeadEnd || isCorroborated) {
+      tier0Verified.push({
+        ...it,
+        tier: 'tier0_verified',
+        classification: isRepoDeadEnd ? 'verified_repo_dead_end' : 'corroborated_cross_session',
+        isRecurring: isCorroborated,
+      });
+    } else if (it.kind === 'user_veto') {
+      tier0Candidates.push({
+        ...it,
+        tier: 'tier0_candidate',
+        classification: 'candidate',
+        isRecurring: false,
+      });
+    }
+  }
+
+  assertZeroMilestonesInLearnOutput(tier0Verified);
+  assertZeroMilestonesInLearnOutput(tier0Candidates);
+
+  tier0Verified.sort(
+    (a, b) =>
+      ((b.kind === 'verified_dead_end' && b.scope === 'repo' ? 1 : 0) - (a.kind === 'verified_dead_end' && a.scope === 'repo' ? 1 : 0)) ||
+      (b.chatCount - a.chatCount) ||
+      (b.lastTs - a.lastTs) ||
+      a.id.localeCompare(b.id)
+  );
+  tier0Candidates.sort(
+    (a, b) =>
+      ((a.kind === 'user_veto' ? 0 : 1) - (b.kind === 'user_veto' ? 0 : 1)) ||
+      (b.lastTs - a.lastTs) ||
+      a.id.localeCompare(b.id)
+  );
+
+  return {
+    verifiedRepoRoot: targetMainRoot,
+    tier0Verified,
+    tier0Candidates,
+    dismissedNegativeSignals: [...negativeByLower.values()].slice(0, MAX_DISMISSED_NEG_SIGNALS),
+    olderTier0Count,
+  };
 }
 
 export async function buildLearnPackAsync(payload = {}, opts = {}) {
@@ -573,11 +881,41 @@ export async function buildLearnPackAsync(payload = {}, opts = {}) {
     }
   }
 
+  const verifiedAnchorsRaw = resolvedDir
+    ? collectVerifiedLineageSignalsForLearn({
+        repoRoot: resolvedDir,
+        stateDir: dirs.stateDir,
+        windowStartMs: effectiveFloorMs,
+        nowMs,
+        excludeCids: activeState.learnSessionCids,
+        conversationsDir: dirs.conversationsDir,
+        primaryParentCheckFn: opts.primaryParentCheckFn,
+      })
+    : {
+        verifiedRepoRoot: '',
+        tier0Verified: [],
+        tier0Candidates: [],
+        dismissedNegativeSignals: [],
+        olderTier0Count: 0,
+      };
+  olderSignalCount += verifiedAnchorsRaw.olderTier0Count || 0;
+  const verifiedAnchors = {
+    tier0Verified: verifiedAnchorsRaw.tier0Verified,
+    tier0Candidates: verifiedAnchorsRaw.tier0Candidates,
+    dismissedNegativeSignals: verifiedAnchorsRaw.dismissedNegativeSignals,
+  };
+  for (const item of [...verifiedAnchors.tier0Verified, ...verifiedAnchors.tier0Candidates]) {
+    const ts = Number(item?.createdAtMs || item?.lastTs) || 0;
+    if (ts > maxObservedTs) maxObservedTs = ts;
+  }
+  const verifiedAnchorCount = verifiedAnchors.tier0Verified.length + verifiedAnchors.tier0Candidates.length;
+
   if (
     allPivots.length === 0 &&
     chatInterventions.length === 0 &&
     correctionOutcomePairs.length === 0 &&
-    structuralRotFindings.length === 0
+    structuralRotFindings.length === 0 &&
+    verifiedAnchorCount === 0
   ) {
     return {
       ok: true,
@@ -591,10 +929,12 @@ export async function buildLearnPackAsync(payload = {}, opts = {}) {
       hasOlderInWindow: olderSignalCount > 0,
       correctionPairCount: 0,
       structuralRotCount: 0,
+      verifiedAnchorCount: 0,
     };
   }
 
-  const packMode = recurringPivots.length > 0 ? 'recurring' : 'singletons-only';
+  const packMode =
+    recurringPivots.length > 0 || verifiedAnchors.tier0Verified.length > 0 ? 'recurring' : 'singletons-only';
   const curTargetHashes = snapshotGovernanceTargetHashes(resolvedDir, { homeDir: dirs.homeDir });
   const priorPromotedDiff = diffTargetHashes(activeState.targetHashes, curTargetHashes);
   const routingTable = await inspectGovernanceRoutingAsync(resolvedDir, { execGitAsync: opts.execGitAsync });
@@ -602,6 +942,7 @@ export async function buildLearnPackAsync(payload = {}, opts = {}) {
   const packId = `lp-${nowMs}-${crypto.randomBytes(3).toString('hex')}`;
   const packsDir = path.join(dirs.stateDir, 'learn-packs');
   const archivePath = path.join(packsDir, `${effectiveKey}-${nowMs}.md`);
+  const archiveJsonPath = path.join(packsDir, `${effectiveKey}-${nowMs}.json`);
   const generatedAtIso = new Date(nowMs).toISOString();
 
   const archiveMd = renderLearnPackArchiveMarkdown({
@@ -612,6 +953,7 @@ export async function buildLearnPackAsync(payload = {}, opts = {}) {
     windowDays,
     scannedChats,
     packMode,
+    verifiedAnchors,
     recurringPivots,
     singletonPivots,
     chatInterventions,
@@ -621,10 +963,36 @@ export async function buildLearnPackAsync(payload = {}, opts = {}) {
     priorPromotedDiff,
   });
 
+  const archiveJsonPayload = {
+    schema: 1,
+    packId,
+    generatedAtIso,
+    projectKey: effectiveKey,
+    projectId,
+    projectName,
+    repoRoot: resolvedDir,
+    windowDays,
+    scannedChats,
+    packMode,
+    verifiedAnchors,
+    counts: {
+      recurringCount: recurringPivots.length,
+      singletonCount: singletonPivots.length,
+      interventionChatCount: chatInterventions.length,
+      correctionPairCount: correctionOutcomePairs.length,
+      structuralRotCount: structuralRotFindings.length,
+      verifiedAnchorCount,
+      tier0VerifiedCount: verifiedAnchors.tier0Verified.length,
+      tier0CandidateCount: verifiedAnchors.tier0Candidates.length,
+    },
+  };
+
   fs.mkdirSync(packsDir, { recursive: true });
   writeAtomicUtf8(archivePath, archiveMd);
+  writeAtomicUtf8(archiveJsonPath, `${JSON.stringify(archiveJsonPayload, null, 2)}\n`);
   try {
     fs.chmodSync(archivePath, 0o600);
+    fs.chmodSync(archiveJsonPath, 0o600);
   } catch {}
   pruneOldArchiveFiles(packsDir);
 
@@ -634,6 +1002,7 @@ export async function buildLearnPackAsync(payload = {}, opts = {}) {
     windowDays,
     scannedChats,
     packMode,
+    verifiedAnchors,
     recurringPivots,
     singletonPivots,
     chatInterventions,
@@ -684,6 +1053,7 @@ export async function buildLearnPackAsync(payload = {}, opts = {}) {
     projectName,
     repoRoot: resolvedDir,
     archivePath,
+    archiveJsonPath,
     prompt: promptMeta.prompt,
     omittedCount: promptMeta.omittedCount,
     scannedChats,
@@ -692,6 +1062,10 @@ export async function buildLearnPackAsync(payload = {}, opts = {}) {
     interventionChatCount: chatInterventions.length,
     correctionPairCount: correctionOutcomePairs.length,
     structuralRotCount: structuralRotFindings.length,
+    verifiedAnchorCount,
+    tier0VerifiedCount: verifiedAnchors.tier0Verified.length,
+    tier0CandidateCount: verifiedAnchors.tier0Candidates.length,
+    verifiedAnchors,
     nextWatermarkMs,
     targetHashes: curTargetHashes,
     priorPromotedDiff,

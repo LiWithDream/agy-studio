@@ -631,7 +631,7 @@ test('Contract 10: active-worktree AGENTS.md local dedup preserves polarity, num
   }
 });
 
-test('Contract 11: CHECKPOINT diff abstention, one-shot boundary, <=4 items / <=500 tok ceiling, high-water nudge & escort receipt pill', () => {
+test('Contract 11: CHECKPOINT diff abstention, one-shot boundary, <=6 items / <=750 tok ceiling, high-water nudge & escort receipt pill', () => {
   const env = makeTempEnv('agy-v4-c11-');
   const [cidDiff, cidAbstain, cidNudge] = ['v4-reanchor-1', 'v4-abstain-1', 'v4-nudge-1'];
   try {
@@ -641,27 +641,29 @@ test('Contract 11: CHECKPOINT diff abstention, one-shot boundary, <=4 items / <=
       checkpoints: [{ idx: 42, status: 3, text: cpText }],
     });
 
-    const sixItems = [
+    const nineItems = [
       { id: 'cov-quant', kind: 'quant_anchor', statement: 'Locked learning rate', metricOrKey: 'lr', value: '1e-4', evidenceRef: 'turn#1', stepIdx: 1 },
       { id: 'cov-veto', kind: 'user_veto', statement: 'Never use Redis cache in daemon', evidenceRef: 'turn#2', stepIdx: 2 },
       { id: 'om-v1', kind: 'user_veto', statement: 'Never auto-substitute Opus with Carbon', evidenceRef: 'turn#3', stepIdx: 3 },
       { id: 'om-v2', kind: 'user_veto', statement: 'Keep Pure-DOM with zero innerHTML in modules', evidenceRef: 'turn#4', stepIdx: 4 },
       { id: 'om-d1', kind: 'verified_dead_end', statement: 'Avoid fs.watch recursive on Linux CI', tried: 'fs.watch({recursive:true})', whyFailed: 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM', evidenceRef: 'cmd#5', stepIdx: 5 },
       { id: 'om-d2', kind: 'verified_dead_end', statement: 'Avoid sqlite immutable=1 when -wal exists', tried: 'immutable=1 open', whyFailed: 'stale read missed recent WAL commit', evidenceRef: 'cmd#6', stepIdx: 6 },
-      { id: 'om-q1', kind: 'quant_anchor', statement: 'Cap prompt tokens at 500', metricOrKey: 'max_reanchor_tokens', value: '500', evidenceRef: 'turn#7', stepIdx: 7 },
+      { id: 'om-q1', kind: 'quant_anchor', statement: 'Cap prompt tokens at 750', metricOrKey: 'max_reanchor_tokens', value: '750', evidenceRef: 'turn#7', stepIdx: 7 },
+      { id: 'om-q2', kind: 'quant_anchor', statement: 'Keep max items at 6', metricOrKey: 'max_reanchor_items', value: '6', evidenceRef: 'turn#8', stepIdx: 8 },
+      { id: 'om-q3', kind: 'quant_anchor', statement: 'Keep detail cap at 480', metricOrKey: 'max_detail_chars', value: '480', evidenceRef: 'turn#9', stepIdx: 9 },
     ];
 
     const pkt = publishPostCompactionReanchorPacket(
       cidDiff,
-      { version: 7, worktreePath: env.root, v4Items: sixItems, dismissedIds: [], resolvedIds: [] },
+      { version: 7, worktreePath: env.root, v4Items: nineItems, dismissedIds: [], resolvedIds: [] },
       env.paths,
       { verifiedWorktree: env.root, evidenceWatermark: '1234:5678', ...env.opts }
     );
     assert.equal(pkt.schema, 4);
     assert.equal(pkt.completedCheckpointIdx, 42);
     assert.equal(pkt.memoryVersion, 7);
-    assert.ok(pkt.items.length <= 4 && pkt.items.length === 4, 'must cap omitted items at <= 4');
-    assert.ok(pkt.tokenEstimate > 0 && pkt.tokenEstimate <= 500, 'must stay <= 500 tokens');
+    assert.ok(pkt.items.length <= 6 && pkt.items.length === 6, 'must cap omitted items at <= 6');
+    assert.ok(pkt.tokenEstimate > 0 && pkt.tokenEstimate <= 750, 'must stay <= 750 tokens');
     assert.equal(pkt.items.some((x) => x.id === 'cov-quant' || x.id === 'cov-veto'), false, 'checkpoint-covered items must be omitted');
 
     const pre1 = evaluatePreInvocationCharterSync(
@@ -688,7 +690,7 @@ test('Contract 11: CHECKPOINT diff abstention, one-shot boundary, <=4 items / <=
     const parsedRec = readEscortReceipts(cidDiff, env.paths);
     assert.equal(parsedRec.latestReceipt?.type, 'reanchor_injected', 'latestReceipt must come from latest INJECTED event, not abstained');
     assert.equal(parsedRec.latestReceipt?.completedCheckpointIdx, 42);
-    assert.equal(parsedRec.latestReceipt?.items?.length, 4);
+    assert.equal(parsedRec.latestReceipt?.items?.length, 6);
 
     // Full checkpoint coverage -> abstains cleanly
     createConvDb(env.conversationsDir, cidAbstain, {
@@ -697,7 +699,7 @@ test('Contract 11: CHECKPOINT diff abstention, one-shot boundary, <=4 items / <=
     });
     const abstainPkt = publishPostCompactionReanchorPacket(
       cidAbstain,
-      { version: 2, worktreePath: env.root, v4Items: sixItems.slice(0, 2), dismissedIds: [], resolvedIds: [] },
+      { version: 2, worktreePath: env.root, v4Items: nineItems.slice(0, 2), dismissedIds: [], resolvedIds: [] },
       env.paths,
       { verifiedWorktree: env.root, ...env.opts }
     );
@@ -1271,7 +1273,7 @@ test('Regression P1-D: dismissing radar-only Hop-0 uses radar key without silenc
       await new Promise((r) => setTimeout(r, 25));
       barRt.sync();
       assert.equal(bar.hidden, false, 'dismissing radar must NOT silence subsequent reanchor_injected receipt');
-      assert.match(bar.querySelector('.agy-hlb-receipt-chip')?.textContent || '', /压缩 #1 已补注 1 条/);
+      assert.match(bar.querySelector('.agy-hlb-receipt-chip')?.textContent || '', /压缩 #1 已续接 1 项/);
 
       // Repo-escort receipt dismiss button routes to onDismissRepoPitfall (not onDismissV4Item)
       const calls = [];

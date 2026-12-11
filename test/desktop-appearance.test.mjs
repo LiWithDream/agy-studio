@@ -966,3 +966,332 @@ test('RPC contract, typed client, state-gc registry, and studio domain dispatche
   assert.equal(wpState.status, 'active');
   assert.equal(wpState.owner, 'studio/daemon/appearance-service.mjs');
 });
+
+test('v3 polish: preset mode/tone propagation, adaptive contrast scrim, accent unification & focus-visible CSS', async (t) => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ap-v3-tone-'));
+  clearAppearanceCache();
+  t.after(() => {
+    clearAppearanceCache();
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  });
+
+  // 1. Daemon single-preset & all-presets responses expose backward-compatible mode metadata
+  assert.equal(getAppearanceWallpaper({ id: 'wp-01' }, { stateDir }).mode, 'dark');
+  assert.equal(getAppearanceWallpaper({ id: 'wp-02' }, { stateDir }).mode, 'both');
+  assert.equal(getAppearanceWallpaper({ id: 'wp-04' }, { stateDir }).mode, 'light');
+  assert.equal(getAppearanceWallpaper({ id: 'wp-07' }, { stateDir }).mode, 'light');
+  const allPresets = getAppearanceWallpaper({ includeAllPresets: true }, { stateDir });
+  assert.equal(allPresets.presets.every((p) => ['dark', 'light', 'both'].includes(p.mode)), true);
+
+  // 2. Runtime sets data-agy-wp-tone for presets and removes it for custom / none / reset / dispose
+  const dom = new JSDOM('<!doctype html><html><body><div id="root">app</div></body></html>');
+  const doc = dom.window.document;
+  const rootEl = doc.documentElement;
+  const studioPrefs = makeMockStudioPrefs();
+  const imgUrl = `data:image/jpeg;base64,${makeJpegBuffer(24).toString('base64')}`;
+  const customPng = `data:image/png;base64,${makePngBuffer(24).toString('base64')}`;
+  const rpc = createRpcClient({
+    call: async (action, payload) => {
+      if (action === 'studio.appearance.get') {
+        if (payload.id === 'wp-04') return { ok: true, id: 'wp-04', mode: 'light', dataUrl: imgUrl, hasCustom: false };
+        if (payload.id === 'wp-01') return { ok: true, id: 'wp-01', mode: 'dark', dataUrl: imgUrl, hasCustom: false };
+        if (payload.id === 'wp-02') return { ok: true, id: 'wp-02', mode: 'both', dataUrl: imgUrl, hasCustom: false };
+      }
+      if (action === 'studio.appearance.upload') {
+        return { ok: true, id: 'custom', ext: 'png', mime: 'image/png', bytes: 24, updatedAt: Date.now(), hasCustom: true };
+      }
+      if (action === 'studio.appearance.clear') return { ok: true, cleared: true, hasCustom: false };
+      return { ok: false, error: 'unknown' };
+    },
+  });
+
+  try {
+    const rt = createAppearanceRuntime({ studioPrefs, rpc, doc });
+    assert.equal(rootEl.getAttribute('data-agy-wp-tone'), null);
+
+    studioPrefs.patch({ appearanceWallpaper: 'wp-04' });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(rootEl.getAttribute('data-agy-wp-tone'), 'light');
+
+    studioPrefs.patch({ appearanceWallpaper: 'wp-01' });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(rootEl.getAttribute('data-agy-wp-tone'), 'dark');
+
+    studioPrefs.patch({ appearanceWallpaper: 'wp-02' });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(rootEl.getAttribute('data-agy-wp-tone'), 'both');
+
+    await rt.uploadCustom(customPng, 'desk.png');
+    assert.equal(rootEl.getAttribute('data-agy-wallpaper'), 'on');
+    assert.equal(rootEl.getAttribute('data-agy-wp-tone'), null, 'custom wallpaper must clear data-agy-wp-tone');
+
+    studioPrefs.patch({ appearanceWallpaper: 'wp-04' });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(rootEl.getAttribute('data-agy-wp-tone'), 'light');
+
+    studioPrefs.patch({ appearanceWallpaper: 'none' });
+    assert.equal(rootEl.getAttribute('data-agy-wp-tone'), null, 'none wallpaper must remove data-agy-wp-tone');
+
+    studioPrefs.patch({ appearanceWallpaper: 'wp-01' });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(rootEl.getAttribute('data-agy-wp-tone'), 'dark');
+    rt.dispose();
+    assert.equal(rootEl.getAttribute('data-agy-wp-tone'), null, 'dispose must remove data-agy-wp-tone');
+  } finally {
+    dom.window.close();
+  }
+
+  // 3. appearance.css adaptive contrast scrim, drop-active ring & :focus-visible rules
+  const appearanceCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'appearance.css'), 'utf8');
+  assert.match(
+    appearanceCss,
+    /#agy-appearance-bg-scrim\s*\{[^}]*clamp\(\s*var\(--agy-wp-dim-min,\s*0\),\s*calc\(var\(--agy-wp-dim,\s*0\.35\)\s*\+\s*var\(--agy-wp-dim-boost,\s*0\)\),\s*var\(--agy-wp-dim-max,\s*0\.85\)\s*\)/,
+    'scrim must clamp user --agy-wp-dim with adaptive tone boost/floor/ceiling'
+  );
+  assert.match(
+    appearanceCss,
+    /html\[data-agy-wallpaper="on"\]\[data-ag-theme-mode="dark"\]\[data-agy-wp-tone="light"\][^{]*\{[^}]*--agy-wp-dim-min\s*:\s*0\.\d+[^}]*--agy-wp-dim-boost\s*:\s*0\.\d+/,
+    'light wallpaper in dark mode must lift scrim floor & boost'
+  );
+  assert.match(
+    appearanceCss,
+    /html\[data-agy-wallpaper="on"\]:not\(\[data-ag-theme-mode="dark"\]\):not\(\.dark\)\[data-agy-wp-tone="dark"\][^{]*\{[^}]*--agy-wp-dim-min\s*:\s*0\.\d+[^}]*--agy-wp-dim-boost\s*:\s*0\.\d+/,
+    'dark wallpaper in light mode must lift scrim floor & boost'
+  );
+  assert.match(
+    appearanceCss,
+    /\.agy-ap-preview\.agy-ap-drop-active,\s*\n\.agy-ap-grid\.agy-ap-drop-active\s*\{[^}]*var\(--agy-accent,\s*#2F75C3\)/,
+    'drop-active highlight ring must use --agy-accent'
+  );
+  assert.match(
+    appearanceCss,
+    /\.agy-ap-tile:focus-visible,[\s\S]*?\.agy-ap-swatch:focus-visible,[\s\S]*?\.agy-ap-range:focus-visible,[\s\S]*?\.agy-ms-seg-btn:focus-visible,[\s\S]*?\.agy-ms-btn:focus-visible\s*\{[^}]*outline\s*:\s*2px\s+solid\s+var\(--agy-accent,\s*#2F75C3\)\s*;[^}]*outline-offset\s*:\s*2px\s*;/,
+    'appearance.css must declare :focus-visible accent outlines on tiles, swatches, sliders, radius segs & action buttons'
+  );
+
+  // 4. sidebar-projects.css & composer-bar-undo.css unify interactive accent blues onto --agy-accent* vars
+  for (const rel of ['studio/styles/sidebar-projects.css', 'studio/styles/composer-bar-undo.css']) {
+    const css = fs.readFileSync(path.join(REPO, rel), 'utf8');
+    assert.equal(css.includes(':has('), false, `${rel} must contain zero :has()`);
+    assert.ok(css.includes('var(--agy-accent'), `${rel} must consume canonical --agy-accent* custom properties`);
+    // Strip fallback values inside var(--agy-accent*, ...) and verify no standalone hardcoded accent blues remain
+    const withoutAccentVarFallbacks = css.replace(/var\(--agy-accent(?:-[a-z]+)?,\s*[^)]+\)/g, 'var(--agy-accent)');
+    assert.equal(
+      /#(?:2F75C3|2F71E3|1D5AA8|60A5FA|7BB7F8|7CB4F5)\b|rgba\(\s*(?:47,\s*117,\s*195|96,\s*165,\s*250)\s*,/i.test(
+        withoutAccentVarFallbacks
+      ),
+      false,
+      `${rel} must not retain standalone hardcoded accent blues outside --agy-accent* var fallbacks`
+    );
+  }
+});
+
+test('v3 polish: drag-and-drop upload, non-image drop rejection, scoped clipboard paste & radiogroup keyboard nav', async () => {
+  const dom = new JSDOM(
+    '<!doctype html><html><body><aside id="agy-maga-settings-drawer" data-open="1"><div id="agy-maga-settings-root"></div></aside><input id="unrelated-input" type="text" /></body></html>'
+  );
+  await withDomGlobals(dom, async () => {
+    const doc = dom.window.document;
+    const drawer = doc.getElementById('agy-maga-settings-drawer');
+    const root = doc.getElementById('agy-maga-settings-root');
+    const unrelatedInput = doc.getElementById('unrelated-input');
+    const L = (_zh, en) => en;
+
+    const studioPrefs = makeMockStudioPrefs({
+      appearanceWallpaper: 'wp-01',
+      appearanceRadiusScale: 'default',
+      appearanceAccent: 'default',
+    });
+    const uploadCalls = [];
+    const cacheState = { thumbs: {}, hasCustom: false, loaded: true, loading: false };
+    const appearance = {
+      getCacheState: () => ({ ...cacheState, thumbs: { ...cacheState.thumbs } }),
+      getCachedDataUrl: (id) => cacheState.thumbs[id] || '',
+      uploadCustom: async (dataUrl, fileName) => {
+        uploadCalls.push({ dataUrl, fileName });
+        cacheState.hasCustom = true;
+        cacheState.thumbs.custom = dataUrl;
+        studioPrefs.patch({ appearanceWallpaper: 'custom' }, { immediate: true });
+        return { ok: true, id: 'custom', dataUrl, hasCustom: true };
+      },
+    };
+    const state = {};
+    const toasts = [];
+    const render = () => {
+      root.replaceChildren(
+        renderSettingsViewBody('appearance-studio', {
+          p: studioPrefs.get(),
+          base: { modules: {}, cjkFontScale: '95' },
+          catalog: {},
+          state,
+          viewCtx: { state, appearance, L, doc },
+        })
+      );
+    };
+    // Mirror live studio-settings behavior: prefs patch triggers DOM replaceChildren re-render
+    studioPrefs.subscribe(() => render());
+
+    const disposeEvents = bindSettingsRootEvents(root, {
+      studioPrefs,
+      state,
+      appearance,
+      pushView: () => {},
+      popView: () => {},
+      closeDrawer: () => {},
+      renderActiveHost: () => render(),
+      flashToast: (zh, en, tone = 'ok') => toasts.push({ zh, en, tone }),
+    });
+    render();
+
+    // 1. Localized drag/paste hints (EN & ZH)
+    assert.equal(root.querySelector('[data-ap-drop-hint]')?.textContent, 'Drop / Paste image');
+    const zhFrag = renderL3AppearanceStudio(studioPrefs.get(), { state, appearance, L: (zh) => zh, doc });
+    const zhWrap = doc.createElement('div');
+    zhWrap.appendChild(zhFrag);
+    assert.equal(zhWrap.querySelector('[data-ap-drop-hint]')?.textContent, '拖拽 / 粘贴图片');
+
+    // 2. Dragenter / dragover / dragleave highlight & child-target flicker guard on .agy-ap-preview
+    const preview = root.querySelector('.agy-ap-preview');
+    const previewCard = root.querySelector('.agy-ap-preview-card');
+    preview.dispatchEvent(new dom.window.Event('dragenter', { bubbles: true, cancelable: true }));
+    assert.equal(preview.classList.contains('agy-ap-drop-active'), true);
+    const innerLeave = new dom.window.Event('dragleave', { bubbles: true, cancelable: true });
+    Object.defineProperty(innerLeave, 'relatedTarget', { value: previewCard });
+    preview.dispatchEvent(innerLeave);
+    assert.equal(preview.classList.contains('agy-ap-drop-active'), true, 'moving into child must not clear drop highlight');
+    preview.dispatchEvent(new dom.window.Event('dragleave', { bubbles: true, cancelable: true }));
+    assert.equal(preview.classList.contains('agy-ap-drop-active'), false);
+
+    // 3. Non-image drop rejection (text file & empty transfer) on .agy-ap-grid
+    const grid = root.querySelector('.agy-ap-grid');
+    grid.dispatchEvent(new dom.window.Event('dragover', { bubbles: true, cancelable: true }));
+    assert.equal(grid.classList.contains('agy-ap-drop-active'), true);
+    const badDrop = new dom.window.Event('drop', { bubbles: true, cancelable: true });
+    Object.defineProperty(badDrop, 'dataTransfer', {
+      value: { files: [new dom.window.File(['hello'], 'notes.txt', { type: 'text/plain' })] },
+    });
+    grid.dispatchEvent(badDrop);
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(grid.classList.contains('agy-ap-drop-active'), false);
+    assert.equal(uploadCalls.length, 0);
+    assert.equal(toasts.at(-1)?.tone, 'error');
+
+    const emptyDrop = new dom.window.Event('drop', { bubbles: true, cancelable: true });
+    Object.defineProperty(emptyDrop, 'dataTransfer', { value: { files: [], items: [{ kind: 'string', type: 'text/plain' }] } });
+    preview.dispatchEvent(emptyDrop);
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(uploadCalls.length, 0);
+    assert.equal(toasts.at(-1)?.tone, 'error');
+
+    // 4. Valid PNG drop on .agy-ap-preview uploads custom wallpaper
+    const goodDrop = new dom.window.Event('drop', { bubbles: true, cancelable: true });
+    Object.defineProperty(goodDrop, 'dataTransfer', {
+      value: { files: [new dom.window.File([makePngBuffer(32)], 'drop.png', { type: 'image/png' })] },
+    });
+    preview.dispatchEvent(goodDrop);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(uploadCalls.length, 1);
+    assert.equal(uploadCalls[0].fileName, 'drop.png');
+    assert.ok(uploadCalls[0].dataUrl.startsWith('data:image/png;base64,'));
+    assert.equal(studioPrefs.get().appearanceWallpaper, 'custom');
+
+    // 5. Clipboard paste: uploads WebP blob when Appearance Studio active; ignores unrelated text input, plain text, closed drawer & disposed root
+    const dispatchPaste = (target, clipboardData) => {
+      const ev = new dom.window.Event('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, 'clipboardData', { value: clipboardData });
+      target.dispatchEvent(ev);
+      return ev;
+    };
+
+    const webpBlob = new dom.window.Blob([makeWebpBuffer(32)], { type: 'image/webp' });
+    const pasteOk = dispatchPaste(doc.body, { items: [{ kind: 'file', type: 'image/webp', getAsFile: () => webpBlob }] });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(pasteOk.defaultPrevented, true);
+    assert.equal(uploadCalls.length, 2);
+    assert.ok(uploadCalls[1].dataUrl.startsWith('data:image/webp;base64,'));
+
+    // Plain-text paste must pass through untouched (no preventDefault, no error toast)
+    const toastCountBeforeText = toasts.length;
+    const textPaste = dispatchPaste(doc.body, { files: [], items: [{ kind: 'string', type: 'text/plain' }] });
+    assert.equal(textPaste.defaultPrevented, false);
+    assert.equal(toasts.length, toastCountBeforeText);
+
+    // Focus inside unrelated text input must NOT be intercepted
+    unrelatedInput.focus();
+    const inputPaste = dispatchPaste(unrelatedInput, { files: [new dom.window.File([makePngBuffer(24)], 'in.png', { type: 'image/png' })] });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(inputPaste.defaultPrevented, false);
+    assert.equal(uploadCalls.length, 2);
+    unrelatedInput.blur();
+
+    // Closed drawer must NOT intercept paste
+    drawer.removeAttribute('data-open');
+    const closedPaste = dispatchPaste(doc.body, { files: [new dom.window.File([makePngBuffer(24)], 'closed.png', { type: 'image/png' })] });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(closedPaste.defaultPrevented, false);
+    assert.equal(uploadCalls.length, 2);
+    drawer.setAttribute('data-open', '1');
+
+    // 6. Radiogroup keyboard nav (ArrowRight/Down/Left/Up, Home, End, wrap & live re-render focus preservation)
+    const pressKey = (el, key) => {
+      el.focus();
+      const ev = new dom.window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      el.dispatchEvent(ev);
+      return ev;
+    };
+
+    // Wallpaper tiles: currently 'custom' (index 1 of 12); ArrowRight -> wp-01, Home -> none, ArrowLeft wraps -> wp-10, End -> wp-10
+    pressKey(root.querySelector('[data-ms-wp="custom"]'), 'ArrowRight');
+    assert.equal(studioPrefs.get().appearanceWallpaper, 'wp-01');
+    assert.equal(doc.activeElement?.getAttribute('data-ms-wp'), 'wp-01');
+
+    pressKey(doc.activeElement, 'Home');
+    assert.equal(studioPrefs.get().appearanceWallpaper, 'none');
+    assert.equal(doc.activeElement?.getAttribute('data-ms-wp'), 'none');
+
+    pressKey(doc.activeElement, 'ArrowLeft');
+    assert.equal(studioPrefs.get().appearanceWallpaper, 'wp-10');
+    assert.equal(doc.activeElement?.getAttribute('data-ms-wp'), 'wp-10');
+
+    pressKey(doc.activeElement, 'ArrowDown');
+    assert.equal(studioPrefs.get().appearanceWallpaper, 'none', 'ArrowDown from last tile wraps to first');
+    assert.equal(doc.activeElement?.getAttribute('data-ms-wp'), 'none');
+
+    pressKey(doc.activeElement, 'End');
+    assert.equal(studioPrefs.get().appearanceWallpaper, 'wp-10');
+    assert.equal(doc.activeElement?.getAttribute('data-ms-wp'), 'wp-10');
+
+    // Corner radius radiogroup: compact -> default -> rounded (wraps cleanly)
+    pressKey(root.querySelector('[data-ms-seg-key="appearanceRadiusScale"][data-ms-seg-val="default"]'), 'ArrowRight');
+    assert.equal(studioPrefs.get().appearanceRadiusScale, 'rounded');
+    assert.equal(doc.activeElement?.getAttribute('data-ms-seg-val'), 'rounded');
+
+    pressKey(doc.activeElement, 'ArrowRight');
+    assert.equal(studioPrefs.get().appearanceRadiusScale, 'compact');
+    assert.equal(doc.activeElement?.getAttribute('data-ms-seg-val'), 'compact');
+
+    pressKey(doc.activeElement, 'ArrowUp');
+    assert.equal(studioPrefs.get().appearanceRadiusScale, 'rounded');
+    assert.equal(doc.activeElement?.getAttribute('data-ms-seg-val'), 'rounded');
+
+    // Accent swatches radiogroup: default -> terracotta -> ... -> mono
+    pressKey(root.querySelector('[data-ms-seg-key="appearanceAccent"][data-ms-seg-val="default"]'), 'ArrowRight');
+    assert.equal(studioPrefs.get().appearanceAccent, 'terracotta');
+    assert.equal(doc.activeElement?.getAttribute('data-ms-seg-val'), 'terracotta');
+
+    pressKey(doc.activeElement, 'End');
+    assert.equal(studioPrefs.get().appearanceAccent, 'mono');
+    assert.equal(doc.activeElement?.getAttribute('data-ms-seg-val'), 'mono');
+
+    pressKey(doc.activeElement, 'Home');
+    assert.equal(studioPrefs.get().appearanceAccent, 'default');
+    assert.equal(doc.activeElement?.getAttribute('data-ms-seg-val'), 'default');
+
+    // Teardown detaches document paste listener cleanly
+    disposeEvents();
+    const afterDispose = dispatchPaste(doc.body, { files: [new dom.window.File([makePngBuffer(24)], 'after.png', { type: 'image/png' })] });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(afterDispose.defaultPrevented, false);
+    assert.equal(uploadCalls.length, 2);
+  });
+});

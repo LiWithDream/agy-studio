@@ -469,7 +469,6 @@ export function createHandoffLineageBarRuntime({ handoffController, onVisibility
         showRadarBar &&
         !receipt &&
         counts.total === 0 &&
-        !cs?.rootGoal &&
         !isDiscuss &&
         !handoff?.charterForceVisible
     );
@@ -546,9 +545,7 @@ export function createHandoffLineageBarRuntime({ handoffController, onVisibility
     const langTag = isZh ? 'zh' : 'en';
     const modeAttr = forwardTarget?.cid ? 'forward' : isAncestorMode ? 'ancestor' : 'charter';
 
-    const csSig = cs
-      ? `${cs.revision || 0}:${cs.hasSignal ? 1 : 0}:${counts.vetoCount}:${counts.deadEndCount}:${counts.quantCount}:${isDiscuss ? 1 : 0}:${cs.rootGoal || ''}`
-      : '';
+    const csSig = `${cs?.revision || 0}:${cs?.hasSignal ? 1 : 0}:${counts.vetoCount}:${counts.deadEndCount}:${counts.quantCount}:${isDiscuss ? 1 : 0}`;
     const receiptSig = receipt ? `${receipt.id}:${receipt.cpNum}:${receipt.count}:${receipt.isRepoPitfall ? 1 : 0}` : '';
     const radarSig = `${unescortedPitfalls.length}:${isRadarOnlyHop0 ? 1 : 0}`;
     const sig = `${cid}|${modeAttr}:${hopNum}|${activeTarget?.cid || ''}|${title}|${langTag}|${handoff.handedOff ? 1 : 0}|${expanded ? 1 : 0}|${csSig}|${receiptSig}|${radarSig}`;
@@ -574,7 +571,6 @@ export function createHandoffLineageBarRuntime({ handoffController, onVisibility
       }
 
       if (!isRadarOnlyHop0) {
-        const hasSummaryGoal = Boolean(isCharterMode && cs?.rootGoal);
         const tagTxt = isAncestorMode
           ? isZh
             ? `谱系 H${hopNum}`
@@ -590,26 +586,28 @@ export function createHandoffLineageBarRuntime({ handoffController, onVisibility
             : isZh
               ? '旧会话'
               : 'Handed off';
-        const prefixTxt = isCharterMode
-          ? hasSummaryGoal
-            ? isZh
-              ? '目标'
-              : 'Goal'
-            : isAncestorMode
-              ? isZh
-                ? '续自'
-                : 'From'
-              : ''
-          : isZh
-            ? '已在'
-            : 'Continued in';
-        const displayTarget = isCharterMode
-          ? hasSummaryGoal
-            ? cs.rootGoal
-            : isAncestorMode
-              ? title
-              : ''
-          : title;
+        const prefixTxt = isAncestorMode
+          ? isZh
+            ? '续自'
+            : 'From'
+          : hasHop0Signal
+            ? ''
+            : isZh
+              ? '已在'
+              : 'Continued in';
+        const displayTarget = isAncestorMode
+          ? title
+          : hasHop0Signal
+            ? receipt || counts.total > 0
+              ? ''
+              : isDiscuss
+                ? isZh
+                  ? '等待讨论确认方案'
+                  : 'Awaiting plan alignment'
+                : isZh
+                  ? '暂无已验证硬事实'
+                  : 'No verified hard facts yet'
+            : title;
 
         const fullTitle = isAncestorMode
           ? isZh

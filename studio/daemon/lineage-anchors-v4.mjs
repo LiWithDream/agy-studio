@@ -1,7 +1,7 @@
 /**
  * Lineage Anchors v4 Engine (`studio/daemon/lineage-anchors-v4.mjs`):
  * - SQLite parent-chat verification (fail-closed for durable MCP nominations)
- * - Trajectory-verified `anchor_record` harvester + bounded deterministic `learn-harvest` pivots
+ * - Trajectory-verified `anchor_record` harvester (explicit high-SNR MCP nominations only)
  * - Active-worktree static rule dedup (`AGENTS.md` / `GEMINI.md`) with polarity/numeric/qualifier guards
  * - Completed-checkpoint diff (`step_type = 23 AND status = 3`) & bounded (`<= 4` items, `<= 500` tok) re-anchor publisher
  * - Escort receipts reader, Stage 2 72h `git-common-dir` Repo Pitfall Radar & Opus diff-scoped claim matcher
@@ -21,7 +21,6 @@ import {
   normalizeWorktreePathForStorage, resolveCharterStorageContext,
 } from './charter-evidence.mjs';
 import { unwrapHandoffUserRequestLines } from './handoff-transcript.mjs';
-import { harvestTranscriptSignals } from './learn-harvest.mjs';
 
 export const V4_ANCHOR_KINDS = Object.freeze(['user_veto', 'verified_dead_end', 'quant_anchor']);
 export const REPO_PITFALL_TTL_MS = 72 * 3600 * 1000;
@@ -32,7 +31,7 @@ export const MAX_REANCHOR_TOKENS = 500;
 const VALID_V4_KIND_SET = new Set(V4_ANCHOR_KINDS);
 const KIND_PRIORITY = Object.freeze({ user_veto: 0, verified_dead_end: 1, quant_anchor: 2 });
 const [MAX_V4_SCAN_BYTES, HEAD_SCAN_BYTES, TAIL_SCAN_BYTES, MAX_STATIC_RULE_BYTES] = [2 * 1024 * 1024, 128 * 1024, 1536 * 1024, 64 * 1024];
-const [MAX_STORED_V4_ITEMS, MAX_LEARN_PIVOTS, MAX_REPO_PITFALLS, MAX_DISMISSED, REANCHOR_OVERHEAD] = [24, 2, 24, 128, 90];
+const [MAX_STORED_V4_ITEMS, MAX_REPO_PITFALLS, MAX_DISMISSED, REANCHOR_OVERHEAD] = [24, 24, 128, 90];
 
 const SYNTHETIC_HEADER_RE = /^(?:#\s*(?:Milestone Continuation|Fork\s*&\s*Race Contender Assignment)\b|\[(?:Message|board|plan review|MAGA\b|AGY Studio\b)|The following is a <SYSTEM_MESSAGE>)/i;
 const PROHIBITIVE_RE = /\b(?:never|don['’]?t|do\s+not|forbid(?:den)?|must\s+not|cannot|can['’]?t|prohibit(?:ed)?)\b|严禁|禁止|不要|别再|切勿|不准|不得/i;
@@ -127,6 +126,7 @@ function detectStepToolFailure(step) {
 
 function normalizeV4Item(raw, fallbackCid = '') {
   if (!raw || typeof raw !== 'object') return null;
+  if (raw.source === 'learn_pivot' || String(raw.id || '').trim().startsWith('v4:pivot:')) return null;
   const kind = typeof raw.kind === 'string' ? raw.kind.trim() : '';
   if (!VALID_V4_KIND_SET.has(kind)) return null;
   const statement = cleanRedacted(raw.statement, 240);
@@ -134,7 +134,7 @@ function normalizeV4Item(raw, fallbackCid = '') {
   if (!statement || !evidenceRef) return null;
   const item = {
     id: typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim().slice(0, 120) : `v4:${kind}:${sha1Short(`${kind}:${statement.toLowerCase()}`)}`,
-    kind, scope: raw.scope === 'repo' && kind === 'verified_dead_end' ? 'repo' : 'session', source: raw.source === 'learn_pivot' ? 'learn_pivot' : 'anchor_record',
+    kind, scope: raw.scope === 'repo' && kind === 'verified_dead_end' ? 'repo' : 'session', source: 'anchor_record',
     cid: getSafeCid(raw.cid) || fallbackCid, statement, evidenceRef,
     stepIdx: Number.isFinite(Number(raw.stepIdx)) ? Math.max(0, Math.floor(Number(raw.stepIdx))) : 0,
     createdAtMs: Number(raw.createdAtMs) > 0 ? Math.floor(Number(raw.createdAtMs)) : 0,
@@ -219,30 +219,6 @@ export function extractVerifiedAnchorNominations(cidRaw, paths = {}, opts = {}) 
     });
   }
 
-  if (opts.includeDeterministicPivots !== false && primaryCheck.reason !== 'child_subagent' && tfPath && fs.existsSync(tfPath)) {
-    try {
-      const h = harvestTranscriptSignals(cid, { brainDir: opts.brainDir || paths?.brainDir, maxBytes: 512 * 1024 });
-      const pivots = h?.exists && !h.skippedSelfEcho && Array.isArray(h.pivotPairs) ? h.pivotPairs : [];
-      let added = 0;
-      for (const p of [...pivots].sort((a, b) => (a.kind === 'loop_recovery' ? 0 : 1) - (b.kind === 'loop_recovery' ? 0 : 1) || (Number(b.ts) || 0) - (Number(a.ts) || 0))) {
-        if (added >= MAX_LEARN_PIVOTS) break;
-        const tried = cleanRedacted(p.failedCmd || p.failedSkeleton, 140);
-        const passed = cleanRedacted(p.passedCmd || p.passedSkeleton, 140);
-        if (!tried || !passed) continue;
-        const exitNote = p.exitCode != null ? `exit ${p.exitCode}` : 'non-zero exit';
-        const statement = cleanRedacted(`Avoid \`${tried}\` (${exitNote}); use \`${passed}\``, 220);
-        const sig = `verified_dead_end:${statement.toLowerCase()}`;
-        if (seenSigs.has(sig)) continue;
-        seenSigs.add(sig);
-        items.push({
-          id: `v4:pivot:${sha1Short(p.sig || `${tried}=>${passed}`)}`, kind: 'verified_dead_end', scope: 'chat', source: 'learn_pivot', cid,
-          statement, tried, whyFailed: cleanRedacted(`Failed (${exitNote}); recovered with: ${passed}`, 180),
-          evidenceRef: `learn-pivot:${String(p.family || 'cmd').slice(0, 32)}`, stepIdx: 0, createdAtMs: Number(p.ts) > 0 ? Math.floor(Number(p.ts)) : nowMs,
-        });
-        added += 1;
-      }
-    } catch {}
-  }
   return { ok: true, isPrimary: primaryCheck.isPrimary, primaryReason: primaryCheck.reason, items: items.slice(-MAX_STORED_V4_ITEMS), rejected, evidenceWatermark: watermark };
 }
 

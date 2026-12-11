@@ -211,6 +211,50 @@ test('Law 7: use z-index tokens and keep desktop !important declarations within 
   assert.ok(count <= baseline.cssImportantMax, `Desktop !important declarations ${count} > ${baseline.cssImportantMax}`);
 });
 
+test('Plugin hooks.json schema stays valid for tool and non-tool lifecycle events', () => {
+  const hookFiles = gitLsFiles(['--cached', '--others', '--exclude-standard', 'studio/plugin'])
+    .filter((file) => /^studio\/plugin\/[^/]+\/hooks\.json$/.test(file) && existsSync(path.join(REPO, file)))
+    .sort();
+  assert.ok(hookFiles.length >= 4, `Expected >=4 plugin hooks.json manifests, got ${hookFiles.length}`);
+  const toolEvents = new Set(['PreToolUse', 'PostToolUse']);
+  const nonToolEvents = new Set(['SessionStart', 'PreInvocation', 'PostInvocation', 'Stop']);
+  const isCommandHandler = (h) =>
+    Boolean(h && typeof h === 'object' && !Array.isArray(h) && h.type === 'command' && typeof h.command === 'string' && h.command.trim().length > 0);
+  for (const file of hookFiles) {
+    const pluginName = file.split('/')[2];
+    const parsed = JSON.parse(readSrc(file));
+    assert.ok(parsed && typeof parsed === 'object' && !Array.isArray(parsed), `${file}: root must be an object`);
+    const rootEntries = Object.entries(parsed);
+    assert.ok(rootEntries.length > 0, `${file}: must define at least one plugin key`);
+    for (const [key, events] of rootEntries) {
+      assert.equal(key, pluginName, `${file}: top-level key '${key}' must match plugin directory '${pluginName}'`);
+      assert.ok(events && typeof events === 'object' && !Array.isArray(events), `${file}: events map must be an object`);
+      for (const [eventName, handlers] of Object.entries(events)) {
+        assert.ok(toolEvents.has(eventName) || nonToolEvents.has(eventName), `${file}: unknown hook event '${eventName}'`);
+        assert.ok(Array.isArray(handlers) && handlers.length > 0, `${file}.${eventName}: must be a non-empty array`);
+        if (toolEvents.has(eventName)) {
+          for (const [idx, entry] of handlers.entries()) {
+            const loc = `${file}.${eventName}[${idx}]`;
+            assert.ok(entry && typeof entry === 'object' && !Array.isArray(entry), `${loc}: must be an object`);
+            assert.ok(typeof entry.matcher === 'string' && entry.matcher.trim().length > 0, `${loc}: matcher must be a non-empty string`);
+            assert.ok(Array.isArray(entry.hooks) && entry.hooks.length > 0, `${loc}: hooks must be a non-empty array`);
+            for (const [hIdx, h] of entry.hooks.entries()) {
+              assert.ok(isCommandHandler(h), `${loc}.hooks[${hIdx}]: must be { type: 'command', command: string }`);
+            }
+          }
+        } else {
+          for (const [idx, entry] of handlers.entries()) {
+            const loc = `${file}.${eventName}[${idx}]`;
+            assert.ok(entry && typeof entry === 'object' && !Array.isArray(entry), `${loc}: must be an object`);
+            assert.equal('hooks' in entry, false, `${loc}: non-tool event must be flat without a nested hooks array wrapper`);
+            assert.ok(isCommandHandler(entry), `${loc}: must be flat { type: 'command', command: string }`);
+          }
+        }
+      }
+    }
+  }
+});
+
 test('Tracked authored ESM stays below 1500 lines', () => {
   // Existing large tests and vendored snapshots are capped individually in the size baseline.
   const exceptions = new Map(Object.entries(baseline.authoredMjsLineExceptions));

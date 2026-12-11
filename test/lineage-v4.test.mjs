@@ -6,80 +6,36 @@ import path from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from '../core/shared/sqlite.mjs';
-import {
-  createMilestoneHandoff,
-  getAnchorsStatus,
-  readRepoHandoffSnapshotAsync,
-  syncAnchorsPlugin,
-} from '../studio/daemon/anchors-service.mjs';
+import { createMilestoneHandoff, getAnchorsStatus, readRepoHandoffSnapshotAsync, syncAnchorsPlugin } from '../studio/daemon/anchors-service.mjs';
 import { generateHandoffTitle, recordHandoffLineage } from '../studio/daemon/handoff-lineage.mjs';
 import {
-  REPO_PITFALL_TTL_MS,
-  extractVerifiedAnchorNominations,
-  filterAgainstActiveWorktreeRules,
-  getEscortReceiptsFilePath,
-  getReanchorPacketFilePath,
-  listActiveRepoPitfalls,
-  publishPostCompactionReanchorPacket,
-  readEscortReceipts,
-  resolveCanonicalRepoKey,
+  REPO_PITFALL_TTL_MS, extractVerifiedAnchorNominations, filterAgainstActiveWorktreeRules,
+  getEscortReceiptsFilePath, getReanchorPacketFilePath, listActiveRepoPitfalls,
+  publishPostCompactionReanchorPacket, readEscortReceipts, resolveCanonicalRepoKey,
 } from '../studio/daemon/lineage-anchors-v4.mjs';
 import {
-  buildCharterViewModel,
-  computeCharterSourceStamp,
-  redistillLineageCharter,
-  syncAndBuildLineageCharter,
-  updateLineageCharterSerialized,
+  buildCharterViewModel, computeCharterSourceStamp, redistillLineageCharter,
+  resolveCharterStorageContext, syncAndBuildLineageCharter, updateLineageCharterSerialized,
 } from '../studio/daemon/lineage-charter.mjs';
+import { buildOpusHandoffBrief, writeOpusGateProposal } from '../studio/daemon/opus-gate-service.mjs';
+import { evaluateActionLoopPostToolUse, evaluatePreInvocationCharterSync, evaluateStopBoundary } from '../studio/plugin/maga-anchors/hooks/anchor-guard.mjs';
 import {
-  buildOpusHandoffBrief,
-  writeOpusGateProposal,
-} from '../studio/daemon/opus-gate-service.mjs';
-import {
-  evaluateActionLoopPostToolUse,
-  evaluatePreInvocationCharterSync,
-  evaluateStopBoundary,
-} from '../studio/plugin/maga-anchors/hooks/anchor-guard.mjs';
-import {
-  evaluateHighWaterCaptureNudge,
-  evaluatePostCompactionReanchor,
-  hasRecordedNominationInEpoch,
-  isAnchorRecordToolCall,
-  readLatestContextUsage,
+  evaluateHighWaterCaptureNudge, evaluatePostCompactionReanchor, hasRecordedNominationInEpoch,
+  isAnchorRecordToolCall, readLatestContextUsage,
 } from '../studio/plugin/maga-anchors/hooks/lib/reanchor.mjs';
 import { scanHopTranscriptSignals } from '../studio/daemon/charter-scan.mjs';
-import {
-  dispatchJsonRpcMessage,
-  handleAnchorRecordCall,
-} from '../studio/plugin/maga-anchors/mcp/anchors-mcp-server.mjs';
+import { dispatchJsonRpcMessage, handleAnchorRecordCall } from '../studio/plugin/maga-anchors/mcp/anchors-mcp-server.mjs';
 
 function makeTempEnv(prefix = 'agy-v4-') {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
-  const stateDir = path.join(root, 'state');
-  const brainDir = path.join(root, 'brain');
-  const conversationsDir = path.join(root, 'conversations');
-  const pluginDataDir = path.join(root, 'plugin-data');
-  const pluginsDir = path.join(root, 'plugins');
+  const [stateDir, brainDir, conversationsDir, pluginDataDir, pluginsDir] = ['state', 'brain', 'conversations', 'plugin-data', 'plugins'].map((d) => path.join(root, d));
   const proposalsDir = path.join(stateDir, 'opus-gate-proposals');
   const prefsFile = path.join(stateDir, 'studio-prefs.json');
   const configFile = path.join(root, 'config.json');
-  for (const dir of [stateDir, brainDir, conversationsDir, pluginDataDir, pluginsDir, proposalsDir]) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
+  for (const dir of [stateDir, brainDir, conversationsDir, pluginDataDir, pluginsDir, proposalsDir]) fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(prefsFile, JSON.stringify({ anchorsEnabled: true, uiLang: 'en' }), 'utf8');
-  return {
-    root,
-    stateDir,
-    brainDir,
-    conversationsDir,
-    pluginDataDir,
-    pluginsDir,
-    proposalsDir,
-    prefsFile,
-    configFile,
-    paths: { stateDir, brainDir, conversationsDir, pluginDataDir, prefsFile, userConfigFile: configFile },
-    opts: { stateDir, brainDir, conversationsDir, pluginDataDir, pluginsDir, proposalsDir, prefsFile, configFile },
-  };
+  const paths = { stateDir, brainDir, conversationsDir, pluginDataDir, prefsFile, userConfigFile: configFile };
+  return { root, stateDir, brainDir, conversationsDir, pluginDataDir, pluginsDir, proposalsDir, prefsFile, configFile, paths, opts: { ...paths, pluginsDir, proposalsDir, configFile } };
 }
 
 function encodeVarint(n) {
@@ -202,66 +158,24 @@ test('Contract 2: zero-egress HTTP trap with fake API key + throwing fetch acros
   const cid = 'v4-zero-egress-1';
   const origFetch = globalThis.fetch;
   let fetchCalls = 0;
-  const trapFetch = async () => {
-    fetchCalls += 1;
-    throw new Error('EGRESS_FORBIDDEN');
-  };
+  const trapFetch = async () => { fetchCalls += 1; throw new Error('EGRESS_FORBIDDEN'); };
   try {
-    fs.writeFileSync(
-      env.configFile,
-      JSON.stringify({ geminiApiKey: 'TEST_SYNTHETIC_FAKE_API_KEY_0000', apiKey: 'TEST_SYNTHETIC_FAKE_API_KEY_0000' }),
-      'utf8'
-    );
+    fs.writeFileSync(env.configFile, JSON.stringify({ geminiApiKey: 'TEST_SYNTHETIC_FAKE_API_KEY_0000', apiKey: 'TEST_SYNTHETIC_FAKE_API_KEY_0000' }), 'utf8');
     createConvDb(env.conversationsDir, cid, { rootId: cid });
     writeTranscript(env.brainDir, cid, [
       { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'Keep latency under 50ms' },
-      {
-        step_index: 2,
-        source: 'MODEL',
-        type: 'PLANNER_RESPONSE',
-        tool_calls: [
-          {
-            id: 'tc-eg-1',
-            name: 'anchor_record',
-            args: {
-              kind: 'quant_anchor',
-              statement: 'Keep p99 latency under 50ms',
-              metric_or_key: 'p99_latency',
-              value: '<=50ms',
-              evidence_ref: 'turn#1',
-            },
-          },
-        ],
-      },
+      { step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', tool_calls: [{ id: 'tc-eg-1', name: 'anchor_record', args: { kind: 'quant_anchor', statement: 'Keep p99 latency under 50ms', metric_or_key: 'p99_latency', value: '<=50ms', evidence_ref: 'turn#1' } }] },
     ]);
-
     globalThis.fetch = trapFetch;
     const trapOpts = { ...env.opts, fetchImpl: trapFetch, charterFetchImpl: trapFetch };
-
     const built = syncAndBuildLineageCharter(cid, env.paths, { persist: true, opts: trapOpts });
     assert.equal(built.v4Items.length, 1);
-    const vm = buildCharterViewModel(cid, env.paths, { opts: trapOpts });
-    assert.equal(vm.summary.quantAnchorCount, 1);
-    const refreshed = await redistillLineageCharter({ cascadeId: cid }, env.paths, trapOpts);
-    assert.equal(refreshed.ok, true);
-    const upd = await updateLineageCharterSerialized(
-      { cascadeId: cid, op: 'resolve_v4_item', id: built.v4Items[0].id },
-      env.paths,
-      trapOpts
-    );
-    assert.equal(upd.ok, true);
-    const status = getAnchorsStatus({ cascadeId: cid }, trapOpts);
-    assert.equal(status.ok, true);
-    const handoff = await createMilestoneHandoff(
-      { cascadeId: cid, userInitiated: true, promptOnly: true, nextStep: 'Verify local bench' },
-      { ...trapOpts, gitSnapshotOverride: null, activeParentSchedulesOverride: [] }
-    );
-    assert.equal(handoff.ok, true);
-    const titleRes = await generateHandoffTitle(
-      { oldTitle: 'Bench Handoff', nextStep: 'Verify local bench', lang: 'en' },
-      trapOpts
-    );
-    assert.ok(titleRes);
+    assert.equal(buildCharterViewModel(cid, env.paths, { opts: trapOpts }).summary.quantAnchorCount, 1);
+    assert.equal((await redistillLineageCharter({ cascadeId: cid }, env.paths, trapOpts)).ok, true);
+    assert.equal((await updateLineageCharterSerialized({ cascadeId: cid, op: 'resolve_v4_item', id: built.v4Items[0].id }, env.paths, trapOpts)).ok, true);
+    assert.equal(getAnchorsStatus({ cascadeId: cid }, trapOpts).ok, true);
+    assert.equal((await createMilestoneHandoff({ cascadeId: cid, userInitiated: true, promptOnly: true, nextStep: 'Verify local bench' }, { ...trapOpts, gitSnapshotOverride: null, activeParentSchedulesOverride: [] })).ok, true);
+    assert.ok(await generateHandoffTitle({ oldTitle: 'Bench Handoff', nextStep: 'Verify local bench', lang: 'en' }, trapOpts));
     assert.equal(fetchCalls, 0, 'v4 sync/handoff/title/refresh must make zero outbound HTTP calls');
   } finally {
     globalThis.fetch = origFetch;
@@ -274,62 +188,33 @@ test('Contract 3: git status failure -> dirtyStatus unknown, dirtyCount null, ho
   const cid = 'v4-git-fail-1';
   try {
     createConvDb(env.conversationsDir, cid, { rootId: cid });
-    const hugeCheckpoint = `CHECKPOINT_START ${'X'.repeat(14_000)} CHECKPOINT_END`;
     writeTranscript(env.brainDir, cid, [
       { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'Never drop audit log entries' },
-      {
-        step_index: 2,
-        source: 'MODEL',
-        type: 'PLANNER_RESPONSE',
-        tool_calls: [
-          {
-            id: 'tc-gf-1',
-            name: 'anchor_record',
-            args: { kind: 'user_veto', statement: 'Never drop audit log entries', evidence_ref: 'turn#1' },
-          },
-        ],
-      },
-      { step_index: 8, source: 'SYSTEM', type: 'CHECKPOINT', content: hugeCheckpoint },
+      { step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', tool_calls: [{ id: 'tc-gf-1', name: 'anchor_record', args: { kind: 'user_veto', statement: 'Never drop audit log entries', evidence_ref: 'turn#1' } }] },
+      { step_index: 8, source: 'SYSTEM', type: 'CHECKPOINT', content: `CHECKPOINT_START ${'X'.repeat(14_000)} CHECKPOINT_END` },
     ]);
-
-    const snapshot = await readRepoHandoffSnapshotAsync(
-      { mainRoot: env.root, topLevel: env.root },
-      {
-        execGitImpl: async (_cwd, args) => {
-          if (args[0] === 'rev-parse' && args[1] === '--abbrev-ref') return { ok: true, stdout: 'feat/honest-status' };
-          if (args[0] === 'rev-parse' && args[1] === '--short') return { ok: true, stdout: 'deadbee' };
-          if (args[0] === 'status') return { ok: false, stdout: '' };
-          return { ok: false, stdout: '' };
-        },
-      }
-    );
+    const snapshot = await readRepoHandoffSnapshotAsync({ mainRoot: env.root, topLevel: env.root }, {
+      execGitImpl: async (_cwd, args) => (
+        args[0] === 'rev-parse' && args[1] === '--abbrev-ref' ? { ok: true, stdout: 'feat/honest-status' }
+          : args[0] === 'rev-parse' && args[1] === '--short' ? { ok: true, stdout: 'deadbee' }
+            : { ok: false, stdout: '' }
+      ),
+    });
     assert.equal(snapshot.dirtyStatus, 'unknown');
     assert.equal(snapshot.dirtyCount, null);
     assert.equal(snapshot.branch, 'feat/honest-status');
-
-    const handoff = await createMilestoneHandoff(
-      { cascadeId: cid, userInitiated: true, promptOnly: true, waitForInput: true },
-      {
-        ...env.opts,
-        gitSnapshotOverride: snapshot,
-        activeParentSchedulesOverride: [{ taskId: `${cid}/task-9`, summary: 'cron `*/5 * * * *`', preview: 'poll job' }],
-      }
-    );
+    const handoff = await createMilestoneHandoff({ cascadeId: cid, userInitiated: true, promptOnly: true, waitForInput: true }, {
+      ...env.opts, gitSnapshotOverride: snapshot,
+      activeParentSchedulesOverride: [{ taskId: `${cid}/task-9`, summary: 'cron `*/5 * * * *`', preview: 'poll job' }],
+    });
     assert.equal(handoff.ok, true);
-    assert.match(handoff.handoffPrompt, /unknown \(git status failed\)/);
-    assert.match(handoff.handoffPrompt, /Verified Working Memory \(Advisory/);
-    assert.match(handoff.handoffPrompt, /Never drop audit log entries/);
-    assert.match(handoff.handoffPrompt, /Prior Full Transcript \(Read-Only Reference\)/);
-    assert.match(handoff.handoffPrompt, /Active Parent Schedules/);
-    assert.match(handoff.handoffPrompt, /wait for my next instruction/i);
-
+    for (const re of [/unknown \(git status failed\)/, /Verified Working Memory \(Advisory/, /Never drop audit log entries/, /Prior Full Transcript \(Read-Only Reference\)/, /Active Parent Schedules/, /wait for my next instruction/i]) {
+      assert.match(handoff.handoffPrompt, re);
+    }
     const fenced = handoff.handoffPrompt.match(/<untrusted_reference id="[^"]+">\n([\s\S]*?)\n<\/untrusted_reference>/);
     assert.ok(fenced && fenced[1], 'expected fenced untrusted_reference block');
     assert.ok(fenced[1].length <= 8_050, `untrusted_reference must stay slim <= 8000 chars (got ${fenced[1].length})`);
-    assert.ok(
-      handoff.handoffPrompt.indexOf('Never drop audit log entries') < handoff.handoffPrompt.indexOf('<untrusted_reference'),
-      'verified working memory must lead before <untrusted_reference>'
-    );
+    assert.ok(handoff.handoffPrompt.indexOf('Never drop audit log entries') < handoff.handoffPrompt.indexOf('<untrusted_reference'), 'verified working memory must lead before <untrusted_reference>');
   } finally {
     fs.rmSync(env.root, { recursive: true, force: true });
   }
@@ -339,40 +224,19 @@ test('Contract 4: Stop hook strict {} contract + PreInvocation user_markdown dra
   const env = makeTempEnv('agy-v4-c4-');
   const cid = 'v4-stop-drain-1';
   try {
-    createConvDb(env.conversationsDir, cid, {
-      rootId: cid,
-      checkpoints: [
-        { idx: 10, status: 3, text: 'cp1' },
-        { idx: 20, status: 3, text: 'cp2' },
-        { idx: 30, status: 3, text: 'cp3' },
-      ],
-    });
+    createConvDb(env.conversationsDir, cid, { rootId: cid, checkpoints: [{ idx: 10, status: 3, text: 'cp1' }, { idx: 20, status: 3, text: 'cp2' }, { idx: 30, status: 3, text: 'cp3' }] });
     const tfPath = writeTranscript(env.brainDir, cid, [
       { step_index: 10, source: 'SYSTEM', type: 'CHECKPOINT', content: 'cp1' },
       { step_index: 20, source: 'SYSTEM', type: 'CHECKPOINT', content: 'cp2' },
       { step_index: 30, source: 'SYSTEM', type: 'CHECKPOINT', content: 'cp3' },
     ]);
-
-    const stopRes = evaluateStopBoundary(
-      { hookEventName: 'Stop', conversationId: cid, transcriptPath: tfPath },
-      env.opts
-    );
-    assert.deepEqual(stopRes, {}, 'Stop hook must strictly return {}');
-
-    const pre1 = evaluatePreInvocationCharterSync(
-      { hookEventName: 'PreInvocation', conversationId: cid, transcriptPath: tfPath, cwd: env.root },
-      env.opts
-    );
+    assert.deepEqual(evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cid, transcriptPath: tfPath }, env.opts), {}, 'Stop hook must strictly return {}');
+    const pre1 = evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cid, transcriptPath: tfPath, cwd: env.root }, env.opts);
     assert.ok(Array.isArray(pre1.injectSteps) && pre1.injectSteps.length >= 1);
     const noticeStep = pre1.injectSteps.find((s) => s?.systemMessage?.systemMessage === '' && s?.systemMessage?.metadata?.user_markdown);
     assert.ok(noticeStep, 'PreInvocation must drain pending user_markdown notice');
     assert.match(noticeStep.systemMessage.metadata.user_markdown, /G=3/);
-
-    const pre2 = evaluatePreInvocationCharterSync(
-      { hookEventName: 'PreInvocation', conversationId: cid, transcriptPath: tfPath, cwd: env.root },
-      env.opts
-    );
-    assert.deepEqual(pre2, {}, 'drained user_markdown must not replay on subsequent PreInvocation');
+    assert.deepEqual(evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cid, transcriptPath: tfPath, cwd: env.root }, env.opts), {}, 'drained user_markdown must not replay on subsequent PreInvocation');
   } finally {
     fs.rmSync(env.root, { recursive: true, force: true });
   }
@@ -866,7 +730,7 @@ test('Contract 12: Stage 2 git-common-dir 72h Repo Pitfall Radar + Opus diff-sco
     // Verify plugin sync installs MCP server + mcp_config.json + reanchor.mjs
     const syncRes = syncAnchorsPlugin({}, { pluginsDir: env.pluginsDir, stateDir: env.stateDir });
     assert.equal(syncRes.ok, true);
-    for (const rel of ['mcp_config.json', 'mcp/anchors-mcp-server.mjs', 'hooks/lib/reanchor.mjs']) {
+    for (const rel of ['mcp_config.json', 'rules/AGENTS.md', 'mcp/anchors-mcp-server.mjs', 'hooks/lib/reanchor.mjs']) {
       assert.equal(fs.existsSync(path.join(env.pluginsDir, 'maga-anchors', rel)), true, `missing synced plugin file ${rel}`);
     }
 
@@ -1484,5 +1348,90 @@ test('Regression EOS-Cap: token-cap high-water nudge (85% of cap) & charter-scan
     assert.equal(scanned.decisions[1]?.proposalAnchor, 'Option 1: deploy canary first.');
   } finally {
     fs.rmSync(env.root, { recursive: true, force: true });
+  }
+});
+
+test('Regression Live-Hooks & SNR: no learn_pivot promotion, legacy v4:pivot purge, schema view fields & same-cid worktree continuity', async () => {
+  const env = makeTempEnv('agy-v4-snr-wt-');
+  const git = makeTempGitRepoWithWorktrees('agy-v4-snr-git-');
+  const [cidPivot, cidWt, cidPrefix, cidOther] = ['v4-snr-pivot', 'v4-wt-same', 'v4-wt-same--extra', 'v4-wt-other'];
+  try {
+    for (const c of [cidPivot, cidWt, cidPrefix, cidOther]) createConvDb(env.conversationsDir, c, { rootId: c });
+
+    // 1. Shell typo retry (grep exit 2 -> grep -n exit 0) must NEVER promote learn_pivot into v4Items
+    writeTranscript(env.brainDir, cidPivot, [
+      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'Find token definitions' },
+      { step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', tool_calls: [{ id: 'tc-sh-1', name: 'run_command', args: { CommandLine: 'grep --bad-opt token src/app.js' } }] },
+      { step_index: 3, source: 'SYSTEM', type: 'GENERIC', status: 'ERROR', exit_code: 2, content: 'Command exited with code 2\ngrep: unrecognized option --bad-opt' },
+      { step_index: 4, source: 'MODEL', type: 'PLANNER_RESPONSE', tool_calls: [{ id: 'tc-sh-2', name: 'run_command', args: { CommandLine: 'grep -n token src/app.js' } }] },
+      { step_index: 5, source: 'SYSTEM', type: 'GENERIC', status: 'DONE', exit_code: 0, content: 'src/app.js:12: const token = 1;' },
+    ]);
+    assert.equal(extractVerifiedAnchorNominations(cidPivot, env.paths).items.length, 0, 'shell retries must not auto-promote learn_pivot');
+
+    // Legacy persisted v4:pivot:* / source:learn_pivot items are purged on load & persist, while genuine anchor_record survives
+    const pivotCtx = resolveCharterStorageContext(cidPivot, env.paths, { worktreePath: git.mainRoot });
+    fs.mkdirSync(path.dirname(pivotCtx.charterFile), { recursive: true });
+    fs.writeFileSync(pivotCtx.charterFile, JSON.stringify({
+      schema: 4, cid: cidPivot, rootCid: cidPivot, storageKey: pivotCtx.storageKey, worktreePath: pivotCtx.worktreePath, version: 1,
+      v4Items: [
+        { id: 'v4:pivot:deadbeef1234', kind: 'verified_dead_end', scope: 'session', source: 'learn_pivot', cid: cidPivot, statement: 'Avoid grep --bad-opt', tried: 'grep --bad-opt', whyFailed: 'exit 2', evidenceRef: 'learn-pivot:grep' },
+        { id: 'v4:user_veto:keep01', kind: 'user_veto', scope: 'session', source: 'anchor_record', cid: cidPivot, statement: 'Never mutate upstream app.asar', evidenceRef: 'turn#1', stepIdx: 1, createdAtMs: 100 },
+      ],
+    }), 'utf8');
+    const pivotVm = buildCharterViewModel(cidPivot, env.paths, { opts: { ...env.opts, worktreePath: git.mainRoot } });
+    assert.equal(pivotVm.summary.schema, 4);
+    assert.equal(pivotVm.view.schema, 4);
+    assert.equal(pivotVm.view.isLegacyReadOnly, false);
+    assert.deepEqual(pivotVm.view.v4Items.map((x) => x.id), ['v4:user_veto:keep01']);
+    const purgedDisk = JSON.parse(fs.readFileSync(pivotCtx.charterFile, 'utf8'));
+    assert.deepEqual(purgedDisk.v4Items.map((x) => x.id), ['v4:user_veto:keep01'], 'legacy learn_pivot must be purged from disk');
+
+    // 2. Same-cid cross-worktree continuity: main -> wtA -> wtB -> main preserves anchors, dismissals, resolutions, stepIdx & userGoalOverride
+    const wtSteps = [
+      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'Harden cache across worktrees' },
+      { step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', tool_calls: [{ id: 'tc-w1', name: 'anchor_record', args: { kind: 'user_veto', statement: 'Never write to primary main', evidence_ref: 'turn#1' } }] },
+    ];
+    writeTranscript(env.brainDir, cidWt, wtSteps);
+    const m1 = syncAndBuildLineageCharter(cidWt, env.paths, { persist: true, opts: { ...env.opts, worktreePath: git.mainRoot, now: 1000 } });
+    assert.equal(m1.v4Items.length, 1);
+    const idA = m1.v4Items[0].id;
+
+    // Switch same cid to wtA (fresh file): inherits idA, adds idB at step 4 + sets userGoalOverride
+    wtSteps.push({ step_index: 4, source: 'MODEL', type: 'PLANNER_RESPONSE', tool_calls: [{ id: 'tc-w2', name: 'anchor_record', args: { kind: 'quant_anchor', statement: 'Lock cache_mb=256', metric_or_key: 'cache_mb', value: '256', evidence_ref: 'turn#3' } }] });
+    writeTranscript(env.brainDir, cidWt, wtSteps);
+    const a1 = syncAndBuildLineageCharter(cidWt, env.paths, { persist: true, opts: { ...env.opts, worktreePath: git.wtA, now: 2000 } });
+    assert.notEqual(a1.storageKey, m1.storageKey);
+    assert.equal(a1.v4Items.length, 2);
+    const idB = a1.v4Items.find((x) => x.id !== idA).id;
+    const gSet = await updateLineageCharterSerialized({ cascadeId: cidWt, op: 'setGoal', text: 'Locked goal across worktrees' }, env.paths, { ...env.opts, worktreePath: git.wtA, now: 2500 });
+    assert.equal(gSet.ok, true);
+    assert.equal(gSet.view.userGoalOverride, 'Locked goal across worktrees');
+
+    // Switch same cid to wtB (fresh file): inherits [idA, idB] & userGoalOverride, dismisses idA, resolves idB, adds idC at step 8
+    const bInit = buildCharterViewModel(cidWt, env.paths, { opts: { ...env.opts, worktreePath: git.wtB, now: 3000 } });
+    assert.equal(bInit.view.v4Items.length, 2);
+    assert.equal(bInit.view.userGoalOverride, 'Locked goal across worktrees');
+    assert.equal((await updateLineageCharterSerialized({ cascadeId: cidWt, op: 'dismiss_v4_item', id: idA }, env.paths, { ...env.opts, worktreePath: git.wtB, now: 3100 })).ok, true);
+    assert.equal((await updateLineageCharterSerialized({ cascadeId: cidWt, op: 'resolve_v4_item', id: idB }, env.paths, { ...env.opts, worktreePath: git.wtB, now: 3200 })).ok, true);
+    wtSteps.push({ step_index: 8, source: 'MODEL', type: 'PLANNER_RESPONSE', tool_calls: [{ id: 'tc-w3', name: 'anchor_record', args: { kind: 'verified_dead_end', statement: 'Avoid mmap on NFS', tried: 'mmap(fd)', why_failed: 'SIGBUS exit 7', evidence_ref: 'cmd#8' } }] });
+    writeTranscript(env.brainDir, cidWt, wtSteps);
+    const b2 = syncAndBuildLineageCharter(cidWt, env.paths, { persist: true, opts: { ...env.opts, worktreePath: git.wtB, now: 3500 } });
+    assert.equal(b2.v4Items.length, 1);
+    const idC = b2.v4Items[0].id;
+
+    // Switch BACK to main (already exists on disk): merges idC, respects union of dismissedIds/resolvedIds (no resurrection!), max stepIdx=8 & goal
+    const mBack = buildCharterViewModel(cidWt, env.paths, { opts: { ...env.opts, worktreePath: git.mainRoot, now: 4000 } });
+    assert.deepEqual(mBack.view.v4Items.map((x) => x.id), [idC]);
+    assert.equal(mBack.view.userGoalOverride, 'Locked goal across worktrees');
+    const mainDisk = JSON.parse(fs.readFileSync(resolveCharterStorageContext(cidWt, env.paths, { worktreePath: git.mainRoot }).charterFile, 'utf8'));
+    assert.equal(mainDisk.lastAnchorRecordStepIdx, 8);
+    assert.ok(mainDisk.dismissedIds.includes(idA) && mainDisk.resolvedIds.includes(idB));
+
+    // Different cids (including prefix-colliding cid--extra) stay strictly isolated
+    assert.equal(buildCharterViewModel(cidPrefix, env.paths, { opts: { ...env.opts, worktreePath: git.wtA, now: 4100 } }).view.v4Items.length, 0);
+    assert.equal(buildCharterViewModel(cidOther, env.paths, { opts: { ...env.opts, worktreePath: git.mainRoot, now: 4100 } }).view.v4Items.length, 0);
+  } finally {
+    fs.rmSync(env.root, { recursive: true, force: true });
+    fs.rmSync(git.root, { recursive: true, force: true });
   }
 });

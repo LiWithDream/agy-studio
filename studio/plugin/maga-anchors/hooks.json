@@ -26,13 +26,9 @@
     ],
     "PreInvocation": [
       {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ./hooks/anchor-guard.mjs",
-            "timeout": 5
-          }
-        ]
+        "type": "command",
+        "command": "node ./hooks/anchor-guard.mjs",
+        "timeout": 5
       }
     ],
     "Stop": [

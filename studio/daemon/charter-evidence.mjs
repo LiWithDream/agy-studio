@@ -247,48 +247,121 @@ export function resolveCharterStorageContext(cidRaw, paths, { gitRoots = null, w
   return { cid, worktreePath: normWt, storageKey, charterFile };
 }
 
+export function isLearnPivotV4Item(it) {
+  return Boolean(it && typeof it === 'object' && (it.source === 'learn_pivot' || (typeof it.id === 'string' && it.id.trim().startsWith('v4:pivot:'))));
+}
+
+function listSameCidV4SiblingFiles(stateDir, cidRaw, currentCharterFile = '') {
+  const cid = getSafeCid(cidRaw);
+  if (!cid || !stateDir) return [];
+  const v4Dir = path.join(stateDir, LINEAGE_V4_DIR_NAME);
+  let entries;
+  try { entries = fs.readdirSync(v4Dir, { withFileTypes: true }); } catch { return []; }
+  const prefix = `${cid}--`;
+  const cur = currentCharterFile ? path.resolve(currentCharterFile) : '';
+  const files = [];
+  for (const ent of entries) {
+    if (!ent.isFile() || !ent.name.startsWith(prefix) || !ent.name.endsWith('.json')) continue;
+    const suffix = ent.name.slice(prefix.length, -5);
+    if (!suffix || suffix.includes('--')) continue;
+    const fp = path.join(v4Dir, ent.name);
+    if (!cur || path.resolve(fp) !== cur) files.push(fp);
+  }
+  return files.sort();
+}
+
+export function computeSameCidSiblingStamp(stateDir, cidRaw, currentCharterFile = '') {
+  const files = listSameCidV4SiblingFiles(stateDir, cidRaw, currentCharterFile);
+  if (files.length === 0) return '';
+  return files.map((fp) => {
+    try { const st = fs.statSync(fp, { throwIfNoEntry: false }); return st?.isFile() ? `${path.basename(fp)}:${st.size}:${st.mtimeMs}` : ''; }
+    catch { return ''; }
+  }).filter(Boolean).join(',');
+}
+
+function mergeSameCidV4Siblings(doc, stateDir, { cid, rootCid, tipCid, charterFile, existedOnDisk }) {
+  const files = listSameCidV4SiblingFiles(stateDir, cid, charterFile);
+  if (files.length === 0) return { merged: false, dirty: false };
+  const siblings = [];
+  for (const filePath of files) {
+    const raw = readJsonOrFallback(filePath, null);
+    if (!raw || typeof raw !== 'object' || raw.schema !== CHARTER_SCHEMA_VERSION) continue;
+    if (raw.cid && getSafeCid(raw.cid) !== cid) continue;
+    const updatedAtMs = Number(raw.updatedAtMs) > 0 ? Math.floor(Number(raw.updatedAtMs)) : 0;
+    siblings.push({ filePath, updatedAtMs, rankTs: Math.max(updatedAtMs, readMtimeMs(filePath)), doc: normalizeStoredCharterDoc(raw, { cid, rootCid, tipCid }) });
+  }
+  if (siblings.length === 0) return { merged: false, dirty: false };
+  siblings.sort((a, b) => a.rankTs - b.rankTs || a.filePath.localeCompare(b.filePath));
+  const snap = () => JSON.stringify([doc.v4Items, doc.dismissedIds, doc.resolvedIds, doc.dismissedTexts, doc.lastAnchorRecordStepIdx, doc.userGoalOverride]);
+  const before = snap();
+  const dismissedSet = new Set(doc.dismissedIds);
+  const resolvedSet = new Set(doc.resolvedIds);
+  const seenText = new Set(doc.dismissedTexts.map((t) => t.toLowerCase()));
+  const dismissedTexts = [...doc.dismissedTexts];
+  let maxStep = Number(doc.lastAnchorRecordStepIdx) || 0;
+  for (const s of siblings) {
+    for (const id of s.doc.dismissedIds) dismissedSet.add(id);
+    for (const id of s.doc.resolvedIds) resolvedSet.add(id);
+    for (const txt of s.doc.dismissedTexts) { const low = txt.toLowerCase(); if (!seenText.has(low)) { seenText.add(low); dismissedTexts.push(txt); } }
+    maxStep = Math.max(maxStep, Number(s.doc.lastAnchorRecordStepIdx) || 0);
+  }
+  const byId = new Map();
+  const upsert = (it, ownerTs) => {
+    if (!it?.id || isLearnPivotV4Item(it) || dismissedSet.has(it.id) || resolvedSet.has(it.id)) return;
+    const prev = byId.get(it.id);
+    const itTs = Number(it.createdAtMs) || 0;
+    if (!prev || itTs > (Number(prev.item.createdAtMs) || 0) || (itTs === (Number(prev.item.createdAtMs) || 0) && ownerTs >= prev.ownerTs)) {
+      byId.set(it.id, { item: { ...it }, ownerTs });
+    }
+  };
+  const docTs = Math.max(Number(doc.updatedAtMs) || 0, readMtimeMs(charterFile));
+  for (const it of doc.v4Items) upsert(it, docTs);
+  for (const s of siblings) for (const it of s.doc.v4Items) upsert(it, s.rankTs);
+  doc.dismissedIds = [...dismissedSet].slice(-MAX_DISMISSED_IDS_EVIDENCE);
+  doc.resolvedIds = [...resolvedSet].slice(-MAX_DISMISSED_IDS_EVIDENCE);
+  doc.dismissedTexts = dismissedTexts.slice(-MAX_DISMISSED_IDS_EVIDENCE);
+  doc.v4Items = [...byId.values()].map((e) => e.item).slice(-24);
+  doc.lastAnchorRecordStepIdx = maxStep;
+  const newest = siblings[siblings.length - 1];
+  const newestGoalSib = [...siblings].reverse().find((s) => s.doc.userGoalOverride);
+  if (!existedOnDisk) {
+    doc.userGoalOverride = newest.doc.userGoalOverride || (newest.doc.revision === 0 ? newestGoalSib?.doc.userGoalOverride || '' : '');
+    doc.userGuardrails = newest.doc.userGuardrails.map((g) => ({ ...g }));
+    doc.userTombstones = newest.doc.userTombstones.map((t) => ({ ...t }));
+    doc.milestones = newest.doc.milestones.filter((m) => m.source === 'user').map((m) => ({ ...m }));
+  } else if (newestGoalSib && ((!doc.userGoalOverride && Number(doc.revision || 0) === 0) || newestGoalSib.updatedAtMs > (Number(doc.updatedAtMs) || 0))) {
+    doc.userGoalOverride = newestGoalSib.doc.userGoalOverride;
+  }
+  return { merged: true, dirty: snap() !== before };
+}
+
+function dedupeIds(arr) {
+  const out = [];
+  const seen = new Set();
+  for (const id of Array.isArray(arr) ? arr : []) {
+    const clean = typeof id === 'string' ? id.trim().slice(0, 120) : '';
+    if (clean && !seen.has(clean)) { seen.add(clean); out.push(clean); }
+  }
+  return { list: out, set: seen };
+}
+
 export function normalizeStoredCharterDoc(
   stored,
   { cid = '', rootCid = '', tipCid = '', storageKey = '', worktreePath = '', allowLegacySchema = false } = {}
 ) {
-  const valid = Boolean(
-    stored &&
-      typeof stored === 'object' &&
-      (stored.schema === CHARTER_SCHEMA_VERSION ||
-        (allowLegacySchema && stored.schema === LEGACY_CHARTER_SCHEMA_VERSION))
-  );
+  const valid = Boolean(stored && typeof stored === 'object' && (stored.schema === CHARTER_SCHEMA_VERSION || (allowLegacySchema && stored.schema === LEGACY_CHARTER_SCHEMA_VERSION)));
   const isV4 = Boolean(valid && stored.schema === CHARTER_SCHEMA_VERSION);
-  const dismissedIds = [];
-  const seenDismissed = new Set();
-  for (const id of valid && Array.isArray(stored.dismissedIds) ? stored.dismissedIds : []) {
-    const clean = typeof id === 'string' ? id.trim().slice(0, 120) : '';
-    if (clean && !seenDismissed.has(clean)) {
-      seenDismissed.add(clean);
-      dismissedIds.push(clean);
-    }
-  }
-  const milestones = (valid && Array.isArray(stored.milestones) ? stored.milestones : [])
-    .map(normalizeMilestoneEntry)
-    .filter(Boolean)
-    .slice(-MAX_STORED_MILESTONES_EVIDENCE);
+  const { list: dismissedIds, set: seenDismissed } = dedupeIds(valid ? stored.dismissedIds : []);
+  const { list: resolvedIds, set: seenResolved } = dedupeIds(isV4 ? stored.resolvedIds : []);
+  const milestones = (valid && Array.isArray(stored.milestones) ? stored.milestones : []).map(normalizeMilestoneEntry).filter(Boolean).slice(-MAX_STORED_MILESTONES_EVIDENCE);
   const userGuardrails = (valid && Array.isArray(stored.userGuardrails) ? stored.userGuardrails : [])
     .filter((g) => g && typeof g === 'object' && typeof g.id === 'string' && g.id.trim())
-    .map((g) => ({
-      id: g.id.trim().slice(0, 120),
-      rule: normalizeCharterInlineText(g.rule, 200),
-      createdAtMs: Number(g.createdAtMs) > 0 ? Math.floor(Number(g.createdAtMs)) : 0,
-    }))
-    .filter((g) => g.rule)
-    .slice(-MAX_STORED_USER_ITEMS_EVIDENCE);
+    .map((g) => ({ id: g.id.trim().slice(0, 120), rule: normalizeCharterInlineText(g.rule, 200), createdAtMs: Number(g.createdAtMs) > 0 ? Math.floor(Number(g.createdAtMs)) : 0 }))
+    .filter((g) => g.rule).slice(-MAX_STORED_USER_ITEMS_EVIDENCE);
   const userTombstones = (valid && Array.isArray(stored.userTombstones) ? stored.userTombstones : [])
     .filter((t) => t && typeof t === 'object' && typeof t.id === 'string' && t.id.trim())
-    .map((t) => ({
-      id: t.id.trim().slice(0, 120),
-      text: normalizeCharterInlineText(t.text, 200),
-      createdAtMs: Number(t.createdAtMs) > 0 ? Math.floor(Number(t.createdAtMs)) : 0,
-    }))
-    .filter((t) => t.text)
-    .slice(-MAX_STORED_USER_ITEMS_EVIDENCE);
+    .map((t) => ({ id: t.id.trim().slice(0, 120), text: normalizeCharterInlineText(t.text, 200), createdAtMs: Number(t.createdAtMs) > 0 ? Math.floor(Number(t.createdAtMs)) : 0 }))
+    .filter((t) => t.text).slice(-MAX_STORED_USER_ITEMS_EVIDENCE);
   const dismissedTexts = [];
   const seenDismissedText = new Set();
   for (const item of valid && Array.isArray(stored.dismissedTexts) ? stored.dismissedTexts : []) {
@@ -296,45 +369,23 @@ export function normalizeStoredCharterDoc(
     const clean = normalizeCharterInlineText(rawTxt, 200);
     if (!clean) continue;
     const norm = clean.toLowerCase();
-    if (seenDismissedText.has(norm)) continue;
-    seenDismissedText.add(norm);
-    dismissedTexts.push(clean);
+    if (!seenDismissedText.has(norm)) { seenDismissedText.add(norm); dismissedTexts.push(clean); }
   }
   const pinnedTargets = (valid && Array.isArray(stored.pinnedTargets) ? stored.pinnedTargets : [])
     .filter((t) => t && typeof t === 'object' && typeof t.id === 'string' && t.id.startsWith(PINNED_TARGET_ID_PREFIX) && typeof t.key === 'string' && t.key.trim())
-    .map((t) => ({
-      id: t.id.trim().slice(0, 64),
-      key: t.key.trim().slice(0, 80),
-      text: cleanCharterSnippet(t.text, 80, { stripUuid: true }),
-      stepIdx: Number.isFinite(Number(t.stepIdx)) ? Math.max(0, Math.floor(Number(t.stepIdx))) : 0,
-      hopCid: typeof t.hopCid === 'string' ? t.hopCid.trim().slice(0, 128) : '',
-      ts: Number(t.ts) > 0 ? Math.floor(Number(t.ts)) : 0,
-    }))
-    .filter((t) => t.text && !seenDismissed.has(t.id))
-    .slice(-4);
-  const rawEvidenceCache =
-    valid && stored.hopEvidenceCache && typeof stored.hopEvidenceCache === 'object' && !Array.isArray(stored.hopEvidenceCache)
-      ? stored.hopEvidenceCache
-      : {};
+    .map((t) => ({ id: t.id.trim().slice(0, 64), key: t.key.trim().slice(0, 80), text: cleanCharterSnippet(t.text, 80, { stripUuid: true }), stepIdx: Number.isFinite(Number(t.stepIdx)) ? Math.max(0, Math.floor(Number(t.stepIdx))) : 0, hopCid: typeof t.hopCid === 'string' ? t.hopCid.trim().slice(0, 128) : '', ts: Number(t.ts) > 0 ? Math.floor(Number(t.ts)) : 0 }))
+    .filter((t) => t.text && !seenDismissed.has(t.id)).slice(-4);
+  const rawEvidenceCache = valid && stored.hopEvidenceCache && typeof stored.hopEvidenceCache === 'object' && !Array.isArray(stored.hopEvidenceCache) ? stored.hopEvidenceCache : {};
   const hopEvidenceCache = {};
   for (const [k, v] of Object.entries(rawEvidenceCache)) {
     const hCid = getSafeCid(k);
-    if (!hCid || !v || typeof v !== 'object' || !v.evidence || typeof v.evidence !== 'object') continue;
-    hopEvidenceCache[hCid] = { size: Number(v.size) >= 0 ? Math.floor(Number(v.size)) : 0, evidence: v.evidence };
-  }
-  const resolvedIds = [];
-  const seenResolved = new Set();
-  for (const id of isV4 && Array.isArray(stored.resolvedIds) ? stored.resolvedIds : []) {
-    const clean = typeof id === 'string' ? id.trim().slice(0, 120) : '';
-    if (clean && !seenResolved.has(clean)) {
-      seenResolved.add(clean);
-      resolvedIds.push(clean);
+    if (hCid && v && typeof v === 'object' && v.evidence && typeof v.evidence === 'object') {
+      hopEvidenceCache[hCid] = { size: Number(v.size) >= 0 ? Math.floor(Number(v.size)) : 0, evidence: v.evidence };
     }
   }
   const v4Items = (isV4 && Array.isArray(stored.v4Items) ? stored.v4Items : [])
-    .filter((it) => it && typeof it === 'object' && typeof it.id === 'string' && it.id.trim() && typeof it.kind === 'string' && !seenDismissed.has(it.id) && !seenResolved.has(it.id))
-    .map((it) => ({ ...it }))
-    .slice(-24);
+    .filter((it) => it && typeof it === 'object' && typeof it.id === 'string' && it.id.trim() && typeof it.kind === 'string' && !isLearnPivotV4Item(it) && !seenDismissed.has(it.id) && !seenResolved.has(it.id))
+    .map((it) => ({ ...it })).slice(-24);
   return {
     schema: CHARTER_SCHEMA_VERSION,
     storageKey: storageKey || (isV4 && typeof stored.storageKey === 'string' ? stored.storageKey : ''),
@@ -353,16 +404,11 @@ export function normalizeStoredCharterDoc(
     pinnedTargets,
     kvAssertions: valid && Array.isArray(stored.kvAssertions) ? stored.kvAssertions.slice(-24) : [],
     derivedSummary: valid && stored.derivedSummary && typeof stored.derivedSummary === 'object' ? stored.derivedSummary : null,
-    milestones,
-    userGuardrails,
-    userTombstones,
+    milestones, userGuardrails, userTombstones,
     dismissedIds: dismissedIds.slice(-MAX_DISMISSED_IDS_EVIDENCE),
     resolvedIds: resolvedIds.slice(-MAX_DISMISSED_IDS_EVIDENCE),
     v4Items,
-    lastAnchorRecordStepIdx:
-      isV4 && Number.isFinite(Number(stored.lastAnchorRecordStepIdx))
-        ? Math.max(0, Math.floor(Number(stored.lastAnchorRecordStepIdx)))
-        : 0,
+    lastAnchorRecordStepIdx: isV4 && Number.isFinite(Number(stored.lastAnchorRecordStepIdx)) ? Math.max(0, Math.floor(Number(stored.lastAnchorRecordStepIdx))) : 0,
     dismissedTexts: dismissedTexts.slice(-MAX_DISMISSED_IDS_EVIDENCE),
     phaseOverride: valid && VALID_PHASE_OVERRIDES_EVIDENCE.has(stored.phaseOverride) ? stored.phaseOverride : '',
     lastUserEditSummary: valid && typeof stored.lastUserEditSummary === 'string' ? stored.lastUserEditSummary.slice(0, 240) : '',
@@ -374,21 +420,20 @@ export function normalizeStoredCharterDoc(
 export function loadStoredCharterDoc(paths, { cid, rootCid, tipCid, hopChainCids, storageKey, charterFile, worktreePath, lineage }) {
   const v4Raw = readJsonOrFallback(charterFile, null);
   if (v4Raw && typeof v4Raw === 'object' && v4Raw.schema === CHARTER_SCHEMA_VERSION) {
-    return {
-      doc: normalizeStoredCharterDoc(v4Raw, { cid, rootCid, tipCid, storageKey, worktreePath }),
-      source: 'v4',
-      existedOnDisk: true,
-      needsTargetBackfill: !Array.isArray(v4Raw.pinnedTargets),
-    };
+    const rawHadPivot = Array.isArray(v4Raw.v4Items) && v4Raw.v4Items.some(isLearnPivotV4Item);
+    const doc = normalizeStoredCharterDoc(v4Raw, { cid, rootCid, tipCid, storageKey, worktreePath });
+    const sib = mergeSameCidV4Siblings(doc, paths?.stateDir, { cid, rootCid, tipCid, charterFile, existedOnDisk: true });
+    return { doc, source: 'v4', existedOnDisk: true, needsTargetBackfill: !Array.isArray(v4Raw.pinnedTargets), dirty: rawHadPivot || sib.dirty };
   }
-  const legacyFile = getLegacyCharterFilePath(paths.stateDir, rootCid);
-  const legacyRaw = readJsonOrFallback(legacyFile, null);
+  const freshSibDoc = normalizeStoredCharterDoc(null, { cid, rootCid, tipCid, storageKey, worktreePath });
+  if (mergeSameCidV4Siblings(freshSibDoc, paths?.stateDir, { cid, rootCid, tipCid, charterFile, existedOnDisk: false }).merged) {
+    return { doc: freshSibDoc, source: 'v4-sibling', existedOnDisk: false, needsTargetBackfill: false, dirty: true };
+  }
+  const legacyRaw = readJsonOrFallback(getLegacyCharterFilePath(paths.stateDir, rootCid), null);
   if (canAdoptLegacyCharterDoc(legacyRaw, { cid, rootCid, hopChainCids })) {
     return {
       doc: normalizeStoredCharterDoc(legacyRaw, { cid, rootCid, tipCid, storageKey, worktreePath, allowLegacySchema: true }),
-      source: 'legacy',
-      existedOnDisk: false,
-      needsTargetBackfill: !Array.isArray(legacyRaw.pinnedTargets),
+      source: 'legacy', existedOnDisk: false, needsTargetBackfill: !Array.isArray(legacyRaw.pinnedTargets), dirty: false,
     };
   }
   const freshDoc = normalizeStoredCharterDoc(null, { cid, rootCid, tipCid, storageKey, worktreePath });
@@ -408,7 +453,7 @@ export function loadStoredCharterDoc(paths, { cid, rootCid, tipCid, hopChainCids
       freshDoc.milestones = parentDoc.milestones.filter((m) => m.source === 'user').map((m) => ({ ...m }));
     }
   }
-  return { doc: freshDoc, source: 'fresh', existedOnDisk: false, needsTargetBackfill: false };
+  return { doc: freshDoc, source: 'fresh', existedOnDisk: false, needsTargetBackfill: false, dirty: false };
 }
 
 export function writePreInvocationLegacyMirrorIfSafe({ stateDir, cid, rootCid, storageKey, doc, lineage, lineageOpts }) {
@@ -419,35 +464,15 @@ export function writePreInvocationLegacyMirrorIfSafe({ stateDir, cid, rootCid, s
   if (existingLegacy && !(existingLegacy.mirrorFromV4 === true && existingLegacy.mirrorCid === cid)) return;
   try {
     fs.mkdirSync(path.dirname(legacyFile), { recursive: true });
-    writeAtomicUtf8(
-      legacyFile,
-      `${JSON.stringify(
-        {
-          schema: LEGACY_CHARTER_SCHEMA_VERSION,
-          mirrorFromV4: true,
-          mirrorCid: cid,
-          storageKey,
-          rootCid,
-          version: doc.version,
-          revision: doc.revision,
-          rootUserGoal: doc.rootUserGoal,
-          userGoalOverride: doc.userGoalOverride,
-          milestones: doc.milestones,
-          guardrails: doc.guardrails,
-          userGuardrails: doc.userGuardrails,
-          userTombstones: doc.userTombstones,
-          decisions: doc.decisions,
-          dismissedIds: doc.dismissedIds,
-          dismissedTexts: doc.dismissedTexts,
-          derivedSummary: doc.derivedSummary,
-          phaseOverride: doc.phaseOverride,
-          lastUserEditSummary: doc.lastUserEditSummary,
-          updatedAtMs: doc.updatedAtMs,
-        },
-        null,
-        2
-      )}\n`
-    );
+    const mirror = {
+      schema: LEGACY_CHARTER_SCHEMA_VERSION, mirrorFromV4: true, mirrorCid: cid, storageKey, rootCid,
+      version: doc.version, revision: doc.revision, rootUserGoal: doc.rootUserGoal, userGoalOverride: doc.userGoalOverride,
+      milestones: doc.milestones, guardrails: doc.guardrails, userGuardrails: doc.userGuardrails,
+      userTombstones: doc.userTombstones, decisions: doc.decisions, dismissedIds: doc.dismissedIds,
+      dismissedTexts: doc.dismissedTexts, derivedSummary: doc.derivedSummary, phaseOverride: doc.phaseOverride,
+      lastUserEditSummary: doc.lastUserEditSummary, updatedAtMs: doc.updatedAtMs,
+    };
+    writeAtomicUtf8(legacyFile, `${JSON.stringify(mirror, null, 2)}\n`);
   } catch {}
 }
 

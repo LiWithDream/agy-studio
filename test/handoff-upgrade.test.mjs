@@ -1309,6 +1309,8 @@ test('Live Lineage v4 UI: zero-pixel empty Hop-0 bar, non-zero hard-fact chips, 
       assert.equal(bar.hidden, false);
       assert.equal(bar.getAttribute('data-lineage-mode'), 'ancestor');
       assert.equal(bar.getAttribute('data-agy-charter'), '1');
+      assert.equal(bar.querySelector('.agy-hlb-target')?.textContent, '初始会话');
+      assert.equal((bar.textContent || '').includes('Build v4 escort bar'), false);
       assert.equal(bar.querySelector('.agy-hlb-receipt-chip')?.textContent, '⚡ 压缩 #2 已补注 1 条');
       assert.equal(bar.querySelector('.agy-hlb-chip-veto')?.textContent, '1 否决');
       assert.equal(bar.querySelector('.agy-hlb-chip-dead')?.textContent, '1 死路');
@@ -1331,6 +1333,7 @@ test('Live Lineage v4 UI: zero-pixel empty Hop-0 bar, non-zero hard-fact chips, 
       assert.equal(bar.getAttribute('data-expanded'), '1');
       const drawer = bar.querySelector('.agy-hlb-drawer');
       assert.equal(drawer.hidden, false);
+      assert.equal(drawer.querySelector('.agy-hlb-sec-goal')?.hidden, true);
       assert.equal(drawer.querySelectorAll('input, textarea').length, 0);
       assert.match(drawer.textContent, /Zero :has\(\) selectors/);
       assert.match(drawer.textContent, /Old inline CRUD bar → Form clutter on every turn/);
@@ -1520,6 +1523,7 @@ test('Live Lineage v4 Card UI renders hide-empty Escort Receipt, Verified Sessio
     });
 
     assert.equal(card.el.querySelector('.agy-hlb-distill-pill'), null);
+    assert.equal(card.el.querySelector('.agy-hlb-sec-goal')?.hidden, true);
     assert.equal(card.el.querySelectorAll('input, textarea').length, 0);
     assert.equal(card.el.querySelector('.agy-hlb-sec-receipt')?.hidden, false);
     assert.equal(card.el.querySelector('.agy-hlb-receipt-title')?.textContent, '⚡ 压缩 #3 已补注 1 条原生摘要遗漏项');
@@ -1550,19 +1554,25 @@ test('Live Lineage v4 Card UI renders hide-empty Escort Receipt, Verified Sessio
   }
 });
 
-test('Live Lineage v4 Card UI renders Repo Pitfall Radar (escort/dismiss), invalidates viewSig on quant_anchor edits & supports read-only legacy fallback', async () => {
+test('Live Lineage v4 Card UI renders Repo Pitfall Radar (escort/dismiss), invalidates viewSig on quant_anchor edits, blocks v4 regex leakage & supports read-only legacy fallback', async () => {
   const { JSDOM } = await import('jsdom');
-  const { createLineageCharterCardView } = await import(pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'lineage-charter-card.mjs')).href);
-  const dom = new JSDOM('<!DOCTYPE html><body></body>');
+  const { createLineageCharterCardView, getHardFactCounts } = await import(pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'lineage-charter-card.mjs')).href);
+  const { createHandoffLineageBarRuntime } = await import(pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'handoff-lineage-bar.mjs')).href);
+  const dom = new JSDOM('<!DOCTYPE html><body><div class="chat-col"><div id="antigravity.agentSidePanelInputBox"></div></div></body>');
   const [prevWin, prevDoc] = [globalThis.window, globalThis.document];
   globalThis.window = dom.window;
   globalThis.document = dom.window.document;
 
   try {
+    // v4 summaries ignore old regex guardrailCount/tombstoneCount/pinnedTargetCount; schema-1 still falls back
+    assert.deepEqual(getHardFactCounts({ schema: 4, v4ItemCount: 0, storageKey: 'cid--wt', guardrailCount: 3, tombstoneCount: 2, pinnedTargetCount: 1 }), { vetoCount: 0, deadEndCount: 0, quantCount: 0, total: 0 });
+    assert.deepEqual(getHardFactCounts({ schema: 4, v4Counts: { user_veto: 1, verified_dead_end: 2, quant_anchor: 3 }, guardrailCount: 9 }), { vetoCount: 1, deadEndCount: 2, quantCount: 3, total: 6 });
+    assert.deepEqual(getHardFactCounts({ schema: 1, guardrailCount: 2, tombstoneCount: 1, pinnedTargetCount: 1 }), { vetoCount: 2, deadEndCount: 1, quantCount: 1, total: 4 });
+
     const ops = [];
     const card = createLineageCharterCardView({ onMutate: async (patch) => { ops.push(patch); return true; } });
     dom.window.document.body.appendChild(card.el);
-    const baseView = { rootCid: 'ui-radar-0', cid: 'ui-radar-1', revision: 1, hopIndex: 0, hopNodes: [], rootGoal: '', effectiveGoal: '', v4Items: [], repoPitfalls: [] };
+    const baseView = { rootCid: 'ui-radar-0', cid: 'ui-radar-1', schema: 4, revision: 1, hopIndex: 0, hopNodes: [], rootGoal: '', effectiveGoal: '', v4Items: [], repoPitfalls: [] };
 
     card.render({ cid: 'ui-radar-1', expanded: true, loading: false, isZh: false, view: baseView });
     assert.equal(card.el.querySelector('.agy-hlb-sec-pitfalls')?.hidden, true);
@@ -1597,14 +1607,70 @@ test('Live Lineage v4 Card UI renders Repo Pitfall Radar (escort/dismiss), inval
     assert.equal(card.el.querySelector('.agy-hlb-sec-anchors .agy-hlb-v4-main')?.textContent, 'video_gain = >=2.5');
     assert.equal(secPit.hidden, true);
 
-    // Legacy read-only fallback renders pinnedTargets inside Anchors and dismisses with ptgt id
+    // 1. Hop-0 schema:4 doc with v4Items: [] + old regex guardrails & raw Turn 1 rootGoal hides secGoal/secAnchors and renders clean empty note (ZH & EN)
+    const noisyV4View = { ...baseView, rootGoal: '接下来我想关注的一个点...', effectiveGoal: '接下来我想关注的一个点...', guardrails: [{ id: 'g:old', rule: '旧正则误抓约束' }], tombstones: [{ id: 't:old', text: '旧死路' }], workspaceTruth: { branch: 'main', dirtyCount: 0 } };
+    card.render({ cid: 'ui-radar-1', expanded: true, loading: false, isZh: true, view: noisyV4View });
+    assert.equal(card.el.querySelector('.agy-hlb-sec-goal')?.hidden, true);
+    assert.equal(card.el.querySelector('.agy-hlb-sec-anchors')?.hidden, true);
+    assert.equal((card.el.textContent || '').includes('接下来我想关注的一个点'), false);
+    assert.equal((card.el.textContent || '').includes('旧正则误抓约束'), false);
+    assert.equal(card.el.querySelector('.agy-hlb-empty')?.hidden, false);
+    assert.equal(card.el.querySelector('.agy-hlb-empty')?.textContent, '本会话暂无已验证硬事实 — 遇到明确否决、实证死路或关键指标时会自动捕获');
+    card.render({ cid: 'ui-radar-1', expanded: true, loading: false, isZh: false, view: noisyV4View });
+    assert.equal(card.el.querySelector('.agy-hlb-empty')?.textContent, 'No verified session anchors yet — captured automatically on user vetoes, verified dead-ends, or locked metrics');
+    // Explicit userGoalOverride still renders in secGoal
+    card.render({ cid: 'ui-radar-1', expanded: true, loading: false, isZh: true, view: { ...noisyV4View, userGoalOverride: '显式锁定目标' } });
+    assert.equal(card.el.querySelector('.agy-hlb-sec-goal')?.hidden, false);
+    assert.equal(card.el.querySelector('.agy-hlb-goal-text')?.textContent, '显式锁定目标');
+
+    // 2. Genuine legacy schema:1 (isLegacyReadOnly: true) still renders read-only legacy items cleanly and dismisses with ptgt id
     ops.length = 0;
-    card.render({ cid: 'ui-radar-1', expanded: true, loading: false, isZh: false, view: { ...baseView, pinnedTargets: [{ id: 'ptgt:lat1', text: 'latency <= 25ms', hopIndex: 1 }] } });
+    card.render({ cid: 'ui-radar-1', expanded: true, loading: false, isZh: false, view: { ...baseView, schema: 1, isLegacyReadOnly: true, pinnedTargets: [{ id: 'ptgt:lat1', text: 'latency <= 25ms', hopIndex: 1 }] } });
     assert.equal(card.el.querySelector('.agy-hlb-sec-anchors')?.hidden, false);
     assert.equal(card.el.querySelector('.agy-hlb-sec-anchors .agy-hlb-v4-main')?.textContent, 'latency <= 25ms');
     card.el.querySelector('.agy-hlb-sec-anchors .agy-hlb-v4-act.is-dismiss')?.click();
     await new Promise((r) => setTimeout(r, 10));
     assert.deepEqual(ops, [{ op: 'dismiss', id: 'ptgt:lat1' }]);
+
+    // 3. Bar SNR: Hop-0 never renders raw Turn 1 rootGoal; radar-only Hop-0 with rootGoal collapses cleanly into 1-line radar strip
+    const mainBox = dom.window.document.getElementById('antigravity.agentSidePanelInputBox');
+    let barSignal = null;
+    const barRt = createHandoffLineageBarRuntime({ handoffController: { getSignal: () => barSignal, fetchCharterView: () => Promise.resolve(), dismissStrip: () => {} } });
+    try {
+      // 3a. Manually opened empty Hop-0 schema:4 with old guardrailCount & raw rootGoal
+      barSignal = { enabled: true, cid: 'hop0-snr', handedOff: false, handoffTarget: null, ancestors: [], charterForceVisible: true, charterSummary: { schema: 4, v4ItemCount: 0, vetoCount: 0, deadEndCount: 0, quantAnchorCount: 0, guardrailCount: 4, rootGoal: '接下来我想关注的一个点...', hasSignal: false }, charterView: noisyV4View, repoPitfalls: [] };
+      barRt.write(null, { cid: 'hop0-snr', isZh: true, mainBox, handoff: barSignal });
+      const barEl = dom.window.document.getElementById('agy-handoff-lineage-bar');
+      assert.equal(barEl.getAttribute('data-lineage-mode'), 'charter');
+      assert.equal(barEl.querySelector('.agy-hlb-tag')?.textContent, '硬事实');
+      assert.equal(barEl.querySelector('.agy-hlb-prefix')?.hidden, true);
+      assert.equal(barEl.querySelector('.agy-hlb-target')?.textContent, '暂无已验证硬事实');
+      assert.equal(barEl.querySelector('.agy-hlb-chip-veto')?.hidden, true);
+      assert.equal((barEl.textContent || '').includes('接下来我想关注的一个点'), false);
+      barEl.querySelector('.agy-hlb-expand')?.click();
+      assert.equal(barEl.querySelector('.agy-hlb-drawer .agy-hlb-empty')?.textContent, '本会话暂无已验证硬事实 — 遇到明确否决、实证死路或关键指标时会自动捕获');
+      assert.equal(barEl.querySelector('.agy-hlb-drawer .agy-hlb-sec-anchors')?.hidden, true);
+
+      // 3b. Hop-0 with verified hard-fact counts hides prefix/target (compact chips only); DISCUSS_PENDING shows alignment copy
+      barSignal = { ...barSignal, cid: 'hop0-v4', charterSummary: { schema: 4, v4ItemCount: 1, vetoCount: 1, deadEndCount: 0, quantAnchorCount: 0, rootGoal: '接下来我想关注的一个点...', hasSignal: true } };
+      barRt.write(null, { cid: 'hop0-v4', isZh: true, mainBox, handoff: barSignal });
+      assert.equal(barEl.querySelector('.agy-hlb-target')?.hidden, true);
+      assert.equal(barEl.querySelector('.agy-hlb-text')?.classList.contains('is-compact'), true);
+      assert.equal(barEl.querySelector('.agy-hlb-chip-veto')?.textContent, '1 否决');
+      barSignal = { ...barSignal, cid: 'hop0-disc', charterSummary: { schema: 4, v4ItemCount: 0, vetoCount: 0, deadEndCount: 0, quantAnchorCount: 0, phase: 'DISCUSS_PENDING', rootGoal: '接下来我想关注的一个点...', hasSignal: true } };
+      barRt.write(null, { cid: 'hop0-disc', isZh: true, mainBox, handoff: barSignal });
+      assert.equal(barEl.querySelector('.agy-hlb-target')?.textContent, '等待讨论确认方案');
+
+      // 3c. Radar-only Hop-0 with raw rootGoal + old guardrailCount still collapses cleanly into 1-line radar strip
+      barSignal = { enabled: true, cid: 'hop0-radar', handedOff: false, handoffTarget: null, ancestors: [], charterForceVisible: false, charterSummary: { schema: 4, v4ItemCount: 0, vetoCount: 0, deadEndCount: 0, quantAnchorCount: 0, guardrailCount: 3, rootGoal: '接下来我想关注的一个点...', hasSignal: false }, repoPitfalls: [{ id: 'pit:r1', tried: 'bad flag', whyFailed: 'crash', escorted: false }] };
+      barRt.write(null, { cid: 'hop0-radar', isZh: true, mainBox, handoff: barSignal });
+      assert.equal(barEl.querySelector('.agy-hlb-top')?.hidden, true);
+      assert.equal(barEl.querySelector('.agy-hlb-radar-bar')?.hidden, false);
+      assert.equal(barEl.querySelector('.agy-hlb-dismiss')?.parentElement, barEl.querySelector('.agy-hlb-radar-actions'));
+      assert.equal((barEl.textContent || '').includes('接下来我想关注的一个点'), false);
+    } finally {
+      barRt.dispose();
+    }
   } finally {
     globalThis.window = prevWin;
     globalThis.document = prevDoc;
@@ -1727,7 +1793,8 @@ test('anchors-pill fetches getAnchorsStatus on route switch and mounts #agy-hand
       assert.ok(bar);
       assert.equal(bar.hidden, false);
       assert.equal(bar.getAttribute('data-lineage-mode'), 'ancestor');
-      assert.match(bar.textContent || '', /Keep monitoring with cron/);
+      assert.match(bar.textContent || '', /Root Cron Task/);
+      assert.equal((bar.textContent || '').includes('Keep monitoring with cron'), false);
     } finally {
       barRt.dispose();
       anchorsRt.dispose();

@@ -29,7 +29,9 @@ import {
   LEGACY_CHARTER_SCHEMA_VERSION,
   applyPinnedTargetsToGoal,
   canAdoptLegacyCharterDoc,
+  computeSameCidSiblingStamp,
   getLegacyCharterFilePath,
+  isLearnPivotV4Item,
   loadStoredCharterDoc,
   mergePinnedTargets,
   normalizeCharterInlineText,
@@ -121,7 +123,8 @@ export function computeCharterSourceStamp(cidRaw, paths, { gitRoots = null, work
   const wtFile = path.join(paths.stateDir, 'conv-worktrees', `${cid}.json`);
   const recFile = getEscortReceiptsFilePath(cid, paths.stateDir);
   const dbFile = paths.conversationsDir ? path.join(paths.conversationsDir, `${cid}.db`) : '';
-  const sourceStamp = `${readFileStampSync(txFull)}|${readFileStampSync(linFile)}|${readFileStampSync(wtFile)}|${readFileStampSync(recFile)}|${readFileStampSync(dbFile)}|${readFileStampSync(dbFile ? `${dbFile}-wal` : '')}`;
+  const sibStamp = computeSameCidSiblingStamp(paths.stateDir, cid, resolvedFile);
+  const sourceStamp = `${readFileStampSync(txFull)}|${readFileStampSync(linFile)}|${readFileStampSync(wtFile)}|${readFileStampSync(recFile)}|${readFileStampSync(dbFile)}|${readFileStampSync(dbFile ? `${dbFile}-wal` : '')}|${sibStamp}`;
   const charterFileStamp = readFileStampSync(resolvedFile);
   return { sourceStamp, charterFileStamp };
 }
@@ -141,6 +144,7 @@ export function hasStoredCharterForCid(cidRaw, paths, { gitRoots = null, worktre
   if (!cid || !paths?.stateDir) return false;
   const ctx = resolveCharterStorageContext(cid, paths, { gitRoots, worktreePath });
   if (ctx.charterFile && fs.existsSync(ctx.charterFile)) return true;
+  if (computeSameCidSiblingStamp(paths.stateDir, cid, ctx.charterFile)) return true;
   const lineageOpts = opts?.stateDir ? opts : { ...(opts || {}), stateDir: paths.stateDir };
   const effLin = lineage === undefined ? resolveHandoffLineageForCid(cid, lineageOpts) : lineage;
   const rootCid = effLin?.rootCid || cid;
@@ -185,6 +189,7 @@ export function readCachedLineageCharterPreview(cidRaw, paths, { gitRoots = null
   if (
     diskDoc &&
     diskDoc.schema === CHARTER_SCHEMA_VERSION &&
+    !(Array.isArray(diskDoc.v4Items) && diskDoc.v4Items.some(isLearnPivotV4Item)) &&
     diskDoc.cachedStatusPreview &&
     typeof diskDoc.cachedStatusPreview === 'object'
   ) {
@@ -652,7 +657,9 @@ function finalizeCharterResult({
     hopNodes,
     tipHopNodes,
     rootUserGoal: doc.rootUserGoal,
+    userGoalOverride: doc.userGoalOverride || '',
     effectiveGoal,
+    isLegacyReadOnly: Boolean(doc.isLegacyReadOnly),
     version: Number(doc.version) || 0,
     revision: doc.revision,
     decisions: activeDecisions,
@@ -710,7 +717,9 @@ function buildLineageCharterInternal(
       hopNodes: emptyNodes,
       tipHopNodes: emptyNodes,
       rootUserGoal: '',
+      userGoalOverride: '',
       effectiveGoal: '',
+      isLegacyReadOnly: false,
       version: 0,
       revision: 0,
       decisions: [],
@@ -775,7 +784,7 @@ function buildLineageCharterInternal(
     lineage,
   });
   const doc = loaded.doc;
-  let dirty = false;
+  let dirty = Boolean(loaded.dirty);
   if (baseOpts.resetWatermarks === true) {
     doc.hopWatermarks = {};
     doc.hopEvidenceCache = {};
@@ -1060,6 +1069,7 @@ function charterResultToSummaryAndView(cid, c, gitRoots = null) {
   const hopCount = c.hopChainCids?.length || 1;
   const hasSignal = Boolean(v4ItemCount > 0 || latestReceipt || hopCount >= 2 || c.hasUserEdits);
   const summary = {
+    schema: Number(c.schema || 4),
     rootCid: c.rootCid,
     tipCid: c.tipCid || cid,
     isAncestorView: Boolean(c.isAncestorView),
@@ -1091,6 +1101,8 @@ function charterResultToSummaryAndView(cid, c, gitRoots = null) {
     hasSignal,
   };
   const view = {
+    schema: Number(c.schema || 4),
+    isLegacyReadOnly: Boolean(c.isLegacyReadOnly),
     rootCid: c.rootCid,
     tipCid: c.tipCid || cid,
     isAncestorView: Boolean(c.isAncestorView),
@@ -1102,6 +1114,7 @@ function charterResultToSummaryAndView(cid, c, gitRoots = null) {
     hopIndex: c.hopIndex || 0,
     hopNodes: c.hopNodes || [],
     rootGoal: c.rootUserGoal || '',
+    userGoalOverride: c.userGoalOverride || '',
     effectiveGoal: rootGoalText,
     currentState: c.currentState || '',
     distillStatus: c.distillStatus || 'local',

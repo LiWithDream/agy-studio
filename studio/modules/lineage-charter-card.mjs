@@ -26,30 +26,42 @@ export function getHardFactCounts(summary) {
     return { vetoCount: 0, deadEndCount: 0, quantCount: 0, total: 0 };
   }
   const c = summary.v4Counts || summary.counts || null;
+  const isV4 =
+    summary.v4ItemCount !== undefined ||
+    Number(summary.schema || 0) >= 4 ||
+    Boolean(summary.storageKey);
   const vetoCount = Math.max(
     0,
-    Number(summary.vetoCount ?? summary.userVetoCount ?? c?.user_veto ?? c?.veto ?? summary.guardrailCount ?? 0) || 0
+    Number(
+      isV4
+        ? summary.vetoCount ?? summary.userVetoCount ?? c?.user_veto ?? c?.veto ?? 0
+        : summary.vetoCount ?? summary.userVetoCount ?? c?.user_veto ?? c?.veto ?? summary.guardrailCount ?? 0
+    ) || 0
   );
   const deadEndCount = Math.max(
     0,
     Number(
-      summary.deadEndCount ??
-        summary.verifiedDeadEndCount ??
-        c?.verified_dead_end ??
-        c?.deadEnd ??
-        summary.tombstoneCount ??
-        0
+      isV4
+        ? summary.deadEndCount ?? summary.verifiedDeadEndCount ?? c?.verified_dead_end ?? c?.deadEnd ?? 0
+        : summary.deadEndCount ??
+            summary.verifiedDeadEndCount ??
+            c?.verified_dead_end ??
+            c?.deadEnd ??
+            summary.tombstoneCount ??
+            0
     ) || 0
   );
   const quantCount = Math.max(
     0,
     Number(
-      summary.quantAnchorCount ??
-        summary.anchorCount ??
-        c?.quant_anchor ??
-        c?.quant ??
-        summary.pinnedTargetCount ??
-        0
+      isV4
+        ? summary.quantAnchorCount ?? summary.anchorCount ?? c?.quant_anchor ?? c?.quant ?? 0
+        : summary.quantAnchorCount ??
+            summary.anchorCount ??
+            c?.quant_anchor ??
+            c?.quant ??
+            summary.pinnedTargetCount ??
+            0
     ) || 0
   );
   return { vetoCount, deadEndCount, quantCount, total: vetoCount + deadEndCount + quantCount };
@@ -269,7 +281,7 @@ export function createLineageCharterCardView({
   hdrRight.append(syncPill, refreshBtn);
   hdrBar.append(hdrTitle, hdrRight);
 
-  // Optional read-only Goal text (shown ONLY when non-empty)
+  // Optional explicit user goal override (never raw Turn 1 chat text)
   const secGoal = makeEl('div', 'agy-hlb-sec agy-hlb-sec-goal');
   secGoal.hidden = true;
   const goalTextEl = makeEl('div', 'agy-hlb-goal-text', '');
@@ -320,7 +332,7 @@ export function createLineageCharterCardView({
   const emptyNoteEl = makeEl('div', 'agy-hlb-empty', '');
   emptyNoteEl.hidden = true;
 
-  drawerEl.append(loadingEl, hdrBar, secGoal, secReceipt, secAnchors, secPitfalls, secLineage, emptyNoteEl);
+  drawerEl.append(loadingEl, hdrBar, secGoal, secReceipt, secAnchors, emptyNoteEl, secPitfalls, secLineage);
 
   let activeCid = '';
   let refreshBusy = false;
@@ -514,8 +526,9 @@ export function createLineageCharterCardView({
         : [];
     const activeV4 = rawV4.filter((it) => it && it.status !== 'dismissed' && it.status !== 'resolved');
 
+    const isLegacySchema1 = Number(view?.schema || 0) === 1 || view?.isLegacyReadOnly === true;
     const legacyItems = [];
-    if (activeV4.length === 0 && view) {
+    if (isLegacySchema1 && activeV4.length === 0 && view) {
       for (const g of Array.isArray(view.guardrails) ? view.guardrails : []) {
         if (g?.rule) {
           legacyItems.push({ id: g.id, kind: 'user_veto', text: g.rule, legacyDismissOp: 'removeGuardrail' });
@@ -540,7 +553,7 @@ export function createLineageCharterCardView({
     }
 
     const receipt = normalizeEscortReceipt(view?.latestReceipt || null, rawV4);
-    const goalText = String(view?.effectiveGoal || view?.rootGoal || '').trim();
+    const goalText = String(view?.userGoalOverride || '').trim();
     const hopNodes = Array.isArray(view?.hopNodes) ? view.hopNodes : [];
     const wtTruth = normalizeWorkspaceTruth(
       view?.workspaceTruth || propTruth || null,
@@ -577,7 +590,7 @@ export function createLineageCharterCardView({
     if (viewSig === lastRenderSig) return;
     lastRenderSig = viewSig;
 
-    // Optional read-only goal text (only when non-empty)
+    // Optional read-only goal text (only when explicit userGoalOverride is set)
     if (goalText) {
       secGoal.hidden = false;
       setLeafText(goalTextEl, goalText);
@@ -754,12 +767,18 @@ export function createLineageCharterCardView({
       secLineage.hidden = true;
     }
 
+    const noVerifiedFacts =
+      !receipt && activeV4.length === 0 && legacyItems.length === 0 && activePitfalls.length === 0;
     const anyVisible = !secGoal.hidden || !secReceipt.hidden || !secAnchors.hidden || !secPitfalls.hidden || !secLineage.hidden;
-    emptyNoteEl.hidden = anyVisible;
-    if (!anyVisible) {
+    const showEmptyNote = noVerifiedFacts || !anyVisible;
+    emptyNoteEl.hidden = !showEmptyNote;
+    if (showEmptyNote) {
       setLeafText(
         emptyNoteEl,
-        tr('当前会话暂无已验证硬事实或同仓避坑记录。', 'No verified hard facts or repo pitfalls for this session yet.')
+        tr(
+          '本会话暂无已验证硬事实 — 遇到明确否决、实证死路或关键指标时会自动捕获',
+          'No verified session anchors yet — captured automatically on user vetoes, verified dead-ends, or locked metrics'
+        )
       );
     }
   }

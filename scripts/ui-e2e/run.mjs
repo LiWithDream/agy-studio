@@ -3,7 +3,8 @@
  * Parallel Real-Chrome UI Automation Runner for AGY Studio (`npm run test:ui:chrome`).
  * Spawns isolated headless Google Chrome instances with concurrent incognito BrowserContexts
  * to test Desktop Injected UI (`user/custom.js` + `studio/entry.mjs` + `studio/styles/*.css`),
- * Remote Control PWA (`remote/pwa/dist` with real WebCrypto + WS), and optional Live Desktop probes.
+ * Remote Control PWA (`remote/pwa/dist` with real WebCrypto + WS), VitePress Docs Site
+ * (`docs-site/.vitepress/dist`), and optional Live Desktop probes.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -13,6 +14,8 @@ import { auditPage } from './audit-checks.mjs';
 import { createChromePool, resolveChromeBinary } from './chrome-pool.mjs';
 import { startDesktopHarnessServer } from './desktop-harness.mjs';
 import { getDesktopScenarios } from './desktop-scenarios.mjs';
+import { startDocsHarnessServer } from './docs-harness.mjs';
+import { getDocsScenarios } from './docs-scenarios.mjs';
 import { startPwaHarnessServer } from './pwa-harness.mjs';
 import { getPwaScenarios } from './pwa-scenarios.mjs';
 
@@ -47,7 +50,7 @@ export function parseRunArgs(argv = []) {
 
     if (flag === '--surface') {
       const v = takeValue().trim().toLowerCase();
-      if (v === 'all' || v === 'desktop' || v === 'pwa' || v === 'live') surface = v;
+      if (v === 'all' || v === 'desktop' || v === 'pwa' || v === 'docs' || v === 'live') surface = v;
     } else if (flag === '--workers') {
       workers = clampInt(takeValue(), 4, 1, 16);
     } else if (flag === '--tabs-per-worker' || flag === '--tabs') {
@@ -105,6 +108,7 @@ export function selectScenarios(scenarios = [], { surface = 'all', filter = '' }
 export function aggregateResults(results = [], meta = {}) {
   const list = Array.isArray(results) ? results : [];
   const byCode = new Map();
+  const bySurface = {};
   let passed = 0;
   let failed = 0;
   let totalErrors = 0;
@@ -115,12 +119,24 @@ export function aggregateResults(results = [], meta = {}) {
     const findings = Array.isArray(r?.findings) ? r.findings : [];
     const errors = findings.filter((f) => f?.severity === 'error');
     const warnings = findings.filter((f) => f?.severity !== 'error');
+    const shotCount = Array.isArray(r?.screenshots) ? r.screenshots.length : 0;
     totalErrors += errors.length;
     totalWarnings += warnings.length;
-    totalScreenshots += Array.isArray(r?.screenshots) ? r.screenshots.length : 0;
+    totalScreenshots += shotCount;
     const isOk = Boolean(r?.ok) && errors.length === 0 && (!meta.failOnWarnings || warnings.length === 0);
     if (isOk) passed += 1;
     else failed += 1;
+
+    const surf = String(r?.surface || 'unknown');
+    if (!bySurface[surf]) {
+      bySurface[surf] = { scenarios: 0, passed: 0, failed: 0, errors: 0, warnings: 0, screenshots: 0 };
+    }
+    bySurface[surf].scenarios += 1;
+    if (isOk) bySurface[surf].passed += 1;
+    else bySurface[surf].failed += 1;
+    bySurface[surf].errors += errors.length;
+    bySurface[surf].warnings += warnings.length;
+    bySurface[surf].screenshots += shotCount;
 
     for (const f of findings) {
       const code = String(f?.code || 'unknown');
@@ -157,6 +173,7 @@ export function aggregateResults(results = [], meta = {}) {
       errors: totalErrors,
       warnings: totalWarnings,
       screenshots: totalScreenshots,
+      bySurface,
     },
     findingGroups,
     results: list,
@@ -165,6 +182,22 @@ export function aggregateResults(results = [], meta = {}) {
 
 export function formatMarkdownReport(summary) {
   const t = summary?.totals || {};
+  const bySurface = t.bySurface && typeof t.bySurface === 'object' ? t.bySurface : {};
+  const surfaceMeta = summary?.meta?.surfaces && typeof summary.meta.surfaces === 'object' ? summary.meta.surfaces : {};
+  const surfaceParts = [];
+  const seenSurfaces = new Set();
+  for (const [name, stats] of Object.entries(bySurface)) {
+    seenSurfaces.add(name);
+    surfaceParts.push(`${name}: ${stats.passed}/${stats.scenarios} passed (${stats.errors}E/${stats.warnings}W)`);
+  }
+  for (const [name, info] of Object.entries(surfaceMeta)) {
+    if (seenSurfaces.has(name) || !info?.enabled) continue;
+    if (info.skipped) {
+      surfaceParts.push(`${name}: skipped (${info.skipReason || 'unavailable'})`);
+    }
+  }
+  const notes = Array.isArray(summary?.meta?.notes) ? summary.meta.notes.filter(Boolean) : [];
+
   const lines = [
     '# AGY Studio Parallel Real-Chrome UI Automation Report',
     '',
@@ -173,7 +206,9 @@ export function formatMarkdownReport(summary) {
     `- **Concurrency**: ${summary?.meta?.workers || 0} Chrome workers × ${summary?.meta?.tabsPerWorker || 0} tabs (${(summary?.meta?.workers || 0) * (summary?.meta?.tabsPerWorker || 0)} parallel renderers), ${summary?.meta?.rounds || 1} round(s)`,
     `- **Elapsed**: ${summary?.meta?.elapsedMs || 0} ms`,
     `- **Scenarios**: ${t.passed || 0}/${t.scenarios || 0} passed (${t.failed || 0} failed)`,
+    ...(surfaceParts.length > 0 ? [`- **Surfaces**: ${surfaceParts.join(' · ')}`] : []),
     `- **Findings**: ${t.errors || 0} errors, ${t.warnings || 0} warnings, ${t.screenshots || 0} screenshots`,
+    ...(notes.length > 0 ? [`- **Notes**: ${notes.join('; ')}`] : []),
     '',
     '## Findings by Category',
     '',
@@ -294,13 +329,15 @@ export async function runUiSuite(rawOpts = {}) {
   const startedAt = Date.now();
   let desktopServer = null;
   let pwaServer = null;
+  let docsServer = null;
   let pool = null;
 
   const cleanup = async () => {
     await Promise.allSettled([
       pool ? pool.close() : Promise.resolve(),
-      desktopServer ? desktopServer.close() : Promise.resolve(),
-      pwaServer ? pwaServer.close() : Promise.resolve(),
+      desktopServer && typeof desktopServer.close === 'function' ? desktopServer.close() : Promise.resolve(),
+      pwaServer && typeof pwaServer.close === 'function' ? pwaServer.close() : Promise.resolve(),
+      docsServer && typeof docsServer.close === 'function' ? docsServer.close() : Promise.resolve(),
     ]);
   };
 
@@ -313,33 +350,49 @@ export async function runUiSuite(rawOpts = {}) {
   try {
     const needDesktop = opts.surface === 'all' || opts.surface === 'desktop';
     const needPwa = opts.surface === 'all' || opts.surface === 'pwa';
+    const needDocs = opts.surface === 'all' || opts.surface === 'docs';
+    const docsRequired = opts.surface === 'docs';
 
-    const [dSrv, pSrv] = await Promise.all([
+    const [dSrv, pSrv, docsSrv] = await Promise.all([
       needDesktop ? startDesktopHarnessServer() : Promise.resolve(null),
       needPwa ? startPwaHarnessServer() : Promise.resolve(null),
+      needDocs ? startDocsHarnessServer({ required: docsRequired }) : Promise.resolve(null),
     ]);
     desktopServer = dSrv;
     pwaServer = pSrv;
+    docsServer = docsSrv;
+
+    const docsSkipped = Boolean(docsServer?.skipped);
+    const docsSkipReason = docsSkipped ? String(docsServer?.skipReason || docsServer?.reason || 'docs-site build unavailable') : '';
+    const docsActive = Boolean(docsServer && !docsSkipped && docsServer.baseUrl);
 
     const allScenarios = [
       ...(desktopServer ? getDesktopScenarios(desktopServer.baseUrl) : []),
       ...(pwaServer ? getPwaScenarios(pwaServer.baseUrl) : []),
+      ...(docsActive ? getDocsScenarios(docsServer.baseUrl) : []),
     ];
     const selected = selectScenarios(allScenarios, { surface: opts.surface, filter: opts.filter });
 
-    const effectiveWorkers = Math.min(opts.workers, Math.max(1, selected.length));
-    pool = await createChromePool({
-      workers: effectiveWorkers,
-      tabsPerWorker: opts.tabsPerWorker,
-      chromeBin,
-    });
-
+    const effectiveWorkers = selected.length > 0 ? Math.min(opts.workers, selected.length) : 0;
     const allResults = [];
-    for (let round = 1; round <= opts.rounds; round += 1) {
-      const roundResults = await Promise.all(
-        selected.map((scenario) => runSingleScenario({ pool, scenario, round, screenshotDir }))
-      );
-      allResults.push(...roundResults);
+    if (selected.length > 0) {
+      pool = await createChromePool({
+        workers: effectiveWorkers,
+        tabsPerWorker: opts.tabsPerWorker,
+        chromeBin,
+      });
+
+      for (let round = 1; round <= opts.rounds; round += 1) {
+        const roundResults = await Promise.all(
+          selected.map((scenario) => runSingleScenario({ pool, scenario, round, screenshotDir }))
+        );
+        allResults.push(...roundResults);
+      }
+    }
+
+    const notes = [];
+    if (docsSkipped) {
+      notes.push(`Docs surface skipped: ${docsSkipReason}`);
     }
 
     const summary = aggregateResults(allResults, {
@@ -353,6 +406,17 @@ export async function runUiSuite(rawOpts = {}) {
       chromeBin,
       elapsedMs: Date.now() - startedAt,
       failOnWarnings: opts.failOnWarnings,
+      surfaces: {
+        desktop: { enabled: needDesktop, active: Boolean(desktopServer) },
+        pwa: { enabled: needPwa, active: Boolean(pwaServer) },
+        docs: {
+          enabled: needDocs,
+          active: docsActive,
+          skipped: docsSkipped,
+          ...(docsSkipReason ? { skipReason: docsSkipReason } : {}),
+        },
+      },
+      ...(notes.length > 0 ? { notes } : {}),
     });
 
     fs.writeFileSync(path.join(outDir, 'report.json'), `${JSON.stringify(summary, null, 2)}\n`, 'utf8');

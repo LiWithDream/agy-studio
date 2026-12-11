@@ -41,7 +41,24 @@ export function renderUnifiedDiffDom(diffText, { wrap = false } = {}) {
       oldLn = Number(hunkMatch[1]);
       newLn = Number(hunkMatch[2]);
       lnText = '··';
-    } else if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff --git') || line.startsWith('index ')) {
+    } else if (line.startsWith('diff --git')) {
+      kind = 'meta';
+      oldLn = 0;
+      newLn = 0;
+    } else if (
+      line.startsWith('+++') ||
+      line.startsWith('---') ||
+      line.startsWith('index ') ||
+      line.startsWith('\\') ||
+      line.startsWith('new file mode ') ||
+      line.startsWith('deleted file mode ') ||
+      line.startsWith('old mode ') ||
+      line.startsWith('new mode ') ||
+      line.startsWith('rename from ') ||
+      line.startsWith('rename to ') ||
+      line.startsWith('similarity index ') ||
+      line.startsWith('Binary files ')
+    ) {
       kind = 'meta';
     } else if (line.startsWith('+')) {
       kind = 'add';
@@ -917,14 +934,17 @@ export function createViewerController({
       },
       onBackToGitList: (clearCommit = false) => {
         if (state.viewer.diffTarget) {
+          reqSeq += 1;
           state.viewer.diffTarget = null;
           state.viewer.diffResult = null;
           state.viewer.diffError = '';
           state.viewer.diffLoading = false;
         } else if (clearCommit) {
+          reqSeq += 1;
           state.viewer.selectedCommit = null;
           state.viewer.commitFiles = [];
           state.viewer.commitFilesError = '';
+          state.viewer.commitFilesLoading = false;
         }
         render();
       },
@@ -935,15 +955,27 @@ export function createViewerController({
     });
   }
 
+  function clearAllLoadingFlags() {
+    state.viewer.artifactsLoading = false;
+    state.viewer.artifactReadLoading = false;
+    state.viewer.gitLoading = false;
+    state.viewer.commitFilesLoading = false;
+    state.viewer.diffLoading = false;
+    state.viewer.receiptLoading = false;
+  }
+
   function close() {
     if (!state.viewer.open) return;
+    reqSeq += 1;
     state.viewer.open = false;
+    clearAllLoadingFlags();
     render();
     onLeaveModal?.();
   }
 
   async function runViewerLoad(loadKey, errKey, fetcher, onSuccess, onError = null) {
     const seq = ++reqSeq;
+    clearAllLoadingFlags();
     state.viewer[loadKey] = true;
     state.viewer[errKey] = '';
     render();
@@ -980,36 +1012,62 @@ export function createViewerController({
 
   async function loadArtifacts(cascadeId, targetFileName = '') {
     const wsClient = getWsClient?.();
+    const prevCid = state.viewer.cascadeId;
+    const switchedCid = Boolean(cascadeId && prevCid && cascadeId !== prevCid);
     if (!wsClient || !cascadeId) {
+      reqSeq += 1;
+      clearAllLoadingFlags();
       state.viewer.artifacts = [];
-      state.viewer.artifactsLoading = false;
+      state.viewer.activeArtifactName = '';
+      state.viewer.activeArtifactDoc = null;
+      state.viewer.artifactReadError = '';
       state.viewer.artifactsError = cascadeId ? '网关未连接' : '请先选择一个会话';
       render();
       return;
     }
     const seq = ++reqSeq;
+    clearAllLoadingFlags();
     state.viewer.cascadeId = cascadeId;
+    if (switchedCid) {
+      state.viewer.artifacts = [];
+      state.viewer.activeArtifactName = '';
+      state.viewer.activeArtifactDoc = null;
+      state.viewer.artifactReadError = '';
+    }
     state.viewer.artifactsLoading = true;
     state.viewer.artifactsError = '';
     render();
+    let pick = '';
     try {
       const res = await wsClient.fetchArtifacts(cascadeId);
       if (seq !== reqSeq || !state.viewer.open) return;
       const list = Array.isArray(res?.artifacts) ? res.artifacts : [];
       state.viewer.artifacts = list;
-      state.viewer.artifactsLoading = false;
-      const pick =
+      pick =
         (targetFileName && list.find((a) => a.name === targetFileName)?.name) ||
         targetFileName ||
         list[0]?.name ||
         '';
-      render();
-      if (pick) loadArtifactDoc(cascadeId, pick);
+      if (!pick) {
+        state.viewer.activeArtifactName = '';
+        state.viewer.activeArtifactDoc = null;
+        state.viewer.artifactReadError = '';
+      }
     } catch (err) {
       if (seq !== reqSeq || !state.viewer.open) return;
-      state.viewer.artifactsLoading = false;
+      state.viewer.artifacts = [];
+      state.viewer.activeArtifactName = '';
+      state.viewer.activeArtifactDoc = null;
+      state.viewer.artifactReadError = '';
       state.viewer.artifactsError = formatWriteError(err);
-      render();
+    } finally {
+      if (seq === reqSeq) {
+        state.viewer.artifactsLoading = false;
+        render();
+      }
+    }
+    if (pick && seq === reqSeq && state.viewer.open) {
+      await loadArtifactDoc(cascadeId, pick);
     }
   }
 
@@ -1030,8 +1088,9 @@ export function createViewerController({
     });
     const hasOverviewProjects = Array.isArray(state.studioOverview?.projects) && state.studioOverview.projects.length > 0;
     if (!wsClient || (!scope.projectId && !scope.cascadeId) || (!scope.projectId && !scope.hasWorktreeMeta && hasOverviewProjects)) {
+      reqSeq += 1;
+      clearAllLoadingFlags();
       state.viewer.gitStatus = null;
-      state.viewer.gitLoading = false;
       state.viewer.gitError = '';
       render();
       return;
@@ -1084,13 +1143,18 @@ export function createViewerController({
 
   async function loadReceipt(cascadeId = '') {
     const wsClient = getWsClient?.();
+    const prevCid = state.viewer.cascadeId;
     const cid = cascadeId || state.viewer.cascadeId || state.selectedId || '';
     if (!wsClient || !cid) {
+      reqSeq += 1;
+      clearAllLoadingFlags();
       state.viewer.receipt = null;
-      state.viewer.receiptLoading = false;
       state.viewer.receiptError = cid ? '网关未连接' : '请先选择一个会话';
       render();
       return;
+    }
+    if (prevCid && cid !== prevCid) {
+      state.viewer.receipt = null;
     }
     state.viewer.cascadeId = cid;
     await runViewerLoad(
@@ -1117,7 +1181,19 @@ export function createViewerController({
 
   function openArtifacts(cascadeId = '', fileName = '') {
     const cid = cascadeId || state.selectedId || '';
-    openViewerTab('artifacts', { cascadeId: cid });
+    const switchedCid = cid !== state.viewer.cascadeId;
+    openViewerTab('artifacts', {
+      cascadeId: cid,
+      ...(switchedCid
+        ? {
+            projectId: '',
+            artifacts: [],
+            activeArtifactName: '',
+            activeArtifactDoc: null,
+            artifactReadError: '',
+          }
+        : {}),
+    });
     loadArtifacts(cid, fileName);
   }
 
@@ -1130,7 +1206,11 @@ export function createViewerController({
 
   function openReceipt(cascadeId = '') {
     const cid = cascadeId || state.selectedId || '';
-    openViewerTab('receipt', { cascadeId: cid });
+    const switchedCid = cid !== state.viewer.cascadeId;
+    openViewerTab('receipt', {
+      cascadeId: cid,
+      ...(switchedCid ? { projectId: '', receipt: null, receiptError: '' } : {}),
+    });
     loadReceipt(cid);
   }
 

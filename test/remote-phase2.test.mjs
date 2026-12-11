@@ -252,7 +252,7 @@ test('Phase 2 studio-bridge aggregates resumeState, sanitized overview & Opus Ga
     // Fixtures for Studio Overview
     fs.writeFileSync(
       path.join(nativeProjectsDir, 'proj-demo.json'),
-      JSON.stringify({ id: 'proj-demo', name: 'Demo Repo', folderUris: [`file://${projDir}`] })
+      JSON.stringify({ id: 'proj-demo', name: 'Demo Repo', folderUris: [pathToFileURL(projDir).href] })
     );
     fs.writeFileSync(
       path.join(convWtDir, `${cid}.json`),
@@ -686,7 +686,7 @@ test('Phase 2 Carbon P1 regressions: strict opus CAS, projectResources/hashed pr
       JSON.stringify({
         id: 'proj-from-resources',
         name: 'Resources Repo',
-        projectResources: { resources: [{ workspaceFolderAbsoluteUri: `file://${projKnown}` }] },
+        projectResources: { resources: [{ workspaceFolderAbsoluteUri: pathToFileURL(projKnown).href }] },
       })
     );
     let wtStarted = false;
@@ -2084,7 +2084,7 @@ test('Remote Mobile Polish V2: stale worktree branch cleanup, Markdown tables, a
     const staleCid = '33333333-3333-4333-8333-333333333332';
     fs.writeFileSync(
       path.join(nativeProjectsDir, 'proj-maga.json'),
-      JSON.stringify({ id: 'proj-maga', name: 'MAGA', folderUris: [`file://${projDir}`] })
+      JSON.stringify({ id: 'proj-maga', name: 'MAGA', folderUris: [pathToFileURL(projDir).href] })
     );
     fs.writeFileSync(
       path.join(convWtDir, `${liveCid}.json`),

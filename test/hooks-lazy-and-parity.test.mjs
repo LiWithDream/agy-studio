@@ -32,9 +32,13 @@ import {
 } from '../core/shared/git-workflow-core.mjs';
 import { reconcileCodexPlugin, isCodexPluginInstalled } from '../studio/daemon/codex-service.mjs';
 import { buildInstallPlan, formatInstallPlanText } from '../studio/install-manifest.mjs';
-import { evaluateActionLoopPostToolUse } from '../studio/plugin/maga-anchors/hooks/anchor-guard.mjs';
+import {
+  evaluateActionLoopPostToolUse,
+  evaluateStopBoundary,
+} from '../studio/plugin/maga-anchors/hooks/anchor-guard.mjs';
 import { isAnchorRecordToolCall } from '../studio/plugin/maga-anchors/hooks/lib/reanchor.mjs';
 import { ADOPTION_FILE_NAME } from '../studio/plugin/maga-anchors/hooks/lib/pulse-adoption.mjs';
+import { dispatchJsonRpcMessage } from '../studio/plugin/maga-anchors/mcp/anchors-mcp-server.mjs';
 import {
   buildWtCommandHint,
   evaluateHookPayloadWithOptions,
@@ -623,4 +627,113 @@ test('studio/plugin/maga-opus-gate/hooks/roles/subagent-wait.mjs: depth limit, r
   // PreInvocation returns null under budget ceiling
   const preInvRes = evaluateSubagentWait('PreInvocation', baseCtx);
   assert.equal(preInvRes, null);
+});
+
+test('anchors-mcp-server records adoption directly into plugin_data/maga-anchors/_adoption.json and deduplicates cleanly with PostToolUse & Stop', async (t) => {
+  const tmp = makeTempDir(t, 'agy-anchor-mcp-adopt-');
+  const agyDir = path.join(tmp, 'antigravity');
+  const stateDir = path.join(agyDir, 'anti-claude');
+  const pluginDataDir = path.join(agyDir, 'plugin_data', 'maga-anchors');
+  const brainDir = path.join(agyDir, 'brain');
+  const conversationsDir = path.join(agyDir, 'conversations');
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.mkdirSync(brainDir, { recursive: true });
+  fs.mkdirSync(conversationsDir, { recursive: true });
+
+  const now = 1796970500000;
+  const recordArgs = {
+    kind: 'verified_dead_end',
+    statement: 'Setting rgba alpha on nested host layers compounds to opaque white.',
+    evidence_ref: 'live-cdp-screenshot.png',
+    tried: 'Translucent --background alpha 0.72',
+    why_failed: 'Four nested containers multiply alpha to ~99.4% opacity',
+    scope: 'session',
+  };
+
+  // 1. Direct MCP server tools/call with recordAdoption:true writes <antigravityDir>/plugin_data/maga-anchors/_adoption.json
+  //    even when PLUGIN_DATA is unset (matching studio/plugin-pulse.mjs).
+  const mcpResp = await dispatchJsonRpcMessage(
+    { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'anchor_record', arguments: recordArgs } },
+    { antigravityDir: agyDir, recordAdoption: true, now }
+  );
+  const parsedToolRes = JSON.parse(mcpResp.result.content[0].text);
+  assert.equal(parsedToolRes.ok, true);
+  assert.match(parsedToolRes.nominationId, /^nom:[0-9a-f]{12}$/);
+
+  const adoptionPath = path.join(pluginDataDir, ADOPTION_FILE_NAME);
+  assert.equal(fs.existsSync(adoptionPath), true, 'MCP server must write _adoption.json under plugin_data/maga-anchors');
+  let adoption = JSON.parse(fs.readFileSync(adoptionPath, 'utf8'));
+  assert.equal(adoption.calls, 1);
+  assert.equal(adoption.lastCallAt, now);
+
+  // 2. Subsequent PostToolUse for the SAME nominationId registers session cid without double-counting calls
+  const hookOpts = { antigravityDir: agyDir, stateDir, pluginDataDir, brainDir, conversationsDir, now: now + 500 };
+  evaluateActionLoopPostToolUse(
+    {
+      hookEventName: 'PostToolUse',
+      conversationId: 'conv_mcp_dedup_1',
+      toolCall: { name: 'mcp_maga-anchors_maga-anchors_anchor_record', args: recordArgs },
+      toolResult: { output: JSON.stringify(parsedToolRes) },
+    },
+    hookOpts
+  );
+  adoption = JSON.parse(fs.readFileSync(adoptionPath, 'utf8'));
+  assert.equal(adoption.calls, 1, 'PostToolUse must deduplicate against MCP server by nominationId');
+  assert.equal(adoption.sessions, 1);
+  assert.ok(adoption.recentSessionIds.includes('conv_mcp_dedup_1'));
+
+  // 3. Stop hook observing the same receipt in transcript_full.jsonl ALSO deduplicates (calls stays 1),
+  //    while a brand-new receipt in transcript_full.jsonl backfills calls -> 2 even if MCP/PostToolUse missed it!
+  const logDir = path.join(brainDir, 'conv_mcp_dedup_1', '.system_generated', 'logs');
+  fs.mkdirSync(logDir, { recursive: true });
+  const tfPath = path.join(logDir, 'transcript_full.jsonl');
+  const receipt2 = {
+    ok: true,
+    received: true,
+    nominationId: 'nom:abcdef012345',
+    kind: 'quant_anchor',
+    scope: 'session',
+    note: 'Nomination received; daemon verifies trajectory authority before durable commit.',
+  };
+  fs.writeFileSync(
+    tfPath,
+    [
+      JSON.stringify({ step_index: 1, type: 'GENERIC', status: 'DONE', content: `Completed\n${JSON.stringify(parsedToolRes)}` }),
+      JSON.stringify({ step_index: 2, type: 'GENERIC', status: 'DONE', content: `Completed\n${JSON.stringify(receipt2)}` }),
+    ].join('\n') + '\n',
+    'utf8'
+  );
+  evaluateStopBoundary({ hookEventName: 'Stop', conversationId: 'conv_mcp_dedup_1', transcriptPath: tfPath }, { ...hookOpts, now: now + 2000 });
+  adoption = JSON.parse(fs.readFileSync(adoptionPath, 'utf8'));
+  assert.equal(adoption.calls, 2, 'Stop deduplicates nom #1 and backfills missed nom #2');
+
+  // 4. Child-process stdio MCP server execution (isDirectMain) records adoption cleanly without leaking stdout logs
+  const mcpServerPath = path.join(REPO, 'studio', 'plugin', 'maga-anchors', 'mcp', 'anchors-mcp-server.mjs');
+  const childEnv = { ...process.env, ANTI_CLAUDE_ANTIGRAVITY_DIR: agyDir };
+  delete childEnv.PLUGIN_DATA;
+  const childOut = execFileSync(process.execPath, [mcpServerPath], {
+    input:
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: {
+          name: 'anchor_record',
+          arguments: {
+            kind: 'quant_anchor',
+            statement: 'Lock batch size to 32 for eval parity',
+            evidence_ref: 'eval-run#42',
+            metric_or_key: 'batch_size',
+            value: '32',
+          },
+        },
+      }) + '\n',
+    env: childEnv,
+    encoding: 'utf8',
+  }).trim();
+  const childJson = JSON.parse(childOut);
+  assert.equal(childJson.id, 2);
+  assert.equal(JSON.parse(childJson.result.content[0].text).ok, true);
+  adoption = JSON.parse(fs.readFileSync(adoptionPath, 'utf8'));
+  assert.equal(adoption.calls, 3, 'Live stdio MCP server process records adoption directly');
 });

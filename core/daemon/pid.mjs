@@ -15,17 +15,24 @@ import {
   writeAtomicUtf8
 } from './env.mjs';
 
-function readProcessCommandLine(pid) {
-  if (process.platform === 'linux') {
+export function parsePidFileText(raw) {
+  const m = String(raw ?? '').trim().match(/^(\d+)$/);
+  if (!m) return 0;
+  const num = Number(m[1]);
+  return Number.isSafeInteger(num) && num > 0 ? num : 0;
+}
+
+function readProcessCommandLine(pid, { platform = process.platform, readFileSyncFn = fs.readFileSync, execFileSyncFn = execFileSync } = {}) {
+  if (platform === 'linux') {
     try {
-      const raw = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8');
+      const raw = readFileSyncFn(`/proc/${pid}/cmdline`, 'utf8');
       if (raw) return raw.replace(/\0+/g, ' ').trim();
     } catch {}
   }
-  if (process.platform === 'win32') {
+  if (platform === 'win32') {
     try {
       const ps = `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; (Get-CimInstance Win32_Process -Filter "ProcessId=${Number(pid)}").CommandLine`;
-      return execFileSync(
+      return execFileSyncFn(
         'powershell',
         ['-NoProfile', '-Command', ps],
         { encoding: 'utf8', timeout: 5000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
@@ -35,7 +42,7 @@ function readProcessCommandLine(pid) {
     }
   }
   try {
-    return execFileSync('ps', ['-ww', '-p', String(pid), '-o', 'command='], {
+    return execFileSyncFn('ps', ['-ww', '-p', String(pid), '-o', 'command='], {
       encoding: 'utf8',
       timeout: 1500,
       stdio: ['ignore', 'pipe', 'ignore']
@@ -44,6 +51,8 @@ function readProcessCommandLine(pid) {
     return '';
   }
 }
+
+export { readProcessCommandLine };
 
 const PID_VERIFY_CACHE_TTL_MS = 15_000;
 const PID_VERIFY_CACHE_MAX = 64;
@@ -58,11 +67,21 @@ function setPidVerifyCache(pid, verified, ts) {
   pidVerifyCache.set(pid, { verified, ts });
 }
 
-export function isOwnDaemonProcess(pid, { commandReader = readProcessCommandLine, killProbe = process.kill } = {}) {
+export function clearPidVerifyCache() {
+  pidVerifyCache.clear();
+}
+
+export function isOwnDaemonProcess(
+  pid,
+  { commandReader = readProcessCommandLine, killProbe = process.kill, useCacheOverride = null, nowFn = Date.now } = {}
+) {
   const num = Number(pid);
   if (!Number.isInteger(num) || num <= 0) return false;
   if (num === process.pid) return true;
-  const useCache = commandReader === readProcessCommandLine && killProbe === process.kill;
+  const useCache =
+    typeof useCacheOverride === 'boolean'
+      ? useCacheOverride
+      : commandReader === readProcessCommandLine && killProbe === process.kill;
   try {
     killProbe(num, 0);
   } catch {
@@ -71,7 +90,7 @@ export function isOwnDaemonProcess(pid, { commandReader = readProcessCommandLine
   }
   if (useCache) {
     const cached = pidVerifyCache.get(num);
-    if (cached && cached.verified && Date.now() - cached.ts < PID_VERIFY_CACHE_TTL_MS) {
+    if (cached && cached.verified && nowFn() - cached.ts < PID_VERIFY_CACHE_TTL_MS) {
       pidVerifyCache.delete(num);
       pidVerifyCache.set(num, cached);
       return true;
@@ -82,7 +101,7 @@ export function isOwnDaemonProcess(pid, { commandReader = readProcessCommandLine
     cmd && /(?:^|[\\/ "'])daemon\.mjs(?:\s|$|["'])|anti-claude[\\/]+core[\\/]+daemon\.mjs/i.test(cmd)
   );
   if (useCache) {
-    setPidVerifyCache(num, verified, Date.now());
+    setPidVerifyCache(num, verified, nowFn());
   }
   return verified;
 }
@@ -90,17 +109,20 @@ export function isOwnDaemonProcess(pid, { commandReader = readProcessCommandLine
 let pidCleanupBound = false;
 let stopWatcherHandle = null;
 
-function removeOwnPidFile(pidFile = PID_FILE) {
+export function removeOwnPidFile(pidFile = PID_FILE) {
   try {
     if (!fs.existsSync(pidFile)) return;
-    const owner = parseInt(fs.readFileSync(pidFile, 'utf8').trim(), 10);
+    const owner = parsePidFileText(fs.readFileSync(pidFile, 'utf8'));
     if (owner === process.pid) {
       fs.rmSync(pidFile, { force: true });
     }
   } catch {}
 }
 
-function triggerGracefulShutdown(pidFile = PID_FILE, { onStop = null } = {}) {
+export function triggerGracefulShutdown(
+  pidFile = PID_FILE,
+  { onStop = null, exitFn = process.exit, relaunchTimeoutMs = 6000 } = {}
+) {
   if (typeof onStop === 'function') {
     onStop();
     return;
@@ -120,10 +142,13 @@ function triggerGracefulShutdown(pidFile = PID_FILE, { onStop = null } = {}) {
       } catch {}
     }
     removeOwnPidFile(pidFile);
-    process.exit(0);
+    exitFn(0);
   };
   if (runtimeState.activeRelaunchPromise) {
-    Promise.race([runtimeState.activeRelaunchPromise, new Promise((r) => setTimeout(r, 6000))]).finally(finish);
+    Promise.race([
+      runtimeState.activeRelaunchPromise,
+      new Promise((r) => setTimeout(r, relaunchTimeoutMs).unref?.())
+    ]).finally(finish);
   } else {
     finish();
   }
@@ -211,7 +236,7 @@ export function claimPidFile({
   try {
     fs.mkdirSync(stateDir, { recursive: true });
     if (fs.existsSync(pidFile)) {
-      const prevPid = parseInt(fs.readFileSync(pidFile, 'utf8').trim(), 10);
+      const prevPid = parsePidFileText(fs.readFileSync(pidFile, 'utf8'));
       if (prevPid > 0 && prevPid !== process.pid && isDaemonFn(prevPid)) {
         try {
           killFn(prevPid, 'SIGTERM');
@@ -227,7 +252,7 @@ export function claimPidFile({
         } catch {}
       }
     }
-    fs.writeFileSync(pidFile, `${process.pid}\n`, 'utf8');
+    writeAtomicUtf8(pidFile, `${process.pid}\n`);
     if (bindExit && !pidCleanupBound && pidFile === PID_FILE) {
       pidCleanupBound = true;
       process.on('exit', () => removeOwnPidFile(PID_FILE));
@@ -246,16 +271,17 @@ export function checkPidOwnership({
   stateDir = STATE_DIR,
   runOnce = RUN_ONCE,
   isDaemonFn = isOwnDaemonProcess,
-  onSuperseded = null
+  onSuperseded = null,
+  exitFn = process.exit
 } = {}) {
   if (runOnce) return 'once';
   try {
     if (!fs.existsSync(pidFile)) {
       fs.mkdirSync(stateDir, { recursive: true });
-      fs.writeFileSync(pidFile, `${process.pid}\n`, 'utf8');
+      writeAtomicUtf8(pidFile, `${process.pid}\n`);
       return 'reclaimed_missing';
     }
-    const owner = parseInt(fs.readFileSync(pidFile, 'utf8').trim(), 10);
+    const owner = parsePidFileText(fs.readFileSync(pidFile, 'utf8'));
     if (owner === process.pid) return 'owned';
     if (owner > 0 && isDaemonFn(owner)) {
       if (typeof onSuperseded === 'function') {
@@ -268,10 +294,11 @@ export function checkPidOwnership({
           entry.ws.close();
         } catch {}
       }
-      process.exit(0);
+      exitFn(0);
+      return 'superseded';
     }
-    /* Stale or reused non-daemon PID: reclaim ownership rather than exiting */
-    fs.writeFileSync(pidFile, `${process.pid}\n`, 'utf8');
+    /* Stale, malformed, or reused non-daemon PID: reclaim ownership rather than exiting */
+    writeAtomicUtf8(pidFile, `${process.pid}\n`);
     return 'reclaimed_stale';
   } catch {
     return 'error';

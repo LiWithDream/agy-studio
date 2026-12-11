@@ -52,14 +52,17 @@ class KeepAliveService : Service() {
             get() = lastState.statusText
 
         private fun renderKeyOf(s: KeepAliveState): String =
-            "${s.runningCount}|${s.unreadCount}|${s.connHint}|${s.firstRunningId}|${s.firstUnreadId}|${s.firstDefaultId}"
+            "${s.runningCount}|${s.unreadCount}|${s.connHint}|${s.statusText}|${s.firstRunningId}|${s.firstUnreadId}|${s.firstDefaultId}"
 
         @Volatile
         var onStoppedListener: (() -> Unit)? = null
 
         fun start(context: Context, statusText: String = lastStatusText): Boolean {
-            val cleanStatus = statusText.trim().ifEmpty { lastStatusText }
-            lastState = lastState.copy(statusText = cleanStatus)
+            val cleanStatus = synchronized(renderLock) {
+                val clean = statusText.trim().ifEmpty { lastState.statusText }
+                lastState = lastState.copy(statusText = clean)
+                clean
+            }
             val intent = Intent(context, KeepAliveService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_STATUS, cleanStatus)
@@ -79,7 +82,9 @@ class KeepAliveService : Service() {
 
         fun updateStatus(context: Context, statusText: String) {
             val cleanStatus = statusText.trim().ifEmpty { return }
-            lastState = lastState.copy(statusText = cleanStatus)
+            synchronized(renderLock) {
+                lastState = lastState.copy(statusText = cleanStatus)
+            }
             notifyIfRunning(context)
         }
 
@@ -96,16 +101,18 @@ class KeepAliveService : Service() {
                 val statusText = obj.optString("statusText", "").trim().ifEmpty {
                     if (connHint.isNotEmpty()) "$defaultSummary · $connHint" else defaultSummary
                 }
-                lastState = KeepAliveState(
-                    statusText = statusText,
-                    connHint = connHint,
-                    runningCount = runningCount,
-                    unreadCount = unreadCount,
-                    waitingCount = waitingCount,
-                    firstRunningId = obj.optString("firstRunningId", "").trim(),
-                    firstUnreadId = obj.optString("firstUnreadId", "").trim(),
-                    firstDefaultId = obj.optString("firstDefaultId", "").trim()
-                )
+                synchronized(renderLock) {
+                    lastState = KeepAliveState(
+                        statusText = statusText,
+                        connHint = connHint,
+                        runningCount = runningCount,
+                        unreadCount = unreadCount,
+                        waitingCount = waitingCount,
+                        firstRunningId = obj.optString("firstRunningId", "").trim(),
+                        firstUnreadId = obj.optString("firstUnreadId", "").trim(),
+                        firstDefaultId = obj.optString("firstDefaultId", "").trim()
+                    )
+                }
                 notifyIfRunning(context)
             } catch (_: Exception) {
             }
@@ -252,9 +259,10 @@ class KeepAliveService : Service() {
         }
 
         NotificationHelper.ensureChannels(this)
-        val statusText = intent?.getStringExtra(EXTRA_STATUS).orEmpty().ifBlank { lastState.statusText }
-        val snapshot = lastState.copy(statusText = statusText)
-        lastState = snapshot
+        val snapshot = synchronized(renderLock) {
+            val statusText = intent?.getStringExtra(EXTRA_STATUS).orEmpty().ifBlank { lastState.statusText }
+            lastState.copy(statusText = statusText).also { lastState = it }
+        }
         val notif = buildNotification(this, snapshot)
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

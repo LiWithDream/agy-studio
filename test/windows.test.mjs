@@ -1300,38 +1300,25 @@ test('Windows WinForms file/folder picker PowerShell scripts host dialogs under 
 
 test('Windows 30px top-bar clearance applies to all fixed fullscreen drawers and modals without :has()', async () => {
   const { JSDOM } = await import('jsdom');
-  const styleFiles = [
-    'studio/styles/studio-settings.css',
-  ];
-  const cssByRel = Object.fromEntries(
-    styleFiles.map((rel) => [rel, fs.readFileSync(path.join(REPO, rel), 'utf8')])
-  );
-
+  const styleFiles = ['studio/styles/studio-settings.css', 'studio/styles/projects-grid-modal.css'];
+  const cssByRel = Object.fromEntries(styleFiles.map((rel) => [rel, fs.readFileSync(path.join(REPO, rel), 'utf8')]));
   const extractRuleBlock = (css, selectorPrefix) => {
-    const escaped = selectorPrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const m = css.match(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`));
+    const m = css.match(new RegExp(`${selectorPrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`));
     assert.ok(m, `Missing CSS rule block for ${selectorPrefix}`);
     return m[1];
   };
-
-  const drawerBlock = extractRuleBlock(cssByRel['studio/styles/studio-settings.css'], '#agy-maga-settings-drawer');
-  assert.equal(/\binset\s*:\s*0\b/.test(drawerBlock), false, '#agy-maga-settings-drawer must not use bare inset: 0');
-  assert.match(drawerBlock, /--ag-win-top-bar/, '#agy-maga-settings-drawer must offset top by --ag-win-top-bar');
-
+  for (const [rel, sel] of [['studio/styles/studio-settings.css', '#agy-maga-settings-drawer'], ['studio/styles/projects-grid-modal.css', '#ag-claude-project-modal']]) {
+    const block = extractRuleBlock(cssByRel[rel], sel);
+    assert.equal(/\binset\s*:\s*0\b/.test(block), false, `${sel} must not use bare inset: 0`);
+    assert.match(block, /--ag-win-top-bar/, `${sel} must offset top by --ag-win-top-bar`);
+  }
   // JSDOM CSSOM verification under win32 + --ag-win-top-bar: 30px
   const dom = new JSDOM(
-    `<!doctype html><html data-agy-platform="win32" style="--ag-win-top-bar: 30px">
-      <head><style>${styleFiles.map((f) => cssByRel[f]).join('\n')}</style></head>
-      <body>
-        <div id="agy-maga-settings-drawer" data-open="1"></div>
-      </body>
-    </html>`,
+    `<!doctype html><html data-agy-platform="win32" style="--ag-win-top-bar: 30px"><head><style>${styleFiles.map((f) => cssByRel[f]).join('\n')}</style></head><body><div id="agy-maga-settings-drawer" data-open="1"></div><div id="ag-claude-project-modal" class="open"></div></body></html>`,
     { url: 'http://127.0.0.1/' }
   );
   const { document, getComputedStyle } = dom.window;
-  for (const sel of [
-    '#agy-maga-settings-drawer',
-  ]) {
+  for (const sel of ['#agy-maga-settings-drawer', '#ag-claude-project-modal']) {
     const el = document.querySelector(sel);
     assert.ok(el, `Element ${sel} present`);
     const topVal = getComputedStyle(el).top;

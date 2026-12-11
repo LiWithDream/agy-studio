@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getDatabaseSync } from '../core/shared/sqlite.mjs';
 import { createMilestoneHandoff, getAnchorsStatus, readRepoHandoffSnapshotAsync, syncAnchorsPlugin } from '../studio/daemon/anchors-service.mjs';
 import { generateHandoffTitle, recordHandoffLineage } from '../studio/daemon/handoff-lineage.mjs';
@@ -1205,7 +1205,7 @@ test('Regression P1-C: sequential per-item escort_repo_pitfalls merges unconsume
 
 test('Regression P1-D: dismissing radar-only Hop-0 uses radar key without silencing future compaction receipt + repo_escort dismiss route', async () => {
   const { JSDOM } = await import('jsdom');
-  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const [{ createAnchorsPillRuntime }, { createHandoffLineageBarRuntime }, { createLineageCharterCardView }] = await Promise.all([
     import(pathToFileURL(path.join(repoRoot, 'studio', 'modules', 'anchors-pill.mjs')).href),
     import(pathToFileURL(path.join(repoRoot, 'studio', 'modules', 'handoff-lineage-bar.mjs')).href),

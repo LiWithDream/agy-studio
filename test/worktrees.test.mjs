@@ -620,7 +620,7 @@ test('worktree UI (Topbar, #agy-wt-menu, Cockpit strip, chat badges) & compiled 
     const nowSec = Math.floor(Date.now() / 1000);
     const mockState = {
       sidebarProjects: {
-        projects: [{ id: 'proj-maga', name: 'MAGA', folderUris: [`file://${mainPath}`] }],
+        projects: [{ id: 'proj-maga', name: 'MAGA', folderUris: [pathToFileURL(mainPath).href] }],
       },
       trajectorySummaries: {
         summaries: {
@@ -962,7 +962,7 @@ test('worktree UI (Topbar, #agy-wt-menu, Cockpit strip, chat badges) & compiled 
     const nowSec = Math.floor(Date.now() / 1000);
     const sbStore = {
       getState: () => ({
-        sidebarProjects: { projects: [{ id: 'proj-ov', name: 'DemoProj', folderUris: [`file://${projDir}`], archived: false }] },
+        sidebarProjects: { projects: [{ id: 'proj-ov', name: 'DemoProj', folderUris: [pathToFileURL(projDir).href], archived: false }] },
         trajectorySummaries: {
           summaries: {
             [cidOvA]: { annotations: { title: 'WT Chat A' }, lastModifiedTime: { seconds: nowSec - 10 }, trajectoryMetadata: { projectId: 'proj-ov' }, status: 1 },

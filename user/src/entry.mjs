@@ -439,6 +439,9 @@ import { createRemoteTapModule } from './modules/remote-tap.mjs';
     openConversationFromProject(cid) {
       return projects.openConversationFromProject(cid);
     },
+    openProjectById(projectId) {
+      return projects.openProjectsView(projectId || null);
+    },
     startNewChatInProjectById(projectId, initialPrompt = '') {
       return projects.startNewChatInProjectById(projectId, initialPrompt);
     },

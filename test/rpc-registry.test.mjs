@@ -91,6 +91,10 @@ const LEGACY_ACTIONS = {
   refreshMaintenanceDigest: 'maintenance.digest.refresh',
   snoozeMaintenanceDigest: 'maintenance.digest.snooze',
   archiveStaleConversations: 'maintenance.conversations.archive',
+  unarchiveConversations: 'maintenance.conversations.unarchive',
+  removeOrphanWorktree: 'maintenance.worktree.remove',
+  dismissMaintenanceItem: 'maintenance.item.dismiss',
+  recordMaintenanceArchiveReceipt: 'maintenance.receipt.record',
 };
 
 const RETIRED_ACTIONS = [

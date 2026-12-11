@@ -85,4 +85,8 @@ export const RPC_CONTRACT = Object.freeze({
   'maintenance.digest.refresh': action('refreshMaintenanceDigest', 15000),
   'maintenance.digest.snooze': action('snoozeMaintenanceDigest'),
   'maintenance.conversations.archive': action('archiveStaleConversations', 15000),
+  'maintenance.conversations.unarchive': action('unarchiveConversations', 15000),
+  'maintenance.worktree.remove': action('removeOrphanWorktree', 15000),
+  'maintenance.item.dismiss': action('dismissMaintenanceItem'),
+  'maintenance.receipt.record': action('recordMaintenanceArchiveReceipt'),
 });

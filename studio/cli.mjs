@@ -660,81 +660,137 @@ if (isMainModule) {
         archiveStaleConversations,
         computeActionableCount,
         getMaintenanceDigest,
+        getScopedMaintenanceDigestAsync,
         runMaintenanceTick,
+        unarchiveConversations,
       } = await import('./daemon/maintenance-service.mjs');
       const dirFlag = getArgValue(cliArgs, '--dir');
       const refresh = cliArgs.includes('--refresh');
+      const includePrs = cliArgs.includes('--include-prs');
       const archiveMerged = cliArgs.includes('--archive-merged');
+      const undo = cliArgs.includes('--undo');
       const apply = cliArgs.includes('--apply');
       const dryRunFlag = cliArgs.includes('--dry-run');
       const asJson = cliArgs.includes('--json');
       const scoped = Boolean(dirFlag);
+      const resolvedDir = scoped ? path.resolve(dirFlag) : '';
       const maintOpts = {
-        ...(scoped ? { authorizedDirs: [path.resolve(dirFlag)], scopeStaleToRepos: true, persist: false } : {}),
+        ...(scoped ? { authorizedDirs: [resolvedDir], scopeStaleToRepos: true, persist: false } : {}),
+        ...(includePrs ? { includeRemotePrs: true } : {}),
       };
-      let tickResult = null;
-      let digest = null;
-      if (scoped) {
-        // Scoped `--dir` runs never read unrelated global snapshots and never overwrite global maintenance-snapshot.json
-        tickResult = await runMaintenanceTick({ ...maintOpts, force: true });
-        digest = tickResult;
-      } else {
-        if (refresh) {
-          tickResult = await runMaintenanceTick({ ...maintOpts, force: true });
-        }
-        digest = getMaintenanceDigest(maintOpts);
-        if (archiveMerged && !refresh && !digest.generatedAtMs) {
-          tickResult = await runMaintenanceTick(maintOpts);
-          digest = getMaintenanceDigest(maintOpts);
-        }
-      }
-      let archiveResult = null;
-      const effectiveDryRun = archiveMerged ? (dryRunFlag || !apply) : !apply;
-      if (archiveMerged) {
-        const mergedCids = (digest.staleChats || [])
-          .filter((c) => c.reason === 'merged')
-          .map((c) => c.cid);
-        archiveResult = await archiveStaleConversations(
-          { cids: mergedCids, dryRun: effectiveDryRun },
+      if (undo) {
+        const effectiveDryRun = dryRunFlag || !apply;
+        const scopedDigest = await getScopedMaintenanceDigestAsync(
+          scoped ? { repoRoot: resolvedDir } : {},
           maintOpts
         );
-        if (archiveResult?.archived?.length > 0) {
-          if (scoped) {
-            const archivedSet = new Set(archiveResult.archived);
-            const remainingStale = (digest.staleChats || []).filter((c) => !archivedSet.has(c?.cid));
-            digest = {
-              ...digest,
-              staleChats: remainingStale,
-              actionableCount: computeActionableCount({ ...digest, staleChats: remainingStale }),
-            };
-          } else {
+        const receipt = scopedDigest?.undoReceipt || null;
+        const undoResult =
+          receipt && Array.isArray(receipt.archivedIds) && receipt.archivedIds.length > 0
+            ? await unarchiveConversations(
+                {
+                  cids: receipt.archivedIds,
+                  ...(scoped ? { repoRoot: resolvedDir } : {}),
+                  dryRun: effectiveDryRun,
+                },
+                maintOpts
+              )
+            : {
+                ok: true,
+                dryRun: effectiveDryRun,
+                candidates: [],
+                restored: [],
+                unarchived: [],
+                skipped: [],
+                reason: 'no_undo_receipt',
+              };
+        const out = {
+          ...scopedDigest,
+          dryRun: effectiveDryRun,
+          undo: undoResult,
+          undoReceipt: receipt,
+        };
+        if (asJson) {
+          console.log(JSON.stringify(out, null, 2));
+        } else if (!receipt || !receipt.archivedIds?.length) {
+          console.log('[AGY Studio] No archive receipt within 24h to undo.');
+        } else {
+          console.log(
+            `[AGY Studio] Maintenance Undo (${undoResult.dryRun ? 'dry-run' : 'apply'}): candidates=${undoResult.candidates?.length || 0} restored=${undoResult.restored?.length || 0} skipped=${undoResult.skipped?.length || 0}${undoResult.reason ? ` (${undoResult.reason})` : ''}`
+          );
+        }
+        if (!undoResult.dryRun && undoResult.ok === false) {
+          process.exit(1);
+        }
+      } else {
+        let tickResult = null;
+        let digest = null;
+        if (scoped) {
+          // Scoped `--dir` runs never read unrelated global snapshots and never overwrite global maintenance-snapshot.json
+          tickResult = await runMaintenanceTick({ ...maintOpts, force: true });
+          digest = tickResult;
+        } else {
+          if (refresh || includePrs) {
+            tickResult = await runMaintenanceTick({ ...maintOpts, force: true });
+          }
+          digest = getMaintenanceDigest(maintOpts);
+          if (archiveMerged && !refresh && !includePrs && !digest.generatedAtMs) {
+            tickResult = await runMaintenanceTick(maintOpts);
             digest = getMaintenanceDigest(maintOpts);
           }
         }
-      }
-      const out = {
-        ...digest,
-        dryRun: effectiveDryRun,
-        ...(tickResult?.skipped ? { skipped: tickResult.skipped } : {}),
-        ...(archiveResult ? { archive: archiveResult } : {}),
-      };
-      if (asJson) {
-        console.log(JSON.stringify(out, null, 2));
-      } else {
-        console.log(
-          `[AGY Studio] Maintenance Digest | enabled=${digest.enabled} snoozed=${digest.snoozed} actionable=${digest.actionableCount}`
-        );
-        console.log(
-          `  staleChats=${digest.staleChats.length} orphanWorktrees=${digest.orphanWorktrees.length} releaseRadar=${digest.releaseRadar.length} bursts=${digest.guardFriction.recentBursts.length} learnRadar=${digest.learnRadar.length}`
-        );
-        if (archiveResult) {
-          console.log(
-            `  archive (${archiveResult.dryRun ? 'dry-run' : 'apply'}): candidates=${archiveResult.candidates?.length || 0} archived=${archiveResult.archived?.length || 0} skipped=${archiveResult.skipped?.length || 0}${archiveResult.reason ? ` (${archiveResult.reason})` : ''}`
+        let archiveResult = null;
+        const effectiveDryRun = archiveMerged ? (dryRunFlag || !apply) : !apply;
+        if (archiveMerged) {
+          const mergedCids = (digest.staleChats || [])
+            .filter((c) => c.reason === 'merged')
+            .map((c) => c.cid);
+          archiveResult = await archiveStaleConversations(
+            {
+              cids: mergedCids,
+              ...(scoped ? { repoRoot: resolvedDir } : {}),
+              dryRun: effectiveDryRun,
+            },
+            { ...maintOpts, cli: true }
           );
+          if (archiveResult?.archived?.length > 0) {
+            if (scoped) {
+              const archivedSet = new Set(archiveResult.archived);
+              const remainingStale = (digest.staleChats || []).filter((c) => !archivedSet.has(c?.cid));
+              digest = {
+                ...digest,
+                staleChats: remainingStale,
+                actionableCount: computeActionableCount({ ...digest, staleChats: remainingStale }),
+              };
+            } else {
+              digest = getMaintenanceDigest(maintOpts);
+            }
+          }
         }
-      }
-      if (archiveResult && !archiveResult.dryRun && archiveResult.ok === false) {
-        process.exit(1);
+        const out = {
+          ...digest,
+          dryRun: effectiveDryRun,
+          ...(tickResult?.skipped ? { skipped: tickResult.skipped } : {}),
+          ...(archiveResult ? { archive: archiveResult } : {}),
+        };
+        if (asJson) {
+          console.log(JSON.stringify(out, null, 2));
+        } else {
+          console.log(
+            `[AGY Studio] Maintenance Digest | enabled=${digest.enabled} snoozed=${digest.snoozed} actionable=${digest.actionableCount}`
+          );
+          console.log(
+            `  ruleHealth=${digest.ruleHealth?.length || 0} staleChats=${digest.staleChats.length} orphanWorktrees=${digest.orphanWorktrees.length} releaseRadar=${digest.releaseRadar.length} bursts=${digest.guardFriction.recentBursts.length} learnRadar=${digest.learnRadar.length}`
+          );
+          if (archiveResult) {
+            console.log(
+              `  archive (${archiveResult.dryRun ? 'dry-run' : 'apply'}): candidates=${archiveResult.candidates?.length || 0} archived=${archiveResult.archived?.length || 0} skipped=${archiveResult.skipped?.length || 0}${archiveResult.reason ? ` (${archiveResult.reason})` : ''}`
+            );
+          }
+        }
+        if (archiveResult && !archiveResult.dryRun && archiveResult.ok === false) {
+          process.exit(1);
+        }
       }
     } else if (cmd === 'remote') {
       const res = await handleRemoteCommand(cliArgs);

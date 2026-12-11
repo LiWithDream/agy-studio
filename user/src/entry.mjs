@@ -224,13 +224,19 @@ import { createRemoteTapModule } from './modules/remote-tap.mjs';
           stepStream.handleAriaExpandedMutation(t);
           if (!rt.isOwnNode(t)) needSync = true;
         } else if (m.attributeName === 'class') {
-          if (!rt.isOwnNode(t) && t.closest && t.closest(rt.CLASS_WATCH_SEL)) needSync = true;
+          if (!rt.isOwnNode(t) && t.closest && t.closest(rt.CLASS_WATCH_SEL)) {
+            stepStream.invalidateCachesForNode(t);
+            needSync = true;
+          }
         }
       } else if (m.type === 'childList') {
         if (!rt.isOwnChildListMutation(m)) {
           needSync = true;
           sawChildList = true;
-          if (m.target) childListTargets.push(m.target);
+          if (m.target) {
+            childListTargets.push(m.target);
+            stepStream.invalidateCachesForNode(m.target);
+          }
           if (m.addedNodes && m.addedNodes.length) {
             for (let j = 0; j < m.addedNodes.length; j++) {
               const added = m.addedNodes[j];

@@ -48,6 +48,7 @@
   right: 10px;
   bottom: 10px;
   width: min(444px, calc(100vw - 24px));
+  /* Above host page content/dropdowns (<= 1000), strictly below popovers (--agy-z-popover-2 9999) and modals (--agy-z-host-modal+) */
   z-index: var(--agy-z-popover);
   display: flex;
   flex-direction: column;

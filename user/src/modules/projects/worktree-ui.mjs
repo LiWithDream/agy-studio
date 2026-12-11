@@ -401,7 +401,7 @@ export function createWorktreeUiController(ctx) {
   }
 
   function renderTopbarWorktreeMenu(anchorEl, opts) {
-    const { project, curCid } = opts;
+    const { project, curCid, onAfterChange } = opts;
     if (!project?.dirPath || !document.body) {
       closeWorktreeMenu();
       return;

@@ -796,3 +796,180 @@ test('desktop perf: step-stream.mjs dirty-turn fast-path caches settled turns wh
     cleanupDom();
   }
 });
+
+test('desktop perf: step-stream.mjs split-pane tail, nested step-index tools, ephemeral-tool-status panel & streaming wrapper-div code block caches', async () => {
+  const { createStepStreamModule } = await import(
+    pathToFileURL(path.join(REPO, 'user', 'src', 'modules', 'step-stream.mjs')).href
+  );
+  const dom = new JSDOM(
+    `<!doctype html><html><body>
+      <div id="split-root">
+        <div id="pane-left" data-testid="conversation-view">
+          <div data-testid="autoscroll-viewport" id="vp-left"></div>
+          <div id="antigravity.agentSidePanelInputBox">
+            <button type="button" data-testid="input-cancel-button">Stop Left</button>
+          </div>
+        </div>
+        <div id="pane-right" data-testid="conversation-view">
+          <div data-testid="autoscroll-viewport" id="vp-right"></div>
+          <div id="antigravity.agentSidePanelInputBox"></div>
+        </div>
+      </div>
+      <div id="code-wrap">
+        <div class="min-h-7 border-b"><span>js</span><div class="actions"><button type="button">Copy</button></div></div>
+        <div class="p-3"><div class="code-block"><div id="code-inner-wrap"></div></div></div>
+      </div>
+    </body></html>`,
+    { url: 'http://127.0.0.1/c/split-cache-regression-1' }
+  );
+  const cleanupDom = withDomGlobals(dom);
+
+  try {
+    const doc = dom.window.document;
+    const vpLeft = doc.getElementById('vp-left');
+    const vpRight = doc.getElementById('vp-right');
+
+    const appendTurn = (vp, id, { withTool = false, workedExpanded = false, withNestedCard = false } = {}) => {
+      const turn = doc.createElement('div');
+      turn.setAttribute('data-testid', 'agent-response');
+      turn.id = id;
+
+      const wrap = doc.createElement('div');
+      const workedBtn = doc.createElement('button');
+      workedBtn.type = 'button';
+      workedBtn.setAttribute('data-testid', 'worked-for-collapsible');
+      workedBtn.setAttribute('aria-expanded', workedExpanded ? 'true' : 'false');
+      workedBtn.textContent = 'Thought for 2s';
+      workedBtn.addEventListener('click', () => {
+        workedBtn.setAttribute('aria-expanded', workedBtn.getAttribute('aria-expanded') === 'true' ? 'false' : 'true');
+      });
+
+      const panel = doc.createElement('div');
+      const innerPanel = doc.createElement('div'); // single child wrapper inside panel!
+      const stepRows = doc.createElement('div');
+      stepRows.setAttribute('data-step-rows', 'true');
+      const stepIdx = doc.createElement('div');
+      stepIdx.setAttribute('data-step-index', '0');
+      const stepBox = doc.createElement('div');
+      const stepInner = doc.createElement('div');
+      if (withTool) {
+        const tg = doc.createElement('button');
+        tg.type = 'button';
+        tg.setAttribute('data-testid', 'tool-group-collapsible');
+        tg.setAttribute('aria-expanded', 'false');
+        tg.textContent = 'Analyzed 1 file';
+        stepInner.appendChild(tg);
+      }
+      stepBox.appendChild(stepInner);
+      stepIdx.appendChild(stepBox);
+      stepRows.appendChild(stepIdx);
+      innerPanel.appendChild(stepRows);
+      panel.appendChild(innerPanel);
+      wrap.appendChild(workedBtn);
+      wrap.appendChild(panel);
+      turn.appendChild(wrap);
+
+      const cardHost = doc.createElement('div');
+      cardHost.className = 'card-host';
+      if (withNestedCard) {
+        const c = doc.createElement('div');
+        c.setAttribute('role', 'button');
+        c.className = 'rounded-md border';
+        c.textContent = 'Ran npm test · Exited with code 0';
+        cardHost.appendChild(c);
+      }
+      turn.appendChild(cardHost);
+      vp.appendChild(turn);
+      return { turn, workedBtn, panel, innerPanel, stepRows, stepInner, cardHost };
+    };
+
+    // Left pane: 4 turns (L0..L2 settled, L3 active generating!)
+    const L0 = appendTurn(vpLeft, 'L0', { withTool: false, workedExpanded: true });
+    const L1 = appendTurn(vpLeft, 'L1', { withTool: true, workedExpanded: true });
+    const L2 = appendTurn(vpLeft, 'L2', { withTool: true, workedExpanded: true });
+    const L3 = appendTurn(vpLeft, 'L3', { withTool: true, workedExpanded: true }); // active left tail!
+
+    // Right pane: 4 settled turns (pushes L3 well before global turns.length - 2!)
+    appendTurn(vpRight, 'R0', { withTool: true, workedExpanded: true });
+    appendTurn(vpRight, 'R1', { withTool: true, workedExpanded: true });
+    appendTurn(vpRight, 'R2', { withTool: true, workedExpanded: true });
+    appendTurn(vpRight, 'R3', { withTool: true, workedExpanded: true });
+
+    // Wrapper-div streaming code block starting at 5 lines (< 40)
+    const codeInner = doc.getElementById('code-inner-wrap');
+    const appendCodeLines = (start, count) => {
+      for (let i = start; i < start + count; i += 1) {
+        const ln = doc.createElement('div');
+        ln.className = 'code-line';
+        ln.textContent = `const line_${i} = ${i};`;
+        codeInner.appendChild(ln);
+      }
+    };
+    appendCodeLines(0, 5);
+
+    const trackedSets = new Map();
+    const syncAttrTargetSet = (attr, nextSet) => {
+      const prev = trackedSets.get(attr) || new Set();
+      for (const el of prev) if (!nextSet.has(el)) el.removeAttribute(attr);
+      for (const el of nextSet) el.setAttribute(attr, '1');
+      trackedSets.set(attr, new Set(nextSet));
+    };
+
+    const rtState = { disposed: false };
+    const stepStream = createStepStreamModule({
+      FEAT: { stepUnfold: true, codeFold: true, runningTimer: true, i18n: false },
+      L: (_zh, en) => en,
+      state: rtState,
+      frame: (fn) => fn(),
+      later: (fn) => setTimeout(fn, 0),
+      setLeafText: (el, s) => {
+        if (el) el.textContent = String(s ?? '');
+      },
+      syncAttrTargetSet,
+    });
+
+    // Pass 1: settle historical turns & code block (< 40 lines)
+    stepStream.sync();
+    assert.equal(L0.stepRows.hasAttribute('data-maga-has-tools'), false, 'L0 starts without tools');
+    assert.equal(L1.workedBtn.getAttribute('aria-expanded'), 'false', 'settled L1 pure-tool block compresses');
+    assert.equal(L3.workedBtn.getAttribute('aria-expanded'), 'true', 'left-pane active turn L3 protected despite right pane');
+    assert.equal(doc.getElementById('code-wrap').hasAttribute('data-ag-code-long'), false, '5-line wrapper-div code block stays unfolded');
+
+    // 1. Split-pane earlier active turn L3 receives a streamed div[role="button"] action card -> MUST NOT be frozen
+    const streamedCard = doc.createElement('div');
+    streamedCard.setAttribute('role', 'button');
+    streamedCard.className = 'rounded-md border';
+    streamedCard.textContent = 'Running vitest · left pane';
+    L3.cardHost.appendChild(streamedCard);
+
+    // 2. Historical non-tail L0 mounts a tool inside its EXISTING [data-step-index] (row.childElementCount stays 1!)
+    const nestedTool = doc.createElement('div');
+    nestedTool.setAttribute('role', 'button');
+    nestedTool.setAttribute('aria-expanded', 'false');
+    nestedTool.textContent = 'Ran git status';
+    L0.stepInner.appendChild(nestedTool);
+
+    // 3. Historical non-tail L1 receives an ephemeral-tool-status inside its EXISTING single-child innerPanel!
+    const eph = doc.createElement('div');
+    eph.setAttribute('data-testid', 'ephemeral-tool-status');
+    eph.textContent = 'Running background check…';
+    L1.innerPanel.appendChild(eph);
+
+    // 4. Streaming code block inside wrapper div (firstChild.nodeValue === null) grows from 5 -> 45 lines!
+    appendCodeLines(5, 40);
+
+    // Pass 2: all 4 mutations must be detected immediately with ZERO stale cache freeze!
+    stepStream.sync();
+
+    assert.equal(streamedCard.getAttribute('data-maga-action-card'), '1', 'left split-pane active turn picks up newly streamed div[role="button"] card');
+    assert.equal(L0.stepRows.getAttribute('data-maga-has-tools'), '1', 'nested tool mount inside existing [data-step-index] flips data-maga-has-tools to 1');
+    assert.equal(L1.workedBtn.getAttribute('aria-expanded'), 'true', 'ephemeral-tool-status inside single-child panel re-opens L1 instead of freezing in settledWorkedCache');
+    assert.equal(doc.getElementById('code-wrap').getAttribute('data-ag-code-long'), 'true', 'streaming wrapper-div code block crossing 40 lines updates getCodeBlockMetrics and folds');
+    assert.equal(doc.getElementById('code-wrap').getAttribute('data-ag-code-collapsed'), 'true');
+
+    rtState.disposed = true;
+    stepStream.dispose();
+  } finally {
+    cleanupDom();
+  }
+});

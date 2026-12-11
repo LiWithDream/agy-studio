@@ -1076,7 +1076,7 @@ test('install/service: ensureCoreDaemon, disableCoreDaemon & inspectCoreDaemon a
   const stateDir = path.join(root, 'state');
   const userDir = path.join(root, 'user');
   const fakeTmp = path.join(root, 'tmp');
-  const permRepo = path.join(root, 'tmp-perm', 'a&b"c<d>');
+  const permRepo = path.join(root, 'tmp-perm', process.platform === 'win32' ? "a&b'c" : 'a&b"c<d>');
   const tempRepo = path.join(fakeTmp, 'ephemeral-repo');
   const fakeNode = path.join(permRepo, 'node');
   const fakeScript = path.join(permRepo, 'core', 'daemon.mjs');
@@ -1127,6 +1127,22 @@ test('install/service: ensureCoreDaemon, disableCoreDaemon & inspectCoreDaemon a
   assert.equal(macInsp.nodeExists, true);
   assert.equal(macInsp.scriptPath, fakeScript);
   assert.equal(macInsp.scriptExists, true);
+
+  // Cross-OS XML entity round-trip (`&`, `"`, `<`, `>`) without requiring NTFS-illegal directory names
+  const xmlPlist = path.join(home, 'Library', 'LaunchAgents', 'test.xml-escape.plist');
+  const xmlNode = '/opt/a&b"c<d>/node';
+  const xmlScript = '/opt/a&b"c<d>/core/daemon.mjs';
+  assert.equal(
+    ensureCoreDaemon({
+      platform: 'darwin', noLaunchd: false, repoRoot: '/opt/a&b"c<d>', tmpDir: fakeTmp,
+      stateDir, userDir, daemonPlist: xmlPlist, daemonLabel: 'test.xml', daemonScript: xmlScript,
+      nodePathOverride: xmlNode, uidOverride: 501, sleepFn: () => {}, execFileSyncFn: () => '',
+    }).ok,
+    true
+  );
+  const xmlInsp = inspectCoreDaemon({ platform: 'darwin', pidFile, daemonPlist: xmlPlist });
+  assert.equal(xmlInsp.nodePath, xmlNode);
+  assert.equal(xmlInsp.scriptPath, xmlScript);
 
   let kickstarted = false;
   assert.equal(
@@ -1234,7 +1250,7 @@ test('install/service: ensureCoreDaemon, disableCoreDaemon & inspectCoreDaemon a
 test('install/service: macOS AutoUpdate LaunchAgent enable, legacy migration, inspect & disable', (t) => {
   const root = makeTempDir('agy-svc-auto-', t);
   const fakeTmp = path.join(root, 'tmp');
-  const permRepo = path.join(root, 'perm', 'a&b"c');
+  const permRepo = path.join(root, 'perm', process.platform === 'win32' ? "a&b'c" : 'a&b"c');
   const tempRepo = path.join(fakeTmp, 'repo');
   const stateDir = path.join(root, 'state');
   const autosyncPlist = path.join(root, 'LaunchAgents', 'autosync.plist');

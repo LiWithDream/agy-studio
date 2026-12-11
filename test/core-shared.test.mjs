@@ -153,7 +153,11 @@ test('SQLite reads active WAL and closes connections even when the callback thro
   } finally {
     writer.close();
   }
-  assert.throws(() => withReadOnlyDb(path.join(path.dirname(dbPath), 'missing.db'), () => {}), /unable to open/i);
+  assert.throws(() => withReadOnlyDb(path.join(path.dirname(dbPath), 'missing.db'), () => {}), /unable to open|ENOENT/i);
+  assert.throws(
+    () => withReadOnlyDb(path.join(path.dirname(dbPath), 'missing.db'), () => {}, { tempCopyFallback: 'never' }),
+    /unable to open/i
+  );
 });
 
 test('SQLite unified helper handles UNC/WSL/win32 non-ASCII paths, forceTempCopy, and -journal sidecar cleanup', (t) => {

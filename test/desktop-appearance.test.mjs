@@ -236,7 +236,7 @@ test('appearance-service: curated presets wp-01..wp-10, magic-byte validation, a
   assert.equal(noneRes.hasCustom, false);
 
   const missingPreset = getAppearanceWallpaper({ id: 'wp-01' }, { stateDir, wallpapersDir: emptyBuiltinDir });
-  assert.deepEqual(missingPreset, { ok: false, error: 'wallpaper_not_found', id: 'wp-01', hasCustom: false });
+  assert.deepEqual(missingPreset, { ok: false, error: 'wallpaper_not_found', id: 'wp-01', found: false, hasCustom: false });
 
   for (const badId of ['wp-00', 'wp-11', '../package.json', 'wp-01.jpg', 'custom.png']) {
     assert.deepEqual(getAppearanceWallpaper({ id: badId }, { stateDir }), {
@@ -257,19 +257,23 @@ test('appearance-service: curated presets wp-01..wp-10, magic-byte validation, a
   assert.equal(detectImageMagic(Buffer.from('GIF89a0123456789')), null);
   assert.equal(detectImageMagic(Buffer.from([0x89, 0x50, 0x4e, 0x47])), null);
 
-  // 3. Upload PNG -> saves custom.png atomically
+  // 3. Upload PNG -> saves custom.png atomically and returns compact metadata (no multi-MB dataUrl echo)
+  const largePngBuf = makePngBuffer(256 * 1024);
   const upPng = await uploadCustomWallpaper(
-    { dataUrl: `data:image/png;base64,${pngBuf.toString('base64')}` },
+    { dataUrl: `data:image/png;base64,${largePngBuf.toString('base64')}` },
     { stateDir }
   );
   assert.equal(upPng.ok, true);
   assert.equal(upPng.ext, 'png');
   assert.equal(upPng.mime, 'image/png');
-  assert.equal(upPng.bytes, pngBuf.byteLength);
+  assert.equal(upPng.bytes, largePngBuf.byteLength);
   assert.equal(upPng.hasCustom, true);
+  assert.equal(typeof upPng.updatedAt, 'number');
+  assert.equal('dataUrl' in upPng, false, 'upload response must not echo multi-MB dataUrl back over CDP');
+  assert.ok(JSON.stringify(upPng).length < 512, 'upload response JSON must stay compact');
   const wpDir = path.join(stateDir, 'wallpapers');
   assert.deepEqual(fs.readdirSync(wpDir), ['custom.png']);
-  assert.deepEqual(fs.readFileSync(path.join(wpDir, 'custom.png')), pngBuf);
+  assert.deepEqual(fs.readFileSync(path.join(wpDir, 'custom.png')), largePngBuf);
 
   // 4. Upload JPEG via raw dataBase64 -> saves custom.jpg and cleans stale custom.png
   const upJpg = await uploadCustomWallpaper({ dataBase64: jpgBuf.toString('base64') }, { stateDir });
@@ -345,6 +349,7 @@ test('appearance-service: curated presets wp-01..wp-10, magic-byte validation, a
 
   const afterClear = getAppearanceWallpaper({ id: 'custom' }, { stateDir });
   assert.equal(afterClear.ok, true);
+  assert.equal(afterClear.found, false);
   assert.equal(afterClear.hasCustom, false);
   assert.equal(afterClear.dataUrl, '');
 
@@ -391,7 +396,8 @@ test('appearance runtime: Pure-DOM mount/update/race-guard/preview/upload/clear/
         return { ok: true, id: payload.id, dataUrl: '', hasCustom: false };
       }
       if (action === 'studio.appearance.upload') {
-        return { ok: true, id: 'custom', ext: 'png', mime: 'image/png', dataUrl: pngUrl, hasCustom: true };
+        // Real daemon returns compact metadata only (no multi-MB dataUrl echo)
+        return { ok: true, id: 'custom', ext: 'png', mime: 'image/png', bytes: 24, updatedAt: Date.now(), hasCustom: true };
       }
       if (action === 'studio.appearance.clear') {
         return { ok: true, cleared: true, hasCustom: false };
@@ -467,12 +473,32 @@ test('appearance runtime: Pure-DOM mount/update/race-guard/preview/upload/clear/
     assert.equal(rootEl.style.getPropertyValue('--agy-wp-dim'), '0.85');
     assert.equal(studioPrefs.get().appearanceWallpaperOpacity, 35);
 
-    // uploadCustom -> mounts custom dataUrl & switches pref to 'custom'
+    // Missing custom wallpaper caches negative miss and stops polling across repeated kernel ticks
+    studioPrefs.patch({ appearanceWallpaper: 'custom' });
+    await new Promise((r) => setTimeout(r, 10));
+    const customGetCountBefore = rpcCalls.filter((c) => c.action === 'studio.appearance.get' && c.payload?.id === 'custom').length;
+    assert.equal(customGetCountBefore, 1, 'missing custom wallpaper must query daemon once');
+    assert.equal(rootEl.getAttribute('data-agy-wallpaper'), null);
+    for (let tick = 0; tick < 5; tick += 1) {
+      rt.write();
+      rt.sync();
+      rt.apply();
+    }
+    await new Promise((r) => setTimeout(r, 10));
+    const customGetCountAfter = rpcCalls.filter((c) => c.action === 'studio.appearance.get' && c.payload?.id === 'custom').length;
+    assert.equal(customGetCountAfter, 1, 'subsequent 15s kernel ticks must NOT re-poll missing custom wallpaper');
+
+    // uploadCustom -> mounts local dataUrl immediately even when daemon omits dataUrl echo (zero extra get RPC)
     const upRes = await rt.uploadCustom(pngUrl, 'my.png');
     assert.equal(upRes.ok, true);
     assert.equal(studioPrefs.get().appearanceWallpaper, 'custom');
     assert.equal(rt.getCacheState().hasCustom, true);
     assert.equal(img.getAttribute('src'), pngUrl);
+    assert.equal(
+      rpcCalls.filter((c) => c.action === 'studio.appearance.get' && c.payload?.id === 'custom').length,
+      1,
+      'uploadCustom must cache local dataUrl without an extra get RPC'
+    );
 
     // clearCustom -> removes custom wallpaper & switches pref back to 'none'
     const clrRes = await rt.clearCustom();
@@ -509,7 +535,7 @@ test('appearance runtime: Pure-DOM mount/update/race-guard/preview/upload/clear/
     dom.window.close();
   }
 
-  // Verify OWN_HOST_IDS, CSS invariants (zero :has(), win32 zero backdrop-filter blur, tokens), and zero innerHTML
+  // Verify OWN_HOST_IDS, CSS invariants (zero :has(), specificity, contrast, win32 zero backdrop-filter blur, tokens), and zero innerHTML
   assert.equal(OWN_HOST_IDS.has(APPEARANCE_BG_ID), true);
   assert.equal(OWN_HOST_IDS.has(APPEARANCE_BG_IMG_ID), true);
   assert.equal(OWN_HOST_IDS.has(APPEARANCE_BG_SCRIM_ID), true);
@@ -519,6 +545,55 @@ test('appearance runtime: Pure-DOM mount/update/race-guard/preview/upload/clear/
   const tokensCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', '00-tokens.css'), 'utf8');
   assert.equal(appearanceCss.includes(':has('), false, 'appearance.css must contain zero :has()');
   assert.equal(tokensCss.includes(':has('), false, '00-tokens.css must contain zero :has()');
+
+  // Regression: no reliance on unset [data-ag-preset]; beat body[data-agy-theme] & .dark in Light & Dark
+  assert.equal(appearanceCss.includes('[data-ag-preset]'), false, 'appearance.css must not rely on unset [data-ag-preset]');
+  assert.ok(appearanceCss.includes('html[data-agy-wallpaper="on"] body[data-agy-theme],'));
+  assert.ok(appearanceCss.includes('html[data-agy-wallpaper="on"] body[data-agy-theme].dark'));
+  assert.ok(appearanceCss.includes('html[data-agy-wallpaper="on"]:not([data-ag-theme-mode="dark"]) body:not(.dark)'));
+
+  // Regression: narrow host stacking rule to #root/#app only (never broad body > div)
+  assert.equal(appearanceCss.includes('body > div:not('), false, 'must not apply position:relative to arbitrary body > div portals');
+  assert.ok(appearanceCss.includes('html[data-agy-wallpaper="on"] body > #root'));
+  assert.ok(appearanceCss.includes('html[data-agy-wallpaper="on"] body > #app'));
+
+  // Regression: composer (#antigravity.agentSidePanelInputBox), Overview panel & Autonomy Pill selectors win cleanly
+  assert.ok(appearanceCss.includes('html[data-agy-wallpaper="on"] :is(#antigravity\\.agentSidePanelInputBox'));
+  assert.ok(appearanceCss.includes('html[data-agy-radius="compact"] :is(#antigravity\\.agentSidePanelInputBox'));
+  assert.ok(appearanceCss.includes('html[data-agy-radius="compact"] #agy-autonomy-pill#agy-autonomy-pill'));
+  assert.ok(
+    appearanceCss.includes('html[data-agy-wallpaper="on"]:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-panel"][data-ag-ov-enhanced="1"]')
+  );
+  assert.ok(
+    appearanceCss.includes('html[data-agy-accent]:not([data-agy-accent="default"]):not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-panel"][data-ag-ov-enhanced="1"]')
+  );
+
+  // Regression: Dark mono & all dark accents define accessible --agy-accent-fg (>= 4.5:1 WCAG AA) consumed by primary buttons & pills
+  const relLum = (hex) => {
+    const n = parseInt(hex.slice(1), 16);
+    const ch = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => {
+      const s = v / 255;
+      return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+  };
+  const contrastRatio = (a, b) => {
+    const [hi, lo] = [relLum(a), relLum(b)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  };
+  for (const accent of APPEARANCE_ACCENT_IDS.filter((id) => id !== 'default')) {
+    const darkRe = new RegExp(`html\\[data-agy-accent="${accent}"\\]\\[data-ag-theme-mode="dark"\\][^{]*\\{([^}]+)\\}`);
+    const m = darkRe.exec(tokensCss);
+    assert.ok(m, `00-tokens.css missing dark palette block for ${accent}`);
+    const bgHex = /--agy-accent:\s*(#[0-9A-Fa-f]{6})/.exec(m[1])?.[1];
+    const fgHex = /--agy-accent-fg:\s*(#[0-9A-Fa-f]{6})/.exec(m[1])?.[1];
+    assert.ok(bgHex && fgHex, `00-tokens.css dark ${accent} must define both --agy-accent and --agy-accent-fg`);
+    const ratio = contrastRatio(bgHex, fgHex);
+    assert.ok(ratio >= 4.5, `dark ${accent} contrast (${bgHex} vs ${fgHex} = ${ratio.toFixed(2)}:1) must be >= 4.5:1`);
+  }
+  assert.ok(appearanceCss.includes('--primary-foreground: var(--agy-accent-fg, #FFFFFF) !important;'));
+  assert.ok(appearanceCss.includes('.agy-ms-btn.is-primary'));
+  assert.ok(appearanceCss.includes('color: var(--agy-accent-fg, #FFFFFF);'));
 
   // Every backdrop-filter blur rule must exclude win32, and win32 must explicitly disable backdrop-filter
   const blurBlocks = [...appearanceCss.matchAll(/([^{}]+)\{[^}]*backdrop-filter\s*:\s*blur\([^}]*\}/g)];
@@ -667,7 +742,7 @@ test('views-appearance + events: L2/L3 settings rendering, preset selection, liv
     assert.equal(root.querySelectorAll('[data-ms-seg-key="appearanceAccent"]').length, 7);
     assert.ok(root.querySelector('[data-ap-preview="1"]'));
     assert.ok(root.querySelector('[data-ms-action="appearance-clear-custom"]'));
-    assert.ok(root.querySelector('[data-ms-action="appearance-reset"]'));
+    assert.equal(root.querySelectorAll('[data-ms-action="appearance-reset"]').length, 1, 'only one Reset button must render');
 
     // Click wallpaper preset wp-05 -> patches pref & flashes toast
     root.querySelector('[data-ms-wp="wp-05"]').click();

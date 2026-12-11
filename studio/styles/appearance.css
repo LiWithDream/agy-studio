@@ -57,9 +57,9 @@ html[data-agy-motion="off"] #agy-appearance-bg-scrim {
   transition: none;
 }
 
-/* Keep host root painted above #agy-appearance-bg without creating a new stacking context */
+/* Keep host app root painted above #agy-appearance-bg without creating a new stacking context or clobbering portals */
 html[data-agy-wallpaper="on"] body > #root,
-html[data-agy-wallpaper="on"] body > div:not([data-maga-own]):not(.fixed):not(.absolute):not([role="dialog"]):not([role="menu"]) {
+html[data-agy-wallpaper="on"] body > #app {
   position: relative;
 }
 
@@ -75,12 +75,12 @@ html[data-agy-wallpaper="on"]:not([data-ag-theme-mode="dark"]) body:not(.dark) {
   --agy-wp-drawer: rgba(255, 255, 255, 0.90);
 }
 
-:is(
-  html[data-agy-wallpaper="on"][data-ag-theme-mode="dark"],
-  html[data-agy-wallpaper="on"].dark,
-  html[data-agy-wallpaper="on"] body.dark,
-  html[data-agy-wallpaper="on"][data-ag-theme-mode="dark"] body
-) {
+html[data-agy-wallpaper="on"][data-ag-theme-mode="dark"],
+html[data-agy-wallpaper="on"].dark,
+html[data-agy-wallpaper="on"][data-ag-theme-mode="dark"] body,
+html[data-agy-wallpaper="on"] body.dark,
+html[data-agy-wallpaper="on"] body.theme-dark,
+html[data-agy-wallpaper="on"] body[data-agy-theme].dark {
   --agy-wp-base: #1E1E1D;
   --agy-wp-scrim-rgb: 20, 20, 19;
   --agy-wp-bg: rgba(31, 31, 30, 0.74);
@@ -90,13 +90,16 @@ html[data-agy-wallpaper="on"]:not([data-ag-theme-mode="dark"]) body:not(.dark) {
   --agy-wp-drawer: rgba(30, 30, 29, 0.91);
 }
 
-/* Single consolidated custom-property override beating user/custom.css opaque tokens */
-html[data-agy-wallpaper="on"],
-html[data-agy-wallpaper="on"][data-ag-preset],
-html[data-agy-wallpaper="on"] body,
-html[data-agy-wallpaper="on"][data-ag-preset] body,
-html[data-agy-wallpaper="on"]:not([data-ag-theme-mode="dark"])[data-ag-preset] body:not(.dark),
-html[data-agy-wallpaper="on"][data-ag-preset] body[data-agy-theme].dark {
+/* Single consolidated custom-property override beating user/custom.css opaque tokens in Light & Dark */
+html[data-agy-wallpaper="on"]:not([data-ag-theme-mode="dark"]):not(.dark),
+html[data-agy-wallpaper="on"]:not([data-ag-theme-mode="dark"]) body:not(.dark),
+html[data-agy-wallpaper="on"][data-ag-theme-mode="dark"],
+html[data-agy-wallpaper="on"].dark,
+html[data-agy-wallpaper="on"][data-ag-theme-mode="dark"] body,
+html[data-agy-wallpaper="on"] body.dark,
+html[data-agy-wallpaper="on"] body.theme-dark,
+html[data-agy-wallpaper="on"] body[data-agy-theme],
+html[data-agy-wallpaper="on"] body[data-agy-theme].dark {
   --background: var(--agy-wp-bg) !important;
   --content: var(--agy-wp-bg) !important;
   --sidebar: var(--agy-wp-sidebar) !important;
@@ -107,21 +110,24 @@ html[data-agy-wallpaper="on"][data-ag-preset] body[data-agy-theme].dark {
   --glass: var(--agy-wp-card) !important;
   --onyx-frame: var(--agy-wp-sidebar) !important;
   --onyx-raised: var(--agy-wp-card) !important;
+  --ag-composer-card-bg: var(--agy-wp-card);
+  --ag-composer-tray-bg: var(--agy-wp-card);
 }
 
-/* Translucent Studio Chrome & Sidebar/Overview Crispness */
+/* Translucent Studio Chrome & Sidebar/Overview/Composer Crispness */
 html[data-agy-wallpaper="on"] #agy-maga-settings-drawer {
   background-color: var(--agy-wp-drawer);
   --ms-bg: var(--agy-wp-drawer);
 }
 
-html[data-agy-wallpaper="on"] [data-testid="overview-panel"][data-ag-ov-enhanced="1"] {
+html[data-agy-wallpaper="on"]:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-panel"][data-ag-ov-enhanced="1"],
+html[data-agy-wallpaper="on"][data-ag-theme-mode="dark"] body [data-testid="overview-panel"][data-ag-ov-enhanced="1"],
+html[data-agy-wallpaper="on"] body.dark [data-testid="overview-panel"][data-ag-ov-enhanced="1"] {
   background-color: var(--agy-wp-sidebar);
   --ag-ov-card: var(--agy-wp-card);
 }
 
-html[data-agy-wallpaper="on"] #antigravity\.agentSidePanelInputBox > div.bg-card,
-html[data-agy-wallpaper="on"] .surface-composer-card.bg-card {
+html[data-agy-wallpaper="on"] :is(#antigravity\.agentSidePanelInputBox, [id="antigravity.agentSidePanelInputBox"], .surface-composer.bg-card-border) {
   --ag-composer-card-bg: var(--agy-wp-card);
   --ag-composer-tray-bg: var(--agy-wp-card);
 }
@@ -158,13 +164,17 @@ html[data-agy-platform="win32"] #agy-maga-settings-drawer {
 }
 
 /* --- 3. Accent Propagation Across Host & Studio Controls --- */
-html[data-agy-accent]:not([data-agy-accent="default"]),
-html[data-agy-accent]:not([data-agy-accent="default"])[data-ag-preset],
-html[data-agy-accent]:not([data-agy-accent="default"]) body,
-html[data-agy-accent]:not([data-agy-accent="default"])[data-ag-preset] body,
-html[data-agy-accent]:not([data-agy-accent="default"]):not([data-ag-theme-mode="dark"])[data-ag-preset] body:not(.dark),
-html[data-agy-accent]:not([data-agy-accent="default"])[data-ag-preset] body[data-agy-theme].dark {
+html[data-agy-accent]:not([data-agy-accent="default"]):not([data-ag-theme-mode="dark"]):not(.dark),
+html[data-agy-accent]:not([data-agy-accent="default"]):not([data-ag-theme-mode="dark"]) body:not(.dark),
+html[data-agy-accent]:not([data-agy-accent="default"])[data-ag-theme-mode="dark"],
+html[data-agy-accent]:not([data-agy-accent="default"]).dark,
+html[data-agy-accent]:not([data-agy-accent="default"])[data-ag-theme-mode="dark"] body,
+html[data-agy-accent]:not([data-agy-accent="default"]) body.dark,
+html[data-agy-accent]:not([data-agy-accent="default"]) body.theme-dark,
+html[data-agy-accent]:not([data-agy-accent="default"]) body[data-agy-theme],
+html[data-agy-accent]:not([data-agy-accent="default"]) body[data-agy-theme].dark {
   --primary: var(--agy-accent) !important;
+  --primary-foreground: var(--agy-accent-fg, #FFFFFF) !important;
   --link: var(--agy-accent-link, var(--agy-accent)) !important;
   --editor-selection-background: var(--agy-accent-selection) !important;
 }
@@ -172,9 +182,17 @@ html[data-agy-accent]:not([data-agy-accent="default"])[data-ag-preset] body[data
 html[data-agy-accent]:not([data-agy-accent="default"]) #agy-maga-settings-drawer,
 html[data-agy-accent]:not([data-agy-accent="default"]) #agy-maga-settings-root {
   --ms-accent: var(--agy-accent);
+  --ms-accent-fg: var(--agy-accent-fg, #FFFFFF);
 }
 
-html[data-agy-accent]:not([data-agy-accent="default"]) [data-testid="overview-panel"][data-ag-ov-enhanced="1"] {
+html[data-agy-accent]:not([data-agy-accent="default"]) #agy-maga-settings-drawer .agy-ms-btn.is-primary,
+html[data-agy-accent]:not([data-agy-accent="default"]) #agy-maga-settings-root .agy-ms-btn.is-primary {
+  color: var(--agy-accent-fg, #FFFFFF);
+}
+
+html[data-agy-accent]:not([data-agy-accent="default"]):not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-panel"][data-ag-ov-enhanced="1"],
+html[data-agy-accent]:not([data-agy-accent="default"])[data-ag-theme-mode="dark"] body [data-testid="overview-panel"][data-ag-ov-enhanced="1"],
+html[data-agy-accent]:not([data-agy-accent="default"]) body.dark [data-testid="overview-panel"][data-ag-ov-enhanced="1"] {
   --ag-ov-blue: var(--agy-accent);
   --ag-ov-blue-soft: var(--agy-accent-soft);
 }
@@ -199,10 +217,13 @@ html[data-agy-radius="rounded"] .agy-ms-btn,
 html[data-agy-radius="compact"] .agy-ms-seg,
 html[data-agy-radius="rounded"] .agy-ms-seg,
 html[data-agy-radius="compact"] .agy-ms-opt,
-html[data-agy-radius="rounded"] .agy-ms-opt,
-html[data-agy-radius="compact"] #agy-autonomy-pill,
-html[data-agy-radius="rounded"] #agy-autonomy-pill {
+html[data-agy-radius="rounded"] .agy-ms-opt {
   border-radius: var(--agy-radius-md);
+}
+
+html[data-agy-radius="compact"] #agy-autonomy-pill#agy-autonomy-pill,
+html[data-agy-radius="rounded"] #agy-autonomy-pill#agy-autonomy-pill {
+  border-radius: var(--agy-radius-md) !important;
 }
 
 html[data-agy-radius="compact"] .agy-ms-seg-btn,
@@ -212,11 +233,9 @@ html[data-agy-radius="rounded"] .agy-ms-back {
   border-radius: var(--agy-radius-sm);
 }
 
-html[data-agy-radius="compact"] .surface-composer-card.bg-card,
-html[data-agy-radius="rounded"] .surface-composer-card.bg-card,
-html[data-agy-radius="compact"] #antigravity\.agentSidePanelInputBox > div.bg-card,
-html[data-agy-radius="rounded"] #antigravity\.agentSidePanelInputBox > div.bg-card {
-  border-radius: var(--agy-radius-2xl);
+html[data-agy-radius="compact"] :is(#antigravity\.agentSidePanelInputBox, [id="antigravity.agentSidePanelInputBox"], .surface-composer.bg-card-border),
+html[data-agy-radius="rounded"] :is(#antigravity\.agentSidePanelInputBox, [id="antigravity.agentSidePanelInputBox"], .surface-composer.bg-card-border) {
+  border-radius: var(--agy-radius-2xl) !important;
 }
 
 /* --- 5. Settings Appearance Studio UI (Pure-DOM .agy-ap-* Controls) --- */
@@ -299,15 +318,10 @@ html[data-agy-radius="rounded"] #antigravity\.agentSidePanelInputBox > div.bg-ca
   padding: 3px 9px;
   border-radius: var(--agy-radius-md);
   background: var(--ms-accent);
-  color: #FFFFFF;
+  color: var(--agy-accent-fg, #FFFFFF);
   font-size: 11px;
   font-weight: 500;
   width: fit-content;
-}
-
-html[data-agy-accent="mono"][data-ag-theme-mode="dark"] .agy-ap-preview-pill,
-html[data-agy-accent="mono"].dark .agy-ap-preview-pill {
-  color: #181817;
 }
 
 .agy-ap-grid {

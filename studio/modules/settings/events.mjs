@@ -4,7 +4,8 @@
 import { resolveActiveWorkspacePath } from '../../core/env.mjs';
 import { isSameRepoAllowlistPath, normalizeRepoAllowlistPath } from '../../shared/prefs-schema.mjs';
 import { desktopRpc } from '../../shared/rpc-client.mjs';
-import { APPEARANCE_RESET_PATCH, PREVIEW_SAMPLE_GROUPS, buildDefaultPreviewSelectionMap } from './constants.mjs';
+import { setAppearanceRangeVar } from '../appearance.mjs';
+import { PREVIEW_SAMPLE_GROUPS, buildDefaultPreviewSelectionMap } from './constants.mjs';
 import { handleRemoteSettingsClick, loadRemoteControlStatusIfNeeded } from './remote-events.mjs';
 import {
   handleUpdateSettingsClick,
@@ -15,7 +16,7 @@ import {
 export { loadRemoteControlStatusIfNeeded, loadStudioVersionInfoIfNeeded, stopUpdateStatusPolling };
 
 const MAX_AP_BYTES = 8 * 1024 * 1024;
-const ALLOWED_AP_MIMES = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp']);
+const AP_MIME_RE = /^image\/(?:png|jpe?g|webp)$/i;
 
 function readFileDataUrl(file) {
   return new Promise((resolve, reject) => {
@@ -27,22 +28,11 @@ function readFileDataUrl(file) {
 }
 
 export function loadAppearancePresetsIfNeeded(state, viewName, appearance, onLoaded) {
-  if (!state || viewName !== 'appearance-studio' || state.appearanceLoading) return;
-  const cached = appearance?.getCacheState?.();
+  if (!state || viewName !== 'appearance-studio' || state.appearanceLoading || !appearance?.loadAllPresets) return;
+  const cached = appearance.getCacheState?.();
   if (cached?.loaded || cached?.loading) return;
   state.appearanceLoading = true;
-  const task =
-    typeof appearance?.loadAllPresets === 'function'
-      ? appearance.loadAllPresets()
-      : desktopRpc.isAvailable()
-        ? desktopRpc.studio.appearance.get({ includeAllPresets: true }).then((res) => {
-            if (!res?.ok) return null;
-            const thumbs = Object.fromEntries((res.presets || []).filter((x) => x?.id && x.dataUrl).map((x) => [x.id, x.dataUrl]));
-            if (res.customDataUrl) thumbs.custom = res.customDataUrl;
-            return { thumbs, hasCustom: Boolean(res.hasCustom), loaded: true, loading: false };
-          })
-        : Promise.resolve(null);
-  task.then((next) => {
+  appearance.loadAllPresets().then((next) => {
     state.appearanceLoading = false;
     if (next) {
       state.appearanceCache = next;
@@ -328,27 +318,20 @@ export function bindSettingsRootEvents(root, {
           input.click();
         }
       } else if (act === 'appearance-clear-custom') {
-        const res =
-          typeof appearance?.clearCustom === 'function'
-            ? await appearance.clearCustom()
-            : await desktopRpc.studio.appearance.clear({});
+        const res = await appearance?.clearCustom?.();
         if (res?.ok) {
-          if (state.appearanceCache?.thumbs) delete state.appearanceCache.thumbs.custom;
-          if (state.appearanceCache) state.appearanceCache.hasCustom = false;
-          if (studioPrefs.get().appearanceWallpaper === 'custom') {
-            studioPrefs.patch({ appearanceWallpaper: 'none' }, { immediate: true });
+          if (state.appearanceCache) {
+            delete state.appearanceCache.thumbs?.custom;
+            state.appearanceCache.hasCustom = false;
           }
+          if (studioPrefs.get().appearanceWallpaper === 'custom') studioPrefs.patch({ appearanceWallpaper: 'none' }, { immediate: true });
           renderActiveHost(true);
           flashToast('✓ 已清除自定义壁纸', '✓ Custom wallpaper removed');
         } else {
           flashToast('清除自定义壁纸失败', 'Failed to clear custom wallpaper', 'error');
         }
       } else if (act === 'appearance-reset') {
-        if (typeof appearance?.resetAppearance === 'function') {
-          appearance.resetAppearance();
-        } else {
-          studioPrefs.patch({ ...APPEARANCE_RESET_PATCH }, { immediate: true });
-        }
+        appearance?.resetAppearance?.();
         renderActiveHost(true);
         flashToast('✓ 已恢复默认外观', '✓ Appearance reset to default');
       } else if (act === 'toggle-autonomy-advanced') {
@@ -815,11 +798,7 @@ export function bindSettingsRootEvents(root, {
         if (valEl) valEl.textContent = `${Math.round(numVal)}${unit}`;
         appearance?.previewRange?.(key, numVal);
         const pv = root.querySelector('[data-ap-preview]');
-        if (pv?.style) {
-          if (key === 'appearanceWallpaperOpacity') pv.style.setProperty('--agy-ap-pv-opacity', (numVal / 100).toFixed(2));
-          else if (key === 'appearanceWallpaperBlur') pv.style.setProperty('--agy-ap-pv-blur', `${Math.round(numVal)}px`);
-          else if (key === 'appearanceWallpaperDim') pv.style.setProperty('--agy-ap-pv-dim', (numVal / 100).toFixed(2));
-        }
+        if (pv?.style) setAppearanceRangeVar(pv, key, numVal, '--agy-ap-pv-');
       }
       return;
     }
@@ -867,22 +846,23 @@ export function bindSettingsRootEvents(root, {
       const file = target.files?.[0];
       if (!file) return;
       if (file.size > MAX_AP_BYTES) return flashToast('图片超过 8 MB 限制', 'Image exceeds 8 MB limit', 'error');
-      if (file.type && !ALLOWED_AP_MIMES.has(file.type.toLowerCase())) {
+      if (file.type && !AP_MIME_RE.test(file.type)) {
         return flashToast('仅支持 PNG / JPG / WebP', 'PNG / JPG / WebP only', 'error');
       }
       try {
         const dataUrl = await readFileDataUrl(file);
-        const res = typeof appearance?.uploadCustom === 'function'
-          ? await appearance.uploadCustom(dataUrl, file.name)
-          : await desktopRpc.studio.appearance.upload({ dataUrl, fileName: file.name });
+        const res = await appearance?.uploadCustom?.(dataUrl, file.name);
         if (res?.ok) {
-          state.appearanceCache = { ...(state.appearanceCache || { thumbs: {} }), hasCustom: true };
-          if (res.dataUrl) state.appearanceCache.thumbs = { ...state.appearanceCache.thumbs, custom: res.dataUrl };
-          if (studioPrefs.get().appearanceWallpaper !== 'custom') studioPrefs.patch({ appearanceWallpaper: 'custom' }, { immediate: true });
+          state.appearanceCache = {
+            ...(state.appearanceCache || {}),
+            hasCustom: true,
+            thumbs: { ...(state.appearanceCache?.thumbs || {}), custom: res.dataUrl || dataUrl },
+          };
           renderActiveHost(true);
           flashToast('✓ 已上传自定义壁纸', '✓ Custom wallpaper uploaded');
         } else {
-          flashToast(res?.error === 'image_too_large' ? '图片超过 8 MB 限制' : '无效的图片格式', res?.error === 'image_too_large' ? 'Image exceeds 8 MB limit' : 'Unsupported image format', 'error');
+          const tooBig = res?.error === 'image_too_large';
+          flashToast(tooBig ? '图片超过 8 MB 限制' : '无效的图片格式', tooBig ? 'Image exceeds 8 MB limit' : 'Unsupported image format', 'error');
         }
       } catch {
         flashToast('读取图片失败', 'Failed to read image', 'error');

@@ -12,14 +12,23 @@ export const APPEARANCE_BG_ID = 'agy-appearance-bg';
 export const APPEARANCE_BG_IMG_ID = 'agy-appearance-bg-img';
 export const APPEARANCE_BG_SCRIM_ID = 'agy-appearance-bg-scrim';
 
+const RANGE_SPECS = {
+  appearanceWallpaperOpacity: ['opacity', 0, 100, 35, (n) => (n / 100).toFixed(2)],
+  appearanceWallpaperBlur: ['blur', 0, 32, 8, (n) => `${n}px`],
+  appearanceWallpaperDim: ['dim', 0, 85, 35, (n) => (n / 100).toFixed(2)],
+};
+
+export function setAppearanceRangeVar(el, key, val, prefix = '--agy-wp-') {
+  const s = RANGE_SPECS[key];
+  if (el && s) setStyle(el, `${prefix}${s[0]}`, s[4](clampInt(val, s[1], s[2], s[3])));
+}
+
 export function applyAppearanceRootTokens(doc, prefs) {
   const root = doc?.documentElement;
   if (!root) return;
   setAttr(root, 'data-agy-radius', prefs?.appearanceRadiusScale || 'default');
   setAttr(root, 'data-agy-accent', prefs?.appearanceAccent || 'default');
-  setStyle(root, '--agy-wp-opacity', (clampInt(prefs?.appearanceWallpaperOpacity, 0, 100, 35) / 100).toFixed(2));
-  setStyle(root, '--agy-wp-blur', `${clampInt(prefs?.appearanceWallpaperBlur, 0, 32, 8)}px`);
-  setStyle(root, '--agy-wp-dim', (clampInt(prefs?.appearanceWallpaperDim, 0, 85, 35) / 100).toFixed(2));
+  for (const key of Object.keys(RANGE_SPECS)) setAppearanceRangeVar(root, key, prefs?.[key]);
 }
 
 export function createAppearanceRuntime({ studioPrefs, rpc = desktopRpc, doc: docArg } = {}) {
@@ -27,36 +36,48 @@ export function createAppearanceRuntime({ studioPrefs, rpc = desktopRpc, doc: do
   let loadSeq = 0;
   let presetPromise = null;
   let activeWp = 'none';
+  let inFlightWp = '';
   const cache = new Map();
+  const missing = new Set();
   const state = { thumbs: {}, hasCustom: false, loaded: false, loading: false };
   const getDoc = () => docArg || (typeof document === 'object' ? document : null);
+  const canRpc = () => Boolean(!disposed && rpc?.isAvailable?.());
+  const readPrefs = () => studioPrefs?.get?.() || {};
+  const fail = (error) => ({ ok: false, error });
+
+  const setThumb = (id, url) => {
+    if (!id) return;
+    if (url) {
+      missing.delete(id);
+      cache.set(id, url);
+      state.thumbs[id] = url;
+    } else {
+      cache.delete(id);
+      delete state.thumbs[id];
+    }
+  };
 
   function ensureBg() {
     const doc = getDoc();
     if (!doc?.body) return null;
-    let host = doc.getElementById(APPEARANCE_BG_ID);
-    if (!host) {
-      host = h('div', { doc, id: APPEARANCE_BG_ID, 'data-ag-i18n-ignore': '1', 'aria-hidden': 'true' });
-    }
+    const host = doc.getElementById(APPEARANCE_BG_ID) || h('div', { doc, id: APPEARANCE_BG_ID, 'data-ag-i18n-ignore': '1', 'aria-hidden': true });
     markOwn(host);
-    let img = host.querySelector?.(`#${APPEARANCE_BG_IMG_ID}`);
+    let img = doc.getElementById(APPEARANCE_BG_IMG_ID);
     if (!img) {
-      img = h('img', { doc, id: APPEARANCE_BG_IMG_ID, className: 'agy-appearance-bg-img', alt: '', 'aria-hidden': 'true', decoding: 'async' });
+      img = h('img', { doc, id: APPEARANCE_BG_IMG_ID, className: APPEARANCE_BG_IMG_ID, alt: '', 'aria-hidden': true, decoding: 'async' });
       host.insertBefore(img, host.firstChild);
     }
-    let scrim = host.querySelector?.(`#${APPEARANCE_BG_SCRIM_ID}`);
-    if (!scrim) {
-      scrim = h('div', { doc, id: APPEARANCE_BG_SCRIM_ID, className: 'agy-appearance-bg-scrim', 'aria-hidden': 'true' });
-      host.appendChild(scrim);
+    if (!doc.getElementById(APPEARANCE_BG_SCRIM_ID)) {
+      host.appendChild(h('div', { doc, id: APPEARANCE_BG_SCRIM_ID, className: APPEARANCE_BG_SCRIM_ID, 'aria-hidden': true }));
     }
     if (doc.body.firstChild !== host) doc.body.insertBefore(host, doc.body.firstChild);
-    return { host, img, scrim };
+    return img;
   }
 
   function disableBg() {
     const doc = getDoc();
     if (doc?.documentElement) setAttr(doc.documentElement, 'data-agy-wallpaper', null);
-    const img = doc?.getElementById?.(APPEARANCE_BG_ID)?.querySelector?.(`#${APPEARANCE_BG_IMG_ID}`);
+    const img = doc?.getElementById?.(APPEARANCE_BG_IMG_ID);
     if (img?.hasAttribute?.('src')) img.removeAttribute('src');
   }
 
@@ -64,49 +85,51 @@ export function createAppearanceRuntime({ studioPrefs, rpc = desktopRpc, doc: do
     if (disposed || activeWp !== wp) return;
     const doc = getDoc();
     if (!url || !doc?.documentElement) return disableBg();
-    const nodes = ensureBg();
-    if (!nodes) return;
-    if (nodes.img.getAttribute('src') !== url) nodes.img.setAttribute('src', url);
+    const img = ensureBg();
+    if (!img) return;
+    if (img.getAttribute('src') !== url) img.setAttribute('src', url);
     setAttr(doc.documentElement, 'data-agy-wallpaper', 'on');
   }
 
   function apply(prefsInput) {
     if (disposed) return;
-    const p = prefsInput || studioPrefs?.get?.() || {};
+    const p = prefsInput || readPrefs();
     applyAppearanceRootTokens(getDoc(), p);
     const wp = typeof p.appearanceWallpaper === 'string' ? p.appearanceWallpaper : 'none';
-    activeWp = wp;
+    if (wp !== activeWp) {
+      activeWp = wp;
+      missing.delete(wp);
+      inFlightWp = '';
+    }
     if (!wp || wp === 'none') {
       loadSeq += 1;
+      inFlightWp = '';
       return disableBg();
     }
     const cached = cache.get(wp);
     if (cached) return mountUrl(wp, cached);
-    if (!rpc?.isAvailable?.()) return disableBg();
+    if (missing.has(wp) || !canRpc()) return disableBg();
+    if (inFlightWp === wp) return;
     const seq = ++loadSeq;
+    inFlightWp = wp;
     rpc.studio.appearance.get({ id: wp }).then((res) => {
+      if (seq === loadSeq) inFlightWp = '';
       if (disposed || seq !== loadSeq || activeWp !== wp) return;
       if (typeof res?.hasCustom === 'boolean') state.hasCustom = res.hasCustom;
       if (res?.ok && res.dataUrl) {
-        cache.set(wp, res.dataUrl);
-        state.thumbs[wp] = res.dataUrl;
+        setThumb(wp, res.dataUrl);
         mountUrl(wp, res.dataUrl);
       } else {
+        if (res && (res.ok || res.found === false || res.error === 'wallpaper_not_found' || res.error === 'invalid_wallpaper_id')) {
+          missing.add(wp);
+        }
         disableBg();
       }
-    }).catch(() => {});
-  }
-
-  function previewRange(key, val) {
-    const root = getDoc()?.documentElement;
-    if (!root) return;
-    if (key === 'appearanceWallpaperOpacity') setStyle(root, '--agy-wp-opacity', (clampInt(val, 0, 100, 35) / 100).toFixed(2));
-    else if (key === 'appearanceWallpaperBlur') setStyle(root, '--agy-wp-blur', `${clampInt(val, 0, 32, 8)}px`);
-    else if (key === 'appearanceWallpaperDim') setStyle(root, '--agy-wp-dim', (clampInt(val, 0, 85, 35) / 100).toFixed(2));
+    }).catch(() => { if (seq === loadSeq) inFlightWp = ''; });
   }
 
   async function loadAllPresets({ force = false } = {}) {
-    if (disposed || (!force && state.loaded) || !rpc?.isAvailable?.()) return state;
+    if ((!force && state.loaded) || !canRpc()) return state;
     if (presetPromise && !force) return presetPromise;
     state.loading = true;
     presetPromise = rpc.studio.appearance.get({ includeAllPresets: true }).then((res) => {
@@ -114,19 +137,9 @@ export function createAppearanceRuntime({ studioPrefs, rpc = desktopRpc, doc: do
       presetPromise = null;
       if (disposed || !res?.ok) return state;
       state.hasCustom = Boolean(res.hasCustom);
-      if (res.customDataUrl) {
-        cache.set('custom', res.customDataUrl);
-        state.thumbs.custom = res.customDataUrl;
-      } else {
-        cache.delete('custom');
-        delete state.thumbs.custom;
-      }
-      for (const item of res.presets || []) {
-        if (item?.id && item.dataUrl) {
-          cache.set(item.id, item.dataUrl);
-          state.thumbs[item.id] = item.dataUrl;
-        }
-      }
+      setThumb('custom', res.customDataUrl || '');
+      if (!res.hasCustom && !res.customDataUrl) missing.add('custom');
+      for (const item of res.presets || []) if (item?.id && item.dataUrl) setThumb(item.id, item.dataUrl);
       state.loaded = true;
       if (activeWp !== 'none' && cache.has(activeWp)) mountUrl(activeWp, cache.get(activeWp));
       return state;
@@ -139,31 +152,27 @@ export function createAppearanceRuntime({ studioPrefs, rpc = desktopRpc, doc: do
   }
 
   async function uploadCustom(dataUrl, fileName = '') {
-    if (disposed || !rpc?.isAvailable?.()) return { ok: false, error: 'bridge_unavailable' };
+    if (!canRpc()) return fail('bridge_unavailable');
     const res = await rpc.studio.appearance.upload({ dataUrl, fileName });
-    if (res?.ok && res.dataUrl) {
-      cache.set('custom', res.dataUrl);
-      state.thumbs.custom = res.dataUrl;
-      state.hasCustom = true;
-      studioPrefs?.patch?.({ appearanceWallpaper: 'custom' }, { immediate: true });
-      apply(studioPrefs?.get?.() || { appearanceWallpaper: 'custom' });
-    }
-    return res || { ok: false, error: 'upload_failed' };
+    if (!res?.ok) return res || fail('upload_failed');
+    const localUrl = typeof res.dataUrl === 'string' && res.dataUrl ? res.dataUrl : String(dataUrl || '');
+    setThumb('custom', localUrl);
+    state.hasCustom = true;
+    studioPrefs?.patch?.({ appearanceWallpaper: 'custom' }, { immediate: true });
+    apply(readPrefs());
+    return { ...res, dataUrl: localUrl };
   }
 
   async function clearCustom() {
-    if (disposed || !rpc?.isAvailable?.()) return { ok: false, error: 'bridge_unavailable' };
+    if (!canRpc()) return fail('bridge_unavailable');
     const res = await rpc.studio.appearance.clear({});
-    if (res?.ok) {
-      cache.delete('custom');
-      delete state.thumbs.custom;
-      state.hasCustom = false;
-      if (studioPrefs?.get?.()?.appearanceWallpaper === 'custom') {
-        studioPrefs.patch({ appearanceWallpaper: 'none' }, { immediate: true });
-      }
-      apply(studioPrefs?.get?.() || { appearanceWallpaper: 'none' });
-    }
-    return res || { ok: false, error: 'clear_failed' };
+    if (!res?.ok) return res || fail('clear_failed');
+    setThumb('custom', '');
+    missing.delete('custom');
+    state.hasCustom = false;
+    if (readPrefs().appearanceWallpaper === 'custom') studioPrefs.patch({ appearanceWallpaper: 'none' }, { immediate: true });
+    apply(readPrefs());
+    return res;
   }
 
   function resetAppearance() {
@@ -171,35 +180,37 @@ export function createAppearanceRuntime({ studioPrefs, rpc = desktopRpc, doc: do
     apply(studioPrefs?.get?.() || APPEARANCE_RESET_PATCH);
   }
 
-  const write = () => { if (!disposed) apply(studioPrefs?.get?.()); };
+  const write = () => { if (!disposed) apply(readPrefs()); };
   const offSub = studioPrefs?.subscribe?.((next) => { if (!disposed) apply(next); });
-  apply(studioPrefs?.get?.());
+  apply(readPrefs());
 
   return {
     topics: ['prefs', 'route', 'all'],
     apply,
     write,
     sync: write,
-    previewRange,
+    previewRange: (key, val) => setAppearanceRangeVar(getDoc()?.documentElement, key, val),
     loadAllPresets,
     uploadCustom,
     clearCustom,
     resetAppearance,
-    getCacheState: () => ({ thumbs: { ...state.thumbs }, hasCustom: state.hasCustom, loaded: state.loaded, loading: state.loading }),
+    getCacheState: () => ({ ...state, thumbs: { ...state.thumbs } }),
     getCachedDataUrl: (id) => cache.get(id) || '',
     dispose() {
       if (disposed) return;
       disposed = true;
       loadSeq += 1;
+      inFlightWp = '';
       offSub?.();
       const doc = getDoc();
       doc?.getElementById?.(APPEARANCE_BG_ID)?.remove?.();
       const root = doc?.documentElement;
       if (root) {
         for (const a of ['data-agy-wallpaper', 'data-agy-radius', 'data-agy-accent']) setAttr(root, a, null);
-        for (const v of ['--agy-wp-opacity', '--agy-wp-blur', '--agy-wp-dim']) setStyle(root, v, '');
+        for (const s of Object.values(RANGE_SPECS)) setStyle(root, `--agy-wp-${s[0]}`, '');
       }
       cache.clear();
+      missing.clear();
     },
   };
 }

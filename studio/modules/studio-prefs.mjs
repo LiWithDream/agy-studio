@@ -119,19 +119,6 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     if (docRoot.getAttribute('data-agy-motion') !== motionVal) {
       docRoot.setAttribute('data-agy-motion', motionVal);
     }
-    const radiusVal = cur.appearanceRadiusScale || 'default';
-    if (docRoot.getAttribute('data-agy-radius') !== radiusVal) {
-      docRoot.setAttribute('data-agy-radius', radiusVal);
-    }
-    const accentVal = cur.appearanceAccent || 'default';
-    if (docRoot.getAttribute('data-agy-accent') !== accentVal) {
-      docRoot.setAttribute('data-agy-accent', accentVal);
-    }
-    if (docRoot.style?.setProperty) {
-      docRoot.style.setProperty('--agy-wp-opacity', ((cur.appearanceWallpaperOpacity ?? 35) / 100).toFixed(2));
-      docRoot.style.setProperty('--agy-wp-blur', `${cur.appearanceWallpaperBlur ?? 8}px`);
-      docRoot.style.setProperty('--agy-wp-dim', ((cur.appearanceWallpaperDim ?? 35) / 100).toFixed(2));
-    }
     const sbCapOn = cur.sidebarProjectCapEnabled !== false ? '1' : '0';
     const sbCapPer = String(cur.sidebarProjectMaxPerProject ?? 4);
     const sbCapTotal = String(cur.sidebarProjectMaxTotal ?? 8);

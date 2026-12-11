@@ -210,6 +210,7 @@ export function getAppearanceWallpaper(payload = {}, opts = {}) {
     return {
       ok: true,
       id: 'custom',
+      found: hasCustom,
       dataUrl: customEntry?.dataUrl || '',
       mime: customEntry?.mime || '',
       bytes: customEntry?.bytes || 0,
@@ -224,11 +225,12 @@ export function getAppearanceWallpaper(payload = {}, opts = {}) {
 
   const entry = loadPresetEntry(builtinDir, rawId);
   if (!entry) {
-    return { ok: false, error: 'wallpaper_not_found', id: rawId, hasCustom };
+    return { ok: false, error: 'wallpaper_not_found', id: rawId, found: false, hasCustom };
   }
   return {
     ok: true,
     id: rawId,
+    found: true,
     dataUrl: entry.dataUrl,
     mime: entry.mime,
     bytes: entry.bytes,
@@ -278,8 +280,7 @@ export async function uploadCustomWallpaper(payload = {}, opts = {}) {
   }
 
   dataUrlCache.delete(`custom:${customDir}`);
-  const fresh = readCachedImageFile(targetPath, `custom:${customDir}`);
-  const dataUrl = fresh?.dataUrl || `data:${magic.mime};base64,${buf.toString('base64')}`;
+  readCachedImageFile(targetPath, `custom:${customDir}`);
 
   return {
     ok: true,
@@ -287,7 +288,7 @@ export async function uploadCustomWallpaper(payload = {}, opts = {}) {
     ext: magic.ext,
     mime: magic.mime,
     bytes: buf.byteLength,
-    dataUrl,
+    updatedAt: Date.now(),
     hasCustom: true,
   };
 }

@@ -2,5 +2,12 @@
   "name": "maga-codex",
   "displayName": "AGY Studio · Codex Review",
   "version": "1.0.0",
-  "description": "Optional read-only cross-family backend code review via local OpenAI Codex CLI with relay repo allowlist and orphan-proof process cleanup."
+  "description": "Optional read-only cross-family backend code review via local OpenAI Codex CLI with relay repo allowlist and orphan-proof process cleanup.",
+  "extensions": {
+    "dev.agy-studio": {
+      "pulse": {
+        "mode": "stateless"
+      }
+    }
+  }
 }

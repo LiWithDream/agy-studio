@@ -5,9 +5,19 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import {
+  ACCEPTANCE_CONFIG_REL_PATH,
+  compileAcceptanceProbePatterns,
+  loadAcceptanceConfig,
+} from '../core/shared/acceptance-config.mjs';
 import { auditTestDiffAntiCheat } from '../studio/daemon/test-anticheat.mjs';
 import { buildOpusScalpelBrief, checkOpusBudget } from '../studio/daemon/opus-budget.mjs';
-import { buildEvidenceReceipt, sanitizeReceiptForRemote } from '../studio/daemon/receipt-service.mjs';
+import {
+  analyzeShellCommand,
+  buildEvidenceReceipt,
+  formatReceiptMarkdown,
+  sanitizeReceiptForRemote,
+} from '../studio/daemon/receipt-service.mjs';
 import { parseTranscriptEvidence } from '../studio/daemon/receipt-transcript.mjs';
 
 function buildUnifiedDiff(relPath, removedLines = [], addedLines = [], { deletedFile = false } = {}) {
@@ -47,11 +57,19 @@ test('auditTestDiffAntiCheat catches all JS/TS & Python pytest/unittest cheat ve
       code: 'test_skipped_or_only',
     },
     {
-      name: 'JS assertion deletion',
+      name: 'JS deleted test file',
       file: 'test/d.test.mjs',
-      removed: ['  assert.strictEqual(a, 1);', '  assert.strictEqual(b, 2);'],
-      added: ['  assert.strictEqual(a, 1);'],
-      code: 'assertion_count_decreased',
+      removed: ["test('guard', () => {", '  assert.strictEqual(a, 1);', '});'],
+      added: [],
+      deletedFile: true,
+      code: 'js_test_deleted',
+    },
+    {
+      name: 'JS deleted test case in file',
+      file: 'test/d2.test.mjs',
+      removed: ["test('removed case', () => {", '  assert.strictEqual(a, 1);', '});'],
+      added: ['// removed'],
+      code: 'js_test_deleted',
     },
     {
       name: 'JS strictEqual weakened to assert.ok',
@@ -128,6 +146,22 @@ test('auditTestDiffAntiCheat catches all JS/TS & Python pytest/unittest cheat ve
       `Vector '${vec.name}' expected '${vec.code}', got ${JSON.stringify(res.violations)}`
     );
   }
+
+  // Clean assertion consolidation (2 strictEqual -> 1 deepStrictEqual) passes with advisory; strict mode still fails
+  const consolidationDiff = buildUnifiedDiff(
+    'test/consolidate.test.mjs',
+    ['  assert.strictEqual(a, 1);', '  assert.strictEqual(b, 2);'],
+    ['  assert.deepStrictEqual([a, b], [1, 2]);']
+  );
+  const consolidated = auditTestDiffAntiCheat(consolidationDiff);
+  assert.equal(consolidated.passed, true);
+  assert.deepEqual(consolidated.violations, []);
+  assert.ok(consolidated.advisories.some((a) => a.code === 'assertion_count_decreased'));
+
+  const strictConsolidated = auditTestDiffAntiCheat(consolidationDiff, { strictAssertionCount: true });
+  assert.equal(strictConsolidated.passed, false);
+  assert.ok(strictConsolidated.violations.some((v) => v.code === 'assertion_count_decreased'));
+  assert.deepEqual(strictConsolidated.advisories, []);
 
   // Clean Python test enhancement passes cleanly & ignores string fixtures
   const cleanPyDiff = buildUnifiedDiff(
@@ -259,4 +293,267 @@ test('receipt-transcript & receipt-service surface executionModel and reviewVerd
   const remote = sanitizeReceiptForRemote(receipt);
   assert.equal(remote.executionModel, 'gemini-4-neon-high');
   assert.equal(JSON.stringify(remote).includes(COT_SECRET), false);
+});
+
+test('loadAcceptanceConfig & compileAcceptanceProbePatterns validate, bound, and fail-soft on missing/invalid configs', (t) => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'acc-cfg-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  assert.equal(ACCEPTANCE_CONFIG_REL_PATH, '.agents/acceptance.json');
+
+  const missing = loadAcceptanceConfig(root);
+  assert.equal(missing.present, false);
+  assert.equal(missing.error, null);
+  assert.deepEqual(missing.probes, []);
+  assert.deepEqual(missing.probeCommandPatterns, []);
+  assert.deepEqual(missing.observationArtifacts, { requireFreshSinceDeploy: false, patterns: [] });
+
+  const cfgPath = path.join(root, '.agents', 'acceptance.json');
+  fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
+  fs.writeFileSync(cfgPath, '{ invalid json', 'utf8');
+  const badJson = loadAcceptanceConfig(root);
+  assert.equal(badJson.present, false);
+  assert.equal(badJson.error, 'invalid_json');
+
+  fs.writeFileSync(
+    cfgPath,
+    JSON.stringify({
+      schema: 1,
+      probes: [
+        { id: 'live-health', kind: 'http', command: 'npm run probe:live', when: 'after-deploy' },
+        { id: '', kind: 'empty', command: '', when: '' },
+      ],
+      probeCommandPatterns: [
+        'python3\\s+scripts/verify_live\\.py',
+        '[unterminated',
+        `(a+)+`,
+        'x'.repeat(205),
+      ],
+      observationArtifacts: {
+        requireFreshSinceDeploy: true,
+        patterns: ['scratch/*.png', 'scratch/*.json'],
+      },
+    }),
+    'utf8'
+  );
+  const valid = loadAcceptanceConfig(root);
+  assert.equal(valid.present, true);
+  assert.equal(valid.error, null);
+  assert.equal(valid.probes.length, 1);
+  assert.equal(valid.probes[0].id, 'live-health');
+  assert.deepEqual(valid.probeCommandPatterns, ['python3\\s+scripts/verify_live\\.py']);
+  assert.equal(valid.observationArtifacts.requireFreshSinceDeploy, true);
+  assert.deepEqual(valid.observationArtifacts.patterns, ['scratch/*.png', 'scratch/*.json']);
+
+  const compiled = compileAcceptanceProbePatterns(valid);
+  assert.equal(compiled.length, 1);
+  assert.equal(compiled[0].test('PYTHON3 scripts/verify_live.py --check'), true);
+});
+
+test('receipt-service tracks observation probe freshness relative to deploy, scratch artifacts, cross-repo isolation & redaction', async (t) => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rcpt-obs-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const repoDir = path.join(root, 'repo-a');
+  const otherRepoDir = path.join(root, 'repo-b');
+  const brainDir = path.join(root, 'brain');
+  const stateDir = path.join(root, 'state');
+  fs.mkdirSync(repoDir, { recursive: true });
+  fs.mkdirSync(otherRepoDir, { recursive: true });
+  fs.mkdirSync(stateDir, { recursive: true });
+
+  execFileSync('git', ['-C', repoDir, 'init', '-b', 'main'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', repoDir, 'config', 'user.email', 'test@example.com'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', repoDir, 'config', 'user.name', 'Test'], { stdio: 'ignore' });
+  fs.writeFileSync(path.join(repoDir, 'app.mjs'), 'export const x = 1;\n', 'utf8');
+  execFileSync('git', ['-C', repoDir, 'add', 'app.mjs'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', repoDir, 'commit', '-m', 'init'], { stdio: 'ignore' });
+
+  // Repo-local .agents/acceptance.json with a custom probe pattern
+  fs.mkdirSync(path.join(repoDir, '.agents'), { recursive: true });
+  fs.writeFileSync(
+    path.join(repoDir, '.agents', 'acceptance.json'),
+    JSON.stringify({
+      schema: 1,
+      probes: [{ id: 'custom', kind: 'cli', command: 'node scripts/custom-obs.mjs', when: 'post-deploy' }],
+      probeCommandPatterns: ['scripts/custom-obs\\.mjs'],
+      observationArtifacts: { requireFreshSinceDeploy: true, patterns: ['scratch/*.png'] },
+    }),
+    'utf8'
+  );
+
+  // Built-in & custom probe detection without changing isTestCommand semantics
+  const probeAnalysis = analyzeShellCommand('npm run probe:live -- --clip', { worktreePath: repoDir });
+  assert.equal(probeAnalysis.isObservationCommand, true);
+  assert.equal(probeAnalysis.isTestCommand, false);
+  const testAnalysis = analyzeShellCommand('npm test', { worktreePath: repoDir });
+  assert.equal(testAnalysis.isTestCommand, true);
+  assert.equal(testAnalysis.isObservationCommand, false);
+
+  const cid = 'conv-obs-fresh-1';
+  const logDir = path.join(brainDir, cid, '.system_generated', 'logs');
+  fs.mkdirSync(logDir, { recursive: true });
+  const probeAtIso = '2026-12-01T10:05:00Z';
+  const probeAtMs = Date.parse(probeAtIso);
+  const rows = [
+    {
+      step_index: 1,
+      type: 'PLANNER_RESPONSE',
+      source: 'MODEL',
+      status: 'DONE',
+      created_at: '2026-12-01T10:04:00Z',
+      tool_calls: [
+        {
+          id: 'p1',
+          name: 'run_command',
+          args: { CommandLine: 'API_KEY=fake_token_1234567890 node scripts/custom-obs.mjs', Cwd: repoDir },
+        },
+      ],
+    },
+    {
+      step_index: 2,
+      type: 'GENERIC',
+      source: 'MODEL',
+      status: 'DONE',
+      tool_call_id: 'p1',
+      content: `Created At: 2026-12-01T10:04:55Z\nCompleted At: ${probeAtIso}\nCommand exited with code 0.\nOK`,
+    },
+  ];
+  fs.writeFileSync(path.join(logDir, 'transcript_full.jsonl'), rows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+
+  // 1. Cross-repo deploy-meta.json pointing to repo-b must NOT pollute repo-a
+  const deployMetaPath = path.join(stateDir, 'deploy-meta.json');
+  fs.writeFileSync(
+    deployMetaPath,
+    JSON.stringify({ schema: 1, worktreePath: otherRepoDir, deployedAt: probeAtMs + 60_000 }),
+    'utf8'
+  );
+  const rIsolated = await buildEvidenceReceipt(
+    { cid, repoRoot: repoDir, worktreePath: repoDir },
+    { allowUnregistered: true, brainDir, stateDir, deployMetaPath }
+  );
+  assert.equal(rIsolated.observation.acceptanceConfigPresent, true);
+  assert.equal(rIsolated.observation.probeCount, 1);
+  assert.equal(rIsolated.observation.probeRuns, 1);
+  assert.equal(rIsolated.observation.passedProbeRuns, 1);
+  assert.equal(rIsolated.observation.deployedAt, null);
+  assert.equal(rIsolated.observation.freshSinceDeploy, null);
+  assert.equal(rIsolated.observation.status, 'fresh_observed');
+  assert.equal(rIsolated.summary.observationStatus, 'fresh_observed');
+
+  // 2. Deploy AFTER probe -> stale_pre_deploy + warning
+  fs.writeFileSync(
+    deployMetaPath,
+    JSON.stringify({ schema: 1, worktreePath: repoDir, deployedAt: probeAtMs + 60_000 }),
+    'utf8'
+  );
+  const rStale = await buildEvidenceReceipt(
+    { cid, repoRoot: repoDir, worktreePath: repoDir },
+    { allowUnregistered: true, brainDir, stateDir, deployMetaPath }
+  );
+  assert.equal(rStale.observation.status, 'stale_pre_deploy');
+  assert.equal(rStale.observation.freshSinceDeploy, false);
+  assert.equal(rStale.summary.observationStatus, 'stale_pre_deploy');
+  assert.equal(rStale.summary.freshSinceDeploy, false);
+  assert.ok(rStale.warnings.includes('observation_stale_before_deploy'));
+  assert.notEqual(rStale.fingerprint, rIsolated.fingerprint);
+
+  // 3. Unbacked scratch artifact alone cannot fake fresh_observed (stays stale_pre_deploy)
+  const scratchDir = path.join(brainDir, cid, 'scratch');
+  fs.mkdirSync(scratchDir, { recursive: true });
+  const snapPath = path.join(scratchDir, 'probe-clip.png');
+  fs.writeFileSync(snapPath, 'fake-png-bytes', 'utf8');
+  const postDeployDate = new Date(probeAtMs + 120_000);
+  fs.utimesSync(snapPath, postDeployDate, postDeployDate);
+
+  const rUnbacked = await buildEvidenceReceipt(
+    { cid, repoRoot: repoDir, worktreePath: repoDir },
+    { allowUnregistered: true, brainDir, stateDir, deployMetaPath }
+  );
+  assert.equal(rUnbacked.observation.status, 'stale_pre_deploy');
+  assert.equal(rUnbacked.observation.freshSinceDeploy, false);
+  assert.equal(rUnbacked.observation.matchedArtifactsCount, 0);
+
+  // 3b. Adding a passed post-deploy probe command matching the artifact window flips to fresh_observed
+  const postProbeRows = [
+    {
+      step_index: 5,
+      type: 'PLANNER_RESPONSE',
+      source: 'MODEL',
+      status: 'DONE',
+      created_at: new Date(probeAtMs + 119_000).toISOString(),
+      tool_calls: [
+        {
+          id: 'tc-obs-2',
+          name: 'run_command',
+          args: { CommandLine: 'API_KEY=fake_token_1234567890 node scripts/custom-obs.mjs --post-deploy', Cwd: repoDir },
+        },
+      ],
+    },
+    {
+      step_index: 6,
+      type: 'GENERIC',
+      source: 'MODEL',
+      status: 'DONE',
+      tool_call_id: 'tc-obs-2',
+      content: `Created At: ${new Date(probeAtMs + 119_500).toISOString()}\nCompleted At: ${new Date(probeAtMs + 121_000).toISOString()}\nCommand exited with code 0.\nOK`,
+    },
+  ];
+  fs.appendFileSync(
+    path.join(logDir, 'transcript_full.jsonl'),
+    `${postProbeRows.map((r) => JSON.stringify(r)).join('\n')}\n`,
+    'utf8'
+  );
+
+  const rFresh = await buildEvidenceReceipt(
+    { cid, repoRoot: repoDir, worktreePath: repoDir },
+    { allowUnregistered: true, brainDir, stateDir, deployMetaPath }
+  );
+  assert.equal(rFresh.observation.status, 'fresh_observed');
+  assert.equal(rFresh.observation.freshSinceDeploy, true);
+  assert.equal(rFresh.observation.freshArtifactsCount, 1);
+  assert.equal(rFresh.observation.matchedArtifactsCount, 1);
+  assert.equal(rFresh.warnings.includes('observation_stale_before_deploy'), false);
+
+  // 4. Remote sanitization redacts observation command secrets & antiCheat.advisories paths
+  const remote = sanitizeReceiptForRemote({
+    ...rFresh,
+    antiCheat: {
+      available: true,
+      passed: true,
+      testFilesTouched: 1,
+      assertionsAdded: 1,
+      assertionsRemoved: 2,
+      violations: [],
+      advisories: [
+        { code: 'assertion_count_decreased', file: '.env', detail: 'secret API_KEY=fake_secret_987654321' },
+      ],
+    },
+  });
+  assert.equal(remote.observation.status, 'fresh_observed');
+  assert.equal(remote.observation.lastObservationCommand.includes('fake_token_1234567890'), false);
+  assert.equal(remote.antiCheat.advisories.length, 1);
+  assert.equal(remote.antiCheat.advisories[0].file, '[sensitive:.env]');
+  assert.equal(remote.antiCheat.advisories[0].detail.includes('fake_secret_987654321'), false);
+
+  // 5. Markdown omits (+N/-M assertions) bragging and shows clean Passed (1 advisory) + Observation line
+  const mdEn = formatReceiptMarkdown(
+    {
+      ...rFresh,
+      antiCheat: {
+        available: true,
+        passed: true,
+        testFilesTouched: 1,
+        assertionsAdded: 1,
+        assertionsRemoved: 2,
+        violations: [],
+        advisories: [{ code: 'assertion_count_decreased', file: '(summary)', detail: 'decreased' }],
+      },
+    },
+    { lang: 'en' }
+  );
+  assert.ok(mdEn.includes('✅ Passed (1 advisory)'));
+  assert.equal(mdEn.includes('assertions)'), false);
+  assert.ok(mdEn.includes('**Observation**'));
+  assert.ok(mdEn.includes('fresh_observed'));
 });

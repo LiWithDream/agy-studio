@@ -2,5 +2,13 @@
   "name": "maga-opus-gate",
   "version": "1.5.0",
   "displayName": "AGY Studio · Review Gate",
-  "description": "Quota-guarded Claude Opus 5.5 & optional Codex architecture, debugging & audit checkpoints for Antigravity 2.0."
+  "description": "Quota-guarded Claude Opus 5.5 & optional Codex architecture, debugging & audit checkpoints for Antigravity 2.0.",
+  "extensions": {
+    "dev.agy-studio": {
+      "pulse": {
+        "mode": "always",
+        "maxSkewHours": 24
+      }
+    }
+  }
 }

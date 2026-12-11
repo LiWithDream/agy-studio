@@ -1,5 +1,12 @@
 {
   "name": "maga-fleet",
   "version": "1.0.0",
-  "description": "AGY Studio background parallel & clean-context subagent delegation (scout, runner, worker, verifier)."
+  "description": "AGY Studio background parallel & clean-context subagent delegation (scout, runner, worker, verifier).",
+  "extensions": {
+    "dev.agy-studio": {
+      "pulse": {
+        "mode": "stateless"
+      }
+    }
+  }
 }

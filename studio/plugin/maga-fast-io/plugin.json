@@ -1,5 +1,12 @@
 {
   "name": "maga-fast-io",
   "displayName": "AGY Studio · Fast I/O & Progress Rhythm",
-  "description": "Optional workspace execution, batch-read, and phase-gated progress rhythm rules."
+  "description": "Optional workspace execution, batch-read, and phase-gated progress rhythm rules.",
+  "extensions": {
+    "dev.agy-studio": {
+      "pulse": {
+        "mode": "stateless"
+      }
+    }
+  }
 }

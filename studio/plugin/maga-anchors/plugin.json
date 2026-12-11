@@ -1,5 +1,20 @@
 {
   "name": "maga-anchors",
   "displayName": "AGY Studio · Anti-Drift Anchors & Locks",
-  "description": "Compaction generation tracker, verbatim user-correction & CoT comprehension proposals, and zero-LLM .agents/locks.json PreToolUse guard."
+  "description": "Compaction generation tracker, verbatim user-correction & CoT comprehension proposals, and zero-LLM .agents/locks.json PreToolUse guard.",
+  "extensions": {
+    "dev.agy-studio": {
+      "pulse": {
+        "mode": "always",
+        "maxSkewHours": 24,
+        "adoptionMetric": {
+          "file": "_adoption.json",
+          "callsKey": "calls",
+          "sessionsKey": "sessions",
+          "toolName": "anchor_record",
+          "minSessionsForAlert": 5
+        }
+      }
+    }
+  }
 }

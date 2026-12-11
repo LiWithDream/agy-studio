@@ -51,7 +51,7 @@ Run a lean, high-signal checkpoint review using the clean 2-reviewer model: **`C
      ```
    - **Evidence-First Brief & Exploration Budget**:
      - Omit `fork` for `plan`, `risk`, `stop`, and `review` gates; pass `fork: "coordinator"` **only** for `debug` escalation when warm multi-turn failure context is essential.
-     - Include the **exact active worktree absolute path** (and base branch if diffing), passing test/invariant ledger, claim-anchored `git diff -U3` hunks centered on `file:line` claims (avoiding alphabetical head-truncation), explicit `Escape Valve` (`<= 2` paths), Minority/Loser Steelman, and Omitted Context Manifest.
+     - Include the **exact active worktree absolute path** (and base branch if diffing), passing test/invariant ledger, claim-anchored `git diff -U3` hunks centered on `file:line` claims (avoiding alphabetical head-truncation), live observation artifacts when applicable (probe output, screenshots, pulse status), explicit `Escape Valve` (`<= 2` paths), Minority/Loser Steelman, and Omitted Context Manifest.
      - When writing briefs to disk before spawning, assert `stat.size > 0` and required section headers exist before invoking `swarm add`.
      - Require the worker to batch parallel `read_file` / combined read-only shell checks within a **<= 3 tool-call turn budget** and keep its output under **500 words**.
 
@@ -59,7 +59,7 @@ Run a lean, high-signal checkpoint review using the clean 2-reviewer model: **`C
    - Forbid file edits, writes, and destructive shell commands.
    - Require the worker to call `post_message` starting with `@coordinator [done]` — **never** write *"Do NOT call any tools"*, because `post_message` is a tool!
    - **Match Brief Framing to Task Mode** (avoid using a defensive audit template on creative/product work):
-     - *Code / Security / Release Audit*: `Verdict` (`APPROVE` | `REVISE` | `HOLD`), `P0 / P1 / P2` (`<= 3` P2 items, concise `file:line`, failure scenario, minimal fix), plus a 1-line **Friction Check** (flag any rule/gate adding ceremony without real safety value).
+     - *Code / Security / Release Audit*: `Verdict` (`APPROVE` | `REVISE` | `HOLD`), `P0 / P1 / P2` (`<= 3` P2 items, concise `file:line`, failure scenario, minimal fix), **Assumption Falsification** (what real observation would falsify the riskiest external-boundary assumption; what outside-diff host/data contract could fail silently), plus a 1-line **Friction Check** (flag any rule/gate adding ceremony without real safety value).
      - *Product / Strategy Brainstorm*: frame the worker as a **bold product co-architect**, prohibit citing internal invariants during Round-1 ideation, ask for `>= 3` high-user-value proposals and *"what is the highest-impact thing we are too timid to build?"*; evaluate feasibility in Round 2.
      - *Autonomous / Overnight Shipping*: select from the user's stated priorities or product backlog—never default to zero-behavior-change housekeeping solely because it is mechanically verifiable.
 

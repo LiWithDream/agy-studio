@@ -82,6 +82,7 @@ export function evaluate(event, ctx) {
         `[MAGA Review Gate · plan] Complex plan detected before execution.` +
         (planFilePath ? ` Plan saved to: ${sanitizePathDisplay(planFilePath)}.` : '') +
         ` ${dispatchInstr}` +
+        ` Ask the reviewer to verify <=3 user-observable ACs (including 1 empty/cold-start/dirty-real case), their real-environment observation method, and the riskiest unverified external-boundary assumption before execution.` +
         ` After applying review feedback (or to proceed without review), re-call \`exit_plan_mode\` — it will be allowed through.`,
     };
   }

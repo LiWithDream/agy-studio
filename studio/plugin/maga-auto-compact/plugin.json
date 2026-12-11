@@ -1,5 +1,13 @@
 {
   "name": "maga-auto-compact",
   "displayName": "AGY Studio · Auto-Compact",
-  "description": "Cache-aware automatic /compact before long schedule waits and on high context usage."
+  "description": "Cache-aware automatic /compact before long schedule waits and on high context usage.",
+  "extensions": {
+    "dev.agy-studio": {
+      "pulse": {
+        "mode": "conditional",
+        "maxSkewHours": 24
+      }
+    }
+  }
 }

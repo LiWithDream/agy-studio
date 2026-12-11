@@ -1,13 +1,6 @@
 /**
  * Headless Compaction Generation (`G`), One-Click Milestone Handoff, Async Auto-Title
- * & Lineage Controller (`studio/modules/anchors-pill.mjs`):
- * - Single-observer MagaKernel citizen (zero standalone Row-1 pill, zero Pillar 2 proposal cards).
- * - Tracks per-conversation compaction generation `G`, lossless context summary meta, and
- *   durable handoff lineage (`fromCid -> toCid` chain resolution with deleted/archived pruning).
- * - Launches deterministic lossless Milestone Handoffs without blocking on AI, then persists
- *   lineage, sets an immediate fallback title, and refines the title asynchronously.
- * - Intentionally retained under this filename/kernel ID as a headless state controller;
- *   legacy Row-1 pill DOM cleanup is owned centrally by `cleanupLegacyRow1Pills` in `autonomy-pill.mjs`.
+ * & Lineage Controller (`studio/modules/anchors-pill.mjs`).
  */
 import {
   createDismissedStore,
@@ -16,6 +9,7 @@ import {
   detectComposerWorkspaceRoot,
 } from '../core/composer-dom.mjs';
 import { getActiveRouteCid, isComposerRunning, isConversationBusy, isHandoffBusy, isZhUi, L } from '../core/env.mjs';
+import { copyTextToClipboard, createSignalEmitter } from '../core/ui-helpers.mjs';
 import { desktopRpc } from '../shared/rpc-client.mjs';
 
 export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
@@ -32,9 +26,16 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
   const forceCharterVisibleCids = new Set();
   let pendingExpandCharterCid = '';
   let handoffFeedback = { cid: '', tone: '', text: '' };
-  let lastEmittedSignalSig = '';
 
   const getCachedStatusData = (cid) => statusGuard.get(cid)?.data || null;
+  const getBridge = () => (typeof window !== 'undefined' ? window.__agClaudeUxBridge : null);
+  const getConvInfoFn = () => {
+    const fn = getBridge()?.getConversationInfo;
+    return typeof fn === 'function' ? fn : null;
+  };
+  const isEnabled = () => (studioPrefs?.get?.()?.anchorsMode || 'semi') !== 'off';
+  const stripKey = (cid, targetCid) => `${cid}:${targetCid}`;
+  const isStripDismissed = (cid, targetCid) => Boolean(cid && targetCid && dismissedStrips.has(stripKey(cid, targetCid)));
 
   function patchCachedStatusData(cid, updater) {
     statusGuard.patch(cid, (prev) => {
@@ -44,8 +45,52 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     });
   }
 
-  const stripKey = (cid, targetCid) => `${cid}:${targetCid}`;
-  const isStripDismissed = (cid, targetCid) => Boolean(cid && targetCid && dismissedStrips.has(stripKey(cid, targetCid)));
+  function resolveHandoffContext(cid) {
+    const bridge = getBridge();
+    const base = typeof bridge?.resolveActiveConversationContext === 'function' ? bridge.resolveActiveConversationContext(cid) : null;
+    return {
+      cid: String(base?.cid || cid || ''),
+      projectId: String(base?.projectId || ''),
+      projectName: String(base?.projectName || ''),
+      repoRoot: String(base?.repoRoot || detectComposerWorkspaceRoot(cid) || '').trim(),
+      composerDraft: String(base?.composerDraft || ''),
+      title: String(base?.title || ''),
+      activeModelLabel: String(base?.activeModelLabel || ''),
+      activeModelId: String(base?.activeModelId || ''),
+    };
+  }
+
+  function resolveCidContext(cid) {
+    const cached = getCachedStatusData(cid);
+    const hCtx = cid ? resolveHandoffContext(cid) : {};
+    return { cached, hCtx, repoRoot: cached?.repoRoot || hCtx.repoRoot || '' };
+  }
+
+  function computeSignalSig(sig) {
+    if (!sig) return '';
+    const fb = sig.feedback ? `${sig.feedback.tone || ''}:${sig.feedback.text || ''}` : '';
+    const tgt = sig.handoffTarget ? `${sig.handoffTarget.cid}:${sig.handoffTarget.title}` : '';
+    const anc = Array.isArray(sig.ancestors) ? sig.ancestors.map((a) => `${a.cid}:${a.title || ''}`).join(',') : '';
+    const drifts = Array.isArray(sig.docDrifts) ? sig.docDrifts.map((d) => d.id).join(',') : '';
+    const schedCnt = Array.isArray(sig.activeParentSchedules) ? sig.activeParentSchedules.length : 0;
+    const opts = sig.options || {};
+    const optSig = `${opts.archiveParent !== false ? 1 : 0}:${opts.retireSchedules !== false ? 1 : 0}:${opts.syncDocDrift !== false ? 1 : 0}`;
+    const meta = sig.handoffMeta ? `${sig.handoffMeta.approxKb || 0}:${sig.handoffMeta.hasCheckpoint ? 1 : 0}:${sig.handoffMeta.postTurnCount || 0}` : '';
+    const s = sig.charterSummary;
+    const lr = s?.latestReceipt;
+    const lrSig = lr ? `${lr.id || ''}:${lr.kind || lr.type || ''}:${lr.compactionNumber ?? lr.compactionNum ?? lr.cpNum ?? 0}:${lr.escortRevision || 0}:${Array.isArray(lr.items) ? lr.items.length : lr.count ?? lr.injectedCount ?? lr.itemCount ?? 0}` : '';
+    const cs = s ? `${s.revision || 0}:${s.hasSignal ? 1 : 0}:${s.vetoCount ?? s.userVetoCount ?? s.guardrailCount ?? 0}:${s.deadEndCount ?? s.verifiedDeadEndCount ?? s.tombstoneCount ?? 0}:${s.quantAnchorCount ?? s.anchorCount ?? s.pinnedTargetCount ?? 0}:${lrSig}:${s.rootGoal || ''}` : '';
+    const pitSig = Array.isArray(sig.repoPitfalls) ? sig.repoPitfalls.map((p) => `${p?.id || ''}:${p?.escorted ? 1 : 0}:${p?.status || ''}`).join(',') : '';
+    const wt = sig.workspaceTruth;
+    const wtSig = wt ? `${wt.branch || ''}:${wt.branchStatus || ''}:${wt.headSha || ''}:${wt.dirtyStatus || ''}:${wt.dirtyCount ?? 'null'}:${wt.topLevel || ''}` : '';
+    return `${sig.enabled ? 1 : 0}|${sig.statusReady ? 1 : 0}|${sig.cid}|${sig.compactionCount}|${sig.recommended ? 1 : 0}|${sig.handedOff ? 1 : 0}|${sig.phase || ''}|${tgt}|${anc}|${drifts}|${schedCnt}|${optSig}|${sig.parentModelLabel || ''}|${sig.activeWorktreeRoot || ''}|${sig.stripDismissed ? 1 : 0}|${meta}|${sig.repoRoot}|${sig.projectName}|${sig.composerDraft}|${sig.inFlight ? 1 : 0}|${fb}|${sig.legacyAnchorsFile || ''}|${cs}|${pitSig}|${wtSig}|${sig.charterLoading ? 1 : 0}|${sig.charterForceVisible ? 1 : 0}|${sig.charterStripDismissed ? 1 : 0}|${sig.radarStripDismissed ? 1 : 0}|${sig.charterSaveNotice || ''}|${pendingExpandCharterCid === sig.cid ? 1 : 0}`;
+  }
+
+  const { emit: emitChange, syncSig } = createSignalEmitter({
+    isDisposed: () => disposed,
+    computeSig: () => computeSignalSig(getSignal()),
+    onStateChange,
+  });
 
   function dismissStrip(cid = getActiveRouteCid(), targetCid = '') {
     const cleanCid = String(cid || '').trim();
@@ -62,50 +107,6 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     return true;
   }
 
-  const isEnabled = () => (studioPrefs?.get?.()?.anchorsMode || 'semi') !== 'off';
-
-  function computeSignalSig(sig) {
-    if (!sig) return '';
-    const fb = sig.feedback ? `${sig.feedback.tone || ''}:${sig.feedback.text || ''}` : '';
-    const tgt = sig.handoffTarget ? `${sig.handoffTarget.cid}:${sig.handoffTarget.title}` : '';
-    const anc = Array.isArray(sig.ancestors) ? sig.ancestors.map((a) => `${a.cid}:${a.title || ''}`).join(',') : '';
-    const drifts = Array.isArray(sig.docDrifts) ? sig.docDrifts.map((d) => d.id).join(',') : '';
-    const schedCnt = Array.isArray(sig.activeParentSchedules) ? sig.activeParentSchedules.length : 0;
-    const opts = sig.options || {};
-    const optSig = `${opts.archiveParent !== false ? 1 : 0}:${opts.retireSchedules !== false ? 1 : 0}:${opts.syncDocDrift !== false ? 1 : 0}`;
-    const meta = sig.handoffMeta
-      ? `${sig.handoffMeta.approxKb || 0}:${sig.handoffMeta.hasCheckpoint ? 1 : 0}:${sig.handoffMeta.postTurnCount || 0}`
-      : '';
-    const cs = sig.charterSummary
-      ? (() => {
-          const s = sig.charterSummary;
-          const lr = s.latestReceipt;
-          const lrSig = lr
-            ? `${lr.id || ''}:${lr.kind || lr.type || ''}:${lr.compactionNumber ?? lr.compactionNum ?? lr.cpNum ?? 0}:${lr.escortRevision || 0}:${Array.isArray(lr.items) ? lr.items.length : lr.count ?? lr.injectedCount ?? lr.itemCount ?? 0}`
-            : '';
-          return `${s.revision || 0}:${s.hasSignal ? 1 : 0}:${s.vetoCount ?? s.userVetoCount ?? s.guardrailCount ?? 0}:${s.deadEndCount ?? s.verifiedDeadEndCount ?? s.tombstoneCount ?? 0}:${s.quantAnchorCount ?? s.anchorCount ?? s.pinnedTargetCount ?? 0}:${lrSig}:${s.rootGoal || ''}`;
-        })()
-      : '';
-    const pitSig = Array.isArray(sig.repoPitfalls)
-      ? sig.repoPitfalls.map((p) => `${p?.id || ''}:${p?.escorted ? 1 : 0}:${p?.status || ''}`).join(',')
-      : '';
-    const wt = sig.workspaceTruth;
-    const wtSig = wt
-      ? `${wt.branch || ''}:${wt.branchStatus || ''}:${wt.headSha || ''}:${wt.dirtyStatus || ''}:${wt.dirtyCount ?? 'null'}:${wt.topLevel || ''}`
-      : '';
-    return `${sig.enabled ? 1 : 0}|${sig.statusReady ? 1 : 0}|${sig.cid}|${sig.compactionCount}|${sig.recommended ? 1 : 0}|${sig.handedOff ? 1 : 0}|${sig.phase || ''}|${tgt}|${anc}|${drifts}|${schedCnt}|${optSig}|${sig.parentModelLabel || ''}|${sig.activeWorktreeRoot || ''}|${sig.stripDismissed ? 1 : 0}|${meta}|${sig.repoRoot}|${sig.projectName}|${sig.composerDraft}|${sig.inFlight ? 1 : 0}|${fb}|${sig.legacyAnchorsFile || ''}|${cs}|${pitSig}|${wtSig}|${sig.charterLoading ? 1 : 0}|${sig.charterForceVisible ? 1 : 0}|${sig.charterStripDismissed ? 1 : 0}|${sig.radarStripDismissed ? 1 : 0}|${sig.charterSaveNotice || ''}|${pendingExpandCharterCid === sig.cid ? 1 : 0}`;
-  }
-
-  function emitChange(force = false, precomputedSig = null) {
-    if (disposed) return;
-    const sig = precomputedSig !== null ? precomputedSig : computeSignalSig(getSignal());
-    if (!force && sig === lastEmittedSignalSig) return;
-    lastEmittedSignalSig = sig;
-    try {
-      onStateChange?.();
-    } catch {}
-  }
-
   function readMetricsGenForCid(cid) {
     if (!cid || typeof window === 'undefined') return 0;
     const m = window.__ag_last_metrics;
@@ -117,49 +118,23 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     timers.clear('feedback');
     handoffFeedback = { cid: cid || '', tone: tone || 'ok', text: text || '' };
     if (text && ttlMs > 0) {
-      timers.schedule(
-        'feedback',
-        () => {
-          handoffFeedback = { cid: '', tone: '', text: '' };
-          emitChange();
-        },
-        ttlMs
-      );
+      timers.schedule('feedback', () => { handoffFeedback = { cid: '', tone: '', text: '' }; emitChange(); }, ttlMs);
     }
     emitChange();
   }
 
-  function resolveHandoffContext(cid) {
-    const base =
-      typeof window !== 'undefined' && typeof window.__agClaudeUxBridge?.resolveActiveConversationContext === 'function'
-        ? window.__agClaudeUxBridge.resolveActiveConversationContext(cid)
-        : null;
-    const repoRoot = String(base?.repoRoot || detectComposerWorkspaceRoot(cid) || '').trim();
-    return {
-      cid: String(base?.cid || cid || ''),
-      projectId: String(base?.projectId || ''),
-      projectName: String(base?.projectName || ''),
-      repoRoot,
-      composerDraft: String(base?.composerDraft || ''),
-      title: String(base?.title || ''),
-      activeModelLabel: String(base?.activeModelLabel || ''),
-      activeModelId: String(base?.activeModelId || ''),
-    };
-  }
-
   function getHandoffOptions(cid = getActiveRouteCid()) {
     const base = { archiveParent: true, retireSchedules: true, syncDocDrift: true };
-    if (!cid) return base;
-    const cur = optionsByCid.get(cid);
+    const cur = cid ? optionsByCid.get(cid) : null;
     return cur ? { ...base, ...cur } : base;
   }
 
   function patchHandoffOptions(cid = getActiveRouteCid(), patch = {}) {
     if (!cid || !patch || typeof patch !== 'object') return getHandoffOptions(cid);
     const next = { ...getHandoffOptions(cid) };
-    if (patch.archiveParent !== undefined) next.archiveParent = Boolean(patch.archiveParent);
-    if (patch.retireSchedules !== undefined) next.retireSchedules = Boolean(patch.retireSchedules);
-    if (patch.syncDocDrift !== undefined) next.syncDocDrift = Boolean(patch.syncDocDrift);
+    for (const k of ['archiveParent', 'retireSchedules', 'syncDocDrift']) {
+      if (patch[k] !== undefined) next[k] = Boolean(patch[k]);
+    }
     optionsByCid.set(cid, next);
     emitChange(true);
     return next;
@@ -178,32 +153,23 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
       });
   }
 
-  function getNextStep(cid = getActiveRouteCid()) {
-    return cid ? nextStepByCid.get(cid) || '' : '';
-  }
-
-  function setNextStep(cid = getActiveRouteCid(), text = '') {
-    if (!cid) return;
-    nextStepByCid.set(cid, String(text ?? '').slice(0, 2000));
-  }
-
+  const getNextStep = (cid = getActiveRouteCid()) => (cid ? nextStepByCid.get(cid) || '' : '');
+  const setNextStep = (cid = getActiveRouteCid(), text = '') => { if (cid) nextStepByCid.set(cid, String(text ?? '').slice(0, 2000)); };
   function openHandoffTarget(targetCid) {
     const clean = String(targetCid || '').trim();
     if (!clean) return false;
-    window.__agClaudeUxBridge?.openConversationFromProject?.(clean);
+    getBridge()?.openConversationFromProject?.(clean);
     return true;
   }
 
   async function renameConversationWithRetry(targetCid, nextTitle, { expectedPreviousTitle = '' } = {}) {
     const cleanCid = String(targetCid || '').trim();
     const cleanTitle = String(nextTitle || '').trim().slice(0, 120);
-    if (disposed || !cleanCid || !cleanTitle) return false;
-    const bridge = typeof window !== 'undefined' ? window.__agClaudeUxBridge : null;
-    if (typeof bridge?.renameConversation !== 'function') return false;
+    const bridge = getBridge();
+    if (disposed || !cleanCid || !cleanTitle || typeof bridge?.renameConversation !== 'function') return false;
 
-    const retryDelays = [0, 800, 2500];
     let prevWait = 0;
-    for (const totalDelay of retryDelays) {
+    for (const totalDelay of [0, 800, 2500]) {
       const delta = totalDelay - prevWait;
       prevWait = totalDelay;
       if (delta > 0) await timers.wait(delta);
@@ -213,45 +179,23 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
       if (info?.storeReady) {
         if (!info.exists) continue;
         if (info.customTitle === cleanTitle) return true;
-        if (info.customTitle && info.customTitle !== expectedPreviousTitle) {
-          // User already gave this conversation a custom title; never overwrite it.
-          return false;
-        }
+        if (info.customTitle && info.customTitle !== expectedPreviousTitle) return false;
       }
 
       let ok = false;
-      try {
-        ok = Boolean(await bridge.renameConversation(cleanCid, cleanTitle));
-      } catch {
-        ok = false;
-      }
+      try { ok = Boolean(await bridge.renameConversation(cleanCid, cleanTitle)); } catch { ok = false; }
       if (disposed) return false;
       if (ok) {
         const after = typeof bridge.getConversationInfo === 'function' ? bridge.getConversationInfo(cleanCid) : null;
-        if (!after || after.customTitle === cleanTitle || !after.storeReady) {
-          emitChange(true);
-          return true;
-        }
+        if (!after || after.customTitle === cleanTitle || !after.storeReady) { emitChange(true); return true; }
       }
     }
     return false;
   }
 
-  function finalizeCreatedHandoff({
-    fromCid,
-    newCid,
-    daemonRes,
-    currentGen,
-    fromTitle,
-    nextStep,
-    lang,
-    options = {},
-  }) {
+  function finalizeCreatedHandoff({ fromCid, newCid, daemonRes, currentGen, fromTitle, nextStep, lang, options = {} }) {
     if (disposed || !fromCid || !newCid || !desktopRpc.isAvailable()) return;
     const fallbackTitle = String(daemonRes?.fallbackTitle || '').trim();
-    const shouldArchiveParent = options.archiveParent !== false;
-    const shouldRetireSchedules = options.retireSchedules !== false;
-
     if (daemonRes?.handoffNonce) {
       desktopRpc.anchors.lineage
         .record(
@@ -263,8 +207,8 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
             fromTitle,
             compactionCountAtHandoff: currentGen,
             phase: daemonRes.phase || 'EXECUTING',
-            retireParentSchedules: shouldRetireSchedules,
-            archiveParent: shouldArchiveParent,
+            retireParentSchedules: options.retireSchedules !== false,
+            archiveParent: options.archiveParent !== false,
             activeWorktreeRoot: daemonRes.activeWorktreeRoot || '',
             mainRepoRoot: daemonRes.repoRoot || '',
           },
@@ -272,55 +216,30 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
         )
         .then((res) => {
           if (disposed || !res?.ok || !res.lineage) return;
-          patchCachedStatusData(fromCid, (d) => ({
-            ...d,
-            handoffLineage: res.lineage,
-            handoffReArmed: false,
-            handoffRecommended: false,
-          }));
+          patchCachedStatusData(fromCid, (d) => ({ ...d, handoffLineage: res.lineage, handoffReArmed: false, handoffRecommended: false }));
           emitChange(true);
         });
     }
-
-    if (fallbackTitle) {
-      void renameConversationWithRetry(newCid, fallbackTitle, { expectedPreviousTitle: '' });
-    }
-
+    if (fallbackTitle) void renameConversationWithRetry(newCid, fallbackTitle, { expectedPreviousTitle: '' });
     desktopRpc.anchors.handoffTitle
-      .generate(
-        {
-          fromCid,
-          toCid: newCid,
-          oldTitle: fromTitle,
-          nextStep,
-          lang,
-        },
-        { timeoutMs: 6500 }
-      )
+      .generate({ fromCid, toCid: newCid, oldTitle: fromTitle, nextStep, lang }, { timeoutMs: 6500 })
       .then((res) => {
         if (disposed || !res?.ok || res.source !== 'ai' || !res.title) return;
-        const cachedFrom = getCachedStatusData(fromCid);
-        if (cachedFrom?.handoffLineage) {
-          const lin = cachedFrom.handoffLineage;
-          const patchList = (arr) =>
-            Array.isArray(arr)
-              ? arr.map((item) => (item && (item.toCid === newCid || item.cid === newCid) ? { ...item, title: res.title } : item))
-              : arr;
+        const lin = getCachedStatusData(fromCid)?.handoffLineage;
+        if (lin) {
+          const patchList = (arr) => Array.isArray(arr) ? arr.map((item) => (item && (item.toCid === newCid || item.cid === newCid) ? { ...item, title: res.title } : item)) : arr;
           patchCachedStatusData(fromCid, (d) => ({
             ...d,
             handoffLineage: {
               ...lin,
               directChildren: patchList(lin.directChildren),
               chain: patchList(lin.chain),
-              chainTip:
-                lin.chainTip && lin.chainTip.cid === newCid ? { ...lin.chainTip, title: res.title } : lin.chainTip,
+              chainTip: lin.chainTip?.cid === newCid ? { ...lin.chainTip, title: res.title } : lin.chainTip,
             },
           }));
           emitChange(true);
         }
-        if (res.title !== fallbackTitle) {
-          void renameConversationWithRetry(newCid, res.title, { expectedPreviousTitle: fallbackTitle });
-        }
+        if (res.title !== fallbackTitle) void renameConversationWithRetry(newCid, res.title, { expectedPreviousTitle: fallbackTitle });
       })
       .catch(() => {});
   }
@@ -328,36 +247,32 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
   async function executeHandoff({ cid: cidArg = getActiveRouteCid(), copyOnly = false, onSuccessClose = null } = {}) {
     const cid = cidArg || getActiveRouteCid();
     if (disposed || handoffInFlight || !cid || !desktopRpc.isAvailable()) return false;
-    const runningNow = !copyOnly && isComposerRunning();
-    if (runningNow) {
-      setHandoffFeedback(
-        cid,
-        'warn',
-        L('当前对话仍在生成中，请等待完成后再换窗。', 'Wait for the active reply to finish before handing off.')
-      );
+    if (!copyOnly && isComposerRunning()) {
+      setHandoffFeedback(cid, 'warn', L('当前对话仍在生成中，请等待完成后再换窗。', 'Wait for the active reply to finish before handing off.'));
       return false;
     }
 
-    const hCtx = resolveHandoffContext(cid);
-    const cached = getCachedStatusData(cid);
-    const repoRoot = cached?.repoRoot || hCtx.repoRoot || '';
+    const { cached, hCtx, repoRoot } = resolveCidContext(cid);
     const currentGen = Math.max(Number(cached?.compactionCount || 0), readMetricsGenForCid(cid));
     const lang = isZhUi() ? 'zh' : 'en';
+    const nextStep = String(nextStepByCid.get(cid) || '').trim();
+    const handoffOpts = getHandoffOptions(cid);
+    const parentModelHint = String(hCtx.activeModelLabel || hCtx.activeModelId || '').trim();
+    const bridge = getBridge();
 
     handoffInFlight = true;
     emitChange();
 
-    const nextStep = String(nextStepByCid.get(cid) || '').trim();
-    const handoffOpts = getHandoffOptions(cid);
-    const parentModelHint = String(hCtx.activeModelLabel || hCtx.activeModelId || '').trim();
-    const copyToClipboard = async (text) => {
-      if (!text || !navigator?.clipboard?.writeText) return false;
-      try {
-        await navigator.clipboard.writeText(text);
-        return true;
-      } catch {
-        return false;
+    const finishSuccess = (newCid, daemonRes, notice, openNew) => {
+      nextStepByCid.delete(cid);
+      if (newCid) {
+        finalizeCreatedHandoff({ fromCid: cid, newCid, daemonRes, currentGen, fromTitle: hCtx.title || '', nextStep, lang, options: handoffOpts });
       }
+      if (openNew && newCid) bridge?.openConversationFromProject?.(newCid);
+      if (handoffOpts.archiveParent !== false) void bridge?.archiveConversation?.(cid, true);
+      onSuccessClose?.();
+      bridge?.showProjectsFloatingNotice?.(notice);
+      return true;
     };
 
     try {
@@ -375,76 +290,30 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
           retireParentSchedules: !copyOnly && handoffOpts.retireSchedules !== false,
           syncDocDrift: !copyOnly && handoffOpts.syncDocDrift !== false,
           promptOnly: Boolean(copyOnly),
-          preferRendererLaunch: Boolean(
-            !copyOnly && typeof window.__agClaudeUxBridge?.launchMilestoneHandoffChat === 'function'
-          ),
+          preferRendererLaunch: Boolean(!copyOnly && typeof bridge?.launchMilestoneHandoffChat === 'function'),
         },
         { timeoutMs: 6000 }
       );
       if (disposed) return false;
       if (!daemonRes?.ok || !daemonRes.handoffPrompt) {
-        setHandoffFeedback(
-          cid,
-          'error',
-          L(
-            `生成交接单失败：${daemonRes?.error || 'unknown'}`,
-            `Failed to build handoff: ${daemonRes?.error || 'unknown'}`
-          )
-        );
+        setHandoffFeedback(cid, 'error', L(`生成交接单失败：${daemonRes?.error || 'unknown'}`, `Failed to build handoff: ${daemonRes?.error || 'unknown'}`));
         return false;
       }
-
       if (copyOnly) {
-        const copied = await copyToClipboard(daemonRes.handoffPrompt);
-        setHandoffFeedback(
-          cid,
-          copied ? 'ok' : 'warn',
-          copied
-            ? L('已复制交接单到剪贴板 ✓', 'Copied handoff brief to clipboard ✓')
-            : L('交接单已生成，但剪贴板写入受限。', 'Handoff built, but clipboard write failed.')
-        );
+        const copied = await copyTextToClipboard(daemonRes.handoffPrompt);
+        setHandoffFeedback(cid, copied ? 'ok' : 'warn', copied ? L('已复制交接单到剪贴板 ✓', 'Copied handoff brief to clipboard ✓') : L('交接单已生成，但剪贴板写入受限。', 'Handoff built, but clipboard write failed.'));
         return copied;
       }
-
       if (daemonRes.mode === 'created' && daemonRes.newConversationId) {
-        nextStepByCid.delete(cid);
-        await copyToClipboard(daemonRes.handoffPrompt);
-        finalizeCreatedHandoff({
-          fromCid: cid,
-          newCid: daemonRes.newConversationId,
-          daemonRes,
-          currentGen,
-          fromTitle: hCtx.title || '',
-          nextStep,
-          lang,
-          options: handoffOpts,
-        });
-        window.__agClaudeUxBridge?.openConversationFromProject?.(daemonRes.newConversationId);
-        if (handoffOpts.archiveParent !== false) {
-          void window.__agClaudeUxBridge?.archiveConversation?.(cid, true);
-        }
-        window.__agClaudeUxBridge?.showProjectsFloatingNotice?.(
-          L('已完成谱系换窗交接 ✓', 'Lineage handoff chat started ✓')
-        );
-        onSuccessClose?.();
-        return true;
+        await copyTextToClipboard(daemonRes.handoffPrompt);
+        return finishSuccess(daemonRes.newConversationId, daemonRes, L('已完成谱系换窗交接 ✓', 'Lineage handoff chat started ✓'), true);
       }
-
-      const launcher = window.__agClaudeUxBridge?.launchMilestoneHandoffChat;
-      if (typeof launcher !== 'function') {
-        await copyToClipboard(daemonRes.handoffPrompt);
-        setHandoffFeedback(
-          cid,
-          'warn',
-          L(
-            '桌面建窗桥接不可用，已复制无损交接单到剪贴板 ✓',
-            'Desktop launcher unavailable; copied handoff prompt ✓'
-          )
-        );
+      if (typeof bridge?.launchMilestoneHandoffChat !== 'function') {
+        await copyTextToClipboard(daemonRes.handoffPrompt);
+        setHandoffFeedback(cid, 'warn', L('桌面建窗桥接不可用，已复制无损交接单到剪贴板 ✓', 'Desktop launcher unavailable; copied handoff prompt ✓'));
         return false;
       }
-
-      const launchRes = await launcher({
+      const launchRes = await bridge.launchMilestoneHandoffChat({
         projectId: hCtx.projectId || '',
         repoRoot: repoRoot || daemonRes.repoRoot || '',
         prompt: daemonRes.handoffPrompt,
@@ -452,70 +321,20 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
         modelHint: parentModelHint || daemonRes.parentModelHint || '',
       });
       if (disposed) return false;
-
       if (launchRes?.ok && launchRes?.status === 'created') {
-        nextStepByCid.delete(cid);
-        if (launchRes.newConversationId) {
-          finalizeCreatedHandoff({
-            fromCid: cid,
-            newCid: launchRes.newConversationId,
-            daemonRes,
-            currentGen,
-            fromTitle: hCtx.title || '',
-            nextStep,
-            lang,
-            options: handoffOpts,
-          });
-        }
-        if (handoffOpts.archiveParent !== false) {
-          void window.__agClaudeUxBridge?.archiveConversation?.(cid, true);
-        }
-        onSuccessClose?.();
-        window.__agClaudeUxBridge?.showProjectsFloatingNotice?.(
-          L('已新建并切换到交接窗口 ✓', 'Switched to new handoff chat ✓')
-        );
-        return true;
+        return finishSuccess(launchRes.newConversationId, daemonRes, L('已新建并切换到交接窗口 ✓', 'Switched to new handoff chat ✓'), false);
       }
-
-      await copyToClipboard(daemonRes.handoffPrompt);
+      await copyTextToClipboard(daemonRes.handoffPrompt);
       if (launchRes?.status === 'uncertain') {
-        setHandoffFeedback(
-          cid,
-          'warn',
-          L(
-            '交接已提交但新会话尚未确认出现，请先查看侧边栏避免重复创建；交接单已备份到剪贴板。',
-            'Handoff submitted; check the sidebar before pasting to avoid duplicate chats (prompt copied).'
-          ),
-          8000
-        );
+        setHandoffFeedback(cid, 'warn', L('交接已提交但新会话尚未确认出现，请先查看侧边栏避免重复创建；交接单已备份到剪贴板。', 'Handoff submitted; check the sidebar before pasting to avoid duplicate chats (prompt copied).'), 8000);
       } else if (launchRes?.phase === 'scope_mismatch') {
-        setHandoffFeedback(
-          cid,
-          'warn',
-          L(
-            '当前会话未绑定项目（或选择器仍指向其他项目/目录），已安全中止并复制交接单到剪贴板 ✓',
-            'Aborted due to workspace/project scope mismatch; handoff prompt copied ✓'
-          ),
-          8000
-        );
+        setHandoffFeedback(cid, 'warn', L('当前会话未绑定项目（或选择器仍指向其他项目/目录），已安全中止并复制交接单到剪贴板 ✓', 'Aborted due to workspace/project scope mismatch; handoff prompt copied ✓'), 8000);
       } else {
-        setHandoffFeedback(
-          cid,
-          'warn',
-          L(
-            `自动新建未完成（${launchRes?.error || 'unknown'}），已复制交接单到剪贴板 ✓`,
-            `Auto-launch fell back (${launchRes?.error || 'unknown'}); handoff prompt copied ✓`
-          ),
-          6000
-        );
+        setHandoffFeedback(cid, 'warn', L(`自动新建未完成（${launchRes?.error || 'unknown'}），已复制交接单到剪贴板 ✓`, `Auto-launch fell back (${launchRes?.error || 'unknown'}); handoff prompt copied ✓`), 6000);
       }
       return false;
     } catch (err) {
-      setHandoffFeedback(
-        cid,
-        'error',
-        L(`换窗请求失败：${String(err?.message || err)}`, `Handoff error: ${String(err?.message || err)}`)
-      );
+      setHandoffFeedback(cid, 'error', L(`换窗请求失败：${String(err?.message || err)}`, `Handoff error: ${String(err?.message || err)}`));
       return false;
     } finally {
       handoffInFlight = false;
@@ -526,64 +345,48 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
   async function cleanupLegacyAnchors(cidArg = getActiveRouteCid()) {
     if (disposed || !desktopRpc.isAvailable()) return false;
     const cid = cidArg || getActiveRouteCid();
-    const cached = getCachedStatusData(cid);
-    const hCtx = cid ? resolveHandoffContext(cid) : {};
-    const repoRoot = cached?.repoRoot || hCtx.repoRoot || '';
+    const { repoRoot } = resolveCidContext(cid);
     if (!cid && !repoRoot) return false;
     const res = await desktopRpc.anchors.retiredFiles.cleanup({ cascadeId: cid || '', repoRoot }, { timeoutMs: 4000 });
-    if (disposed) return false;
-    if (res?.ok) {
-      patchCachedStatusData(cid, (d) => ({ ...d, legacyAnchorsFile: '' }));
-      emitChange();
-      return true;
-    }
-    return false;
+    if (disposed || !res?.ok) return false;
+    patchCachedStatusData(cid, (d) => ({ ...d, legacyAnchorsFile: '' }));
+    emitChange();
+    return true;
   }
 
-  function getCharterState(cid = getActiveRouteCid()) {
-    return charterViewByCid.get(cid) || { view: null, summary: null, loading: false, ts: 0, saveNotice: '' };
+  const getCharterState = (cid = getActiveRouteCid()) =>
+    charterViewByCid.get(cid) || { view: null, summary: null, loading: false, ts: 0, saveNotice: '' };
+
+  function mergeCharterIntoStatus(cid, res, fallbackPitfallsFn = null) {
+    patchCachedStatusData(cid, (d) => {
+      const next = { ...d };
+      if (res.summary) next.charterSummary = res.summary;
+      if (Array.isArray(res.repoPitfalls)) next.repoPitfalls = res.repoPitfalls;
+      else if (Array.isArray(res.view?.repoPitfalls)) next.repoPitfalls = res.view.repoPitfalls;
+      else if (fallbackPitfallsFn && Array.isArray(d.repoPitfalls)) next.repoPitfalls = fallbackPitfallsFn(d.repoPitfalls);
+      if (res.view?.workspaceTruth) next.workspaceTruth = res.view.workspaceTruth;
+      return next;
+    });
   }
 
   async function fetchCharterView(cidArg = getActiveRouteCid(), force = false) {
     const cid = String(cidArg || '').trim();
     if (disposed || !cid || !desktopRpc.isAvailable()) return null;
     const prev = getCharterState(cid);
-    const now = Date.now();
-    if (!force && (prev.loading || (prev.view && now - prev.ts < 2500))) {
+    if (!force && (prev.loading || (prev.view && Date.now() - prev.ts < 2500))) {
       return prev.view ? { ok: true, view: prev.view, summary: prev.summary } : null;
     }
-    const nextState = { ...prev, loading: true };
-    charterViewByCid.set(cid, nextState);
+    charterViewByCid.set(cid, { ...prev, loading: true });
     if (!prev.view) emitChange(true);
 
-    const hCtx = resolveHandoffContext(cid);
-    const cached = getCachedStatusData(cid);
-    const repoRoot = cached?.repoRoot || hCtx.repoRoot || '';
-    const res = await desktopRpc.anchors.charter.get(
-      { cascadeId: cid, repoRoot, currentTitle: hCtx.title || '' },
-      { timeoutMs: 4000 }
-    );
+    const { hCtx, repoRoot } = resolveCidContext(cid);
+    const res = await desktopRpc.anchors.charter.get({ cascadeId: cid, repoRoot, currentTitle: hCtx.title || '' }, { timeoutMs: 4000 });
     if (disposed) return null;
     const cur = getCharterState(cid);
     if (res?.ok && res.view) {
-      charterViewByCid.set(cid, {
-        ...cur,
-        view: res.view,
-        summary: res.summary || cur.summary,
-        loading: false,
-        ts: Date.now(),
-      });
+      charterViewByCid.set(cid, { ...cur, view: res.view, summary: res.summary || cur.summary, loading: false, ts: Date.now() });
       if (res.summary || Array.isArray(res.repoPitfalls) || Array.isArray(res.view.repoPitfalls) || res.view.workspaceTruth) {
-        patchCachedStatusData(cid, (d) => ({
-          ...d,
-          ...(res.summary ? { charterSummary: res.summary } : {}),
-          ...(Array.isArray(res.repoPitfalls)
-            ? { repoPitfalls: res.repoPitfalls }
-            : Array.isArray(res.view.repoPitfalls)
-              ? { repoPitfalls: res.view.repoPitfalls }
-              : {}),
-          ...(res.view.workspaceTruth ? { workspaceTruth: res.view.workspaceTruth } : {}),
-        }));
+        mergeCharterIntoStatus(cid, res);
       }
       emitChange(true);
       return res;
@@ -596,122 +399,70 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
   async function updateCharter(cidArg = getActiveRouteCid(), patch = {}) {
     const cid = String(cidArg || '').trim();
     if (disposed || !cid || !desktopRpc.isAvailable()) return false;
-    const hCtx = resolveHandoffContext(cid);
-    const cached = getCachedStatusData(cid);
-    const repoRoot = cached?.repoRoot || hCtx.repoRoot || '';
+    const { cached, hCtx, repoRoot } = resolveCidContext(cid);
     const op = String(patch?.op || '').trim();
     const isRedistill = op === 'redistill';
-    const isEscortPitfalls = op === 'escort_repo_pitfalls';
+    const isEscort = op === 'escort_repo_pitfalls';
     const isDismissPitfall = op === 'dismiss_repo_pitfall';
-    const isV4Op = isEscortPitfalls || isDismissPitfall || op === 'dismiss_v4_item' || op === 'resolve_v4_item';
-    const timeoutMs = isRedistill ? 8000 : 5000;
+    const isV4Op = isEscort || isDismissPitfall || op === 'dismiss_v4_item' || op === 'resolve_v4_item';
     try {
       const res = await desktopRpc.anchors.charter.update(
         { cascadeId: cid, repoRoot, currentTitle: hCtx.title || '', ...patch },
-        { timeoutMs }
+        { timeoutMs: isRedistill ? 8000 : 5000 }
       );
-      if (disposed) return false;
-      if (res?.ok) {
-        const cur = getCharterState(cid);
+      if (disposed || !res?.ok) return false;
+      const cur = getCharterState(cid);
 
-        let notice = '';
-        if (isRedistill) {
-          notice = L('已刷新本地谱系状态', 'Local lineage state refreshed');
-        } else if (isEscortPitfalls) {
-          const prevPitfalls = Array.isArray(cached?.repoPitfalls) ? cached.repoPitfalls : [];
-          const prevUnescorted = prevPitfalls.filter((p) => p && !p.escorted && p.status !== 'dismissed' && p.status !== 'escorted').length;
-          const rawCount = Number(
-            res.escortedCount ??
-              res.count ??
-              (Array.isArray(res.escortedIds) ? res.escortedIds.length : 0) ??
-              (Array.isArray(patch.ids) ? patch.ids.length : 0)
-          );
-          const count = rawCount > 0 ? rawCount : prevUnescorted > 0 ? prevUnescorted : 1;
-          notice = L(
-            `已挂载 ${count} 条同仓实测死路，下轮生效 ✓`,
-            `Escorted ${count} repo dead-end${count > 1 ? 's' : ''}, active next turn ✓`
-          );
-          window.__agClaudeUxBridge?.showProjectsFloatingNotice?.(notice);
-        } else if (isDismissPitfall) {
-          notice = L('已忽略该条同仓死路', 'Dismissed repo pitfall');
-        } else if (op === 'dismiss_v4_item') {
-          notice = L('已划掉该条硬事实 · 下轮不再注入', 'Dismissed hard fact · excluded next turn');
-        } else if (op === 'resolve_v4_item') {
-          notice = L('已标记解决 · 下轮不再注入', 'Marked resolved · excluded next turn');
-        } else {
-          notice = L(
-            `已保存 · rev ${res.revision || 1} · 下轮同步模型`,
-            `Saved · rev ${res.revision || 1} · Synced next turn`
-          );
+      let notice = '';
+      if (isRedistill) notice = L('已刷新本地谱系状态', 'Local lineage state refreshed');
+      else if (isEscort) {
+        const prevUnescorted = (Array.isArray(cached?.repoPitfalls) ? cached.repoPitfalls : []).filter((p) => p && !p.escorted && p.status !== 'dismissed' && p.status !== 'escorted').length;
+        const rawCount = Number(res.escortedCount ?? res.count ?? (Array.isArray(res.escortedIds) ? res.escortedIds.length : 0) ?? (Array.isArray(patch.ids) ? patch.ids.length : 0));
+        const count = rawCount > 0 ? rawCount : prevUnescorted > 0 ? prevUnescorted : 1;
+        notice = L(`已挂载 ${count} 条同仓实测死路，下轮生效 ✓`, `Escorted ${count} repo dead-end${count > 1 ? 's' : ''}, active next turn ✓`);
+        getBridge()?.showProjectsFloatingNotice?.(notice);
+      } else if (isDismissPitfall) notice = L('已忽略该条同仓死路', 'Dismissed repo pitfall');
+      else if (op === 'dismiss_v4_item') notice = L('已划掉该条硬事实 · 下轮不再注入', 'Dismissed hard fact · excluded next turn');
+      else if (op === 'resolve_v4_item') notice = L('已标记解决 · 下轮不再注入', 'Marked resolved · excluded next turn');
+      else notice = L(`已保存 · rev ${res.revision || 1} · 下轮同步模型`, `Saved · rev ${res.revision || 1} · Synced next turn`);
+
+      charterViewByCid.set(cid, { view: res.view || cur.view || null, summary: res.summary || cur.summary || null, loading: false, ts: Date.now(), saveNotice: notice });
+      timers.schedule(`charterSave:${cid}`, () => {
+        const latest = charterViewByCid.get(cid);
+        if (latest) { charterViewByCid.set(cid, { ...latest, saveNotice: '' }); emitChange(true); }
+      }, 4000);
+
+      mergeCharterIntoStatus(cid, res, (list) => {
+        if (isDismissPitfall && patch.id) return list.filter((p) => p && p.id !== patch.id);
+        if (isEscort) {
+          const targetIds = Array.isArray(patch.ids) && patch.ids.length > 0 ? new Set(patch.ids) : null;
+          return list.map((p) => (p && (!targetIds || targetIds.has(p.id)) ? { ...p, escorted: true } : p));
         }
-
-        const nextView = res.view || cur.view || null;
-        const nextSummary = res.summary || cur.summary || null;
-        charterViewByCid.set(cid, {
-          view: nextView,
-          summary: nextSummary,
-          loading: false,
-          ts: Date.now(),
-          saveNotice: notice,
-        });
-        timers.schedule(
-          `charterSave:${cid}`,
-          () => {
-            const latest = charterViewByCid.get(cid);
-            if (latest) {
-              charterViewByCid.set(cid, { ...latest, saveNotice: '' });
-              emitChange(true);
-            }
-          },
-          4000
-        );
-
-        patchCachedStatusData(cid, (d) => {
-          const next = { ...d };
-          if (res.summary) next.charterSummary = res.summary;
-          if (Array.isArray(res.repoPitfalls)) {
-            next.repoPitfalls = res.repoPitfalls;
-          } else if (Array.isArray(res.view?.repoPitfalls)) {
-            next.repoPitfalls = res.view.repoPitfalls;
-          } else if (isDismissPitfall && patch.id && Array.isArray(d.repoPitfalls)) {
-            next.repoPitfalls = d.repoPitfalls.filter((p) => p && p.id !== patch.id);
-          } else if (isEscortPitfalls && Array.isArray(d.repoPitfalls)) {
-            const targetIds = Array.isArray(patch.ids) && patch.ids.length > 0 ? new Set(patch.ids) : null;
-            next.repoPitfalls = d.repoPitfalls.map((p) =>
-              p && (!targetIds || targetIds.has(p.id)) ? { ...p, escorted: true } : p
-            );
-          }
-          if (res.view?.workspaceTruth) next.workspaceTruth = res.view.workspaceTruth;
-          return next;
-        });
-
-        emitChange(true);
-        if (isV4Op) {
-          fetchStatus(cid, true);
-          if (!res.view && cur.view) {
-            void fetchCharterView(cid, true);
-          }
-        }
-        return true;
+        return list;
+      });
+      emitChange(true);
+      if (isV4Op) {
+        fetchStatus(cid, true);
+        if (!res.view && cur.view) void fetchCharterView(cid, true);
       }
+      return true;
     } catch {}
     return false;
   }
 
   function escortRepoPitfalls(cidArg = getActiveRouteCid(), ids = null) {
-    const patch =
-      Array.isArray(ids) && ids.length > 0
-        ? { op: 'escort_repo_pitfalls', ids, id: ids[0] }
-        : typeof ids === 'string' && ids.trim()
-          ? { op: 'escort_repo_pitfalls', ids: [ids.trim()], id: ids.trim() }
-          : { op: 'escort_repo_pitfalls' };
+    const patch = Array.isArray(ids) && ids.length > 0
+      ? { op: 'escort_repo_pitfalls', ids, id: ids[0] }
+      : typeof ids === 'string' && ids.trim()
+        ? { op: 'escort_repo_pitfalls', ids: [ids.trim()], id: ids.trim() }
+        : { op: 'escort_repo_pitfalls' };
     return updateCharter(cidArg, patch);
   }
 
-  function updateCharterIdOp(op, cidArg = getActiveRouteCid(), id = '') {
+  const updateCharterIdOp = (op, cidArg = getActiveRouteCid(), id = '') => {
     const cleanId = String(id || '').trim();
     return cleanId ? updateCharter(cidArg, { op, id: cleanId }) : Promise.resolve(false);
-  }
+  };
   const dismissRepoPitfall = (cidArg, id) => updateCharterIdOp('dismiss_repo_pitfall', cidArg, id);
   const dismissV4Item = (cidArg, id) => updateCharterIdOp('dismiss_v4_item', cidArg, id);
   const resolveV4Item = (cidArg, id) => updateCharterIdOp('resolve_v4_item', cidArg, id);
@@ -723,7 +474,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     dismissedStrips.delete(stripKey(cid, 'charter'));
     const cached = getCachedStatusData(cid);
     const rawAncestors = Array.isArray(cached?.handoffLineage?.ancestors) ? cached.handoffLineage.ancestors : [];
-    const parent = rawAncestors.length > 0 ? rawAncestors[rawAncestors.length - 1] : null;
+    const parent = rawAncestors[rawAncestors.length - 1] || null;
     if (parent?.cid) dismissedStrips.delete(stripKey(cid, `anc:${parent.cid}`));
     dismissedStrips.persist();
     pendingExpandCharterCid = cid;
@@ -746,11 +497,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     const chain = Array.isArray(lineage?.chain) ? lineage.chain : [];
     if (!chain.length) return { target: null, reArmed: false };
 
-    const getConvInfo =
-      typeof window !== 'undefined' && typeof window.__agClaudeUxBridge?.getConversationInfo === 'function'
-        ? window.__agClaudeUxBridge.getConversationInfo
-        : null;
-
+    const getConvInfo = getConvInfoFn();
     let liveNode = null;
     let liveTitle = '';
     for (let i = chain.length - 1; i >= 0; i -= 1) {
@@ -758,9 +505,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
       if (!node?.cid) continue;
       if (getConvInfo) {
         const info = getConvInfo(node.cid);
-        if (info?.storeReady && (!info.exists || info.archived)) {
-          continue;
-        }
+        if (info?.storeReady && (!info.exists || info.archived)) continue;
         liveTitle = String(info?.title || node.title || '').trim();
       } else {
         liveTitle = String(node.title || '').trim();
@@ -768,88 +513,41 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
       liveNode = node;
       break;
     }
-
     if (!liveNode) return { target: null, reArmed: false };
-
     const compactionCount = Math.max(Number(cached?.compactionCount || 0), readMetricsGenForCid(cid));
-    const atHandoff = Number(lineage?.latestCompactionCountAtHandoff || 0);
-    const reArmed = Boolean(cached?.handoffReArmed) || compactionCount > atHandoff;
     return {
-      target: {
-        cid: liveNode.cid,
-        title: liveTitle || liveNode.cid.slice(0, 8),
-        ts: Number(liveNode.ts || 0),
-        hops: Number(liveNode.hops || 1),
-      },
-      reArmed,
+      target: { cid: liveNode.cid, title: liveTitle || liveNode.cid.slice(0, 8), ts: Number(liveNode.ts || 0), hops: Number(liveNode.hops || 1) },
+      reArmed: Boolean(cached?.handoffReArmed) || compactionCount > Number(lineage?.latestCompactionCountAtHandoff || 0),
     };
   }
 
   function getSignal(cidArg = getActiveRouteCid()) {
     const enabled = isEnabled();
     const cid = cidArg || '';
-    if (!enabled || !cid) {
-      return {
-        enabled,
-        statusReady: false,
-        cid,
-        compactionCount: 0,
-        recommended: false,
-        handedOff: false,
-        handoffTarget: null,
-        stripDismissed: false,
-        charterStripDismissed: false,
-        radarStripDismissed: false,
-        handoffMeta: null,
-        repoRoot: '',
-        projectName: '',
-        composerDraft: '',
-        nextStep: '',
-        inFlight: false,
-        feedback: null,
-        repoPitfalls: [],
-        workspaceTruth: null,
-      };
-    }
-    const cached = getCachedStatusData(cid);
+    const base = {
+      enabled, statusReady: false, cid, compactionCount: 0, recommended: false, handedOff: false,
+      handoffTarget: null, stripDismissed: false, charterStripDismissed: false, radarStripDismissed: false,
+      handoffMeta: null, repoRoot: '', projectName: '', composerDraft: '', nextStep: '', inFlight: false,
+      feedback: null, repoPitfalls: [], workspaceTruth: null,
+    };
+    if (!enabled || !cid) return base;
+    const { cached, hCtx, repoRoot } = resolveCidContext(cid);
     const statusReady = Boolean(cached);
-    const metricsGen = readMetricsGenForCid(cid);
-    const compactionCount = Math.max(Number(cached?.compactionCount || 0), metricsGen);
-    const hCtx = resolveHandoffContext(cid);
-    const repoRoot = cached?.repoRoot || hCtx.repoRoot || '';
+    const compactionCount = Math.max(Number(cached?.compactionCount || 0), readMetricsGenForCid(cid));
     const { target, reArmed } = resolveLiveHandoffTarget(cid);
-    const handedOff = Boolean(target && !reArmed);
-    const rawAncestors = Array.isArray(cached?.handoffLineage?.ancestors) ? cached.handoffLineage.ancestors : [];
-    const getConvInfo =
-      typeof window !== 'undefined' && typeof window.__agClaudeUxBridge?.getConversationInfo === 'function'
-        ? window.__agClaudeUxBridge.getConversationInfo
-        : null;
-    const ancestors = rawAncestors.map((anc) => {
-      const liveInfo = getConvInfo ? getConvInfo(anc.cid) : null;
-      return {
-        ...anc,
-        title: String(liveInfo?.title || anc.title || anc.cid.slice(0, 8)).trim(),
-      };
-    });
-    const immediateParent = ancestors.length > 0 ? ancestors[ancestors.length - 1] : null;
+    const getConvInfo = getConvInfoFn();
+    const ancestors = (Array.isArray(cached?.handoffLineage?.ancestors) ? cached.handoffLineage.ancestors : []).map((anc) => ({
+      ...anc,
+      title: String((getConvInfo ? getConvInfo(anc.cid)?.title : '') || anc.title || anc.cid.slice(0, 8)).trim(),
+    }));
+    const immediateParent = ancestors[ancestors.length - 1] || null;
     const charterState = charterViewByCid.get(cid) || null;
-    const charterSummary = statusReady ? charterState?.summary || cached?.charterSummary || null : null;
-    const charterForceVisible = Boolean(statusReady && forceCharterVisibleCids.has(cid));
-    const repoPitfalls = statusReady
-      ? Array.isArray(cached?.repoPitfalls)
-        ? cached.repoPitfalls
-        : Array.isArray(charterState?.view?.repoPitfalls)
-          ? charterState.view.repoPitfalls
-          : []
-      : [];
-    const workspaceTruth = statusReady ? cached?.workspaceTruth || charterState?.view?.workspaceTruth || null : null;
     return {
-      enabled,
+      ...base,
       statusReady,
-      cid,
       compactionCount,
       recommended: compactionCount >= 2 && (!target || reArmed),
-      handedOff,
+      handedOff: Boolean(target && !reArmed),
       phase: cached?.handoffPhase || 'EXECUTING',
       handoffTarget: target,
       ancestors,
@@ -858,13 +556,13 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
       stripDismissed: Boolean(target && isStripDismissed(cid, target.cid)),
       charterStripDismissed: isStripDismissed(cid, 'charter'),
       radarStripDismissed: isStripDismissed(cid, 'radar'),
-      charterForceVisible,
-      charterSummary,
+      charterForceVisible: Boolean(statusReady && forceCharterVisibleCids.has(cid)),
+      charterSummary: statusReady ? charterState?.summary || cached?.charterSummary || null : null,
       charterView: charterState?.view || null,
       charterLoading: Boolean(charterState?.loading),
       charterSaveNotice: charterState?.saveNotice || '',
-      repoPitfalls,
-      workspaceTruth,
+      repoPitfalls: statusReady ? (Array.isArray(cached?.repoPitfalls) ? cached.repoPitfalls : Array.isArray(charterState?.view?.repoPitfalls) ? charterState.view.repoPitfalls : []) : [],
+      workspaceTruth: statusReady ? cached?.workspaceTruth || charterState?.view?.workspaceTruth || null : null,
       handoffMeta: cached?.handoffSummaryMeta || null,
       docDrifts: Array.isArray(cached?.docDrifts) ? cached.docDrifts : [],
       activeParentSchedules: Array.isArray(cached?.activeParentSchedules) ? cached.activeParentSchedules : [],
@@ -893,11 +591,12 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
   function read(snapshot) {
     const cid = snapshot ? snapshot.cid : getActiveRouteCid();
     const running = snapshot ? snapshot.isRunning : isComposerRunning();
-    const busy = snapshot ? Boolean(snapshot.isBusy || running) : isConversationBusy(cid, { isRunning: running });
-    const handoffBusy = snapshot
-      ? Boolean(snapshot.isHandoffBusy || running)
-      : isHandoffBusy(cid, { isRunning: running });
-    return { cid, running, busy, handoffBusy };
+    return {
+      cid,
+      running,
+      busy: snapshot ? Boolean(snapshot.isBusy || running) : isConversationBusy(cid, { isRunning: running }),
+      handoffBusy: snapshot ? Boolean(snapshot.isHandoffBusy || running) : isHandoffBusy(cid, { isRunning: running }),
+    };
   }
 
   function write(snapshot, planArg) {
@@ -905,31 +604,19 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     const plan = planArg !== undefined ? planArg : read(snapshot);
     if (!plan) return;
     const { cid, running } = plan;
-    const handoffBusy =
-      plan.handoffBusy !== undefined ? Boolean(plan.handoffBusy || running) : isHandoffBusy(cid, { isRunning: running });
+    const handoffBusy = plan.handoffBusy !== undefined ? Boolean(plan.handoffBusy || running) : isHandoffBusy(cid, { isRunning: running });
     if (cid !== prevCid) {
       prevCid = cid;
       timers.clear('settle');
       if (cid && isEnabled()) fetchStatus(cid, true);
     } else if (prevBusy === true && handoffBusy === false && cid && isEnabled()) {
-      timers.schedule(
-        'settle',
-        () => {
-          if (isEnabled() && !isHandoffBusy(cid)) fetchStatus(cid, true);
-        },
-        450
-      );
+      timers.schedule('settle', () => { if (isEnabled() && !isHandoffBusy(cid)) fetchStatus(cid, true); }, 450);
     }
     prevBusy = handoffBusy;
-    const nextSig = computeSignalSig(getSignal(cid));
-    if (snapshot) lastEmittedSignalSig = nextSig;
-    else emitChange(false, nextSig);
+    syncSig(computeSignalSig(getSignal(cid)), Boolean(snapshot));
   }
 
-  function sync() {
-    if (disposed) return;
-    write(null, read(null));
-  }
+  function sync() { if (!disposed) write(null, read(null)); }
 
   function dispose() {
     if (disposed) return;
@@ -948,28 +635,10 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
 
   return {
     topics: ['composer', 'metrics', 'route', 'prefs', 'subagent'],
-    read,
-    write,
-    sync,
-    dispose,
-    getSignal,
-    fetchStatus,
-    getNextStep,
-    setNextStep,
-    getHandoffOptions,
-    patchHandoffOptions,
-    executeHandoff,
-    openHandoffTarget,
-    dismissStrip,
-    cleanupLegacyAnchors,
-    getCharterState,
-    fetchCharterView,
-    updateCharter,
-    escortRepoPitfalls,
-    dismissRepoPitfall,
-    dismissV4Item,
-    resolveV4Item,
-    requestExpandCharter,
-    consumeExpandCharterRequest,
+    read, write, sync, dispose, getSignal, fetchStatus, getNextStep, setNextStep,
+    getHandoffOptions, patchHandoffOptions, executeHandoff, openHandoffTarget,
+    dismissStrip, cleanupLegacyAnchors, getCharterState, fetchCharterView, updateCharter,
+    escortRepoPitfalls, dismissRepoPitfall, dismissV4Item, resolveV4Item,
+    requestExpandCharter, consumeExpandCharterRequest,
   };
 }

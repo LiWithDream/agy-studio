@@ -9,6 +9,7 @@ import {
   buildMessageItemsWithSlashCommands,
   buildSlashCommandItems,
   computeWaitingStepHashAsync,
+  isValidActionsCtx,
   normalizeSummaryStatus,
   normalizeWaitingSteps,
 } from './remote-tap-helpers.mjs';
@@ -73,10 +74,6 @@ export function createTapWriteActions({
   discoverSlashCommandItems,
   flushSummaries,
 }) {
-  function isValidActionsCtx(cand) {
-    return Boolean(cand && typeof cand === 'object' && typeof cand.updateConversationAnnotations === 'function');
-  }
-
   function checkOwnsConversation(payload) {
     const cid = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
     if (!uuidRe.test(cid)) return { ok: false, error: 'invalid_cascade_id' };

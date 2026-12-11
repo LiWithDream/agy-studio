@@ -587,8 +587,8 @@ export async function computeWaitingStepHashAsync(cascadeId, step) {
     .slice(0, 16);
 }
 
-export function isTurboLikePreset(preset) {
-  return isTurboPreset(preset);
+export function isValidActionsCtx(cand) {
+  return Boolean(cand && typeof cand === 'object' && typeof cand.updateConversationAnnotations === 'function');
 }
 
 export function sanitizeSlashCommands(rawList = []) {

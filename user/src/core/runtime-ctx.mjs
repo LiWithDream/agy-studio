@@ -7,6 +7,14 @@ import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
 /**
  * Frozen cross-module hook keys exposed on `rt.hooks` (ratcheted downward over time).
  */
+export function hasIndexKey(col, id) {
+  if (!col || !id) return false;
+  if (typeof col.has === 'function') return col.has(id);
+  if (Array.isArray(col)) return col.includes(id);
+  if (typeof col === 'object') return Object.prototype.hasOwnProperty.call(col, id);
+  return false;
+}
+
 export const RUNTIME_HOOK_KEYS = Object.freeze([
   'activeReactFiber',
   'composerHasExistingDraft',
@@ -18,16 +26,8 @@ export const RUNTIME_HOOK_KEYS = Object.freeze([
   'closeQuotaPopover',
   'renderQuotaPopoverBody',
   'updateComposerRingVisuals',
-  'discoverQuotaService',
-  'fetchQuotaSummary',
   'applyUiI18nState',
   'teardownCodeBlocks',
-  'RECENT_PIN_SVG',
-  'RECENT_MORE_SVG',
-  'RECENT_FOLDER_SVG',
-  'RECENT_RENAME_SVG',
-  'RECENT_ARCHIVE_SVG',
-  'RECENT_TRASH_SVG',
   'syncSidebarEnhancements',
   'syncSidebarHideNativeProjects',
   'isSummaryPinned',
@@ -37,11 +37,8 @@ export const RUNTIME_HOOK_KEYS = Object.freeze([
   'getSidebarListHost',
   'navigateSidebarConversation',
   'closeRecentRowMenu',
-  'syncRecentSection',
   'scheduleSidebarSync',
   'classifySidebarConversation',
-  'pendingGlyphSvg',
-  'renderRunningGlyphHtml',
   'formatRunningStatusTooltip',
   'formatRunningPillText',
   'formatRunningBreakdownTooltip',
@@ -64,7 +61,6 @@ export const RUNTIME_HOOK_KEYS = Object.freeze([
   'formatShortHomePath',
   'resolveProjectsStoreAndBindings',
   'collectNativeProjects',
-  'openConversationFromProject',
   'startNewChatInProjectById',
   'syncConvProjectTopbar',
   'showProjectsFloatingNotice',
@@ -83,7 +79,6 @@ export const RUNTIME_HOOK_KEYS = Object.freeze([
   'renderOverviewPanel',
   'syncOverviewPanel',
   'teardownOverviewPanel',
-  'reconcileSettingsPanel',
   'syncSettingsStatsGroup',
   'updateSettingsNavLabel',
   'scheduleSync',
@@ -102,16 +97,8 @@ export const RUNTIME_HOOK_KEYS = Object.freeze([
  * @property {Function=} closeQuotaPopover
  * @property {Function=} renderQuotaPopoverBody
  * @property {Function=} updateComposerRingVisuals
- * @property {Function=} discoverQuotaService
- * @property {Function=} fetchQuotaSummary
  * @property {Function=} applyUiI18nState
  * @property {Function=} teardownCodeBlocks
- * @property {string=} RECENT_PIN_SVG
- * @property {string=} RECENT_MORE_SVG
- * @property {string=} RECENT_FOLDER_SVG
- * @property {string=} RECENT_RENAME_SVG
- * @property {string=} RECENT_ARCHIVE_SVG
- * @property {string=} RECENT_TRASH_SVG
  * @property {Function=} syncSidebarEnhancements
  * @property {Function=} syncSidebarHideNativeProjects
  * @property {Function=} isSummaryPinned
@@ -121,11 +108,8 @@ export const RUNTIME_HOOK_KEYS = Object.freeze([
  * @property {Function=} getSidebarListHost
  * @property {Function=} navigateSidebarConversation
  * @property {Function=} closeRecentRowMenu
- * @property {Function=} syncRecentSection
  * @property {Function=} scheduleSidebarSync
  * @property {Function=} classifySidebarConversation
- * @property {Function=} pendingGlyphSvg
- * @property {Function=} renderRunningGlyphHtml
  * @property {Function=} formatRunningStatusTooltip
  * @property {Function=} formatRunningPillText
  * @property {Function=} formatRunningBreakdownTooltip
@@ -148,7 +132,6 @@ export const RUNTIME_HOOK_KEYS = Object.freeze([
  * @property {Function=} formatShortHomePath
  * @property {Function=} resolveProjectsStoreAndBindings
  * @property {Function=} collectNativeProjects
- * @property {Function=} openConversationFromProject
  * @property {Function=} startNewChatInProjectById
  * @property {Function=} syncConvProjectTopbar
  * @property {Function=} showProjectsFloatingNotice
@@ -167,7 +150,6 @@ export const RUNTIME_HOOK_KEYS = Object.freeze([
  * @property {Function=} renderOverviewPanel
  * @property {Function=} syncOverviewPanel
  * @property {Function=} teardownOverviewPanel
- * @property {Function=} reconcileSettingsPanel
  * @property {Function=} syncSettingsStatsGroup
  * @property {Function=} updateSettingsNavLabel
  * @property {Function=} scheduleSync

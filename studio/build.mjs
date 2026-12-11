@@ -80,6 +80,13 @@ export const STYLE_FILES = [
 
 const DEFAULT_PREFS = DEFAULT_STUDIO_PREFS;
 
+export function stripCssComments(css) {
+  return String(css || '')
+    .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\*[\s\S]*?\*\//g, (m) => (m.startsWith('/*') ? '' : m))
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 export function stripBlock(content, beginMarker, endMarker) {
   const start = content.indexOf(beginMarker);
   const end = content.indexOf(endMarker);
@@ -236,7 +243,8 @@ export async function buildStudioBundle({ allowPrebuilt = true } = {}) {
   new Function('ctx', jsBlock);
 
   const combinedCss = STYLE_FILES.map((file) => {
-    const body = readFileSync(path.join(STYLES_DIR, file), 'utf8').trim();
+    const raw = readFileSync(path.join(STYLES_DIR, file), 'utf8');
+    const body = stripCssComments(raw);
     return `/* --- studio/styles/${file} --- */\n${body}`;
   }).join('\n\n');
 

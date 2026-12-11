@@ -10,6 +10,7 @@ import {
   extractStepRecord,
   isSummaryBackgroundRunning,
   isSummaryTurnActive,
+  isValidActionsCtx,
   normalizeByParent,
   normalizeGlobalPreset,
   normalizeIndexKeys,
@@ -95,10 +96,6 @@ export function createRemoteTapModule(rt, modelApi = null) {
     if (!cand || typeof cand.getState !== 'function') return false;
     const pst = safeCall(() => cand.getState());
     return Boolean(pst && typeof pst.getPrefValue === 'function');
-  }
-
-  function isValidActionsCtx(cand) {
-    return Boolean(cand && typeof cand === 'object' && typeof cand.updateConversationAnnotations === 'function');
   }
 
   function locateHandles(force = false) {

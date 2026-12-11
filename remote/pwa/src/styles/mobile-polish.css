@@ -134,12 +134,13 @@
   .rc-proj-add-btn{min-width:36px;min-height:36px;width:36px;height:36px;display:inline-flex;align-items:center;justify-content:center;border:none;border-radius:8px;background:transparent;color:var(--rc-muted);font-size:18px;font-weight:400;cursor:pointer;&:active{background:var(--rc-hover);color:var(--rc-fg)}}
   .rc-btn.is-sm,.rc-effort-btn,.rc-theme-seg-btn{min-height:36px}
   .rc-model-fam-btn{min-height:40px}
-  .rc-more-close-btn{min-width:36px;min-height:36px;width:36px;height:36px}
   .rc-more-head-spacer{width:36px}
   .rc-media-rm,.rc-step-plan-dismiss{min-width:32px;min-height:32px;width:32px;height:32px}
   .rc-proj-group-items{gap:2px;padding:5px 6px 6px;& .rc-convo-meta.is-steps-only{display:none}& .rc-convo-item{border:1px solid transparent;border-radius:12px;background:transparent;padding:10px 10px 10px 12px;&[data-selected="true"]{background:color-mix(in srgb,var(--rc-accent) 10%,transparent);border-color:color-mix(in srgb,var(--rc-accent) 22%,transparent)}}}
   .rc-convo-act-btn{width:42px;height:40px;margin:-9px -6px -9px 0;border-radius:10px;opacity:.9;& svg{width:20px;height:20px}&:active{background:var(--rc-hover);color:var(--rc-fg);opacity:1}}
 }
+:is([data-layout-mode=mobile],[data-proj-picker="true"]) .rc-more-close-btn{min-width:36px;min-height:36px;width:36px;height:36px}
+@media (max-width:768px){.rc-more-close-btn{min-width:36px;min-height:36px;width:36px;height:36px}}
 .rc-quota-pill[data-tone="warn"]{color:var(--rc-amber);border-color:var(--rc-amber-soft);background:var(--rc-amber-soft)}
 .rc-quota-pill[data-tone="crit"]{color:var(--rc-red);border-color:var(--rc-red-soft);background:var(--rc-red-soft)}
 

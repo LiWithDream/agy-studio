@@ -10,9 +10,16 @@
     "test/": "Hermetic regression test suites; governed by domain splits rather than runtime module ceiling."
   },
   "oversizeRatchet": {},
-  "cssImportantMax": 2820,
+  "cssImportantMax": 2500,
   "userInnerHtmlMax": 0,
-  "runtimeHooksMax": 79,
+  "runtimeHooksMax": 70,
+  "bundleBytesMax": {
+    "studio-entry IIFE": 930000,
+    "studio/styles/*.css": 545000,
+    "user/custom.js": 1182000,
+    "remote/pwa/dist/app.js": 400000,
+    "remote/pwa/dist/styles.css": 130000
+  },
   "authoredMjsLineExceptions": {
     "test/anchors.test.mjs": 2152,
     "test/audit-regressions.test.mjs": 4088,

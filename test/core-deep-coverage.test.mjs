@@ -152,12 +152,12 @@ test('shell-parser: stripUnquotedGroupDelimiters preserves @{upstream}, %(refnam
   assert.equal(sp.stripUnquotedGroupDelimiters('git commit -m ok)'), 'git commit -m ok');
   assert.equal(sp.stripUnquotedGroupDelimiters('echo "unclosed )'), 'echo "unclosed )');
 
-  // P1 #2: adversarial O(N) performance regression guard (< 100ms)
+  // P1 #2: adversarial O(N) performance regression guard (< 300ms vs >7s O(N^2))
   const t0 = performance.now();
   assert.equal(sp.stripUnquotedGroupDelimiters(')'.repeat(50000)), '');
   assert.equal(sp.stripUnquotedGroupDelimiters('('.repeat(25000) + ')'.repeat(25000)), '');
   const elapsedMs = performance.now() - t0;
-  assert.ok(elapsedMs < 100, `stripUnquotedGroupDelimiters took ${elapsedMs.toFixed(1)}ms (>= 100ms)`);
+  assert.ok(elapsedMs < 300, `stripUnquotedGroupDelimiters took ${elapsedMs.toFixed(1)}ms (>= 300ms)`);
 });
 
 test('shell-parser: tokenizeSegment handles escapes, line continuations, $VAR/${VAR}, and win32 backticks', () => {

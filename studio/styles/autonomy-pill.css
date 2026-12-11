@@ -226,7 +226,7 @@
 #agy-autonomy-pill .agy-auto-fx { display: none; position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; border-radius: inherit; }
 #agy-autonomy-pill#agy-autonomy-pill[data-reviewing="1"] { --agy-auto-accent: #C15F3C; background-color: #2A1D17; box-shadow: 0 1px 2px rgba(24, 20, 16, 0.16); }
 #agy-autonomy-pill#agy-autonomy-pill[data-reviewing="1"][data-reviewer-model="codex"] { --agy-auto-accent: #8B5CF6; background-color: #191836; }
-:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-pill#agy-autonomy-pill[data-reviewing="1"] { background-color: #1B120E; box-shadow: none; }
+:where(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-pill#agy-autonomy-pill[data-reviewing="1"] { background-color: #1B120E; box-shadow: none; }
 :is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-pill#agy-autonomy-pill[data-reviewing="1"][data-reviewer-model="codex"] { background-color: #121127; }
 #agy-autonomy-pill[data-reviewing="1"] .agy-auto-fx { display: block; opacity: 0.84; }
 #agy-autonomy-pill[data-reviewing="1"] .agy-auto-main { padding: 0 10px 0 8.5px; color: #FAF8F4; font-weight: 550; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.72); }
@@ -380,7 +380,7 @@ html[data-agy-motion="off"] #agy-autonomy-menu :is(.agy-am-seg-btn, .agy-am-hand
 #agy-autonomy-menu .agy-am-seg.is-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 #agy-autonomy-menu .agy-am-seg.is-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 #agy-autonomy-menu .agy-am-seg-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4.5px; height: 26px; padding: 0 6px; border: none; border-radius: 6px; background: transparent; color: #575651; font-family: inherit; font-size: 11px; font-weight: 500; cursor: pointer; transition: background-color 120ms ease, color 120ms ease; }
-:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-menu .agy-am-seg-btn { color: #B4B3AC; }
+:where(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-menu .agy-am-seg-btn { color: #B4B3AC; }
 #agy-autonomy-menu .agy-am-seg-btn[data-agy-auto-profile="solo"] { --agy-am-prof-accent: #4E4C47; }
 :is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-menu .agy-am-seg-btn[data-agy-auto-profile="solo"] { --agy-am-prof-accent: #E0DDD5; }
 #agy-autonomy-menu .agy-am-seg-btn[data-agy-auto-profile="guarded"] { --agy-am-prof-accent: #1A46B8; }

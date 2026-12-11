@@ -52,6 +52,13 @@ import { RPC_CONTRACT } from '../studio/shared/rpc-contract.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
+async function waitFor(predicate, timeoutMs = 200) {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate() && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
 function makePngBuffer(size = 32) {
   const buf = Buffer.alloc(Math.max(12, size), 0x11);
   Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
@@ -882,6 +889,7 @@ test('views-appearance + events: L2/L3 settings rendering, preset selection, liv
     // Valid PNG upload reads via FileReader and invokes appearance.uploadCustom
     const pngFile = new dom.window.File([makePngBuffer(32)], 'desk.png', { type: 'image/png' });
     await triggerFileChange(pngFile);
+    await waitFor(() => uploadCalls.length === 1);
     assert.equal(uploadCalls.length, 1);
     assert.equal(uploadCalls[0].fileName, 'desk.png');
     assert.ok(uploadCalls[0].dataUrl.startsWith('data:image/png;base64,'));
@@ -1189,7 +1197,7 @@ test('v3 polish: drag-and-drop upload, non-image drop rejection, scoped clipboar
       value: { files: [new dom.window.File([makePngBuffer(32)], 'drop.png', { type: 'image/png' })] },
     });
     preview.dispatchEvent(goodDrop);
-    await new Promise((r) => setTimeout(r, 20));
+    await waitFor(() => uploadCalls.length === 1);
     assert.equal(uploadCalls.length, 1);
     assert.equal(uploadCalls[0].fileName, 'drop.png');
     assert.ok(uploadCalls[0].dataUrl.startsWith('data:image/png;base64,'));
@@ -1205,7 +1213,7 @@ test('v3 polish: drag-and-drop upload, non-image drop rejection, scoped clipboar
 
     const webpBlob = new dom.window.Blob([makeWebpBuffer(32)], { type: 'image/webp' });
     const pasteOk = dispatchPaste(doc.body, { items: [{ kind: 'file', type: 'image/webp', getAsFile: () => webpBlob }] });
-    await new Promise((r) => setTimeout(r, 20));
+    await waitFor(() => uploadCalls.length === 2);
     assert.equal(pasteOk.defaultPrevented, true);
     assert.equal(uploadCalls.length, 2);
     assert.ok(uploadCalls[1].dataUrl.startsWith('data:image/webp;base64,'));

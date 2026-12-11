@@ -233,7 +233,7 @@ test('liquid-glass.css enforces performance constraint (no backdrop-filter on sc
   assert.match(css, /:is\(\.rc-more-sheet,\.rc-modal-card\)\{background:linear-gradient\(150deg,var\(--g-m\)\)/);
   assert.match(css, /\.rc-convo-sheet[^}]*backdrop-filter:blur\(/);
   assert.match(css, /\[data-glass="on"\] :is\(\.rc-convo-sheet,\.rc-inbox-modal\)/);
-  assert.match(css, /:root\[data-glass="on"\]\[data-theme="dark"\]/);
+  assert.match(css, /:root\[data-glass="on"\][^}]*var\(--_d,/);
   assert.match(css, /:root\[data-glass="on"\] \[data-layout-mode="mobile"\]\[data-mobile-view="list"\] \.rc-mobile-nav\{position:fixed/);
   assert.match(css, /:is\(\.rc-attach-popover,\.rc-model-popover,\.rc-ctx-popover\)\{background:var\(--g-pop\)/);
   assert.doesNotMatch(css, /\.rc-attach-popover[^}]*backdrop-filter:/);

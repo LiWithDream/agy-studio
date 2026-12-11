@@ -404,9 +404,11 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     const isRedistill = op === 'redistill';
     const isEscort = op === 'escort_repo_pitfalls';
     const isDismissPitfall = op === 'dismiss_repo_pitfall';
+    const isDismissPitfalls = op === 'dismiss_repo_pitfalls';
     const isV4Op =
       isEscort ||
       isDismissPitfall ||
+      isDismissPitfalls ||
       op === 'dismiss_v4_item' ||
       op === 'dismiss_v4_items' ||
       op === 'resolve_v4_item' ||
@@ -429,7 +431,10 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
         notice = L(`已带入 ${count} 条同仓避坑，下轮生效 ✓`, `Activated ${count} repo pitfall${count > 1 ? 's' : ''}, active next turn ✓`);
         getBridge()?.showProjectsFloatingNotice?.(notice);
       } else if (isDismissPitfall) notice = L('已忽略该条同仓避坑', 'Ignored repo pitfall');
-      else if (op === 'dismiss_v4_item') notice = L('已忽略该条记录 · 下轮不再注入', 'Dismissed item · excluded next turn');
+      else if (isDismissPitfalls) {
+        const n = Array.isArray(patch.ids) ? patch.ids.length : Number(res.dismissedCount || 0) || 1;
+        notice = L(`已清理 ${n} 条早期英文避坑`, `Ignored ${n} repo pitfall${n > 1 ? 's' : ''}`);
+      } else if (op === 'dismiss_v4_item') notice = L('已忽略该条记录 · 下轮不再注入', 'Dismissed item · excluded next turn');
       else if (op === 'dismiss_v4_items') {
         const n = Array.isArray(patch.ids) ? patch.ids.length : Number(res.dismissedCount || 0) || 1;
         notice = L(`已清理 ${n} 条早期记录`, `Cleared ${n} legacy record${n > 1 ? 's' : ''}`);
@@ -446,6 +451,10 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
 
       mergeCharterIntoStatus(cid, res, (list) => {
         if (isDismissPitfall && patch.id) return list.filter((p) => p && p.id !== patch.id);
+        if (isDismissPitfalls && Array.isArray(patch.ids) && patch.ids.length > 0) {
+          const idSet = new Set(patch.ids);
+          return list.filter((p) => p && !idSet.has(p.id));
+        }
         if (isEscort) {
           const targetIds = Array.isArray(patch.ids) && patch.ids.length > 0 ? new Set(patch.ids) : null;
           return list.map((p) => (p && (!targetIds || targetIds.has(p.id)) ? { ...p, escorted: true } : p));
@@ -476,6 +485,11 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     return cleanId ? updateCharter(cidArg, { op, id: cleanId }) : Promise.resolve(false);
   };
   const dismissRepoPitfall = (cidArg, id) => updateCharterIdOp('dismiss_repo_pitfall', cidArg, id);
+  function dismissRepoPitfalls(cidArg = getActiveRouteCid(), ids = []) {
+    const cleanIds = (Array.isArray(ids) ? ids : []).map((x) => String(x || '').trim()).filter(Boolean);
+    if (cleanIds.length === 0) return Promise.resolve(false);
+    return updateCharter(cidArg, { op: 'dismiss_repo_pitfalls', ids: cleanIds });
+  }
   const dismissV4Item = (cidArg, id) => updateCharterIdOp('dismiss_v4_item', cidArg, id);
   const resolveV4Item = (cidArg, id) => updateCharterIdOp('resolve_v4_item', cidArg, id);
   const dismissMilestone = (cidArg, id) => updateCharterIdOp('dismiss_milestone', cidArg, id);
@@ -676,7 +690,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     read, write, sync, dispose, getSignal, fetchStatus, getNextStep, setNextStep,
     getHandoffOptions, patchHandoffOptions, executeHandoff, openHandoffTarget,
     dismissStrip, cleanupLegacyAnchors, getCharterState, fetchCharterView, updateCharter,
-    escortRepoPitfalls, dismissRepoPitfall, dismissV4Item, dismissV4Items, resolveV4Item,
+    escortRepoPitfalls, dismissRepoPitfall, dismissRepoPitfalls, dismissV4Item, dismissV4Items, resolveV4Item,
     dismissMilestone, setGoal, openArtifact,
     requestExpandCharter, consumeExpandCharterRequest,
   };

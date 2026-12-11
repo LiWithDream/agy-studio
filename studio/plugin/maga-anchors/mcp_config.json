@@ -5,7 +5,8 @@
       "args": ["${PLUGIN_ROOT}/mcp/anchors-mcp-server.mjs"],
       "timeoutSeconds": 15,
       "tools": {
-        "anchor_record": { "eager": true, "background": "off" }
+        "anchor_record": { "eager": true, "background": "off" },
+        "milestone_record": { "eager": true, "background": "off" }
       }
     }
   }

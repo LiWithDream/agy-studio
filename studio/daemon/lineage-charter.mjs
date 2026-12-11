@@ -23,27 +23,34 @@ import { sanitizeUntrustedSummaryBlock, unwrapHandoffUserRequestLines } from './
 import {
   CHARTER_SCHEMA_VERSION,
   LINEAGE_V4_DIR_NAME,
-  MAX_PASSIVE_MILESTONES,
   applyPerKindStorageQuotas,
   buildLineageStorageKey,
   buildWorkspaceTruthFast,
   dismissRepoPitfall,
+  dismissRepoPitfalls,
   escortRepoPitfallsForChat,
-  extractPassiveMilestones,
   formatV4WorkingMemoryLines,
   getEscortReceiptsFilePath,
   getLineageV4FilePath,
   listActiveRepoPitfalls,
-  mergePassiveMilestones,
   normalizeCharterInlineText,
   normalizeWorktreePathForStorage,
   publishPostCompactionReanchorPacket,
   readEscortReceipts,
+  readRepoPitfallsSnapshotReadOnly,
   reduceV4ItemsWithRevisions,
   resolveCharterStorageContext,
   syncRepoPitfalls,
   syncV4AnchorsForCharter,
 } from './lineage-anchors-v4.mjs';
+import {
+  MAX_EXPLICIT_MILESTONES,
+  MAX_PASSIVE_MILESTONES,
+  extractExplicitMilestones,
+  extractPassiveMilestones,
+  isExplicitMilestone,
+  mergeMilestones,
+} from './lineage-milestones.mjs';
 
 export {
   CHARTER_SCHEMA_VERSION,
@@ -231,6 +238,17 @@ function itemMatchesAnyId(item, idSet) {
   return false;
 }
 
+function splitMilestonesByTrack(list) {
+  const explicit = [];
+  const passive = [];
+  for (const m of Array.isArray(list) ? list : []) {
+    if (!m || typeof m !== 'object') continue;
+    if (isExplicitMilestone(m)) explicit.push(m);
+    else passive.push(m);
+  }
+  return { explicit, passive };
+}
+
 function normalizeStoredV4Doc(stored, { cid = '', rootCid = '', tipCid = '', storageKey = '', worktreePath = '' } = {}) {
   const valid = Boolean(stored && typeof stored === 'object' && stored.schema === CHARTER_SCHEMA_VERSION);
   const { list: dismissedIds, set: seenDismissed } = dedupeIds(valid ? stored.dismissedIds : []);
@@ -249,11 +267,11 @@ function normalizeStoredV4Doc(stored, { cid = '', rootCid = '', tipCid = '', sto
     )
     .map((it) => ({ ...it }));
   const v4Items = applyPerKindStorageQuotas(rawV4Items);
-  const milestones = mergePassiveMilestones(
+  const milestones = mergeMilestones(
     [],
-    valid && Array.isArray(stored.milestones) ? stored.milestones : [],
+    splitMilestonesByTrack(valid && Array.isArray(stored.milestones) ? stored.milestones : []),
     seenDismissed,
-    MAX_PASSIVE_MILESTONES
+    { explicitLimit: MAX_EXPLICIT_MILESTONES, passiveLimit: MAX_PASSIVE_MILESTONES }
   );
 
   return {
@@ -347,7 +365,10 @@ function mergeSameCidV4Siblings(doc, stateDir, { cid, rootCid, tipCid, charterFi
   doc.dismissedIds = [...dismissedSet].slice(-MAX_DISMISSED_IDS);
   doc.resolvedIds = [...resolvedSet].slice(-MAX_DISMISSED_IDS);
   doc.dismissedStatements = normalizeDismissedStatements(mergedDismissedStatements);
-  doc.milestones = mergePassiveMilestones(doc.milestones, siblingMilestones, dismissedSet, MAX_PASSIVE_MILESTONES);
+  doc.milestones = mergeMilestones(doc.milestones, splitMilestonesByTrack(siblingMilestones), dismissedSet, {
+    explicitLimit: MAX_EXPLICIT_MILESTONES,
+    passiveLimit: MAX_PASSIVE_MILESTONES,
+  });
   doc.lastAnchorRecordStepIdx = maxStep;
   doc.userGoalClearedAt = maxClearedAt;
   const newest = siblings[siblings.length - 1];
@@ -826,6 +847,62 @@ function charterResultToSummaryAndView(cid, c, gitRoots = null) {
   return { summary, view };
 }
 
+function pickNewestActiveExplicitMilestone(milestones) {
+  const list = Array.isArray(milestones) ? milestones : [];
+  let best = null;
+  let bestStep = -1;
+  let bestTs = -1;
+  for (let i = 0; i < list.length; i += 1) {
+    const m = list[i];
+    if (!m || m.source !== 'milestone_record' || m.status !== 'active') continue;
+    const step = Number.isFinite(Number(m.stepIdx)) ? Number(m.stepIdx) : i;
+    const ts = Number.isFinite(Number(m.updatedAtMs)) ? Number(m.updatedAtMs) : 0;
+    if (!best || step > bestStep || (step === bestStep && ts >= bestTs)) {
+      best = m;
+      bestStep = step;
+      bestTs = ts;
+    }
+  }
+  return best;
+}
+
+export function filterEscortReceiptByActiveState(
+  receipt,
+  blockedV4Ids,
+  activePitfallIds = null,
+  { dismissedPitfallIds = null, expiredPitfallIds = null } = {}
+) {
+  if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) return null;
+  const blocked = blockedV4Ids instanceof Set ? blockedV4Ids : new Set(Array.isArray(blockedV4Ids) ? blockedV4Ids : []);
+  const dismissedPitfalls = dismissedPitfallIds instanceof Set ? dismissedPitfallIds : new Set(Array.isArray(dismissedPitfallIds) ? dismissedPitfallIds : []);
+  const expiredPitfalls = expiredPitfallIds instanceof Set ? expiredPitfallIds : new Set(Array.isArray(expiredPitfallIds) ? expiredPitfallIds : []);
+  const isRepoEscort =
+    receipt.type === 'escort_injected' ||
+    receipt.kind === 'escort_injected' ||
+    receipt.kind === 'repo_escort' ||
+    Boolean(receipt.escortRevision);
+  if (!Array.isArray(receipt.items) || receipt.items.length === 0) return receipt;
+  const filteredItems = receipt.items.filter((item) => {
+    if (!item || typeof item !== 'object') return false;
+    const itemId = typeof item.id === 'string' ? item.id.trim() : '';
+    if (itemMatchesAnyId(item, blocked)) return false;
+    if (isRepoEscort && itemId) {
+      if (dismissedPitfalls.has(itemId) || expiredPitfalls.has(itemId)) return false;
+      if (dismissedPitfallIds === null && expiredPitfallIds === null && activePitfallIds instanceof Set && !activePitfallIds.has(itemId)) {
+        return false;
+      }
+    }
+    return true;
+  });
+  if (filteredItems.length === 0) return null;
+  return {
+    ...receipt,
+    items: filteredItems,
+    itemCount: filteredItems.length,
+    count: filteredItems.length,
+  };
+}
+
 function finalizeCharterResult({
   cid, rootCid, tipCid, isAncestorView, hopIndex, hopChainCids, hopNodes, tipHopNodes,
   storageKey, worktreePath, doc, paths, gitRoots, activeSubWorktree, lastUser, lastAssistant,
@@ -843,10 +920,34 @@ function finalizeCharterResult({
   const nowMs = Number(opts?.now) > 0 ? Math.floor(Number(opts.now)) : Date.now();
   const escortReceipts = readEscortReceipts(cid, paths);
   const effectiveGitRoots = activeSubWorktree || gitRoots;
-  const effectiveRepoRoot = effectiveGitRoots?.mainRoot || effectiveGitRoots?.topLevel || worktreePath || '';
+  const effectiveRepoRoot =
+    activeSubWorktree?.mainRoot ||
+    gitRoots?.mainRoot ||
+    activeSubWorktree?.topLevel ||
+    gitRoots?.topLevel ||
+    worktreePath ||
+    doc.verifiedRepoRoot ||
+    '';
   const repoPitfalls = effectiveRepoRoot
     ? listActiveRepoPitfalls(effectiveRepoRoot, paths, { excludeCid: cid, now: nowMs })
     : [];
+  const pitfallSnap = effectiveRepoRoot
+    ? readRepoPitfallsSnapshotReadOnly(effectiveRepoRoot, paths, { now: nowMs })
+    : null;
+  const dismissedPitfallIds = new Set(Array.isArray(pitfallSnap?.dismissedIds) ? pitfallSnap.dismissedIds : []);
+  const expiredPitfallIds = new Set(
+    (Array.isArray(pitfallSnap?.rawItems) ? pitfallSnap.rawItems : [])
+      .filter((it) => it?.id && nowMs > Number(it.expiresAtMs || 0))
+      .map((it) => String(it.id))
+  );
+  const activePitfallIds = new Set(repoPitfalls.map((p) => p?.id).filter(Boolean));
+  const filteredReceipts = (Array.isArray(escortReceipts.receipts) ? escortReceipts.receipts : [])
+    .map((r) => filterEscortReceiptByActiveState(r, blocked, activePitfallIds, { dismissedPitfallIds, expiredPitfallIds }))
+    .filter(Boolean);
+  const latestReceipt =
+    filteredReceipts.length > 0
+      ? filteredReceipts[filteredReceipts.length - 1]
+      : filterEscortReceiptByActiveState(escortReceipts.latestReceipt, blocked, activePitfallIds, { dismissedPitfallIds, expiredPitfallIds });
   const workspaceTruth = buildWorkspaceTruthFast(effectiveGitRoots, worktreePath, opts?.workspaceTruth || null);
   const effectiveGoal = doc.userGoalOverride || doc.rootUserGoal || '';
   const chainArtifacts = collectChainBrainArtifacts(paths.brainDir, hopChainCids);
@@ -899,8 +1000,8 @@ function finalizeCharterResult({
     hasUserEdits,
     v4Items,
     milestones,
-    latestReceipt: escortReceipts.latestReceipt,
-    receipts: escortReceipts.receipts,
+    latestReceipt,
+    receipts: filteredReceipts,
     repoPitfalls,
     workspaceTruth,
     charterMarkdown: charterSections.join('\n').slice(0, 6000),
@@ -992,8 +1093,12 @@ function buildLineageCharterInternal(
   if (v4Sync.dirty) dirty = true;
 
   const prevMilestonesJson = JSON.stringify(doc.milestones || []);
-  const extractedMilestones = extractPassiveMilestones(cid, paths, baseOpts);
-  doc.milestones = mergePassiveMilestones(doc.milestones, extractedMilestones, doc.dismissedIds, MAX_PASSIVE_MILESTONES);
+  const explicitMilestones = extractExplicitMilestones(cid, paths, baseOpts);
+  const passiveMilestones = explicitMilestones.length === 0 ? extractPassiveMilestones(cid, paths, baseOpts) : [];
+  doc.milestones = mergeMilestones(doc.milestones, { explicit: explicitMilestones, passive: passiveMilestones }, doc.dismissedIds, {
+    explicitLimit: MAX_EXPLICIT_MILESTONES,
+    passiveLimit: MAX_PASSIVE_MILESTONES,
+  });
   if (JSON.stringify(doc.milestones) !== prevMilestonesJson) dirty = true;
 
   const gitCheckRoot = v4Sync.verifiedWorktree || storage.worktreePath || gitRoots?.topLevel || '';
@@ -1048,6 +1153,7 @@ function buildLineageCharterInternal(
       verifiedWorktree: v4Sync.verifiedWorktree,
       evidenceWatermark: v4Sync.evidenceWatermark,
       activeItems: doc.v4Items,
+      activeMilestone: pickNewestActiveExplicitMilestone(doc.milestones),
       ...baseOpts,
     });
   }
@@ -1123,7 +1229,7 @@ export function updateLineageCharter(payload = {}, paths, opts = {}) {
   let republishReanchor = false;
   const extraOpFields = {};
   const effectiveRepoRoot =
-    internal.activeSubWorktree?.mainRoot || gitRoots?.mainRoot || internal.activeSubWorktree?.topLevel || gitRoots?.topLevel || storage.worktreePath || '';
+    internal.activeSubWorktree?.mainRoot || gitRoots?.mainRoot || internal.activeSubWorktree?.topLevel || gitRoots?.topLevel || storage.worktreePath || doc.verifiedRepoRoot || '';
 
   switch (op) {
     case 'set_goal': {
@@ -1171,9 +1277,13 @@ export function updateLineageCharter(payload = {}, paths, opts = {}) {
     case 'dismiss_milestone': {
       const targetId = typeof payload.id === 'string' ? payload.id.trim().slice(0, 120) : '';
       if (!targetId) return { ok: false, error: 'missing_milestone_id' };
+      const wasActiveExplicit = (Array.isArray(doc.milestones) ? doc.milestones : []).some(
+        (m) => m && m.id === targetId && m.source === 'milestone_record' && m.status === 'active'
+      );
       doc.dismissedIds = appendIdBounded(doc.dismissedIds, targetId);
       doc.milestones = (Array.isArray(doc.milestones) ? doc.milestones : []).filter((m) => m && m.id !== targetId);
       editSummary = `Dismissed milestone ${targetId.slice(0, 32)}`;
+      if (wasActiveExplicit) republishReanchor = true;
       break;
     }
     case 'resolve_v4_item': {
@@ -1193,6 +1303,17 @@ export function updateLineageCharter(payload = {}, paths, opts = {}) {
       if (!dRes.ok) return dRes;
       extraOpFields.remainingCount = dRes.remainingCount;
       editSummary = `Dismissed repo pitfall ${targetId.slice(0, 32)}`;
+      break;
+    }
+    case 'dismiss_repo_pitfalls': {
+      const rawIds = Array.isArray(payload.ids) ? payload.ids : [];
+      const cleanIds = [...new Set(rawIds.map((x) => (typeof x === 'string' ? x.trim().slice(0, 120) : '')).filter(Boolean))];
+      if (cleanIds.length === 0) return { ok: false, error: 'missing_pitfall_ids' };
+      const dRes = dismissRepoPitfalls(effectiveRepoRoot, cleanIds, paths, opts);
+      if (!dRes.ok) return dRes;
+      extraOpFields.dismissedCount = dRes.dismissedCount;
+      extraOpFields.remainingCount = dRes.remainingCount;
+      editSummary = `Dismissed ${dRes.dismissedCount} repo pitfall(s)`;
       break;
     }
     case 'escort_repo_pitfalls': {
@@ -1233,6 +1354,7 @@ export function updateLineageCharter(payload = {}, paths, opts = {}) {
     publishPostCompactionReanchorPacket(cid, doc, paths, {
       verifiedWorktree: internal.activeSubWorktree?.topLevel || gitRoots?.topLevel || storage.worktreePath || '',
       activeItems: doc.v4Items,
+      activeMilestone: pickNewestActiveExplicitMilestone(doc.milestones),
       forcePublish: true,
       ...opts,
     });

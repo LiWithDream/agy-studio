@@ -88,10 +88,34 @@ export function resolveAnchorPaths(opts = {}) {
 }
 
 export function isZhUiConfigured(paths, opts = {}) {
-  if (opts.lang === 'zh') return true;
-  if (opts.lang === 'en') return false;
-  const cfg = readJsonSafe(paths.userConfigFile, null);
-  return Boolean(cfg?.modules?.i18n === true);
+  if (opts?.lang === 'zh') return true;
+  if (opts?.lang === 'en') return false;
+  const prefsFile =
+    opts?.studioPrefsFile ||
+    paths?.prefsFile ||
+    (paths?.stateDir ? path.join(paths.stateDir, 'studio-prefs.json') : '');
+  const prefs = prefsFile ? readJsonSafe(prefsFile, null) : null;
+  const userConfigFile =
+    opts?.userConfigFile ||
+    paths?.userConfigFile ||
+    (paths?.stateDir ? path.join(paths.stateDir, 'user', 'config.json') : '');
+  const cfg = userConfigFile ? readJsonSafe(userConfigFile, null) : null;
+  const hasPrefsI18n = typeof prefs?.uiModules?.i18n === 'boolean';
+  const hasCfgI18n = typeof cfg?.modules?.i18n === 'boolean';
+  if (hasPrefsI18n && hasCfgI18n) {
+    const uiUpdatedAt = Number(prefs?.uiPrefsUpdatedAt || 0);
+    if (uiUpdatedAt > 0) {
+      try {
+        const st = fs.statSync(userConfigFile, { throwIfNoEntry: false });
+        if (st && st.mtimeMs > uiUpdatedAt + 500) return Boolean(cfg.modules.i18n);
+      } catch {}
+      return Boolean(prefs.uiModules.i18n);
+    }
+    return Boolean(cfg.modules.i18n);
+  }
+  if (hasPrefsI18n) return Boolean(prefs.uiModules.i18n);
+  if (hasCfgI18n) return Boolean(cfg.modules.i18n);
+  return false;
 }
 
 export function isAnchorsEnabled(prefsFile) {

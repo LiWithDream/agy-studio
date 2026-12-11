@@ -61,9 +61,10 @@ const GENERIC_DIFF_TOKENS = new Set([
   'cache', 'error', 'check', 'guard', 'sync', 'start', 'setup', 'init',
 ]);
 
-const HIGH_WATER_NUDGE_BODY =
-  'If this session established a non-AGENTS user veto/decision, empirically falsified dead-end, or locked metric anchor worth surviving compaction, call anchor_record once with a concise user-language statement plus rich structured detail/evidence fields (skip if none).';
-const HIGH_WATER_NUDGE_TEXT = `[AGY Studio · Context >=65%] ${HIGH_WATER_NUDGE_BODY}`;
+const HIGH_WATER_NUDGE_BODY_EN =
+  'If this session established a non-AGENTS user veto/decision, empirically falsified dead-end, or locked metric anchor worth surviving compaction, call anchor_record once with a concise user-language statement plus rich structured detail/evidence fields; if you just started or finished a major stage, call milestone_record with a subject-rich headline (skip if none).';
+const HIGH_WATER_NUDGE_BODY_ZH =
+  '若本会话确立了 AGENTS.md 之外的关键约定、实测已排除方案或锁定指标，请调用一次 anchor_record（statement 须用简明中文，技术细节放 detail/tried/why_failed）；若刚开启或完成一个主阶段，可用 milestone_record 记录带明确主语的阶段进展（无则跳过）。';
 
 function hasSqliteSidecars(dbPath) {
   for (const suffix of ['-wal', '-shm', '-journal']) {
@@ -632,56 +633,78 @@ function readConvBoundWorktree(paths, safeCid) {
   return { worktreePath, repoRoot };
 }
 
+function normalizeExplicitActiveMilestone(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  if (raw.source !== 'milestone_record' || raw.status !== 'active' || raw.dismissed) return null;
+  const title = cleanInline(raw.title, 120);
+  if (!title) return null;
+  return { title, detail: cleanInline(raw.detail, 480), evidenceRef: cleanInline(raw.evidenceRef || raw.evidence_ref, 120), source: 'milestone_record', status: 'active' };
+}
+
+function extractExplicitActiveMilestoneFromDoc(doc) {
+  if (!doc || typeof doc !== 'object') return null;
+  const direct = normalizeExplicitActiveMilestone(doc.activeMilestone);
+  if (direct) return direct;
+  const blocked = new Set([...(Array.isArray(doc.dismissedIds) ? doc.dismissedIds : []), ...(Array.isArray(doc.dismissedMilestoneIds) ? doc.dismissedMilestoneIds : [])]);
+  const list = Array.isArray(doc.milestones) ? doc.milestones : [];
+  let best = null;
+  let bestStep = -1;
+  let bestTs = -1;
+  for (let i = 0; i < list.length; i += 1) {
+    const m = list[i];
+    if (m?.id && blocked.has(m.id)) continue;
+    const norm = normalizeExplicitActiveMilestone(m);
+    if (!norm) continue;
+    const step = Number.isFinite(Number(m.stepIdx)) ? Number(m.stepIdx) : i;
+    const rawTs = Number.isFinite(Number(m.updatedAtMs))
+      ? Number(m.updatedAtMs)
+      : (typeof m.updatedAt === 'string' ? Date.parse(m.updatedAt) : Number(m.updatedAt));
+    const ts = Number.isFinite(rawTs) ? rawTs : 0;
+    if (!best || step > bestStep || (step === bestStep && ts >= bestTs)) {
+      best = norm; bestStep = step; bestTs = ts;
+    }
+  }
+  return best;
+}
+
+function formatStageLine(ms, zh, maxLen) {
+  if (!ms || maxLen < 12) return '';
+  const core = redactSensitiveText(`- ${zh ? '[当前阶段]' : '[Active Stage]'} ${ms.title}`);
+  if (core.length > maxLen) return maxLen >= 16 ? `${core.slice(0, maxLen - 3)}...` : '';
+  const det = ms.detail && ms.detail !== ms.title ? redactSensitiveText(ms.detail) : '';
+  if (!det) return core;
+  const avail = maxLen - core.length - 3;
+  if (avail < 12) return core;
+  return `${core} | ${det.length > avail ? `${det.slice(0, avail - 3)}...` : det}`;
+}
+
 function extractActiveDocItems(doc) {
-  const blocked = new Set([
-    ...(Array.isArray(doc.dismissedIds) ? doc.dismissedIds : []),
-    ...(Array.isArray(doc.resolvedIds) ? doc.resolvedIds : []),
-  ]);
+  const blocked = new Set([...(Array.isArray(doc.dismissedIds) ? doc.dismissedIds : []), ...(Array.isArray(doc.resolvedIds) ? doc.resolvedIds : [])]);
   const rawItems = Array.isArray(doc.v4Items) ? doc.v4Items : [];
-  return rawItems
-    .filter((it) => it && typeof it === 'object' && !it.dismissed && !it.resolved && (!it.id || !blocked.has(it.id)))
-    .map((it) => normalizeAnchorItem(it))
-    .filter(Boolean);
+  return rawItems.filter((it) => it && typeof it === 'object' && !it.dismissed && !it.resolved && (!it.id || !blocked.has(it.id))).map((it) => normalizeAnchorItem(it)).filter(Boolean);
 }
 
 function loadExactBoundCharterDoc(paths, safeCid, payloadCwd, hostWorkspaceRoot = '') {
   const bound = readConvBoundWorktree(paths, safeCid);
   const normBoundWt = bound.worktreePath ? normalizeComparablePath(bound.worktreePath) : '';
-  if (!normBoundWt) return { found: false, filePath: '', matched: false, items: [], matchBranch: '', targetWt: '' };
+  if (!normBoundWt) return { found: false, filePath: '', matched: false, items: [], activeMilestone: null, matchBranch: '', targetWt: '' };
   const filePath = path.join(paths.stateDir, LINEAGE_V4_DIR, `${safeCid}--${sha1Short(normBoundWt)}.json`);
   const doc = readJsonSafe(filePath, null);
   if (!doc || typeof doc !== 'object' || Array.isArray(doc) || doc.schema !== 4 || getSafeCid(doc.cid) !== safeCid) {
-    return { found: false, filePath, matched: false, items: [], matchBranch: '', targetWt: bound.worktreePath };
+    return { found: false, filePath, matched: false, items: [], activeMilestone: null, matchBranch: '', targetWt: bound.worktreePath };
   }
   const docWt = (typeof doc.worktreePath === 'string' && doc.worktreePath.trim()) || bound.worktreePath;
   const docRepoRoot = resolveAuthenticatedRepoRoot(doc, docWt, bound.repoRoot);
   const match = worktreesMatch(docWt, payloadCwd, { verifiedRepoRoot: docRepoRoot, hostWorkspaceRoot });
-  if (!match.matched) {
-    return { found: true, filePath, matched: false, items: [], matchBranch: match.branch, targetWt: docWt };
-  }
-  return {
-    found: true,
-    filePath,
-    matched: true,
-    items: extractActiveDocItems(doc),
-    matchBranch: match.branch,
-    targetWt: docWt,
-  };
+  if (!match.matched) return { found: true, filePath, matched: false, items: [], activeMilestone: null, matchBranch: match.branch, targetWt: docWt };
+  return { found: true, filePath, matched: true, items: extractActiveDocItems(doc), activeMilestone: extractExplicitActiveMilestoneFromDoc(doc), matchBranch: match.branch, targetWt: docWt };
 }
 
 function loadActiveV4ItemsFromSessionFiles(sessionFiles, safeCid, payloadCwd, opts = {}) {
   const hostWorkspaceRoot = typeof opts.hostWorkspaceRoot === 'string' ? opts.hostWorkspaceRoot.trim() : '';
-  const bound =
-    opts.boundResult || (opts.paths ? loadExactBoundCharterDoc(opts.paths, safeCid, payloadCwd, hostWorkspaceRoot) : null);
+  const bound = opts.boundResult || (opts.paths ? loadExactBoundCharterDoc(opts.paths, safeCid, payloadCwd, hostWorkspaceRoot) : null);
   if (bound?.found && bound.matched) {
-    return {
-      items: bound.items,
-      worktreeMismatch: false,
-      matchedAnyDoc: true,
-      authoritative: true,
-      matchBranch: bound.matchBranch,
-      targetWt: bound.targetWt,
-    };
+    return { items: bound.items, activeMilestone: bound.activeMilestone || null, worktreeMismatch: false, matchedAnyDoc: true, authoritative: true, matchBranch: bound.matchBranch, targetWt: bound.targetWt };
   }
   let worktreeMismatch = Boolean(bound?.found && !bound.matched);
   let mismatchWt = worktreeMismatch ? bound.targetWt : '';
@@ -689,45 +712,22 @@ function loadActiveV4ItemsFromSessionFiles(sessionFiles, safeCid, payloadCwd, op
   let matchedBranch = '';
   let matchedWt = '';
   const skipNorm = bound?.filePath ? normalizeComparablePath(bound.filePath) : '';
-
   for (const filePath of sessionFiles) {
     if (skipNorm && normalizeComparablePath(filePath) === skipNorm) continue;
     const doc = readJsonSafe(filePath, null);
-    if (!doc || typeof doc !== 'object' || Array.isArray(doc) || doc.schema !== 4) continue;
-    if (getSafeCid(doc.cid) !== safeCid) continue;
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc) || doc.schema !== 4 || getSafeCid(doc.cid) !== safeCid) continue;
     const docWt = typeof doc.worktreePath === 'string' ? doc.worktreePath.trim() : '';
-    const docRepoRoot = resolveAuthenticatedRepoRoot(doc, docWt);
-    const match = worktreesMatch(docWt, payloadCwd, { verifiedRepoRoot: docRepoRoot, hostWorkspaceRoot });
-    if (!match.matched) {
-      worktreeMismatch = true;
-      if (!mismatchWt) mismatchWt = docWt;
-      continue;
-    }
+    const match = worktreesMatch(docWt, payloadCwd, { verifiedRepoRoot: resolveAuthenticatedRepoRoot(doc, docWt), hostWorkspaceRoot });
+    if (!match.matched) { worktreeMismatch = true; if (!mismatchWt) mismatchWt = docWt; continue; }
     matchedAnyDoc = true;
-    if (!matchedBranch) {
-      matchedBranch = match.branch;
-      matchedWt = docWt;
-    }
+    if (!matchedBranch) { matchedBranch = match.branch; matchedWt = docWt; }
     const items = extractActiveDocItems(doc);
-    if (items.length > 0) {
-      return {
-        items,
-        worktreeMismatch: false,
-        matchedAnyDoc: true,
-        authoritative: false,
-        matchBranch: match.branch,
-        targetWt: docWt,
-      };
+    const activeMilestone = extractExplicitActiveMilestoneFromDoc(doc);
+    if (items.length > 0 || activeMilestone) {
+      return { items, activeMilestone, worktreeMismatch: false, matchedAnyDoc: true, authoritative: false, matchBranch: match.branch, targetWt: docWt };
     }
   }
-  return {
-    items: [],
-    worktreeMismatch,
-    matchedAnyDoc,
-    authoritative: false,
-    matchBranch: matchedAnyDoc ? matchedBranch : worktreeMismatch ? 'mismatch' : '',
-    targetWt: matchedAnyDoc ? matchedWt : mismatchWt,
-  };
+  return { items: [], activeMilestone: null, worktreeMismatch, matchedAnyDoc, authoritative: false, matchBranch: matchedAnyDoc ? matchedBranch : worktreeMismatch ? 'mismatch' : '', targetWt: matchedAnyDoc ? matchedWt : mismatchWt };
 }
 
 function readLatestCheckpointTextFromTranscript(transcriptFullPath, targetIdx, minExclusiveIdx = 0) {
@@ -994,6 +994,8 @@ export function evaluatePostCompactionReanchor(cid, payload, paths, state, opts 
   const packetRepoRoot = packetValidForCid ? resolveAuthenticatedRepoRoot(packet, packetWt) : '';
 
   let items = [];
+  let candidateMilestone = null;
+  let cpText = '';
   let usedLiveFallback = false;
   let matchBranch = '';
   let matchedWt = '';
@@ -1002,15 +1004,15 @@ export function evaluatePostCompactionReanchor(cid, payload, paths, state, opts 
 
   if (packetMatchesBoundary && Array.isArray(packet.items)) {
     const pktMatch = worktreesMatch(packetWt, payloadCwd, { verifiedRepoRoot: packetRepoRoot, hostWorkspaceRoot });
-    const supersededByBound = Boolean(
-      boundCharter.found && boundCharter.matched && packetWt &&
-        normalizeComparablePath(packetWt) !== normalizeComparablePath(boundCharter.targetWt)
-    );
+    const supersededByBound = Boolean(boundCharter.found && boundCharter.matched && packetWt && normalizeComparablePath(packetWt) !== normalizeComparablePath(boundCharter.targetWt));
     if (pktMatch.matched && !supersededByBound) {
       usedBoundaryPacket = true;
       matchBranch = pktMatch.branch;
       matchedWt = packetWt;
       items = packet.items.map((it) => normalizeAnchorItem(it)).filter(Boolean);
+      candidateMilestone =
+        normalizeExplicitActiveMilestone(packet.activeMilestone) ||
+        (packet.activeMilestone === undefined && boundCharter.found && boundCharter.matched ? boundCharter.activeMilestone : null);
     } else if (!pktMatch.matched) {
       packetMismatch = { targetWt: packetWt, branch: pktMatch.branch };
     }
@@ -1018,17 +1020,10 @@ export function evaluatePostCompactionReanchor(cid, payload, paths, state, opts 
 
   if (!usedBoundaryPacket) {
     const packetIsOlder = packetValidForCid && Number(packet.completedCheckpointIdx || 0) < completedCheckpointIdx;
-    const packetIsFutureOrInvalid = Boolean(
-      packet && typeof packet === 'object' && !Array.isArray(packet) && !packetIsOlder && !packetMatchesBoundary
-    );
-
+    const packetIsFutureOrInvalid = Boolean(packet && typeof packet === 'object' && !Array.isArray(packet) && !packetIsOlder && !packetMatchesBoundary);
     if (packetIsFutureOrInvalid && v4SessionFiles.length === 0) {
-      return abstain('packet_boundary_mismatch', {
-        packetCheckpointIdx: Number(packet.completedCheckpointIdx || 0),
-        packetSchema: packet.schema ?? null,
-      });
+      return abstain('packet_boundary_mismatch', { packetCheckpointIdx: Number(packet.completedCheckpointIdx || 0), packetSchema: packet.schema ?? null });
     }
-
     if (!packetIsOlder && !packetMismatch && v4SessionFiles.length === 0) {
       closeCheckpoint();
       appendReceiptEvent(paths, safeCid, { type: 'reanchor_missed', reason: 'packet_missing', completedCheckpointIdx, completedCount }, nowMs);
@@ -1038,25 +1033,27 @@ export function evaluatePostCompactionReanchor(cid, payload, paths, state, opts 
     let candidateItems = [];
     let resolvedFromSource = false;
 
-    // 1. Exact bound charter (`conv-worktrees/<cid>.json` -> `<cid>--<wtHash>.json`) is authoritative even when empty.
     if (boundCharter.found && boundCharter.matched) {
       candidateItems = boundCharter.items;
+      candidateMilestone = boundCharter.activeMilestone;
       matchBranch = boundCharter.matchBranch;
       matchedWt = boundCharter.targetWt;
       resolvedFromSource = true;
     }
 
-    // 2. Older CID-wide packet (only when no matching bound charter exists; never abort before checking session docs).
     if (!resolvedFromSource && packetIsOlder) {
       const pktMatch = worktreesMatch(packetWt, payloadCwd, { verifiedRepoRoot: packetRepoRoot, hostWorkspaceRoot });
       if (pktMatch.matched) {
         matchBranch = pktMatch.branch;
         matchedWt = packetWt;
+        candidateMilestone = normalizeExplicitActiveMilestone(packet.activeMilestone);
         if (Array.isArray(packet.activeItems)) {
           candidateItems = packet.activeItems.map((it) => normalizeAnchorItem(it)).filter(Boolean);
           resolvedFromSource = true;
         } else if (Array.isArray(packet.items) && packet.items.length > 0) {
           candidateItems = packet.items.map((it) => normalizeAnchorItem(it)).filter(Boolean);
+          resolvedFromSource = true;
+        } else if (candidateMilestone) {
           resolvedFromSource = true;
         }
       } else {
@@ -1064,66 +1061,68 @@ export function evaluatePostCompactionReanchor(cid, payload, paths, state, opts 
       }
     }
 
-    // 3. Remaining matching session charter files.
     if (!resolvedFromSource) {
-      const loadedFromDocs = loadActiveV4ItemsFromSessionFiles(v4SessionFiles, safeCid, payloadCwd, {
-        hostWorkspaceRoot,
-        boundResult: boundCharter,
-      });
+      const loadedFromDocs = loadActiveV4ItemsFromSessionFiles(v4SessionFiles, safeCid, payloadCwd, { hostWorkspaceRoot, boundResult: boundCharter });
       if (!loadedFromDocs.matchedAnyDoc && (loadedFromDocs.worktreeMismatch || packetMismatch)) {
         return abstain('worktree_mismatch', {}, 'mismatch', loadedFromDocs.targetWt || packetMismatch?.targetWt || '');
       }
       candidateItems = loadedFromDocs.items;
+      candidateMilestone = loadedFromDocs.activeMilestone;
       if (loadedFromDocs.matchBranch) matchBranch = loadedFromDocs.matchBranch;
       if (loadedFromDocs.targetWt) matchedWt = loadedFromDocs.targetWt;
     }
 
-    if (candidateItems.length === 0) return abstain('empty_items', {}, matchBranch, matchedWt);
-
-    const cpText = readLocalCompletedCheckpointText(safeCid, payload, paths, opts, completedCheckpointIdx, prevProcessedIdx);
+    if (candidateItems.length === 0 && !candidateMilestone) return abstain('empty_items', {}, matchBranch, matchedWt);
+    cpText = readLocalCompletedCheckpointText(safeCid, payload, paths, opts, completedCheckpointIdx, prevProcessedIdx);
     if (!cpText) return abstain('checkpoint_text_unavailable', {}, matchBranch, matchedWt);
-
     usedLiveFallback = true;
     items = diffItemsAgainstCheckpointText(candidateItems, cpText);
   }
 
-  if (items.length === 0) return abstain(usedLiveFallback ? 'checkpoint_covered' : 'empty_items', {}, matchBranch, matchedWt);
+  let stageMilestone = null;
+  if (candidateMilestone) {
+    if (items.length > 0) {
+      stageMilestone = candidateMilestone;
+    } else {
+      const stageCpText = cpText || readLocalCompletedCheckpointText(safeCid, payload, paths, opts, completedCheckpointIdx, prevProcessedIdx);
+      if (stageCpText && !isItemCoveredByCheckpointText({ statement: candidateMilestone.title }, splitDiffClauses(stageCpText))) {
+        stageMilestone = candidateMilestone;
+      }
+    }
+  }
+
+  if (items.length === 0 && !stageMilestone) return abstain(usedLiveFallback ? 'checkpoint_covered' : 'empty_items', {}, matchBranch, matchedWt);
 
   const zh = isZhUiConfigured(paths, opts);
   const header = `[AGY Studio · Post-Compaction Re-Anchor (Checkpoint #${completedCheckpointIdx})]`;
-  const { text, included } = assembleBoundedMessage(header, items, MAX_REANCHOR_ITEMS, MAX_REANCHOR_CHARS, { zh });
-  if (included.length === 0) return abstain('empty_rendered', {}, matchBranch, matchedWt);
+  const stageReserve = stageMilestone ? Math.min(240, formatStageLine(stageMilestone, zh, 240).length + 1) : 0;
+  let { text, included } = items.length > 0
+    ? assembleBoundedMessage(header, items, MAX_REANCHOR_ITEMS, MAX_REANCHOR_CHARS - stageReserve, { zh })
+    : { text: redactSensitiveText(header), included: [] };
+  const stageLine = stageMilestone ? formatStageLine(stageMilestone, zh, MAX_REANCHOR_CHARS - text.length - 1) : '';
+  if (stageLine) {
+    text = redactSensitiveText(`${text}\n${stageLine}`);
+    if (text.length > MAX_REANCHOR_CHARS) text = `${text.slice(0, MAX_REANCHOR_CHARS - 3)}...`;
+  }
+  if (included.length === 0 && !stageLine) return abstain('empty_rendered', {}, matchBranch, matchedWt);
 
   closeCheckpoint();
   const packetCompactionNum = usedBoundaryPacket ? Number(packet.compactionNum || packet.compactionCount || 0) : 0;
   const compactionNum = Math.max(1, Math.trunc(packetCompactionNum || completedCount || 1));
   const { summary: kindSummary, counts: kindCounts } = formatKindSummary(included, zh);
-  const pill = zh
-    ? `⚡ **谱系护航**：压缩 #${compactionNum} 已补注 **${included.length}** 条原生摘要遗漏项（${kindSummary}）`
-    : `⚡ **Lineage Escort**: Re-anchored **${included.length}** omitted item(s) after compaction #${compactionNum} (${kindSummary})`;
+  const pill = included.length > 0
+    ? (zh ? `⚡ **谱系护航**：压缩 #${compactionNum} 已补注 **${included.length}** 条原生摘要遗漏项（${kindSummary}）`
+          : `⚡ **Lineage Escort**: Re-anchored **${included.length}** omitted item(s) after compaction #${compactionNum} (${kindSummary})`)
+    : (zh ? `⚡ **谱系护航**：压缩 #${compactionNum} 已补注当前主阶段`
+          : `⚡ **Lineage Escort**: Re-anchored active stage after compaction #${compactionNum}`);
 
-  appendReceiptEvent(
-    paths,
-    safeCid,
-    {
-      type: 'reanchor_injected',
-      completedCheckpointIdx,
-      compactionNum,
-      itemCount: included.length,
-      charCount: text.length,
-      kinds: kindCounts,
-      ...buildMatchTelemetry(matchBranch, payloadCwd, matchedWt),
-      items: snapshotReceiptItems(included),
-    },
-    nowMs
-  );
+  appendReceiptEvent(paths, safeCid, {
+    type: 'reanchor_injected', completedCheckpointIdx, compactionNum, itemCount: included.length, charCount: text.length,
+    kinds: kindCounts, ...(stageLine ? { activeStageTitle: stageMilestone.title } : {}), ...buildMatchTelemetry(matchBranch, payloadCwd, matchedWt),
+    items: snapshotReceiptItems(included),
+  }, nowMs);
 
-  return {
-    step: { systemMessage: { systemMessage: text, metadata: { user_markdown: pill } } },
-    dirty: true,
-    completedCheckpointIdx,
-    injectedCount: included.length,
-  };
+  return { step: { systemMessage: { systemMessage: text, metadata: { user_markdown: pill } } }, dirty: true, completedCheckpointIdx, injectedCount: included.length || (stageLine ? 1 : 0) };
 }
 
 export function evaluateOptInRepoEscort(cid, paths, state, opts = {}) {
@@ -1163,34 +1162,12 @@ export function evaluateOptInRepoEscort(cid, paths, state, opts = {}) {
 
   state.consumedEscortRevision = escortRevision;
   const pill = zh
-    ? `⚡ **同仓避坑护航**：已载入 **${included.length}** 条近 72h 实测死路`
+    ? `⚡ **同仓避坑护航**：已载入 **${included.length}** 条近 72h 同仓避坑`
     : `⚡ **Repo Pitfall Escort**: Loaded **${included.length}** verified 72h repo dead-end(s)`;
 
   const nowMs = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
-  appendReceiptEvent(
-    paths,
-    safeCid,
-    {
-      type: 'escort_injected',
-      escortRevision,
-      itemCount: included.length,
-      charCount: text.length,
-      items: snapshotReceiptItems(included),
-    },
-    nowMs
-  );
-
-  return {
-    step: {
-      systemMessage: {
-        systemMessage: text,
-        metadata: { user_markdown: pill },
-      },
-    },
-    dirty: true,
-    escortRevision,
-    injectedCount: included.length,
-  };
+  appendReceiptEvent(paths, safeCid, { type: 'escort_injected', escortRevision, itemCount: included.length, charCount: text.length, items: snapshotReceiptItems(included) }, nowMs);
+  return { step: { systemMessage: { systemMessage: text, metadata: { user_markdown: pill } } }, dirty: true, escortRevision, injectedCount: included.length };
 }
 
 function readContextLimitConfig(userConfigFile) {
@@ -1447,31 +1424,18 @@ export function evaluateHighWaterCaptureNudge(cid, payload, paths, state, opts =
   if (loopEscaped) state.lastNudgedLoopEscapes = currentEscapes;
 
   const nowMs = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
-  appendReceiptEvent(
-    paths,
-    safeCid,
-    {
-      type: 'capture_nudge',
-      epochKey,
-      trigger: highWater ? 'high_water' : 'action_loop_escape',
-      ctxPct: typeof ctxPct === 'number' ? ctxPct : null,
-      ...(typeof ctxTokens === 'number' ? { ctxTokens } : {}),
-    },
-    nowMs
-  );
+  appendReceiptEvent(paths, safeCid, {
+    type: 'capture_nudge', epochKey, trigger: highWater ? 'high_water' : 'action_loop_escape',
+    ctxPct: typeof ctxPct === 'number' ? ctxPct : null, ...(typeof ctxTokens === 'number' ? { ctxTokens } : {}),
+  }, nowMs);
 
-  const nudgeText =
-    tokenHighWater && !pctHighWater
-      ? `[AGY Studio · Context >=${Math.round(ctxTokens / 1000)}k tok (approaching ${Math.round(autoCompactHighWaterTokens / 1000)}k cap)] ${HIGH_WATER_NUDGE_BODY}`
-      : HIGH_WATER_NUDGE_TEXT;
+  const zh = isZhUiConfigured(paths, opts);
+  const nudgeBody = zh ? HIGH_WATER_NUDGE_BODY_ZH : HIGH_WATER_NUDGE_BODY_EN;
+  const nudgePrefix = tokenHighWater && !pctHighWater
+    ? (zh
+        ? `[AGY Studio · 上下文已达 >=${Math.round(ctxTokens / 1000)}k tok（接近 ${Math.round(autoCompactHighWaterTokens / 1000)}k 上限）]`
+        : `[AGY Studio · Context >=${Math.round(ctxTokens / 1000)}k tok (approaching ${Math.round(autoCompactHighWaterTokens / 1000)}k cap)]`)
+    : (zh ? '[AGY Studio · 上下文已达 >=65%]' : '[AGY Studio · Context >=65%]');
 
-  return {
-    step: {
-      systemMessage: {
-        systemMessage: nudgeText,
-      },
-    },
-    dirty: true,
-    epochKey,
-  };
+  return { step: { systemMessage: { systemMessage: `${nudgePrefix} ${nudgeBody}` } }, dirty: true, epochKey };
 }

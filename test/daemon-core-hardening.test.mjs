@@ -480,7 +480,7 @@ test('Fix 5: UNC-safe withReadOnlySqlite, mtime-keyed positive/negative subagent
     isUncOrWslSqlitePath,
     needsTempCopyForSqlite,
     withReadOnlySqlite,
-  } = await importRepo('core/shared/sqlite-readonly.mjs');
+  } = await importRepo('core/shared/sqlite.mjs');
   const DatabaseSync = getDatabaseSync();
   const { clearSubagentDbCache, isSubagentConversationFromDb } = await importRepo('studio/daemon/opus-gate-service.mjs');
   const { verifyLiveScheduleStepDecoder } = await importRepo('studio/daemon/auto-compact-service.mjs');

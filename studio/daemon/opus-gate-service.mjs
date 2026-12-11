@@ -20,7 +20,7 @@ import {
   getDatabaseSync,
   inspectSqliteFiles,
   withReadOnlySqlite,
-} from '../../core/shared/sqlite-readonly.mjs';
+} from '../../core/shared/sqlite.mjs';
 import { checkOpusBudget } from './opus-budget.mjs';
 import { resolveCanonicalRpcAction } from '../shared/rpc-contract.mjs';
 import { auditTestDiffAntiCheat } from './test-anticheat.mjs';

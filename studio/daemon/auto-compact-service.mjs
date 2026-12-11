@@ -23,7 +23,7 @@ import {
   readCompletedCheckpointWatermark,
   readValidCheckpointCount,
 } from '../../core/shared/auto-compact-core.mjs';
-import { getDatabaseSync, withReadOnlySqlite } from '../../core/shared/sqlite-readonly.mjs';
+import { getDatabaseSync, withReadOnlySqlite } from '../../core/shared/sqlite.mjs';
 import {
   extractPluginHookNodeBin,
   getPluginTargetDir as resolveManagedPluginTargetDir,

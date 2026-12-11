@@ -9,7 +9,14 @@ import { getSafeCid, SAFE_CID_RE, sha1Short } from '../core/shared/cid.mjs';
 import { readJsonSafe, renameWithWinRetry, writeAtomicUtf8, writeJsonAtomic } from '../core/shared/fs-atomic.mjs';
 import { findGitRootsNoSpawn, resolveCommonGitDir, resolveCommonGitDirAsync, verifyLinkedWorktree } from '../core/shared/git-paths.mjs';
 import { redactSensitiveText } from '../core/shared/redact.mjs';
-import { getDatabaseSync, inspectSqliteFiles, withReadOnlyDb } from '../core/shared/sqlite.mjs';
+import {
+  getDatabaseSync,
+  inspectSqliteFiles,
+  isUncOrWslSqlitePath,
+  needsTempCopyForSqlite,
+  withReadOnlyDb,
+  withReadOnlySqlite,
+} from '../core/shared/sqlite.mjs';
 import { iterateTranscript, parseTranscriptLine, readTranscriptTail, readTranscriptTailSync, stripThinking, transcriptPaths } from '../core/shared/transcript.mjs';
 import {
   ALLOWED_MEDIA_MIMES,
@@ -147,6 +154,53 @@ test('SQLite reads active WAL and closes connections even when the callback thro
     writer.close();
   }
   assert.throws(() => withReadOnlyDb(path.join(path.dirname(dbPath), 'missing.db'), () => {}), /unable to open/i);
+});
+
+test('SQLite unified helper handles UNC/WSL/win32 non-ASCII paths, forceTempCopy, and -journal sidecar cleanup', (t) => {
+  assert.equal(isUncOrWslSqlitePath('\\\\server\\share\\a.db'), true);
+  assert.equal(isUncOrWslSqlitePath('//server/share/a.db'), true);
+  assert.equal(isUncOrWslSqlitePath('/mnt/c/Users/dev/a.db'), true);
+  assert.equal(isUncOrWslSqlitePath('C:\\Users\\dev\\a.db'), false);
+  assert.equal(needsTempCopyForSqlite('C:\\Users\\测试\\a.db', { platform: 'win32' }), true);
+  assert.equal(needsTempCopyForSqlite('C:\\Users\\测试\\a.db', { platform: 'darwin' }), false);
+  assert.equal(needsTempCopyForSqlite('/tmp/local.db', { forceTempCopy: true }), true);
+
+  const dir = tempDir(t);
+  const customTmpDir = path.join(dir, 'sq-tmp');
+  fs.mkdirSync(customTmpDir, { recursive: true });
+  const dbPath = path.join(dir, 'journaled.db');
+  const DatabaseSync = getDatabaseSync();
+  const writer = new DatabaseSync(dbPath);
+  try {
+    writer.exec("CREATE TABLE items (name TEXT); INSERT INTO items VALUES ('ok');");
+  } finally {
+    writer.close();
+  }
+  fs.writeFileSync(`${dbPath}-journal`, '');
+
+  let openedPath = '';
+  class SpyDatabaseSync extends DatabaseSync {
+    constructor(loc, opts) {
+      openedPath = String(loc);
+      super(loc, opts);
+    }
+  }
+  const count = withReadOnlyDb(
+    dbPath,
+    (db) => db.prepare('SELECT count(*) AS count FROM items').get().count,
+    { forceTempCopy: true, tmpDir: customTmpDir, DatabaseSyncImpl: SpyDatabaseSync }
+  );
+  assert.equal(count, 1);
+  assert.equal(path.dirname(openedPath), customTmpDir);
+  assert.deepEqual(fs.readdirSync(customTmpDir), [], 'temp-copy DB and -wal/-shm/-journal sidecars must be cleaned up');
+
+  const countAlias = withReadOnlySqlite(
+    dbPath,
+    (db) => db.prepare('SELECT count(*) AS count FROM items').get().count,
+    { forceTempCopy: true, tmpDir: customTmpDir }
+  );
+  assert.equal(countAlias, 1);
+  assert.deepEqual(fs.readdirSync(customTmpDir), []);
 });
 
 test('transcript readers preserve UTF-8 and offsets while dropping private reasoning', async (t) => {

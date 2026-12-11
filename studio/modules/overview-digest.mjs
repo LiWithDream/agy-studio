@@ -510,7 +510,8 @@ export function createOverviewDigestRuntime({ studioPrefs } = {}) {
       setAttr(cardEl, 'data-agy-digest-mode', 'undo-only');
       const n = undoReceipt.archivedIds.length;
       const strip = el('div', 'agy-digest-undo-footer');
-      strip.appendChild(el('span', 'agy-digest-undo-footer-text', L(`最近归档 ${n} 项`, `Recently archived ${n}`)));
+      const undoFootTxt = L(`最近归档 ${n} 项`, `Recently archived ${n}`);
+      strip.appendChild(el('span', 'agy-digest-undo-footer-text', undoFootTxt, { title: undoFootTxt }));
       const ctrl = el('div', 'agy-digest-undo-footer-ctrl');
       const undoBtn = el('button', 'agy-digest-link-btn', busyAction === 'undo' ? L('恢复中…', 'Undoing…') : L('撤销', 'Undo'), {
         type: 'button', 'data-agy-digest-action': 'undo-archive',
@@ -557,7 +558,8 @@ export function createOverviewDigestRuntime({ studioPrefs } = {}) {
       if (undoBannerVisible) {
         const n = undoBanner.cids.length;
         const bar = el('div', 'agy-digest-undo');
-        bar.appendChild(el('span', 'agy-digest-undo-text', L(`已归档 ${n} 项`, `Archived ${n}`)));
+        const undoBarTxt = L(`已归档 ${n} 项`, `Archived ${n}`);
+        bar.appendChild(el('span', 'agy-digest-undo-text', undoBarTxt, { title: undoBarTxt }));
         const undoBtn = el('button', 'agy-digest-link-btn', busyAction === 'undo' ? L('恢复中…', 'Undoing…') : L('撤销', 'Undo'), {
           type: 'button', 'data-agy-digest-action': 'undo-archive',
         });
@@ -574,19 +576,19 @@ export function createOverviewDigestRuntime({ studioPrefs } = {}) {
           const mainBtn = el('button', 'agy-digest-item-btn agy-digest-item-main', undefined, {
             type: 'button', 'data-agy-digest-action': 'reveal-rule', 'data-path': item.absDocPath, 'data-dir-path': item.repoRoot, title: `${primary} → ${item.target}`,
           });
-          mainBtn.appendChild(el('span', 'agy-digest-item-title agy-digest-mono', primary));
-          mainBtn.appendChild(el('span', 'agy-digest-item-meta agy-digest-mono', `→ ${item.target}`));
+          const rotTargetTxt = `→ ${item.target}`;
+          mainBtn.appendChild(el('span', 'agy-digest-item-title agy-digest-mono', primary, { title: primary }));
+          mainBtn.appendChild(el('span', 'agy-digest-item-meta agy-digest-mono', rotTargetTxt, { title: item.target }));
           row.appendChild(mainBtn);
           row.appendChild(renderDismissButton(item.fingerprint));
           list.appendChild(row);
         }
         appendMoreIfNeeded(sec, 'rule', ruleHealth.length);
         const repoLabel = scope.repoName || L('当前工作区', 'this workspace');
-        const distillBtn = el(
-          'button', 'agy-digest-btn is-full',
-          busyAction === 'distill' ? L('扫描中…', 'Scanning…') : L(`为 ${repoLabel} 发起规范整理`, `Distill Rules for ${repoLabel}`),
-          { type: 'button', 'data-agy-digest-action': 'distill' }
-        );
+        const distillLabel = busyAction === 'distill' ? L('扫描中…', 'Scanning…') : L(`为 ${repoLabel} 发起规范整理`, `Distill Rules for ${repoLabel}`);
+        const distillBtn = el('button', 'agy-digest-btn is-full', distillLabel, {
+          type: 'button', 'data-agy-digest-action': 'distill', title: distillLabel,
+        });
         distillBtn.disabled = Boolean(busyAction);
         const actWrap = el('div', 'agy-digest-sec-act');
         actWrap.appendChild(distillBtn);
@@ -599,10 +601,11 @@ export function createOverviewDigestRuntime({ studioPrefs } = {}) {
         for (const wt of expandedSections.has('worktree') ? orphanWorktrees : orphanWorktrees.slice(0, MAX_VISIBLE_ROWS)) {
           const row = el('div', 'agy-digest-item', undefined, { 'data-agy-digest-item': '1', 'data-agy-digest-kind': 'worktree', 'data-agy-digest-fp': wt.fingerprint });
           const info = el('div', 'agy-digest-item-main', undefined, { title: wt.worktreePath || wt.branch });
-          info.appendChild(el('span', 'agy-digest-item-title agy-digest-mono', wt.branch));
-          info.appendChild(el('span', 'agy-digest-item-meta', wt.mergeKind === 'squash'
+          const wtMeta = wt.mergeKind === 'squash'
             ? L('Squash 已合并 · 干净（保留分支）', 'Squash-merged · clean (keeps branch)')
-            : L('已合并 · 干净（保留分支）', 'Merged · clean (keeps branch)')));
+            : L('已合并 · 干净（保留分支）', 'Merged · clean (keeps branch)');
+          info.appendChild(el('span', 'agy-digest-item-title agy-digest-mono', wt.branch, { title: wt.worktreePath ? `${wt.branch} (${wt.worktreePath})` : wt.branch }));
+          info.appendChild(el('span', 'agy-digest-item-meta', wtMeta, { title: wtMeta }));
           const isThisBusy = busyAction === 'remove-wt' && busyTarget === (wt.worktreePath || wt.branch);
           const cleanBtn = el('button', 'agy-digest-chip-btn', isThisBusy ? L('清理中…', 'Cleaning…') : L('清理', 'Clean'), {
             type: 'button', 'data-agy-digest-action': 'remove-wt', 'data-wt-path': wt.worktreePath, 'data-branch': wt.branch, 'data-repo-root': wt.repoRoot,
@@ -640,9 +643,10 @@ export function createOverviewDigestRuntime({ studioPrefs } = {}) {
             title: chat.branch ? `${chat.title || chat.cid} (${chat.branch})` : (chat.title || chat.cid),
           });
           info.appendChild(openBtn);
-          info.appendChild(el('span', 'agy-digest-item-meta', chat.reason === 'merged'
+          const chatMeta = chat.reason === 'merged'
             ? L(`已合并 · ${chat.ageDays} 天前`, `Merged · ${chat.ageDays}d ago`)
-            : L(`沉寂 ${chat.ageDays} 天`, `Idle ${chat.ageDays}d`)));
+            : L(`沉寂 ${chat.ageDays} 天`, `Idle ${chat.ageDays}d`);
+          info.appendChild(el('span', 'agy-digest-item-meta', chatMeta, { title: chatMeta }));
           row.appendChild(chk);
           row.appendChild(info);
           row.appendChild(renderDismissButton(chat.fingerprint));
@@ -672,8 +676,9 @@ export function createOverviewDigestRuntime({ studioPrefs } = {}) {
         if (showPersistedUndo) {
           const n = undoReceipt.archivedIds.length;
           const undoRow = el('div', 'agy-digest-undo-footer');
-          const undoLink = el('button', 'agy-digest-footer-link', L(`最近归档 ${n} 项 · 撤销`, `Recently archived ${n} · Undo`), {
-            type: 'button', 'data-agy-digest-action': 'undo-archive',
+          const undoLinkTxt = L(`最近归档 ${n} 项 · 撤销`, `Recently archived ${n} · Undo`);
+          const undoLink = el('button', 'agy-digest-footer-link', undoLinkTxt, {
+            type: 'button', 'data-agy-digest-action': 'undo-archive', title: undoLinkTxt,
           });
           undoLink.disabled = Boolean(busyAction);
           undoRow.appendChild(undoLink);
@@ -682,18 +687,19 @@ export function createOverviewDigestRuntime({ studioPrefs } = {}) {
         }
         if (showOtherWs) {
           const { repoCount, itemCount, repos } = otherWorkspaces;
-          footer.appendChild(el(
-            'button', 'agy-digest-footer-link',
-            L(`其他 ${repoCount} 个工作区 · ${itemCount} 项`, `${repoCount} other workspace${repoCount > 1 ? 's' : ''} · ${itemCount} items`),
-            { type: 'button', 'data-agy-digest-action': 'other-workspaces', ...(repos.length > 1 ? { 'aria-expanded': otherWorkspacesOpen ? 'true' : 'false' } : {}) }
-          ));
+          const otherWsTxt = L(`其他 ${repoCount} 个工作区 · ${itemCount} 项`, `${repoCount} other workspace${repoCount > 1 ? 's' : ''} · ${itemCount} items`);
+          footer.appendChild(el('button', 'agy-digest-footer-link', otherWsTxt, {
+            type: 'button', 'data-agy-digest-action': 'other-workspaces', title: otherWsTxt,
+            ...(repos.length > 1 ? { 'aria-expanded': otherWorkspacesOpen ? 'true' : 'false' } : {}),
+          }));
           if (repos.length > 1 && otherWorkspacesOpen) {
             const wsList = el('div', 'agy-digest-other-list');
             for (const repo of repos) {
               const wsBtn = el('button', 'agy-digest-other-btn', undefined, {
                 type: 'button', 'data-agy-digest-action': 'open-project', 'data-project-id': repo.projectId, title: repo.repoRoot || repo.projectName,
               });
-              wsBtn.appendChild(el('span', 'agy-digest-other-name', `${repo.projectName} (${repo.count}) ↗`));
+              const wsLabel = `${repo.projectName} (${repo.count}) ↗`;
+              wsBtn.appendChild(el('span', 'agy-digest-other-name', wsLabel, { title: repo.repoRoot || wsLabel }));
               wsList.appendChild(wsBtn);
             }
             footer.appendChild(wsList);

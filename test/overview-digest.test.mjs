@@ -695,6 +695,10 @@ test('overview-digest: worktree has_ignored_files sample paths & archive recentl
 
     const card = doc.getElementById(CARD_ID);
     assert.ok(card);
+    // Ellipsized title/meta elements must expose full text via `title` attribute (live probe truncation contract)
+    for (const node of card.querySelectorAll('.agy-digest-item-title, .agy-digest-item-meta')) {
+      assert.ok(node.getAttribute('title'), `expected title tooltip on ${node.className}`);
+    }
 
     // 1. has_ignored_files renders sample paths (outputs/, .env) in .agy-digest-status (EN & ZH)
     card.querySelector('[data-agy-digest-action="remove-wt"]').click();

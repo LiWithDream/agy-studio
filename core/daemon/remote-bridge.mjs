@@ -352,6 +352,7 @@ async function handleConvoSnapshot(params = {}) {
       diskPage.steps.length > 0 &&
       diskPage.steps[diskPage.steps.length - 1]?.idx === beforeIdx - 1
     ) {
+      diskPage.cascadeId = cascadeId;
       return diskPage;
     }
   }
@@ -388,6 +389,7 @@ async function handleConvoSnapshot(params = {}) {
           diskSnap.turnActive = Boolean(meta.turnActive);
           diskSnap.backgroundRunning = Boolean(meta.backgroundRunning || diskSnap.backgroundRunning);
           diskSnap.waitingSteps = [];
+          diskSnap.cascadeId = cascadeId;
           diskSnap.resumeState = getRemoteResumeState(cascadeId, {
             liveBusy: /RUNNING|BUSY|CANCEL/i.test(mergedStatus),
             liveWaiting: false,
@@ -440,6 +442,7 @@ async function handleConvoSnapshot(params = {}) {
         waitingSteps,
         streamingText: String(r.value.streamingText || '')
       });
+      snap.cascadeId = cascadeId;
       snap.resumeState = getRemoteResumeState(cascadeId, {
         liveBusy: /RUNNING|BUSY|CANCEL/i.test(snapStatus),
         liveWaiting: waitingSteps.length > 0,
@@ -452,6 +455,7 @@ async function handleConvoSnapshot(params = {}) {
   if (disk.ok === false) {
     throw Object.assign(new Error(disk.error || 'snapshot_failed'), { code: disk.error || 'snapshot_failed' });
   }
+  disk.cascadeId = cascadeId;
   disk.resumeState = getRemoteResumeState(cascadeId, {
     liveBusy: /RUNNING|BUSY|CANCEL/i.test(String(disk.status || '')),
     liveWaiting: Array.isArray(disk.waitingSteps) && disk.waitingSteps.length > 0,

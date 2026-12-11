@@ -89,6 +89,10 @@ object NativeWsWatcher {
     @Volatile
     private var seeded = false
     @Volatile
+    private var lastSeq: Long = 0L
+    @Volatile
+    private var lastEpoch: String = ""
+    @Volatile
     private var connHint: String = ""
     @Volatile
     private var authHalted: Boolean = false
@@ -176,6 +180,8 @@ object NativeWsWatcher {
         workerThread?.interrupt()
         workerThread = null
         seeded = false
+        lastSeq = 0L
+        lastEpoch = ""
         authHalted = false
         authHaltReason = ""
         authExpiredNotified = false
@@ -196,6 +202,8 @@ object NativeWsWatcher {
             cancelAllPendingCompletions()
             closeActiveSocket()
             seeded = false
+            lastSeq = 0L
+            lastEpoch = ""
         } else {
             authHalted = false
             authHaltReason = ""
@@ -484,6 +492,8 @@ object NativeWsWatcher {
             }
             is ChallengeResult.TransientError -> return false
         }
+        // Keep cold-welcome (lastSeq=0, lastEpoch="") until Phase 3 adds server-side
+        // watcher replay filtering & watcherConvoSigs seeding on replayed ring items.
         val signedText = "maga-remote/1:hello:$nonce:$deviceId:0:"
         val sig = NativeCrypto.signP1363Base64Url(signedText) ?: return false
 
@@ -556,6 +566,7 @@ object NativeWsWatcher {
         }
         if (acceptHeader != expectedAccept) return false
 
+        // Cold-welcome handshake (lastSeq=0, lastEpoch="") matching signedText until Phase 3 watcher replay filtering lands.
         val hello = JSONObject().apply {
             put("type", "hello")
             put("protocol", "maga-remote/1")
@@ -606,7 +617,7 @@ object NativeWsWatcher {
 
             when (opcode) {
                 0x8 -> break // Close
-                0x9 -> sendFrame(output, 0xA, payload) // Server 60s Ping -> lightweight Pong
+                0x9 -> sendFrame(output, 0xA, payload) // Server control Ping (20s normal / 60s watcher = 3x20s tick) -> Pong
                 0xA -> { /* Pong */ }
                 0x1, 0x0 -> {
                     if (opcode == 0x1) {
@@ -682,6 +693,7 @@ object NativeWsWatcher {
         }
     }
 
+    // Returns true when an initial-sync frame ("welcome" or valid "deltas" replay) establishes the session.
     private fun handleServerMessage(ctx: Context, output: OutputStream, text: String): Boolean {
         val msg = runCatching { JSONObject(text) }.getOrNull() ?: return false
         when (msg.optString("type", "")) {
@@ -697,6 +709,8 @@ object NativeWsWatcher {
                 connHint = ""
                 authHaltReason = ""
                 authExpiredNotified = false
+                lastEpoch = msg.optString("epoch", "").trim()
+                lastSeq = msg.optLong("seq", 0L).coerceAtLeast(0L)
                 ingestProjects(msg.optJSONArray("projects"))
                 conversations.clear()
                 val arr = msg.optJSONArray("conversations")
@@ -713,16 +727,54 @@ object NativeWsWatcher {
                 return true
             }
             "delta" -> {
+                val epoch = msg.optString("epoch", "").trim()
+                if (epoch.isNotEmpty()) {
+                    if (lastEpoch.isNotEmpty() && epoch != lastEpoch) {
+                        lastSeq = 0L
+                    }
+                    lastEpoch = epoch
+                }
+                val seq = msg.optLong("seq", -1L)
+                if (seq > lastSeq) {
+                    lastSeq = seq
+                }
                 handleSingleDelta(ctx, msg)
                 return false
             }
             "deltas" -> {
-                val arr = msg.optJSONArray("deltas") ?: return false
+                if (msg.optBoolean("overflow", false) || msg.optBoolean("resyncRequired", false)) {
+                    lastSeq = 0L
+                    lastEpoch = ""
+                    seeded = false
+                    closeActiveSocket()
+                    return false
+                }
+                val arr = msg.optJSONArray("items") ?: return false
+                connHint = ""
+                authHaltReason = ""
+                authExpiredNotified = false
+                val epoch = msg.optString("epoch", "").trim()
+                if (epoch.isNotEmpty()) {
+                    if (lastEpoch.isNotEmpty() && epoch != lastEpoch) {
+                        lastSeq = 0L
+                    }
+                    lastEpoch = epoch
+                }
+                val envelopeSeq = msg.optLong("seq", -1L)
+                if (envelopeSeq > lastSeq) {
+                    lastSeq = envelopeSeq
+                }
                 for (i in 0 until arr.length()) {
                     val d = arr.optJSONObject(i) ?: continue
+                    val itemSeq = d.optLong("seq", -1L)
+                    if (itemSeq > lastSeq) {
+                        lastSeq = itemSeq
+                    }
                     handleSingleDelta(ctx, d)
                 }
-                return false
+                seeded = true
+                pushKeepAliveIfBackground(ctx)
+                return true
             }
             "companion.req" -> {
                 val reqId = msg.optString("reqId", "").trim()
@@ -763,10 +815,9 @@ object NativeWsWatcher {
     }
 
     private fun handleSingleDelta(ctx: Context, frame: JSONObject) {
-        val payload = frame.optJSONObject("payload") ?: frame
-        val kind = payload.optString("kind", frame.optString("kind", ""))
+        val kind = frame.optString("kind", "")
         if (kind != "summaries") return
-        val data = payload.optJSONObject("data") ?: frame.optJSONObject("data") ?: return
+        val data = frame.optJSONObject("data") ?: return
 
         ingestProjects(data.optJSONArray("projects"))
 
@@ -788,18 +839,6 @@ object NativeWsWatcher {
                     prevStateById.remove(id)
                     unreadIds.remove(id)
                 }
-            }
-        }
-
-        val summariesObj = data.optJSONObject("summaries")
-        if (summariesObj != null) {
-            val keys = summariesObj.keys()
-            while (keys.hasNext()) {
-                val cid = keys.next()
-                val obj = summariesObj.optJSONObject(cid) ?: continue
-                if (!obj.has("id")) obj.put("id", cid)
-                val rec = parseConvo(obj) ?: continue
-                conversations[rec.id] = rec
             }
         }
 

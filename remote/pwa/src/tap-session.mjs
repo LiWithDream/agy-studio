@@ -46,6 +46,14 @@ export function createTapSessionController({
   let lastOverviewRefreshAt = 0;
   let lastBgInboxRefreshAt = 0;
   let studioOverviewRetryTimer = null;
+  let selectionGeneration = 0;
+  let maxObservedConnGen = 0;
+  const acceptedHeadSerialByCid = new Map();
+
+  function getCurrentConnectionGeneration() {
+    const gen = wsClient?.getStats?.()?.connectionGeneration;
+    return Number.isInteger(gen) ? gen : null;
+  }
 
   function clearStudioOverviewRetry() {
     if (studioOverviewRetryTimer) {
@@ -62,6 +70,9 @@ export function createTapSessionController({
     }
     pendingForceOverview = false;
     studioOverviewSeq += 1;
+    selectionGeneration += 1;
+    maxObservedConnGen = 0;
+    acceptedHeadSerialByCid.clear();
     if (wsClient) {
       wsClient.dispose();
       wsClient = null;
@@ -140,8 +151,33 @@ export function createTapSessionController({
       });
   }
 
-  function applySnapshot(cascadeId, snap) {
-    if (!cascadeId || !snap) return;
+  function applySnapshot(cascadeId, snap, meta = null) {
+    if (!cascadeId || !snap || typeof snap !== 'object') return false;
+    const requestedCid = typeof meta?.requestedCid === 'string' && meta.requestedCid ? meta.requestedCid : cascadeId;
+    if (requestedCid !== cascadeId) return false;
+    if (typeof snap.cascadeId === 'string' && snap.cascadeId.trim() && snap.cascadeId.trim() !== requestedCid) {
+      return false;
+    }
+    if (meta && typeof meta === 'object') {
+      if (Number.isInteger(meta.connectionGeneration)) {
+        const liveConnGen = getCurrentConnectionGeneration();
+        if (liveConnGen !== null) {
+          if (meta.connectionGeneration !== liveConnGen) return false;
+        } else if (meta.connectionGeneration < maxObservedConnGen) {
+          return false;
+        } else {
+          maxObservedConnGen = meta.connectionGeneration;
+        }
+      }
+      if (Number.isInteger(meta.selectionGeneration) && meta.selectionGeneration !== selectionGeneration) {
+        return false;
+      }
+      if (!meta.isPagination && Number.isInteger(meta.requestSerial)) {
+        const prevSerial = acceptedHeadSerialByCid.get(cascadeId) || 0;
+        if (meta.requestSerial <= prevSerial) return false;
+        acceptedHeadSerialByCid.set(cascadeId, meta.requestSerial);
+      }
+    }
     const prev = state.snapshots.get(cascadeId);
     let nextSnap = snap;
     if (
@@ -185,16 +221,41 @@ export function createTapSessionController({
     } else {
       state.streams.delete(cascadeId);
     }
+    return true;
   }
 
   async function handleLoadOlderMessages(cascadeId, beforeIdx) {
     if (!wsClient || !cascadeId || !Number.isInteger(beforeIdx) || beforeIdx <= 0) return;
     if (state.loadingOlderCid === cascadeId) return;
+    const selGen = selectionGeneration;
+    let pageMeta = null;
     state.loadingOlderCid = cascadeId;
     if (state.selectedId === cascadeId) renderDetailTimeline();
     try {
-      const older = await wsClient.fetchSnapshot(cascadeId, { beforeIdx, limit: 80 });
-      if (state.selectedId !== cascadeId) return;
+      const older = await wsClient.fetchSnapshot(cascadeId, {
+        beforeIdx,
+        limit: 80,
+        onMeta: (m) => {
+          pageMeta = m;
+        },
+      });
+      if (
+        !older ||
+        typeof older !== 'object' ||
+        (typeof older.cascadeId === 'string' && older.cascadeId.trim() && older.cascadeId.trim() !== cascadeId)
+      ) {
+        return;
+      }
+      const liveConnGen = getCurrentConnectionGeneration();
+      if (
+        pageMeta &&
+        Number.isInteger(pageMeta.connectionGeneration) &&
+        liveConnGen !== null &&
+        pageMeta.connectionGeneration !== liveConnGen
+      ) {
+        return;
+      }
+      if (state.selectedId !== cascadeId || selGen !== selectionGeneration) return;
       const cur = state.snapshots.get(cascadeId);
       const refs = getWorkspaceRefs?.();
       const prevScrollHeight = refs?.timeline?.scrollHeight || 0;
@@ -205,6 +266,7 @@ export function createTapSessionController({
       const mergedSteps = mergeStepsByIdx(olderReconciled, cur?.steps);
       state.snapshots.set(cascadeId, {
         ...(cur || older),
+        cascadeId,
         steps: mergedSteps,
         hasMore: Boolean(older?.hasMore),
         nextBeforeIdx: older?.hasMore && Number.isInteger(older?.nextBeforeIdx) ? older.nextBeforeIdx : null,
@@ -216,7 +278,7 @@ export function createTapSessionController({
         refs.timeline.scrollTop = prevScrollTop + delta;
       }
     } catch (err) {
-      if (state.selectedId === cascadeId) {
+      if (state.selectedId === cascadeId && selGen === selectionGeneration) {
         state.loadingOlderCid = '';
         state.actionError = `加载更早消息失败：${err?.message || '请稍后重试'}`;
         renderDetailTimeline();
@@ -232,18 +294,40 @@ export function createTapSessionController({
 
   async function fetchAndRenderSnapshot(cascadeId) {
     if (!wsClient || !cascadeId) return;
+    const selGen = selectionGeneration;
+    const connGen = getCurrentConnectionGeneration();
+    let snapMeta = null;
     state.snapshotLoading = true;
     state.snapshotError = '';
     if (state.selectedId === cascadeId) renderDetailTimeline();
     try {
-      const snap = await wsClient.fetchSnapshot(cascadeId, { limit: 40 });
-      applySnapshot(cascadeId, snap);
+      const snap = await wsClient.fetchSnapshot(cascadeId, {
+        limit: 40,
+        trackHead: true,
+        onMeta: (m) => {
+          snapMeta = m;
+        },
+      });
+      const meta = snapMeta || {
+        ...(connGen !== null ? { connectionGeneration: connGen } : {}),
+        selectionGeneration: selGen,
+        requestedCid: cascadeId,
+      };
+      applySnapshot(cascadeId, snap, meta);
     } catch (err) {
-      if (state.selectedId === cascadeId) {
+      if (
+        state.selectedId === cascadeId &&
+        selGen === selectionGeneration &&
+        (connGen === null || connGen === getCurrentConnectionGeneration())
+      ) {
         state.snapshotError = String(err?.message || '获取会话快照失败');
       }
     } finally {
-      if (state.selectedId === cascadeId) {
+      if (
+        state.selectedId === cascadeId &&
+        selGen === selectionGeneration &&
+        (connGen === null || connGen === getCurrentConnectionGeneration())
+      ) {
         state.snapshotLoading = false;
         renderDetailTimeline();
         renderStudioPanels();
@@ -262,12 +346,26 @@ export function createTapSessionController({
       pendingForceOverview = false;
       if (state.selectedId && wsClient) {
         const targetId = state.selectedId;
+        const selGen = selectionGeneration;
+        const connGen = getCurrentConnectionGeneration();
+        let snapMeta = null;
         if (forceOv || Date.now() - lastOverviewRefreshAt > 1200) refreshStudioOverview(targetId);
         wsClient
-          .fetchSnapshot(targetId, { limit: 60 })
+          .fetchSnapshot(targetId, {
+            limit: 60,
+            trackHead: true,
+            onMeta: (m) => {
+              snapMeta = m;
+            },
+          })
           .then((snap) => {
-            applySnapshot(targetId, snap);
-            if (state.selectedId === targetId) {
+            const meta = snapMeta || {
+              ...(connGen !== null ? { connectionGeneration: connGen } : {}),
+              selectionGeneration: selGen,
+              requestedCid: targetId,
+            };
+            if (applySnapshot(targetId, snap, meta) && state.selectedId === targetId && selGen === selectionGeneration) {
+              state.snapshotLoading = false;
               renderDetailTimeline();
               syncComposerControls();
             }
@@ -302,6 +400,8 @@ export function createTapSessionController({
       state.actionNotice = '';
       resetCancelConfirm();
     }
+    selectionGeneration += 1;
+    const selGen = selectionGeneration;
     state.selectedId = cascadeId;
     state.mobileView = 'detail';
     alertManager.markRead(cascadeId);
@@ -311,31 +411,69 @@ export function createTapSessionController({
     renderWorkspace();
 
     if (!wsClient) return;
+    const connGen = getCurrentConnectionGeneration();
+    let watchMeta = null;
     // Dispatch snapshot & watch FIRST so timeline payload is never queued behind secondary metadata RPCs
-    const watchPromise = wsClient.watchConversation(cascadeId);
+    const watchPromise = wsClient.watchConversation(cascadeId, {
+      selectionGeneration: selGen,
+      onMeta: (m) => {
+        watchMeta = m;
+      },
+    });
     refreshStudioOverview(cascadeId);
     refreshModels(cascadeId);
     try {
       const snap = await watchPromise;
-      if (snap && state.selectedId === cascadeId) {
-        applySnapshot(cascadeId, snap);
+      const meta = watchMeta || {
+        ...(connGen !== null ? { connectionGeneration: connGen } : {}),
+        selectionGeneration: selGen,
+        requestedCid: cascadeId,
+      };
+      if (
+        snap &&
+        state.selectedId === cascadeId &&
+        selGen === selectionGeneration &&
+        (connGen === null || connGen === getCurrentConnectionGeneration())
+      ) {
+        const applied = applySnapshot(cascadeId, snap, meta);
+        if (applied) {
+          state.snapshotLoading = false;
+          renderDetailTimeline();
+          syncComposerControls();
+          if (snap.resumeState === undefined) {
+            wsClient
+              .fetchResumeState(cascadeId)
+              .then((rs) => {
+                if (
+                  state.selectedId === cascadeId &&
+                  selGen === selectionGeneration &&
+                  (connGen === null || connGen === getCurrentConnectionGeneration()) &&
+                  rs
+                ) {
+                  state.resumeState = rs;
+                  syncComposerControls();
+                }
+              })
+              .catch(() => {});
+          }
+        }
+      } else if (
+        !snap &&
+        state.selectedId === cascadeId &&
+        selGen === selectionGeneration &&
+        state.snapshots.has(cascadeId) &&
+        state.snapshotLoading
+      ) {
         state.snapshotLoading = false;
         renderDetailTimeline();
         syncComposerControls();
-        if (snap.resumeState === undefined) {
-          wsClient
-            .fetchResumeState(cascadeId)
-            .then((rs) => {
-              if (state.selectedId === cascadeId && rs) {
-                state.resumeState = rs;
-                syncComposerControls();
-              }
-            })
-            .catch(() => {});
-        }
       }
     } catch (err) {
-      if (state.selectedId === cascadeId) {
+      if (
+        state.selectedId === cascadeId &&
+        selGen === selectionGeneration &&
+        (connGen === null || connGen === getCurrentConnectionGeneration())
+      ) {
         state.snapshotLoading = false;
         state.snapshotError = String(err?.message || '加载会话失败');
         renderDetailTimeline();
@@ -498,8 +636,11 @@ export function createTapSessionController({
       wsClient.dispose();
       wsClient = null;
     }
+    acceptedHeadSerialByCid.clear();
+    maxObservedConnGen = 0;
     renderWorkspace();
     wsClient = createRemoteWsClient(state.identity, {
+      initialSelectionGeneration: selectionGeneration,
       onStatus: (status, detail) => {
         state.wsStatus = status;
         state.wsDetail = detail || '';
@@ -585,9 +726,10 @@ export function createTapSessionController({
         renderDetailTimeline();
       },
       onEpochReset: () => refreshAllData(),
+      onResyncRequired: () => refreshAllData(),
       onDelta: handleTapDelta,
-      onSnapshot: (cid, snap) => {
-        applySnapshot(cid, snap);
+      onSnapshot: (cid, snap, meta) => {
+        if (!applySnapshot(cid, snap, meta)) return;
         if (state.selectedId === cid) {
           state.snapshotLoading = false;
           renderDetailTimeline();

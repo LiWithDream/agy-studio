@@ -311,8 +311,18 @@ export async function attachTarget(page, endpoint, opts = {}) {
       issueRpcAuth && page.type === 'page' ? entry.rpcSessionId : ''
     );
     if (!scriptSource) return;
+    const targetBundleHash = getBundleHash();
     const evalRes = await evalInHostContext(scriptSource, true).catch(() => null);
-    entry.injectedBundleHash = getBundleHash();
+    const evalFailed = Boolean(
+      !evalRes || evalRes.error || evalRes.exceptionDetails || evalRes.result?.exceptionDetails
+    );
+    if (evalFailed) {
+      if (entry.injectedBundleHash === targetBundleHash) {
+        entry.injectedBundleHash = '';
+      }
+      return false;
+    }
+    entry.injectedBundleHash = targetBundleHash;
     const resolvedMode = evalRes?.result?.result?.value;
     if (page.type === 'page' && (resolvedMode === 'dark' || resolvedMode === 'light')) {
       targetThemeModes.set(page.id, resolvedMode);
@@ -322,6 +332,7 @@ export async function attachTarget(page, endpoint, opts = {}) {
         runtimeState.onHostTargetInjected?.(entry);
       } catch {}
     }
+    return true;
   };
 
   entry.checkAndInject = async (force = false) => {

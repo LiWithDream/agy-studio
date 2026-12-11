@@ -26,6 +26,86 @@ export const SAFE_FINGERPRINT_RE = /^(?:chat|wt|rot):[A-Za-z0-9._:-]{4,140}$/;
 
 const RULE_HEALTH_CACHE_MAX = 64;
 const ruleHealthCache = new Map();
+const CANON_ROOT_CACHE_MAX = 128;
+const CANON_SUBDIR_TTL_MS = 5_000;
+const canonicalRepoRootCache = new Map();
+const CATALOG_CACHE_MAX = 32;
+const maintenanceCatalogCache = new Map();
+
+function fastFsStamp(filePath) {
+  if (!filePath) return 'none';
+  try {
+    const st = fs.statSync(filePath, { throwIfNoEntry: false });
+    if (!st) return 'missing';
+    return `${st.isDirectory() ? 'd' : 'f'}:${Math.trunc(st.mtimeMs)}:${st.size}:${st.ino || 0}`;
+  } catch {
+    return 'err';
+  }
+}
+
+export function invalidateMaintenanceCatalogCache() {
+  canonicalRepoRootCache.clear();
+  maintenanceCatalogCache.clear();
+}
+
+export function computeMaintenanceCatalogSig({ registryFile = '', nativeProjectsDir = '', authorizedDirs = null } = {}) {
+  const parts = [];
+  if (Array.isArray(authorizedDirs)) {
+    const authNorm = authorizedDirs
+      .map((d) => String(d || '').trim())
+      .filter(Boolean)
+      .map((d) => `${d}=${fastFsStamp(d)}|${fastFsStamp(path.join(d, '.git'))}`);
+    parts.push(`auth:${authNorm.join(',')}`);
+  } else {
+    parts.push(`reg:${registryFile}:${fastFsStamp(registryFile)}`);
+  }
+  const dirStamp = fastFsStamp(nativeProjectsDir);
+  parts.push(`ndir:${nativeProjectsDir}:${dirStamp}`);
+  if (nativeProjectsDir && dirStamp !== 'missing' && dirStamp !== 'err' && dirStamp !== 'none') {
+    try {
+      const files = fs
+        .readdirSync(nativeProjectsDir, { withFileTypes: true })
+        .filter((e) => (e.isFile() || e.isSymbolicLink()) && e.name.endsWith('.json'))
+        .map((e) => e.name)
+        .sort();
+      for (const name of files) {
+        parts.push(`${name}:${fastFsStamp(path.join(nativeProjectsDir, name))}`);
+      }
+    } catch {
+      parts.push('ndir:readerr');
+    }
+  }
+  return parts.join('|');
+}
+
+export function getCachedMaintenanceCatalog(cacheKey, sig) {
+  const hit = maintenanceCatalogCache.get(cacheKey);
+  if (!hit || hit.sig !== sig) return null;
+  for (const [dirPath, dirStamp, gitStamp] of hit.entryStamps) {
+    if (fastFsStamp(dirPath) !== dirStamp || fastFsStamp(path.join(dirPath, '.git')) !== gitStamp) {
+      maintenanceCatalogCache.delete(cacheKey);
+      return null;
+    }
+  }
+  maintenanceCatalogCache.delete(cacheKey);
+  maintenanceCatalogCache.set(cacheKey, hit);
+  return hit.value;
+}
+
+export function setCachedMaintenanceCatalog(cacheKey, sig, value) {
+  if (!cacheKey || !sig || !value) return;
+  const entryStamps = (Array.isArray(value.list) ? value.list : []).map((entry) => [
+    entry.dirPath,
+    fastFsStamp(entry.dirPath),
+    fastFsStamp(path.join(entry.dirPath, '.git')),
+  ]);
+  maintenanceCatalogCache.delete(cacheKey);
+  if (maintenanceCatalogCache.size >= CATALOG_CACHE_MAX) {
+    const oldest = maintenanceCatalogCache.keys().next().value;
+    if (oldest !== undefined) maintenanceCatalogCache.delete(oldest);
+  }
+  maintenanceCatalogCache.set(cacheKey, { sig, entryStamps, value });
+}
 
 function readJsonWithFs(filePath, fallback, fsImpl = fs) {
   if (!fsImpl || fsImpl === fs) return readJsonOrFallback(filePath, fallback);
@@ -64,23 +144,64 @@ export function resolveCanonicalRepoRoot(dirPath, { fsImpl = fs } = {}) {
   const raw = String(dirPath || '').trim();
   if (!raw) return { canonicalRoot: '', normKey: '', isLinkedWorktree: false };
   const resolved = path.resolve(raw);
+  const useCache = fsImpl === fs;
+  const dotGitPath = path.join(resolved, '.git');
+  let dirStamp = '';
+  let dotGitStamp = '';
+  if (useCache) {
+    dirStamp = fastFsStamp(resolved);
+    dotGitStamp = fastFsStamp(dotGitPath);
+    const cached = canonicalRepoRootCache.get(resolved);
+    if (cached && cached.dirStamp === dirStamp && cached.dotGitStamp === dotGitStamp) {
+      const canonGitOk = !cached.canonGitPath || fastFsStamp(cached.canonGitPath) === cached.canonGitStamp;
+      const ttlOk = dotGitStamp !== 'missing' || Date.now() - cached.ts <= CANON_SUBDIR_TTL_MS;
+      if (canonGitOk && ttlOk) {
+        canonicalRepoRootCache.delete(resolved);
+        canonicalRepoRootCache.set(resolved, cached);
+        return cached.value;
+      }
+    }
+  }
+
+  let value;
+  let canonGitPath = '';
   try {
     const roots = findGitRootsNoSpawn(resolved, { fsImpl });
     if (roots?.mainRoot) {
       const canonicalRoot = getRealPathPreserveCase(roots.mainRoot);
-      return {
+      canonGitPath = path.join(canonicalRoot, '.git');
+      value = {
         canonicalRoot,
         normKey: normalizeRealPath(canonicalRoot),
         isLinkedWorktree: Boolean(roots.isLinkedWorktree),
       };
     }
   } catch {}
-  const fallbackRoot = getRealPathPreserveCase(resolved);
-  return {
-    canonicalRoot: fallbackRoot,
-    normKey: normalizeRealPath(fallbackRoot),
-    isLinkedWorktree: false,
-  };
+  if (!value) {
+    const fallbackRoot = getRealPathPreserveCase(resolved);
+    value = {
+      canonicalRoot: fallbackRoot,
+      normKey: normalizeRealPath(fallbackRoot),
+      isLinkedWorktree: false,
+    };
+  }
+
+  if (useCache) {
+    canonicalRepoRootCache.delete(resolved);
+    if (canonicalRepoRootCache.size >= CANON_ROOT_CACHE_MAX) {
+      const oldest = canonicalRepoRootCache.keys().next().value;
+      if (oldest !== undefined) canonicalRepoRootCache.delete(oldest);
+    }
+    canonicalRepoRootCache.set(resolved, {
+      dirStamp,
+      dotGitStamp,
+      canonGitPath,
+      canonGitStamp: canonGitPath ? fastFsStamp(canonGitPath) : '',
+      ts: Date.now(),
+      value,
+    });
+  }
+  return value;
 }
 
 export function chatFingerprint(cid) {

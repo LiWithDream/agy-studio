@@ -24,6 +24,7 @@ import {
   readCompletedCheckpointWatermark,
   readValidCheckpointCount,
 } from '../../core/shared/auto-compact-core.mjs';
+import { withReadOnlySqlite } from '../../core/shared/sqlite-readonly.mjs';
 import {
   buildPinnedHooksJsonForPlugin,
   extractPluginHookNodeBin,
@@ -616,12 +617,15 @@ export function verifyLiveScheduleStepDecoder(
   let scheduleRows = 0;
   for (const item of candidates) {
     if (checkedRows >= 10) break;
-    let db = null;
     try {
-      db = new DatabaseSync(item.full, { readOnly: true, timeout: 30 });
-      const rows = db
-        .prepare('SELECT step_payload FROM steps WHERE step_type = 132 AND step_payload IS NOT NULL ORDER BY idx DESC LIMIT 5')
-        .all();
+      const rows = withReadOnlySqlite(
+        item.full,
+        (db) =>
+          db
+            .prepare('SELECT step_payload FROM steps WHERE step_type = 132 AND step_payload IS NOT NULL ORDER BY idx DESC LIMIT 5')
+            .all(),
+        { timeoutMs: 30 }
+      );
       for (const r of rows) {
         if (checkedRows >= 10) break;
         checkedRows += 1;
@@ -631,12 +635,7 @@ export function verifyLiveScheduleStepDecoder(
           if (name === 'schedule') scheduleRows += 1;
         }
       }
-    } catch {
-    } finally {
-      try {
-        db?.close();
-      } catch {}
-    }
+    } catch {}
   }
 
   const status = checkedRows === 0 ? 'no_samples' : decodedOk > 0 ? 'verified' : 'unverified';

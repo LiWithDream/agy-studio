@@ -170,6 +170,18 @@ export function createTapSessionController({
     headRefreshByCid.clear();
   }
 
+  function clearExternalInFlight(cid, { connGen = getCurrentConnectionGeneration(), selGen = selectionGeneration } = {}) {
+    if (!cid) return false;
+    const entry = headRefreshByCid.get(cid);
+    if (!entry || entry.externalInFlightConnGen === null) return false;
+    const connMatches = connGen === null || entry.externalInFlightConnGen <= connGen;
+    const selMatches = !Number.isInteger(selGen) || entry.externalInFlightSelGen <= selGen;
+    if (!connMatches || !selMatches) return false;
+    entry.externalInFlightConnGen = null;
+    entry.externalInFlightSelGen = 0;
+    return true;
+  }
+
   function isHeadRefreshActive(entry, connGen, selGen) {
     if (!entry) return false;
     if (entry.inFlight) {
@@ -377,6 +389,13 @@ export function createTapSessionController({
       }
     }
     state.snapshots.set(cascadeId, nextSnap);
+    if (!meta?.isPagination) {
+      const metaConnGen = Number.isInteger(meta?.connectionGeneration)
+        ? meta.connectionGeneration
+        : getCurrentConnectionGeneration();
+      const metaSelGen = Number.isInteger(meta?.selectionGeneration) ? meta.selectionGeneration : selectionGeneration;
+      clearExternalInFlight(cascadeId, { connGen: metaConnGen, selGen: metaSelGen });
+    }
     if (state.selectedId === cascadeId) {
       state.resumeState = nextSnap.resumeState ?? null;
     }
@@ -992,6 +1011,7 @@ export function createTapSessionController({
     clearAllHeadRefreshes();
     cancelScheduledStreamRender();
     maxObservedConnGen = 0;
+    activeDesiredCid = '';
     renderWorkspace();
     wsClient = createRemoteWsClient(state.identity, {
       initialSelectionGeneration: selectionGeneration,
@@ -1112,12 +1132,7 @@ export function createTapSessionController({
           ? meta.connectionGeneration
           : getCurrentConnectionGeneration();
         const metaSelGen = Number.isInteger(meta?.selectionGeneration) ? meta.selectionGeneration : selectionGeneration;
-        if (entry && entry.externalInFlightConnGen !== null) {
-          if (metaConnGen === null || entry.externalInFlightConnGen <= metaConnGen) {
-            entry.externalInFlightConnGen = null;
-            entry.externalInFlightSelGen = 0;
-          }
-        }
+        clearExternalInFlight(cid, { connGen: metaConnGen, selGen: metaSelGen });
         const applied = applySnapshot(cid, snap, meta);
         if (applied && state.selectedId === cid) {
           state.snapshotLoading = false;
@@ -1133,14 +1148,26 @@ export function createTapSessionController({
           });
         }
       },
+      onWatchSyncSettled: (cid, meta, info) => {
+        const entry = headRefreshByCid.get(cid);
+        const metaConnGen = Number.isInteger(meta?.connectionGeneration)
+          ? meta.connectionGeneration
+          : getCurrentConnectionGeneration();
+        const metaSelGen = Number.isInteger(meta?.selectionGeneration) ? meta.selectionGeneration : selectionGeneration;
+        const cleared = clearExternalInFlight(cid, { connGen: metaConnGen, selGen: metaSelGen });
+        if (cleared && entry && entry.dirty && !isHeadRefreshActive(entry, metaConnGen, metaSelGen)) {
+          maybeRunTrailingHeadRefresh(cid, entry, info?.applied ? state.snapshots.get(cid) || null : null, {
+            connGen: metaConnGen,
+            selGen: metaSelGen,
+          });
+        }
+      },
       onError: () => {
         if (state.selectedId) {
           const entry = headRefreshByCid.get(state.selectedId);
           const connGen = getCurrentConnectionGeneration();
-          if (entry && entry.externalInFlightConnGen !== null && (connGen === null || entry.externalInFlightConnGen === connGen)) {
-            entry.externalInFlightConnGen = null;
-            entry.externalInFlightSelGen = 0;
-            if (entry.dirty && !isHeadRefreshActive(entry, connGen, selectionGeneration)) {
+          if (clearExternalInFlight(state.selectedId, { connGen, selGen: selectionGeneration })) {
+            if (entry && entry.dirty && !isHeadRefreshActive(entry, connGen, selectionGeneration)) {
               maybeRunTrailingHeadRefresh(state.selectedId, entry, null, {
                 connGen,
                 selGen: selectionGeneration,

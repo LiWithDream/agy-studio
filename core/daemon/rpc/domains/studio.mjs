@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import { PENDING_HOST_SEED_FILE } from '../../env.mjs';
 import { collectOverviewSnapshotAsync } from '../../overview-skills.mjs';
-import { loadStudioPrefs, saveStudioPrefs, saveUiPrefs } from '../../prefs-bundle.mjs';
+import { loadStudioPrefs, saveStudioPrefsAsync, saveUiPrefsAsync } from '../../prefs-bundle.mjs';
 import { defineRpc, defineServiceRpc } from '../registry.mjs';
 
-defineRpc('studio.uiPrefs.save', { handler: (payload) => saveUiPrefs(payload), effects: ['bundle:reinject'] });
+defineRpc('studio.uiPrefs.save', { handler: async (payload) => await saveUiPrefsAsync(payload), effects: ['bundle:reinject'] });
 defineRpc('studio.hostSeed.clear', {
   handler: () => {
     try {
@@ -15,7 +15,7 @@ defineRpc('studio.hostSeed.clear', {
   effects: ['bundle'],
 });
 defineRpc('studio.prefs.get', { handler: () => ({ ok: true, prefs: loadStudioPrefs() }) });
-defineRpc('studio.prefs.save', { handler: (payload) => saveStudioPrefs(payload), effects: ['bundle:reinject'] });
+defineRpc('studio.prefs.save', { handler: async (payload) => await saveStudioPrefsAsync(payload), effects: ['bundle:reinject'] });
 defineRpc('studio.overview.get', { handler: (payload) => collectOverviewSnapshotAsync(payload) });
 defineRpc('studio.usage.get', {
   handler: async (payload) => {

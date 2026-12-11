@@ -919,3 +919,246 @@ test('Step 3A: streaming finish, overlap, and reset reconcile cleanly without du
     else delete globalThis.window;
   }
 });
+
+test('P1 regression: startWorkspaceSession resets activeDesiredCid and overtaken syncWatchOnServer does not deadlock coalesced refreshes', async () => {
+  const identity = await generateTestIdentity('dev-deadlock-fix');
+  const pendingReqs = [];
+  let totalSnapRequests = 0;
+
+  const env = installBrowserMockEnv({
+    autoRespond(sock, msg) {
+      if (msg.type === 'hello') {
+        sock.emitJson({
+          type: 'welcome',
+          epoch: 'ep-dl',
+          seq: 1,
+          health: { hostAttached: true, globalPreset: 2 },
+          conversations: [],
+        });
+      } else if (msg.type === 'req' && msg.method === 'convo.snapshot') {
+        totalSnapRequests += 1;
+        pendingReqs.push({
+          sock,
+          reqId: msg.reqId,
+          params: msg.params,
+          respond(result) {
+            sock.emitJson({ type: 'res', reqId: msg.reqId, ok: true, result });
+          },
+        });
+      } else if (msg.type === 'req') {
+        sock.emitJson({ type: 'res', reqId: msg.reqId, ok: true, result: { ok: true } });
+      }
+    },
+  });
+
+  const makeSnap = (totalSteps) => ({
+    cascadeId: CID_1,
+    status: 'RUNNING',
+    steps: makeTailSteps(Math.max(0, totalSteps - 60), Math.min(60, totalSteps)),
+    totalSteps,
+    lastStepIdx: totalSteps - 1,
+    hasMore: totalSteps > 60,
+    nextBeforeIdx: totalSteps > 60 ? totalSteps - 60 : null,
+    waitingSteps: [],
+    streamingText: '',
+    resumeState: null,
+  });
+
+  const state = createSessionState(identity);
+  const controller = createControllerForTest(state);
+
+  try {
+    // (a) Calling startWorkspaceSession() while state.selectedId is still set must reset activeDesiredCid
+    // so the fresh wsClient (whose desiredWatchId is null) does not arm a phantom externalInFlightConnGen.
+    controller.startWorkspaceSession();
+    await waitFor(() => state.wsStatus === 'connected', { timeout: 2000 });
+
+    const sel1 = controller.selectConversation(CID_1);
+    await waitFor(() => pendingReqs.length === 1, { timeout: 2000 });
+    pendingReqs.shift().respond(makeSnap(1000));
+    await sel1;
+
+    // Restart workspace session while state.selectedId === CID_1
+    totalSnapRequests = 0;
+    controller.startWorkspaceSession();
+    await waitFor(() => env.sockets.length === 2 && state.wsStatus === 'connected', { timeout: 2000 });
+    assert.equal(totalSnapRequests, 0, 'fresh wsClient has no desiredWatchId yet');
+
+    const refreshAfterRestart = controller.refreshAllData();
+    await waitFor(() => pendingReqs.length === 1, { timeout: 2000 });
+    assert.equal(totalSnapRequests, 1, 'coalesced refreshAllData after startWorkspaceSession must NOT deadlock');
+    pendingReqs.shift().respond(makeSnap(1001));
+    await refreshAfterRestart;
+    assert.equal(state.snapshots.get(CID_1)?.totalSteps, 1001);
+
+    // (b1) Uncoalesced snapshot overtakes syncWatchOnServer on the same connectionGeneration:
+    // applySnapshot clears externalInFlightConnGen and syncWatchOnServer early-return does NOT deadlock subsequent refreshes.
+    const sel2 = controller.selectConversation(CID_1);
+    await waitFor(() => pendingReqs.length === 1, { timeout: 2000 });
+    pendingReqs.shift().respond(makeSnap(1002));
+    await sel2;
+
+    totalSnapRequests = 0;
+    env.sockets[1].close(4000, 'network_switch');
+    await waitFor(() => env.sockets.length === 3 && pendingReqs.length === 1, { timeout: 3000 });
+    const watchSyncReq1 = pendingReqs.shift();
+
+    const uncoalescedP = controller.fetchAndRenderSnapshot(CID_1, { coalesce: false, showLoading: false });
+    await waitFor(() => pendingReqs.length === 1, { timeout: 2000 });
+    const uncoalescedReq = pendingReqs.shift();
+
+    // Newer uncoalesced request resolves FIRST -> advances acceptedHeadSerialByCid and applies snapshot
+    uncoalescedReq.respond(makeSnap(1005));
+    await uncoalescedP;
+    assert.equal(state.snapshots.get(CID_1)?.totalSteps, 1005);
+
+    // Older syncWatchOnServer request resolves SECOND -> isHeadSnapshotValid returns false (early return)
+    watchSyncReq1.respond(makeSnap(1003));
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Subsequent coalesced refresh must NOT deadlock
+    const postOvertakeRefresh = controller.refreshAllData();
+    await waitFor(() => pendingReqs.length === 1, { timeout: 2000 });
+    pendingReqs.shift().respond(makeSnap(1006));
+    await postOvertakeRefresh;
+    assert.equal(state.snapshots.get(CID_1)?.totalSteps, 1006);
+
+    // (b2) Even when wsClient.fetchSnapshot(..., { trackHead: true }) overtakes syncWatchOnServer WITHOUT calling
+    // tap-session.applySnapshot, ws-client's onWatchSyncSettled clears externalInFlightConnGen and flushes dirty refreshes.
+    env.sockets[2].close(4000, 'network_switch');
+    await waitFor(() => env.sockets.length === 4 && pendingReqs.length === 1, { timeout: 3000 });
+    const watchSyncReq2 = pendingReqs.shift();
+
+    const rawHeadP = controller.getWsClient().fetchSnapshot(CID_1, { trackHead: true });
+    await waitFor(() => pendingReqs.length === 1, { timeout: 2000 });
+    pendingReqs.shift().respond(makeSnap(1008));
+    await rawHeadP;
+
+    // Queue a coalesced dirty refresh while watchSyncReq2 is still in flight
+    controller.handleTapDelta({
+      kind: 'summaries',
+      data: { changed: [{ id: CID_1, status: 'RUNNING', stepCount: 1010, waitingSteps: [] }] },
+    });
+    assert.equal(pendingReqs.length, 0, 'dirty refresh coalesces while syncWatchOnServer is still pending');
+
+    // Now watchSyncReq2 settles and returns early because rawHeadP overtook its requestSerial ->
+    // onWatchSyncSettled must clear externalInFlightConnGen and immediately flush the dirty trailing refresh.
+    watchSyncReq2.respond(makeSnap(1006));
+    await waitFor(() => pendingReqs.length === 1, { timeout: 2000 });
+    pendingReqs.shift().respond(makeSnap(1010));
+    await waitFor(() => state.snapshots.get(CID_1)?.totalSteps === 1010, { timeout: 2000 });
+  } finally {
+    controller.dispose();
+    env.restore();
+  }
+});
+
+test('P1 regression: open stream <details> in conversation A are never misattributed to conversation B or C on switch', () => {
+  const dom = new JSDOM('<!doctype html><html><body><h2 id="t"></h2><div id="s"></div><div id="tl"></div></body></html>');
+  const prevDoc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const prevWin = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'document', { value: dom.window.document, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'window', { value: dom.window, configurable: true, writable: true });
+
+  try {
+    const doc = dom.window.document;
+    const refs = {
+      detailTitle: doc.getElementById('t'),
+      detailSub: doc.getElementById('s'),
+      timeline: doc.getElementById('tl'),
+    };
+    const cidA = 'cccccccc-cccc-4ccc-8ccc-aaaaaaaaaaaa';
+    const cidB = 'dddddddd-dddd-4ddd-8ddd-bbbbbbbbbbbb';
+    const cidC = 'eeeeeeee-eeee-4eee-8eee-cccccccccccc';
+    const leakSuffix =
+      '\nuser\nThe following is a <SYSTEM_MESSAGE> not actually sent by the user.\n<SYSTEM_MESSAGE>\n[leaked]\n</SYSTEM_MESSAGE>';
+
+    const makeConvoState = (cid, title) => ({
+      id: cid,
+      title,
+      status: 'RUNNING',
+      turnActive: true,
+      waitingSteps: [],
+    });
+    const makeSnap = (cid, label) => ({
+      cascadeId: cid,
+      status: 'RUNNING',
+      turnActive: true,
+      steps: [{ idx: 0, type: 'USER_INPUT', status: 'DONE', text: `Prompt ${label}`, toolCalls: [] }],
+      totalSteps: 1,
+      lastStepIdx: 0,
+      waitingSteps: [],
+    });
+
+    const state = {
+      selectedId: cidA,
+      identity: { role: 'steer' },
+      hostAttached: true,
+      wsStatus: 'connected',
+      conversations: [makeConvoState(cidA, 'Convo A'), makeConvoState(cidB, 'Convo B'), makeConvoState(cidC, 'Convo C')],
+      snapshots: new Map([
+        [cidA, makeSnap(cidA, 'A')],
+        [cidB, makeSnap(cidB, 'B')],
+        [cidC, makeSnap(cidC, 'C')],
+      ]),
+      streams: new Map([
+        [cidA, { stepIdx: 1, text: `Stream A${leakSuffix}`, thinkingText: 'Thinking A', status: 'RUNNING' }],
+        [cidB, { stepIdx: 1, text: `Stream B${leakSuffix}`, thinkingText: 'Thinking B', status: 'RUNNING' }],
+      ]),
+      studioOverview: { studioPrefs: { hideThinkingProse: false, quarantineEosLeaks: true } },
+      snapshotLoading: false,
+      snapshotError: '',
+      approvingHash: '',
+    };
+
+    const render = () => timelineMod.renderDetailTimeline({ state, refs, onSelectConversation: () => {}, onApprove: () => {} });
+
+    // 1. Render A and open both stream <details> folds directly in DOM
+    render();
+    const streamSlot = refs.timeline.querySelector('[data-timeline-slot="stream"]');
+    const thinkA = streamSlot.querySelector('details[data-detail-key="stream-thinking"]');
+    const leakA = streamSlot.querySelector('details[data-detail-key="eosleak:stream"]');
+    assert.ok(thinkA && leakA, 'expected both tracked stream <details> in conversation A');
+    assert.equal(thinkA.open, false);
+    assert.equal(leakA.open, false);
+    thinkA.open = true;
+    leakA.open = true;
+
+    // 2. Switch A -> B (both have live streams): B's stream <details> must remain closed (not misattributed from A)
+    state.selectedId = cidB;
+    render();
+    const thinkB = streamSlot.querySelector('details[data-detail-key="stream-thinking"]');
+    const leakB = streamSlot.querySelector('details[data-detail-key="eosleak:stream"]');
+    assert.ok(thinkB && leakB, 'expected both tracked stream <details> in conversation B');
+    assert.equal(thinkB.open, false, 'conversation A open thinking fold must NOT leak onto conversation B');
+    assert.equal(leakB.open, false, 'conversation A open EOS leak fold must NOT leak onto conversation B');
+
+    // 3. Switch back B -> A: A's own open state was captured under cidA and restored
+    state.selectedId = cidA;
+    render();
+    assert.equal(streamSlot.querySelector('details[data-detail-key="stream-thinking"]').open, true);
+    assert.equal(streamSlot.querySelector('details[data-detail-key="eosleak:stream"]').open, true);
+
+    // 4. Switch A -> C (C has NO live stream -> teardown branch), then start C's stream: C must NOT inherit A's open folds
+    state.selectedId = cidC;
+    render();
+    assert.equal(streamSlot.querySelector('.rc-stream-card'), null);
+
+    state.streams.set(cidC, { stepIdx: 1, text: `Stream C${leakSuffix}`, thinkingText: 'Thinking C', status: 'RUNNING' });
+    render();
+    assert.equal(streamSlot.querySelector('details[data-detail-key="stream-thinking"]').open, false);
+    assert.equal(streamSlot.querySelector('details[data-detail-key="eosleak:stream"]').open, false);
+
+    // 5. Switch back C -> A: A's open folds are still preserved under cidA
+    state.selectedId = cidA;
+    render();
+    assert.equal(streamSlot.querySelector('details[data-detail-key="stream-thinking"]').open, true);
+    assert.equal(streamSlot.querySelector('details[data-detail-key="eosleak:stream"]').open, true);
+  } finally {
+    dom.window.close();
+    if (prevDoc) Object.defineProperty(globalThis, 'document', prevDoc);
+    else delete globalThis.document;
+    if (prevWin) Object.defineProperty(globalThis, 'window', prevWin);
+    else delete globalThis.window;
+  }
+});

@@ -375,14 +375,18 @@ export function createRemoteWsClient(identity, handlers = {}) {
     activeWatchId = cid;
     const snapPromise = request('convo.snapshot', { cascadeId: cid, limit: INITIAL_SNAPSHOT_LIMIT });
     request('convo.watch', { cascadeId: cid, watch: true }).catch(() => {});
+    let applied = false;
+    let error = null;
     try {
       const snap = await snapPromise;
       if (!isHeadSnapshotValid(meta, snap, { requireDesiredWatch: true })) {
         return;
       }
       acceptedHeadSerialByCid.set(cid, meta.requestSerial);
+      applied = true;
       handlers.onSnapshot?.(cid, snap, meta);
     } catch (err) {
+      error = err;
       if (
         disposed ||
         meta.connectionGeneration !== connectionGeneration ||
@@ -392,6 +396,10 @@ export function createRemoteWsClient(identity, handlers = {}) {
         return;
       }
       handlers.onError?.(err);
+    } finally {
+      try {
+        handlers.onWatchSyncSettled?.(cid, meta, { applied, error });
+      } catch {}
     }
   };
 

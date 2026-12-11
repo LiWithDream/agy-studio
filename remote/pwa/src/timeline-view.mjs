@@ -144,7 +144,7 @@ function buildStepTailSig(steps) {
 function patchStreamSlot(streamEl, cache, { cid, hasLiveStreamCard, visibleStreamText, visibleStreamThinking, streamLeak }) {
   if (!hasLiveStreamCard) {
     if (cache.hasLiveStreamCard || streamEl.firstChild) {
-      captureOpenDetailsFromDom(streamEl, cid);
+      if (cache.streamCid) captureOpenDetailsFromDom(streamEl, cache.streamCid);
       clearNode(streamEl);
     }
     cache.hasLiveStreamCard = false;
@@ -173,7 +173,7 @@ function patchStreamSlot(streamEl, cache, { cid, hasLiveStreamCard, visibleStrea
   }
 
   if (!cache.streamNodes || cache.streamCid !== cid || cache.streamNodes.card.parentNode !== streamEl) {
-    captureOpenDetailsFromDom(streamEl, cid);
+    if (cache.streamCid) captureOpenDetailsFromDom(streamEl, cache.streamCid);
     clearNode(streamEl);
     const head = el(
       'div',

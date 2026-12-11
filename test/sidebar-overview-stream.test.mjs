@@ -130,6 +130,170 @@ test('computeSidebarProjectAllocation balances 4/8 budgets, protects priority ch
   );
   assert.equal(unl.items[0].visibleChats.length, 12);
   assert.equal(unl.items[0].hiddenCount, 0);
+  assert.equal(unl.items[0].canCollapseToCompact, false);
+
+  // 6. Active (running/subagent/pending) + unread + recent (<=24h) weighted allocation under 5/10:
+  // Active project gets up to maxPerProject (5) instead of flat equal split with dormant projects (3d-10d stale).
+  const nowSec = 1_800_000_000;
+  const mkAgedChats = (prefix, agesSec, overrides = {}) =>
+    agesSec.map((age, i) => ({
+      id: `${prefix}-${i + 1}`,
+      title: `${prefix} Chat ${i + 1}`,
+      updatedAt: nowSec - age,
+      status: overrides[i] || null,
+    }));
+
+  const weighted = computeSidebarProjectAllocation(
+    [
+      {
+        id: 'maga',
+        collapsed: false,
+        expandedOverride: false,
+        chats: mkAgedChats('maga', [60, 120, 600, 3600, 7200, 10800, 200000], {
+          0: { kind: 'running', subkind: 'subagent' },
+          1: { kind: 'unread', subkind: 'dot' },
+        }),
+      },
+      { id: 'opencode', collapsed: false, expandedOverride: false, chats: mkAgedChats('oc', [30 * 3600, 32 * 3600, 40 * 3600]) },
+      { id: 'sscl', collapsed: false, expandedOverride: false, chats: mkAgedChats('sscl', [72 * 3600, 90 * 3600, 100 * 3600]) },
+      { id: 'xiaomi', collapsed: false, expandedOverride: false, chats: mkAgedChats('xm', [150 * 3600, 160 * 3600]) },
+      { id: 'creative', collapsed: false, expandedOverride: false, chats: mkAgedChats('cr', [155 * 3600, 180 * 3600]) },
+      { id: 'cluster', collapsed: false, expandedOverride: false, chats: mkAgedChats('cl', [220 * 3600, 240 * 3600]) },
+      { id: 'boundary', collapsed: false, expandedOverride: false, chats: mkAgedChats('bd', [260 * 3600]) },
+    ],
+    { maxPerProject: 5, maxTotal: 10, nowSec }
+  );
+  assert.deepEqual(
+    weighted.items.map((x) => x.visibleChats.length),
+    [5, 1, 1, 1, 1, 1, 0]
+  );
+  assert.equal(weighted.totalVisible, 10);
+  assert.equal(weighted.attentionTotal, 2);
+
+  // 7. Two active projects (MAGA + LeVi with subagent/timer) under 5/12 take 5 + 4; dormant projects share remaining 3 by recency
+  const dualActive = computeSidebarProjectAllocation(
+    [
+      {
+        id: 'maga',
+        collapsed: false,
+        expandedOverride: false,
+        chats: mkAgedChats('maga', [30, 60, 90, 1200, 7200, 14400, 200000], {
+          0: { kind: 'running', subkind: 'orbit' },
+          1: { kind: 'running', subkind: 'orbit' },
+          2: { kind: 'running', subkind: 'subagent' },
+        }),
+      },
+      {
+        id: 'levi',
+        collapsed: false,
+        expandedOverride: false,
+        chats: mkAgedChats('levi', [300, 600, 1000, 12 * 3600, 30 * 3600, 35 * 3600], {
+          0: { kind: 'running', subkind: 'subagent' },
+          2: { kind: 'running', subkind: 'timer' },
+        }),
+      },
+      { id: 'old-first', collapsed: false, expandedOverride: false, chats: mkAgedChats('of', [260 * 3600, 270 * 3600]) },
+      { id: 'mid-1d', collapsed: false, expandedOverride: false, chats: mkAgedChats('m1', [26 * 3600, 30 * 3600]) },
+      { id: 'mid-3d', collapsed: false, expandedOverride: false, chats: mkAgedChats('m3', [72 * 3600, 80 * 3600]) },
+      { id: 'mid-6d', collapsed: false, expandedOverride: false, chats: mkAgedChats('m6', [150 * 3600, 160 * 3600]) },
+    ],
+    { maxPerProject: 5, maxTotal: 12, nowSec }
+  );
+  assert.deepEqual(
+    dualActive.items.map((x) => x.visibleChats.length),
+    [5, 4, 0, 1, 1, 1],
+    'active projects claim 5 + 4 and fresher dormant projects beat older dormant ones even when listed later'
+  );
+
+  // 8. Unread chats receive priority protection inside a project & hiddenStatus reports excess unread/running
+  const unreadPrio = computeSidebarProjectAllocation(
+    [
+      {
+        id: 'p-unread',
+        collapsed: false,
+        expandedOverride: false,
+        chats: mkAgedChats('u', [60, 120, 180, 240, 300, 360], {
+          3: { kind: 'unread', subkind: 'dot' },
+          4: { kind: 'unread', subkind: 'dot' },
+          5: { kind: 'running', subkind: 'command' },
+        }),
+      },
+    ],
+    { maxPerProject: 3, maxTotal: 8, nowSec }
+  );
+  assert.deepEqual(
+    unreadPrio.items[0].visibleChats.map((c) => c.id),
+    ['u-4', 'u-5', 'u-6'],
+    'running + unread chats beat read idle chats in head'
+  );
+  assert.deepEqual(unreadPrio.items[0].hiddenStatus, {
+    pending: 0,
+    pendingSubkind: null,
+    running: 0,
+    runningSubkind: '',
+    unread: 0,
+  });
+
+  const excessHidden = computeSidebarProjectAllocation(
+    [
+      {
+        id: 'p-busy',
+        collapsed: false,
+        expandedOverride: false,
+        chats: mkAgedChats('b', [60, 120, 180, 240, 300], {
+          0: { kind: 'pending', subkind: 'terminal' },
+          1: { kind: 'running', subkind: 'subagent' },
+          2: { kind: 'running', subkind: 'timer' },
+          3: { kind: 'unread', subkind: 'dot' },
+          4: { kind: 'unread', subkind: 'dot' },
+        }),
+      },
+    ],
+    { maxPerProject: 2, maxTotal: 8, nowSec }
+  );
+  assert.deepEqual(excessHidden.items[0].visibleChats.map((c) => c.id), ['b-1', 'b-2']);
+  assert.equal(excessHidden.items[0].hiddenStatus.running, 1);
+  assert.equal(excessHidden.items[0].hiddenStatus.unread, 2);
+
+  // 9. activeId in an already-visible dormant project does NOT steal extra slots or shift allocation
+  const activeStableA = computeSidebarProjectAllocation(
+    [
+      { id: 'maga', collapsed: false, expandedOverride: false, chats: mkAgedChats('maga', [60, 120, 180, 240, 300, 360], { 0: { kind: 'running', subkind: 'orbit' } }) },
+      { id: 'sscl', collapsed: false, expandedOverride: false, chats: mkAgedChats('sscl', [72 * 3600, 80 * 3600, 90 * 3600, 100 * 3600]) },
+      { id: 'old', collapsed: false, expandedOverride: false, chats: mkAgedChats('old', [120 * 3600, 130 * 3600, 140 * 3600, 150 * 3600]) },
+    ],
+    { maxPerProject: 5, maxTotal: 8, activeId: 'maga-1', nowSec }
+  );
+  const activeStableB = computeSidebarProjectAllocation(
+    [
+      { id: 'maga', collapsed: false, expandedOverride: false, chats: mkAgedChats('maga', [60, 120, 180, 240, 300, 360], { 0: { kind: 'running', subkind: 'orbit' } }) },
+      { id: 'sscl', collapsed: false, expandedOverride: false, chats: mkAgedChats('sscl', [72 * 3600, 80 * 3600, 90 * 3600, 100 * 3600]) },
+      { id: 'old', collapsed: false, expandedOverride: false, chats: mkAgedChats('old', [120 * 3600, 130 * 3600, 140 * 3600, 150 * 3600]) },
+    ],
+    { maxPerProject: 5, maxTotal: 8, activeId: 'sscl-1', nowSec }
+  );
+  assert.deepEqual(
+    activeStableA.items.map((x) => x.visibleChats.length),
+    [5, 2, 1]
+  );
+  assert.deepEqual(
+    activeStableB.items.map((x) => x.visibleChats.length),
+    [5, 2, 1],
+    'clicking an already-visible dormant chat preserves exact slot counts without sidebar jumping'
+  );
+
+  // 10. canCollapseToCompact stays true even when chats.length <= maxPerProject if compact mode caps via maxTotal
+  const smallOverride = computeSidebarProjectAllocation(
+    [
+      { id: 'maga', collapsed: false, expandedOverride: false, chats: mkAgedChats('maga', [60, 120, 180, 240, 300, 360], { 0: { kind: 'running', subkind: 'orbit' } }) },
+      { id: 'opencode', collapsed: false, expandedOverride: true, chats: mkAgedChats('oc', [30 * 3600, 32 * 3600, 34 * 3600, 36 * 3600, 38 * 3600]) },
+      { id: 'sscl', collapsed: false, expandedOverride: false, chats: mkAgedChats('sscl', [72 * 3600, 80 * 3600]) },
+    ],
+    { maxPerProject: 5, maxTotal: 7, nowSec }
+  );
+  assert.equal(smallOverride.items[1].visibleChats.length, 5);
+  assert.equal(smallOverride.items[1].canCollapseToCompact, true);
+  assert.equal(smallOverride.expandedOverrideCount, 1);
 });
 
 test('usage tier classification & logarithmic bar spread differentiate 366k / 36.6M / 1.19B', async () => {

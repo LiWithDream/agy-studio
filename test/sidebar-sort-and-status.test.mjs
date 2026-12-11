@@ -738,6 +738,168 @@ test('built user/custom.js enforces sidebar anti-jump sort controls and 5-state 
   });
 });
 
+test('built user/custom.js resets expanded projects to compact on collapse, weights active/unread projects, and updates collapsed badges live', async () => {
+  const customJsSrc = fs.readFileSync(path.join(REPO, 'user', 'custom.js'), 'utf8');
+  const { JSDOM } = await import('jsdom');
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  const mkSummary = (projectId, title, ageSec, extra = {}) => ({
+    annotations: {
+      title,
+      lastUserViewTime: { seconds: extra.unread ? nowSec - ageSec - 300 : nowSec },
+      ...(extra.unread ? { markedAsUnread: true } : {}),
+    },
+    lastModifiedTime: { seconds: nowSec - ageSec },
+    trajectoryMetadata: { projectId },
+    status: extra.status ?? 1,
+    hasRunningSubagents: Boolean(extra.subagent),
+  });
+
+  const summaries = {
+    // Active project p-hot: 7 chats (1 subagent + 1 unread + 5 recent)
+    'hot-1': mkSummary('p-hot', 'Hot Subagent Chat', 60, { subagent: true }),
+    'hot-2': mkSummary('p-hot', 'Hot Unread Chat', 120, { unread: true }),
+    'hot-3': mkSummary('p-hot', 'Hot Recent 3', 600),
+    'hot-4': mkSummary('p-hot', 'Hot Recent 4', 1200),
+    'hot-5': mkSummary('p-hot', 'Hot Recent 5', 1800),
+    'hot-6': mkSummary('p-hot', 'Hot Recent 6', 2400),
+    'hot-7': mkSummary('p-hot', 'Hot Older 7', 72 * 3600),
+    // Mid dormant project p-mid: 4 chats (<= maxPerProject=5, 30h stale)
+    'mid-1': mkSummary('p-mid', 'Mid Chat 1', 30 * 3600),
+    'mid-2': mkSummary('p-mid', 'Mid Chat 2', 32 * 3600),
+    'mid-3': mkSummary('p-mid', 'Mid Chat 3', 34 * 3600),
+    'mid-4': mkSummary('p-mid', 'Mid Chat 4', 36 * 3600),
+    // Stale projects p-cold1..p-cold5 (3d..10d stale)
+    'c1-1': mkSummary('p-cold1', 'Cold1 Chat 1', 72 * 3600),
+    'c1-2': mkSummary('p-cold1', 'Cold1 Chat 2', 80 * 3600),
+    'c2-1': mkSummary('p-cold2', 'Cold2 Chat 1', 96 * 3600),
+    'c3-1': mkSummary('p-cold3', 'Cold3 Chat 1', 120 * 3600),
+    'c4-1': mkSummary('p-cold4', 'Cold4 Chat 1', 160 * 3600),
+    'c5-1': mkSummary('p-cold5', 'Cold5 Chat 1', 240 * 3600),
+    'c5-2': mkSummary('p-cold5', 'Cold5 Chat 2', 260 * 3600),
+  };
+
+  const dom = new JSDOM(
+    `<!doctype html><html data-agy-sb-cap="1" data-agy-sb-cap-per="5" data-agy-sb-cap-total="10"><body><div id="root">
+      <div class="bg-sidebar">
+        <div class="sb-grand flex-1 overflow-y-auto flex flex-col">
+          <div class="sb-parent w-full relative">
+            <div data-testid="conversation-list-sidebar">
+              <div class="w-full relative" style="height: 300px;">
+                <div data-index="0" style="position: absolute; transform: translateY(0px);">
+                  <div data-testid="section-header"><span>Projects</span><button data-testid="sidebar-add-project-button"></button></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div id="antigravity.agentSidePanelInputBox"><textarea></textarea></div>
+    </div></body></html>`,
+    { url: 'http://127.0.0.1/', pretendToBeVisual: true, runScripts: 'outside-only' }
+  );
+
+  await withDomGlobals(dom, async () => {
+    const { window } = dom;
+    const doc = window.document;
+    const listeners = new Set();
+    const storeState = {
+      sidebarProjects: {
+        projects: [
+          { id: 'p-hot', name: 'HotProj', folderUris: ['file:///tmp/hot'], archived: false },
+          { id: 'p-mid', name: 'MidProj', folderUris: ['file:///tmp/mid'], archived: false },
+          { id: 'p-cold1', name: 'Cold1', folderUris: ['file:///tmp/c1'], archived: false },
+          { id: 'p-cold2', name: 'Cold2', folderUris: ['file:///tmp/c2'], archived: false },
+          { id: 'p-cold3', name: 'Cold3', folderUris: ['file:///tmp/c3'], archived: false },
+          { id: 'p-cold4', name: 'Cold4', folderUris: ['file:///tmp/c4'], archived: false },
+          { id: 'p-cold5', name: 'Cold5', folderUris: ['file:///tmp/c5'], archived: false },
+        ],
+      },
+      trajectorySummaries: {
+        summaries,
+        indexes: { sidebar: Object.keys(summaries) },
+      },
+    };
+    const store = {
+      getState: () => storeState,
+      subscribe: (fn) => {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+      dispatch: () => {},
+    };
+    doc.querySelector('[data-testid="conversation-list-sidebar"]').firstElementChild.__reactFiber$sb = {
+      memoizedProps: {
+        sidebarStore: store,
+        sidebarRouter: { state: { location: { pathname: '/' } }, navigate: () => {} },
+        sidebarActions: {},
+      },
+    };
+
+    const waitFor = async (cond, timeoutMs = 1500) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (cond()) return true;
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      return Boolean(cond());
+    };
+
+    window.ctx = { modules: { i18n: true, claudeUxHideSidebarProjects: false, claudeUxFolderStatus: true, claudeUxProjects: true }, onCleanup: () => {} };
+    window.eval(customJsSrc);
+
+    await waitFor(() => Boolean(doc.querySelector('#ag-claude-sidebar-projects [data-proj-id="p-hot"]')));
+    const sbSec = doc.getElementById('ag-claude-sidebar-projects');
+    const rowCountOf = (pid) => sbSec.querySelectorAll(`[data-proj-id="${pid}"] .ag-sbp-row`).length;
+
+    // 1. Weighted allocation under 5/10: p-hot gets 5, p-mid..p-cold4 get 1 each, oldest p-cold5 gets 0 with "展开全部 2 条"
+    assert.equal(rowCountOf('p-hot'), 5, 'active project gets full per-project cap (5) under 5/10');
+    assert.equal(rowCountOf('p-mid'), 1);
+    assert.equal(rowCountOf('p-cold5'), 0);
+    const cold5More = sbSec.querySelector('[data-proj-id="p-cold5"] [data-ag-sbp-more-proj="p-cold5"]');
+    assert.ok(cold5More);
+    assert.match(cold5More.textContent, /展开全部 2 条/);
+    assert.equal(sbSec.querySelector('[data-ag-sbp-id="hot-2"]')?.getAttribute('data-status'), 'unread');
+
+    // 2. Expand p-mid (4 chats <= maxPerProject=5) -> shows all 4 + "收起至精简视图" (fixing disappearance bug)
+    sbSec.querySelector('[data-ag-sbp-more-proj="p-mid"]').click();
+    await waitFor(() => rowCountOf('p-mid') === 4);
+    assert.ok(sbSec.querySelector('[data-ag-sbp-less-proj="p-mid"]'), 'Show less button renders even when chats.length <= maxPerProject');
+    assert.equal(sbSec.querySelector('.ag-sbp-budget-pill')?.getAttribute('data-expanded-override'), '1');
+
+    // 3. Collapse p-mid folder -> re-expand -> MUST reset back to compact mode (1 row)
+    sbSec.querySelector('[data-ag-sbp-proj-toggle="p-mid"]').click();
+    await waitFor(() => rowCountOf('p-mid') === 0 && sbSec.querySelector('[data-proj-id="p-mid"] .ag-sbp-proj-hdr-wrap')?.getAttribute('data-collapsed') === 'true');
+    sbSec.querySelector('[data-ag-sbp-proj-toggle="p-mid"]').click();
+    await waitFor(() => rowCountOf('p-mid') === 1);
+    assert.equal(sbSec.querySelector('[data-ag-sbp-less-proj="p-mid"]'), null);
+    assert.ok(sbSec.querySelector('[data-ag-sbp-more-proj="p-mid"]'));
+
+    // 4. Expand p-hot to all 7 chats, then collapse & re-expand top-level Projects section -> resets to compact (5 rows)
+    sbSec.querySelector('[data-ag-sbp-more-proj="p-hot"]').click();
+    await waitFor(() => rowCountOf('p-hot') === 7);
+    sbSec.querySelector('[data-ag-sbp-sec-toggle="projects"]').click();
+    await waitFor(() => sbSec.querySelector('[data-section="projects"]')?.getAttribute('data-collapsed') === '1');
+    sbSec.querySelector('[data-ag-sbp-sec-toggle="projects"]').click();
+    await waitFor(() => rowCountOf('p-hot') === 5);
+    assert.ok(sbSec.querySelector('[data-ag-sbp-more-proj="p-hot"]'));
+
+    // 5. Collapse p-mid and mutate chat status to subagent + unread -> collapsed folder badges & tooltip update live
+    sbSec.querySelector('[data-ag-sbp-proj-toggle="p-mid"]').click();
+    await waitFor(() => sbSec.querySelector('[data-proj-id="p-mid"] .ag-sbp-proj-hdr-wrap')?.getAttribute('data-collapsed') === 'true');
+    assert.equal(sbSec.querySelector('[data-proj-id="p-mid"] .ag-sbp-proj-badges'), null);
+
+    storeState.trajectorySummaries.summaries['mid-1'].hasRunningSubagents = true;
+    storeState.trajectorySummaries.summaries['mid-2'].annotations.markedAsUnread = true;
+    for (const fn of listeners) fn();
+    await waitFor(() => Boolean(sbSec.querySelector('[data-proj-id="p-mid"] .ag-sbp-proj-badges .ag-run-ico-subagent')));
+    assert.ok(sbSec.querySelector('[data-proj-id="p-mid"] .ag-sbp-proj-badges [data-kind="unread"]'));
+    assert.match(sbSec.querySelector('[data-ag-sbp-proj-toggle="p-mid"]').getAttribute('title'), /1 条未读/);
+
+    window.__agClaudeUxDispose();
+  });
+});
+
 test('Unified Recents sidebar updates data-active in-place across conversation switches without innerHTML rebuild', async () => {
   const { JSDOM } = await import('jsdom');
   const customJsSrc = fs.readFileSync(path.join(REPO, 'user', 'custom.js'), 'utf8');

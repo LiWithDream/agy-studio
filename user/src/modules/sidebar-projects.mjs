@@ -1,6 +1,7 @@
 /**
  * Sidebar Projects Smart Cap (default 4 per project / 8 total across Projects)
- * with priority protection (active/pending/running), fair water-filling allocation,
+ * with activity/unread-weighted allocation (protecting pending/running/subagent/unread/activeId
+ * & prioritizing recently active projects over dormant ones), reset-to-compact on collapse,
  * configurable sorting (`recent` / `fixed` / `name` / `usage`), and anti-jump cooldown.
  */
 import {
@@ -31,6 +32,7 @@ const DEFAULT_MAX_TOTAL = 8;
 const DEFAULT_STANDALONE_LIMIT = 8;
 const DEFAULT_SORT_MODE = 'recent';
 const DEFAULT_SORT_COOLDOWN_SEC = 300;
+const RECENT_ACTIVE_WINDOW_SEC = 24 * 3600;
 const VALID_SORT_MODES = new Set(['recent', 'fixed', 'name', 'usage']);
 const VALID_SORT_COOLDOWNS = new Set([0, 60, 300]);
 const USAGE_CACHE_TTL_MS = 25000;
@@ -42,108 +44,192 @@ const svgPlus = (doc) => iconPlus16(13, '1.55', {}, doc);
 const svgSort = (doc) => strokeSvg(12.5, ['M5.2 3.2v9.6M5.2 3.2L3.2 5.2M5.2 3.2l2 2M10.8 12.8V3.2M10.8 12.8l-2-2M10.8 12.8l2-2'], { 'stroke-width': '1.45' }, '0 0 16 16', doc);
 const svgRefresh = (doc) => strokeSvg(12, ['M13 7.5A5 5 0 1 0 11.7 11.4', 'M13.2 4.1v3.4H9.8'], { 'stroke-width': '1.45' }, '0 0 16 16', doc);
 
-function isPriorityChat(chat, activeId) {
-  if (!chat) return false;
-  if (activeId && chat.id === activeId) return true;
+function getChatPriorityTier(chat, activeId) {
+  if (!chat) return 0;
   const kind = chat.status && chat.status.kind;
-  return kind === 'pending' || kind === 'running';
+  if (kind === 'pending') return 4;
+  if (kind === 'running') return 3;
+  if (activeId && chat.id === activeId) return 3;
+  if (kind === 'unread') return 2;
+  return 0;
 }
+
+function summarizeChatStatuses(chats, pickDominant = pickDominantRunningSubkind) {
+  let pending = 0, running = 0, unread = 0;
+  let pendingSubkind = null;
+  const runSubkinds = [];
+  for (const c of chats || []) {
+    const kind = c?.status?.kind;
+    if (kind === 'pending') {
+      pending += 1;
+      if (!pendingSubkind) pendingSubkind = c.status.subkind || null;
+    } else if (kind === 'running') {
+      running += 1;
+      runSubkinds.push(c.status.subkind || 'orbit');
+    } else if (kind === 'unread') {
+      unread += 1;
+    }
+  }
+  return { pending, pendingSubkind, running, runningSubkind: running > 0 ? pickDominant(runSubkinds) : '', unread };
+}
+
+const emptyStatus = () => ({ pending: 0, pendingSubkind: null, running: 0, runningSubkind: '', unread: 0 });
 
 function selectVisibleChatsWithPriority(chats, limit, activeId) {
   const list = Array.isArray(chats) ? chats : [];
   const k = Math.min(list.length, Math.max(0, limit));
   if (k <= 0) return [];
   if (k >= list.length) return list.slice();
+  const ranked = list.map((chat, idx) => ({ idx, tier: getChatPriorityTier(chat, activeId) }));
+  ranked.sort((a, b) => (b.tier !== a.tier ? b.tier - a.tier : a.idx - b.idx));
+  const chosenIdx = new Set(ranked.slice(0, k).map((r) => r.idx));
+  return list.filter((_, idx) => chosenIdx.has(idx));
+}
 
-  const chosenIds = new Set(list.slice(0, k).map((c) => c.id));
-  const urgentTail = list.slice(k).filter((c) => isPriorityChat(c, activeId));
-  if (!urgentTail.length) return list.slice(0, k);
-
-  // Replace lowest-priority tail slots inside head so urgent/active chats stay visible in natural order.
-  let urgentCursor = 0;
-  for (let i = k - 1; i >= 0 && urgentCursor < urgentTail.length; i--) {
-    if (!isPriorityChat(list[i], activeId)) {
-      chosenIds.delete(list[i].id);
-      chosenIds.add(urgentTail[urgentCursor].id);
-      urgentCursor += 1;
+function allocateExpandedProjects(eligible, { perCap, totCap, activeId = '', nowSec = 0 }) {
+  const allocMap = new Map();
+  if (!eligible.length) return allocMap;
+  const isRecent = (chat) => {
+    const ts = Number(chat?.updatedAt || 0);
+    return ts > 0 && nowSec > 0 && nowSec - ts <= RECENT_ACTIVE_WINDOW_SEC;
+  };
+  const profiles = eligible.map((p, displayIdx) => {
+    let pendingCount = 0, runningCount = 0, unreadCount = 0, recentIdleCount = 0, latestUpdatedAt = 0;
+    let hasSeparateActive = false, activeIsRecent = false;
+    for (const c of p.chats) {
+      const ts = Number(c?.updatedAt || 0);
+      if (ts > latestUpdatedAt) latestUpdatedAt = ts;
+      const kind = c?.status?.kind;
+      if (kind === 'pending') pendingCount += 1;
+      else if (kind === 'running') runningCount += 1;
+      else if (activeId && c?.id === activeId) {
+        hasSeparateActive = true;
+        if (isRecent(c)) activeIsRecent = true;
+      }
+      else if (kind === 'unread') unreadCount += 1;
+      else if (isRecent(c)) recentIdleCount += 1;
     }
-  }
-  return list.filter((c) => chosenIds.has(c.id));
+    const maxForProj = Math.min(p.chats.length, perCap);
+    const urgentCount = pendingCount + runningCount;
+    const liveNeed = urgentCount + (hasSeparateActive ? 1 : 0);
+    return {
+      id: p.id,
+      displayIdx,
+      maxForProj,
+      pendingCount,
+      urgentCount,
+      liveNeed,
+      unreadCount,
+      recentIdleCount,
+      attentionCount: urgentCount + unreadCount,
+      recentTotal: Math.min(maxForProj, liveNeed + unreadCount + recentIdleCount),
+      latestUpdatedAt,
+      activityScore: pendingCount * 100 + runningCount * 60 + unreadCount * 35 + (recentIdleCount + (activeIsRecent ? 1 : 0)) * 10,
+    };
+  });
+
+  const byUrgency = profiles.slice().sort(
+    (a, b) =>
+      (b.pendingCount > 0 ? 1 : 0) - (a.pendingCount > 0 ? 1 : 0) ||
+      b.urgentCount - a.urgentCount ||
+      b.unreadCount - a.unreadCount ||
+      b.latestUpdatedAt - a.latestUpdatedAt ||
+      a.displayIdx - b.displayIdx
+  );
+  const byActivity = profiles.slice().sort(
+    (a, b) => b.activityScore - a.activityScore || b.latestUpdatedAt - a.latestUpdatedAt || a.displayIdx - b.displayIdx
+  );
+  const byRecency = profiles.slice().sort((a, b) => b.latestUpdatedAt - a.latestUpdatedAt || a.displayIdx - b.displayIdx);
+
+  let used = 0;
+  const grantOne = (ordered, pred, bounded = true) => {
+    for (const p of ordered) {
+      if (bounded && used >= totCap) break;
+      if (pred(p) && !(allocMap.get(p.id) || 0)) {
+        allocMap.set(p.id, 1);
+        used += 1;
+      }
+    }
+  };
+  const roundRobinFill = (ordered, targetOf) => {
+    while (used < totCap) {
+      let progressed = false;
+      for (const p of ordered) {
+        if (used >= totCap) break;
+        const cur = allocMap.get(p.id) || 0;
+        const target = Math.min(p.maxForProj, targetOf(p));
+        if (cur < target) {
+          allocMap.set(p.id, cur + 1);
+          used += 1;
+          progressed = true;
+        }
+      }
+      if (!progressed) break;
+    }
+  };
+
+  // Pass 1a/1b: mandatory floor + round-robin for pending/running/activeId.
+  grantOne(byUrgency, (p) => p.liveNeed > 0, false);
+  roundRobinFill(byUrgency, (p) => p.liveNeed);
+  // Pass 2: unread chats by activity score.
+  roundRobinFill(byActivity, (p) => p.liveNeed + p.unreadCount);
+  // Pass 3a/3b: recently active (<=24h) projects before dormant ones.
+  grantOne(byActivity, (p) => p.recentIdleCount > 0);
+  roundRobinFill(byActivity, (p) => p.recentTotal);
+  // Pass 4: baseline 1-row for remaining expanded dormant projects.
+  grantOne(byRecency, () => true);
+  // Pass 5a/5b: priority headroom for active/unread projects, then fair water-fill.
+  roundRobinFill(byActivity, (p) => (p.attentionCount > 0 ? p.maxForProj : 0));
+  roundRobinFill(byRecency, (p) => p.maxForProj);
+  return allocMap;
 }
 
 /**
- * Pure two-pass water-filling allocator for expanded sidebar projects.
- * Guarantees every expanded project gets at least 1 visible chat (prioritizing urgent/active
- * projects if expanded project count > maxTotal), then fills round-robin up to maxPerProject
- * and maxTotal without letting one huge project starve sibling projects.
+ * Pure priority-weighted allocator for expanded sidebar projects.
+ * Prioritizes pending, running (including subagent/command/timer/bg-wait), activeId, unread,
+ * and recently active (<=24h) projects over dormant ones, falling back to fair water-filling
+ * when projects have equal activity.
  */
 export function computeSidebarProjectAllocation(
   projects,
-  { maxPerProject = DEFAULT_MAX_PER_PROJECT, maxTotal = DEFAULT_MAX_TOTAL, activeId = '' } = {}
+  { maxPerProject = DEFAULT_MAX_PER_PROJECT, maxTotal = DEFAULT_MAX_TOTAL, activeId = '', nowSec } = {}
 ) {
   const list = Array.isArray(projects) ? projects : [];
   const perCap = Number(maxPerProject) > 0 ? Math.floor(Number(maxPerProject)) : Infinity;
   const totCap = Number(maxTotal) > 0 ? Math.floor(Number(maxTotal)) : Infinity;
+  const effectiveNowSec = Number.isFinite(Number(nowSec)) && Number(nowSec) > 0 ? Math.floor(Number(nowSec)) : Math.floor(Date.now() / 1000);
+  const hasChats = (p) => Boolean(p && !p.collapsed && Array.isArray(p.chats) && p.chats.length > 0);
+  const allocOpts = { perCap, totCap, activeId, nowSec: effectiveNowSec };
+  const allocMap = allocateExpandedProjects(list.filter((p) => hasChats(p) && !p.expandedOverride), allocOpts);
+  const compactAllocMap =
+    list.some((p) => hasChats(p) && p.expandedOverride) && (perCap < Infinity || totCap < Infinity)
+      ? allocateExpandedProjects(list.filter(hasChats), allocOpts)
+      : null;
 
-  const eligible = list.filter((p) => p && !p.collapsed && !p.expandedOverride && Array.isArray(p.chats) && p.chats.length > 0);
-  const allocMap = new Map();
-  let used = 0;
-
-  // Pass 1a: prioritize expanded projects holding active/pending/running conversations.
-  for (const p of eligible) {
-    if (used >= totCap && !p.chats.some((c) => isPriorityChat(c, activeId))) continue;
-    if (p.chats.some((c) => isPriorityChat(c, activeId))) {
-      allocMap.set(p.id, 1);
-      used += 1;
-    }
-  }
-  // Pass 1b: give remaining expanded non-empty projects at least 1 row while budget remains.
-  for (const p of eligible) {
-    if (used >= totCap) break;
-    if (allocMap.has(p.id)) continue;
-    allocMap.set(p.id, 1);
-    used += 1;
-  }
-
-  // Pass 2: round-robin water-fill up to perCap & totCap.
-  while (used < totCap) {
-    let progressed = false;
-    for (const p of eligible) {
-      if (used >= totCap) break;
-      const cur = allocMap.get(p.id) || 0;
-      const maxForProj = Math.min(p.chats.length, perCap);
-      if (cur < maxForProj) {
-        allocMap.set(p.id, cur + 1);
-        used += 1;
-        progressed = true;
-      }
-    }
-    if (!progressed) break;
-  }
-
-  let totalVisible = 0;
-  let totalChats = 0;
-  let hiddenTotal = 0;
-
+  let totalVisible = 0, totalChats = 0, hiddenTotal = 0, attentionTotal = 0, expandedOverrideCount = 0;
   const items = list.map((p) => {
     const chats = Array.isArray(p?.chats) ? p.chats : [];
     totalChats += chats.length;
+    const allStatus = summarizeChatStatuses(chats);
+    attentionTotal += allStatus.pending + allStatus.running + allStatus.unread;
     if (!p || p.collapsed) {
-      return { ...p, visibleChats: [], hiddenCount: 0 };
+      return { ...p, visibleChats: [], hiddenCount: 0, hiddenStatus: emptyStatus(), allStatus, canCollapseToCompact: false };
     }
     if (p.expandedOverride) {
       totalVisible += chats.length;
-      return { ...p, visibleChats: chats.slice(), hiddenCount: 0 };
+      const canCollapseToCompact = chats.length > (compactAllocMap ? compactAllocMap.get(p.id) || 0 : chats.length);
+      if (canCollapseToCompact) expandedOverrideCount += 1;
+      return { ...p, visibleChats: chats.slice(), hiddenCount: 0, hiddenStatus: emptyStatus(), allStatus, canCollapseToCompact };
     }
-    const alloc = allocMap.get(p.id) || 0;
-    const visibleChats = selectVisibleChatsWithPriority(chats, alloc, activeId);
-    const hiddenCount = Math.max(0, chats.length - visibleChats.length);
+    const visibleChats = selectVisibleChatsWithPriority(chats, allocMap.get(p.id) || 0, activeId);
+    const visibleIdSet = new Set(visibleChats.map((c) => c.id));
+    const hiddenChats = chats.filter((c) => !visibleIdSet.has(c.id));
     totalVisible += visibleChats.length;
-    hiddenTotal += hiddenCount;
-    return { ...p, visibleChats, hiddenCount };
+    hiddenTotal += hiddenChats.length;
+    return { ...p, visibleChats, hiddenCount: hiddenChats.length, hiddenStatus: summarizeChatStatuses(hiddenChats), allStatus, canCollapseToCompact: false };
   });
 
-  return { items, totalVisible, totalChats, hiddenTotal };
+  return { items, totalVisible, totalChats, hiddenTotal, attentionTotal, expandedOverrideCount };
 }
 
 /**
@@ -153,88 +239,40 @@ export function resolveSidebarProjectOrder(projects, snapshot = null, opts = {})
   const list = Array.isArray(projects) ? projects.slice() : [];
   const sortMode = VALID_SORT_MODES.has(opts.sortMode) ? opts.sortMode : DEFAULT_SORT_MODE;
   const rawCd = opts.cooldownSec === undefined || opts.cooldownSec === null ? DEFAULT_SORT_COOLDOWN_SEC : Number(opts.cooldownSec);
-  const cooldownSec = Number.isFinite(rawCd) && VALID_SORT_COOLDOWNS.has(Math.round(rawCd))
-    ? Math.round(rawCd)
-    : DEFAULT_SORT_COOLDOWN_SEC;
+  const cooldownSec = Number.isFinite(rawCd) && VALID_SORT_COOLDOWNS.has(Math.round(rawCd)) ? Math.round(rawCd) : DEFAULT_SORT_COOLDOWN_SEC;
   const usageByProject = opts.usageByProject && typeof opts.usageByProject === 'object' ? opts.usageByProject : null;
   const nowMs = Number.isFinite(Number(opts.nowMs)) ? Number(opts.nowMs) : Date.now();
   const forceRefresh = Boolean(opts.forceRefresh);
+  const done = (ordered) => ({
+    orderedProjects: ordered,
+    nextSnapshot: { mode: sortMode, orderIds: ordered.map((p) => p.id), lastSortedAt: nowMs },
+    didReorder: true,
+    hasPendingDrift: false,
+  });
 
-  if (sortMode === 'fixed') {
-    const ordered = list.sort((a, b) => (a.origIdx ?? 0) - (b.origIdx ?? 0));
-    return {
-      orderedProjects: ordered,
-      nextSnapshot: { mode: 'fixed', orderIds: ordered.map((p) => p.id), lastSortedAt: nowMs },
-      didReorder: true,
-      hasPendingDrift: false,
-    };
-  }
-
+  if (sortMode === 'fixed') return done(list.sort((a, b) => (a.origIdx ?? 0) - (b.origIdx ?? 0)));
   if (sortMode === 'name') {
-    const ordered = list.sort(
-      (a, b) =>
-        String(a.name || '').localeCompare(String(b.name || ''), 'zh-Hans-CN') ||
-        (a.origIdx ?? 0) - (b.origIdx ?? 0)
-    );
-    return {
-      orderedProjects: ordered,
-      nextSnapshot: { mode: 'name', orderIds: ordered.map((p) => p.id), lastSortedAt: nowMs },
-      didReorder: true,
-      hasPendingDrift: false,
-    };
+    return done(list.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'zh-Hans-CN') || (a.origIdx ?? 0) - (b.origIdx ?? 0)));
   }
-
   if (sortMode === 'usage') {
-    const ordered = list.sort((a, b) => {
-      const uA = Number(usageByProject?.[a.id]?.totalTokens || 0);
-      const uB = Number(usageByProject?.[b.id]?.totalTokens || 0);
-      if (uB !== uA) return uB - uA;
-      return (a.origIdx ?? 0) - (b.origIdx ?? 0);
-    });
-    return {
-      orderedProjects: ordered,
-      nextSnapshot: { mode: 'usage', orderIds: ordered.map((p) => p.id), lastSortedAt: nowMs },
-      didReorder: true,
-      hasPendingDrift: false,
-    };
+    return done(list.sort((a, b) => (Number(usageByProject?.[b.id]?.totalTokens || 0) - Number(usageByProject?.[a.id]?.totalTokens || 0)) || (a.origIdx ?? 0) - (b.origIdx ?? 0)));
   }
 
   // `recent` mode with anti-jump order snapshot
-  const fresh = list.sort((a, b) => {
-    const ta = a.chats?.[0]?.updatedAt || 0;
-    const tb = b.chats?.[0]?.updatedAt || 0;
-    if (tb !== ta) return tb - ta;
-    return (a.origIdx ?? 0) - (b.origIdx ?? 0);
-  });
+  const fresh = list.sort((a, b) => ((b.chats?.[0]?.updatedAt || 0) - (a.chats?.[0]?.updatedAt || 0)) || (a.origIdx ?? 0) - (b.origIdx ?? 0));
   const freshIds = fresh.map((p) => p.id);
   const prevIds = Array.isArray(snapshot?.orderIds) ? snapshot.orderIds : [];
   const prevSet = new Set(prevIds);
-  const sameSet =
-    snapshot?.mode === 'recent' &&
-    prevIds.length === freshIds.length &&
-    freshIds.every((id) => prevSet.has(id));
-  const cooldownExpired =
-    cooldownSec > 0 &&
-    Number.isFinite(snapshot?.lastSortedAt) &&
-    nowMs - snapshot.lastSortedAt >= cooldownSec * 1000;
-
-  if (forceRefresh || !sameSet || cooldownExpired) {
-    return {
-      orderedProjects: fresh,
-      nextSnapshot: { mode: 'recent', orderIds: freshIds, lastSortedAt: nowMs },
-      didReorder: true,
-      hasPendingDrift: false,
-    };
-  }
+  const sameSet = snapshot?.mode === 'recent' && prevIds.length === freshIds.length && freshIds.every((id) => prevSet.has(id));
+  const cooldownExpired = cooldownSec > 0 && Number.isFinite(snapshot?.lastSortedAt) && nowMs - snapshot.lastSortedAt >= cooldownSec * 1000;
+  if (forceRefresh || !sameSet || cooldownExpired) return done(fresh);
 
   const byId = new Map(fresh.map((p) => [p.id, p]));
-  const locked = prevIds.map((id) => byId.get(id)).filter(Boolean);
-  const hasPendingDrift = freshIds.join(',') !== prevIds.join(',');
   return {
-    orderedProjects: locked,
+    orderedProjects: prevIds.map((id) => byId.get(id)).filter(Boolean),
     nextSnapshot: snapshot,
     didReorder: false,
-    hasPendingDrift,
+    hasPendingDrift: freshIds.join(',') !== prevIds.join(','),
   };
 }
 
@@ -588,6 +626,8 @@ export function createSidebarProjectsModule(rt) {
     lastSig = '';
     lastActiveId = '';
     sortSnapshot = null;
+    expandedProjectIds.clear();
+    standaloneLimit = DEFAULT_STANDALONE_LIMIT;
     itemsById.clear();
   }
 
@@ -757,55 +797,43 @@ export function createSidebarProjectsModule(rt) {
     return age ? [kh('span', null, age)] : [];
   }
 
-  function renderCollapsedProjBadgeNodes(chats, kh, doc) {
-    const counts = { pending: 0, running: 0, unread: 0, subkind: null };
-    const runSubkinds = [];
-    for (const c of chats) {
-      const k = c.status?.kind;
-      if (k === 'pending') {
-        counts.pending += 1;
-        if (!counts.subkind) counts.subkind = c.status.subkind;
-      } else if (k === 'running') {
-        counts.running += 1;
-        runSubkinds.push(c.status.subkind || 'orbit');
-      } else if (k === 'unread') {
-        counts.unread += 1;
-      }
-    }
+  function renderCollapsedProjBadgeNodes(p, kh, doc) {
+    const st = hooks.pickDominantRunningSubkind ? summarizeChatStatuses(p.chats, hooks.pickDominantRunningSubkind) : p.allStatus;
     const parts = [];
-    if (counts.pending > 0) {
-      parts.push(kh('span', { className: 'ag-claude-folder-badge', 'data-kind': 'pending' }, iconPendingGlyph(counts.subkind, doc), kh('span', null, String(counts.pending))));
+    if (st.pending > 0) {
+      parts.push(kh('span', { className: 'ag-claude-folder-badge', 'data-kind': 'pending' }, iconPendingGlyph(st.pendingSubkind, doc), kh('span', null, String(st.pending))));
     }
-    if (counts.running > 0) {
-      const domSub = (hooks.pickDominantRunningSubkind || pickDominantRunningSubkind)(runSubkinds);
-      parts.push(kh('span', { className: 'ag-claude-folder-badge', 'data-kind': 'running', 'data-subkind': domSub }, renderRunningGlyphEl(domSub, doc), kh('span', null, String(counts.running))));
+    if (st.running > 0) {
+      parts.push(kh('span', { className: 'ag-claude-folder-badge', 'data-kind': 'running', 'data-subkind': st.runningSubkind }, renderRunningGlyphEl(st.runningSubkind, doc), kh('span', null, String(st.running))));
     }
-    if (counts.unread > 0 && parts.length < 2) {
-      parts.push(kh('span', { className: 'ag-claude-folder-badge', 'data-kind': 'unread' }, kh('span', { className: 'ag-claude-unread-dot' }), kh('span', null, String(counts.unread))));
+    if (st.unread > 0 && parts.length < 2) {
+      parts.push(kh('span', { className: 'ag-claude-folder-badge', 'data-kind': 'unread' }, kh('span', { className: 'ag-claude-unread-dot' }), kh('span', null, String(st.unread))));
     }
     return parts.slice(0, 2);
   }
 
-  function buildCollapsedProjHeaderTitle(p) {
-    const base = `${p.name} (${p.chats.length})`;
-    if (!p.collapsed) return base;
-    const runningItems = [];
-    let pendingCount = 0;
-    for (const c of p.chats) {
-      if (c.status?.kind === 'running') {
-        runningItems.push({ subkind: c.status.subkind || 'orbit', detail: c.status.detail || '', title: c.title });
-      } else if (c.status?.kind === 'pending') {
-        pendingCount += 1;
-      }
-    }
-    if (!runningItems.length && !pendingCount) return base;
-    const runTip = runningItems.length
-      ? (hooks.formatRunningBreakdownTooltip || formatRunningBreakdownTooltip)(runningItems, L)
-      : '';
+  function buildProjHeaderTitle(p) {
+    const base = !p.collapsed && p.hiddenCount > 0 ? `${p.name} (${p.visibleChats.length}/${p.chats.length})` : `${p.name} (${p.chats.length})`;
+    const st = p.allStatus || summarizeChatStatuses(p.chats);
+    const runningItems = st.running > 0
+      ? p.chats.filter((c) => c.status?.kind === 'running').map((c) => ({ subkind: c.status.subkind || 'orbit', detail: c.status.detail || '', title: c.title }))
+      : [];
+    if (!runningItems.length && !st.pending && !st.unread) return base;
     const parts = [base];
-    if (pendingCount > 0) parts.push(L(`${pendingCount} 个待确认`, `${pendingCount} pending`));
-    if (runTip) parts.push(runTip);
+    if (st.pending > 0) parts.push(L(`${st.pending} 个待确认`, `${st.pending} pending`));
+    if (st.unread > 0) parts.push(L(`${st.unread} 条未读`, `${st.unread} unread`));
+    if (runningItems.length) parts.push((hooks.formatRunningBreakdownTooltip || formatRunningBreakdownTooltip)(runningItems, L));
     return parts.join('\n');
+  }
+
+  function renderHiddenStatusHints(hiddenStatus, kh) {
+    if (!hiddenStatus) return null;
+    const badges = [
+      hiddenStatus.pending > 0 && kh('span', { className: 'ag-sbp-more-hint', 'data-kind': 'pending' }, L(`${hiddenStatus.pending} 待确认`, `${hiddenStatus.pending} pending`)),
+      hiddenStatus.running > 0 && kh('span', { className: 'ag-sbp-more-hint', 'data-kind': 'running' }, L(`${hiddenStatus.running} 活跃`, `${hiddenStatus.running} active`)),
+      hiddenStatus.unread > 0 && kh('span', { className: 'ag-sbp-more-hint', 'data-kind': 'unread' }, L(`${hiddenStatus.unread} 未读`, `${hiddenStatus.unread} unread`)),
+    ].filter(Boolean);
+    return badges.length > 0 ? kh('span', { className: 'ag-sbp-more-hints' }, badges) : null;
   }
 
   function renderRowEl(it, activeId, nowSec, indented, kh, doc) {
@@ -816,6 +844,8 @@ export function createSidebarProjectsModule(rt) {
     const tipParts = [it.title];
     if (it.status && it.status.kind === 'running') {
       tipParts.push((hooks.formatRunningStatusTooltip || formatRunningStatusTooltip)(it.status, L));
+    } else if (it.status && it.status.kind === 'unread') {
+      tipParts.push(L('未读对话', 'Unread conversation'));
     }
     if (it.project) tipParts.push(`${L('所属项目：', 'Project: ')}${it.project}`);
     if (wtBranch) tipParts.push(`Worktree: ${wtBranch}`);
@@ -834,6 +864,7 @@ export function createSidebarProjectsModule(rt) {
         'data-ag-sbp-id': it.id,
         'data-ag-sbp-title': it.title,
         'data-active': isAct ? 'true' : 'false',
+        'data-status': it.status?.kind || 'idle',
         title: tipParts.join('\n'),
       },
       kh('div', { className: 'ag-sbp-main' }, mainInner),
@@ -902,12 +933,19 @@ export function createSidebarProjectsModule(rt) {
       } catch {}
     }
 
+    const nowSec = Math.floor(Date.now() / 1000);
+    const liveProjIdSet = new Set(orderRes.orderedProjects.map((p) => p.id));
+    for (const pid of expandedProjectIds) {
+      if (!liveProjIdSet.has(pid)) expandedProjectIds.delete(pid);
+    }
+
     const allocated = computeSidebarProjectAllocation(orderRes.orderedProjects, {
       maxPerProject,
       maxTotal,
       activeId,
+      nowSec,
     });
-    const standaloneShown = standaloneChats.slice(0, standaloneLimit);
+    const standaloneShown = selectVisibleChatsWithPriority(standaloneChats, standaloneLimit, activeId);
 
     itemsById = new Map();
     for (const p of allocated.items) {
@@ -915,35 +953,25 @@ export function createSidebarProjectsModule(rt) {
     }
     for (const c of standaloneChats) itemsById.set(c.id, c);
 
-    const nowSec = Math.floor(Date.now() / 1000);
     const projSecCollapsed = collapsedSections.has('projects');
     const convSecCollapsed = collapsedSections.has('conversations');
     const rowAgeSig = (c) =>
       c.status && c.status.kind !== 'unread'
         ? ''
         : (hooks.formatRelativeAge ? hooks.formatRelativeAge(c.updatedAt, nowSec) : '');
+    const statusDigest = (st) =>
+      st ? `${st.pending}:${st.pendingSubkind || ''}:${st.running}:${st.runningSubkind || ''}:${st.unread}` : '0::0::0';
+    const chatSig = (c) =>
+      `${c.id}:${c.title}:${hooks.getConversationBranchBadge?.(c.id) || ''}:${c.status ? `${c.status.kind}-${c.status.subkind}-${c.status.detail || ''}` : 'idle'}:${rowAgeSig(c)}`;
 
     const sig = [
-      FEAT.i18n ? 1 : 0,
-      maxPerProject,
-      maxTotal,
-      sortMode,
-      cooldownSec,
-      orderRes.hasPendingDrift ? 1 : 0,
-      projSecCollapsed ? 1 : 0,
-      convSecCollapsed ? 1 : 0,
-      standaloneLimit,
-      renamingId,
+      FEAT.i18n ? 1 : 0, maxPerProject, maxTotal, sortMode, cooldownSec,
+      orderRes.hasPendingDrift ? 1 : 0, projSecCollapsed ? 1 : 0, convSecCollapsed ? 1 : 0,
+      standaloneLimit, renamingId,
       allocated.items
-        .map((p) =>
-          `${p.id}:${p.name}:${p.collapsed ? 1 : 0}:${p.expandedOverride ? 1 : 0}:${p.hiddenCount}:${p.visibleChats
-            .map((c) => `${c.id}:${c.title}:${hooks.getConversationBranchBadge?.(c.id) || ''}:${c.status ? `${c.status.kind}-${c.status.subkind}-${c.status.detail || ''}` : 'idle'}:${rowAgeSig(c)}`)
-            .join(',')}`
-        )
+        .map((p) => `${p.id}:${p.name}:${p.chats.length}:${p.collapsed ? 1 : 0}:${p.expandedOverride ? 1 : 0}:${p.canCollapseToCompact ? 1 : 0}:${p.hiddenCount}:${statusDigest(p.allStatus)}:${statusDigest(p.hiddenStatus)}:${p.visibleChats.map(chatSig).join(',')}`)
         .join('|'),
-      `${standaloneChats.length}:${standaloneShown
-        .map((c) => `${c.id}:${c.title}:${hooks.getConversationBranchBadge?.(c.id) || ''}:${c.status ? `${c.status.kind}-${c.status.subkind}-${c.status.detail || ''}` : 'idle'}:${rowAgeSig(c)}`)
-        .join(',')}`,
+      `${standaloneChats.length}:${standaloneShown.map(chatSig).join(',')}`,
     ].join('||');
 
     let sec = document.getElementById('ag-claude-sidebar-projects');
@@ -960,164 +988,109 @@ export function createSidebarProjectsModule(rt) {
       sec.addEventListener('click', (ev) => {
         const t = ev.target;
         if (!t || !t.closest) return;
+        const stop = () => { ev.preventDefault(); ev.stopPropagation(); };
+        const resync = () => { lastSig = ''; hooks.scheduleSidebarSync?.(); };
+        const hit = (sel) => t.closest(sel);
+        let el;
 
-        const secToggle = t.closest('[data-ag-sbp-sec-toggle]');
-        if (secToggle) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          const secKey = secToggle.getAttribute('data-ag-sbp-sec-toggle');
+        if ((el = hit('[data-ag-sbp-sec-toggle]'))) {
+          stop();
+          const secKey = el.getAttribute('data-ag-sbp-sec-toggle');
+          if (secKey === 'projects') expandedProjectIds.clear();
+          else if (secKey === 'conversations') standaloneLimit = DEFAULT_STANDALONE_LIMIT;
           if (collapsedSections.has(secKey)) collapsedSections.delete(secKey);
           else collapsedSections.add(secKey);
           saveJsonSet(COLLAPSED_SECS_KEY, collapsedSections);
-          lastSig = '';
-          hooks.scheduleSidebarSync?.();
-          return;
+          return resync();
         }
-
-        const sortRefreshBtn = t.closest('[data-ag-sbp-sort-refresh]');
-        if (sortRefreshBtn) {
-          ev.preventDefault();
-          ev.stopPropagation();
+        if (hit('[data-ag-sbp-sort-refresh]')) {
+          stop();
           closeSortMenu();
           forceSortRefresh = true;
           usageFetchedAt = 0;
-          lastSig = '';
-          hooks.scheduleSidebarSync?.();
-          return;
+          return resync();
         }
-
-        const sortToggleBtn = t.closest('[data-ag-sbp-sort-toggle]');
-        if (sortToggleBtn) {
-          ev.preventDefault();
-          ev.stopPropagation();
+        if ((el = hit('[data-ag-sbp-sort-toggle]'))) {
+          stop();
           hooks.closeRecentRowMenu?.();
-          toggleSortMenu(sortToggleBtn);
-          return;
+          return toggleSortMenu(el);
         }
-
-        const newProjBtn = t.closest('[data-ag-sbp-new-proj]');
-        if (newProjBtn) {
-          ev.preventDefault();
-          ev.stopPropagation();
+        if (hit('[data-ag-sbp-new-proj]')) {
+          stop();
           closeSortMenu();
           hooks.closeRecentRowMenu?.();
-          hooks.triggerNativeNewProject?.();
-          return;
+          return hooks.triggerNativeNewProject?.();
         }
-
-        const newConvBtn = t.closest('[data-ag-sbp-new-chat]');
-        if (newConvBtn) {
-          ev.preventDefault();
-          ev.stopPropagation();
+        if (hit('[data-ag-sbp-new-chat]')) {
+          stop();
           closeSortMenu();
           hooks.closeRecentRowMenu?.();
           if (rtState.projectsViewOpen) hooks.closeProjectsView?.();
-          hooks.triggerNewConversationFromSidebar?.(hooks.findSidebarBindings?.() || bindings);
-          return;
+          return hooks.triggerNewConversationFromSidebar?.(hooks.findSidebarBindings?.() || bindings);
         }
-
-        const newInProjBtn = t.closest('[data-ag-sbp-proj-new]');
-        if (newInProjBtn) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          const pid = newInProjBtn.getAttribute('data-ag-sbp-proj-new');
+        if ((el = hit('[data-ag-sbp-proj-new]'))) {
+          stop();
           hooks.closeRecentRowMenu?.();
+          const pid = el.getAttribute('data-ag-sbp-proj-new');
           if (pid) hooks.startNewChatInProjectById?.(pid);
           return;
         }
-
-        const openCockpitBtn = t.closest('[data-ag-sbp-proj-open]');
-        if (openCockpitBtn) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          const pid = openCockpitBtn.getAttribute('data-ag-sbp-proj-open');
+        if ((el = hit('[data-ag-sbp-proj-open]'))) {
+          stop();
           hooks.closeRecentRowMenu?.();
+          const pid = el.getAttribute('data-ag-sbp-proj-open');
           if (pid && FEAT.projects) hooks.openProjectsView?.(pid);
           return;
         }
-
-        const projHdr = t.closest('[data-ag-sbp-proj-toggle]');
-        if (projHdr) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          const pid = projHdr.getAttribute('data-ag-sbp-proj-toggle');
+        if ((el = hit('[data-ag-sbp-proj-toggle]'))) {
+          stop();
+          const pid = el.getAttribute('data-ag-sbp-proj-toggle');
           if (pid) {
+            expandedProjectIds.delete(pid);
             if (collapsedProjects.has(pid)) collapsedProjects.delete(pid);
             else collapsedProjects.add(pid);
             saveJsonSet(COLLAPSED_PROJS_KEY, collapsedProjects);
-            lastSig = '';
-            hooks.scheduleSidebarSync?.();
+            resync();
           }
           return;
         }
-
-        const moreProj = t.closest('[data-ag-sbp-more-proj]');
-        if (moreProj) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          const pid = moreProj.getAttribute('data-ag-sbp-more-proj');
-          if (pid) {
-            expandedProjectIds.add(pid);
-            lastSig = '';
-            hooks.scheduleSidebarSync?.();
-          }
+        if ((el = hit('[data-ag-sbp-more-proj]'))) {
+          stop();
+          const pid = el.getAttribute('data-ag-sbp-more-proj');
+          if (pid) { expandedProjectIds.add(pid); resync(); }
           return;
         }
-
-        const lessProj = t.closest('[data-ag-sbp-less-proj]');
-        if (lessProj) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          const pid = lessProj.getAttribute('data-ag-sbp-less-proj');
-          if (pid) {
-            expandedProjectIds.delete(pid);
-            lastSig = '';
-            hooks.scheduleSidebarSync?.();
-          }
+        if ((el = hit('[data-ag-sbp-less-proj]'))) {
+          stop();
+          const pid = el.getAttribute('data-ag-sbp-less-proj');
+          if (pid) { expandedProjectIds.delete(pid); resync(); }
           return;
         }
-
-        const moreStandalone = t.closest('[data-ag-sbp-more-chats]');
-        if (moreStandalone) {
-          ev.preventDefault();
-          ev.stopPropagation();
+        if (hit('[data-ag-sbp-more-chats]')) {
+          stop();
           standaloneLimit += 20;
-          lastSig = '';
-          hooks.scheduleSidebarSync?.();
-          return;
+          return resync();
         }
-
-        const pinBtn = t.closest('[data-ag-sbp-pin]');
-        if (pinBtn) {
-          ev.preventDefault();
-          ev.stopPropagation();
+        if ((el = hit('[data-ag-sbp-pin]'))) {
+          stop();
           hooks.closeRecentRowMenu?.();
-          const cid = pinBtn.getAttribute('data-ag-sbp-pin');
-          hooks.mutateRecentConversationAnnotation?.(cid, { pinned: true }, hooks.findSidebarBindings?.() || bindings);
-          return;
+          return hooks.mutateRecentConversationAnnotation?.(el.getAttribute('data-ag-sbp-pin'), { pinned: true }, hooks.findSidebarBindings?.() || bindings);
         }
-
-        const menuBtn = t.closest('[data-ag-sbp-menu]');
-        if (menuBtn) {
-          ev.preventDefault();
-          ev.stopPropagation();
+        if ((el = hit('[data-ag-sbp-menu]'))) {
+          stop();
           closeSortMenu();
-          const cid = menuBtn.getAttribute('data-ag-sbp-menu');
-          const item = itemsById.get(cid);
-          const r = menuBtn.getBoundingClientRect();
+          const item = itemsById.get(el.getAttribute('data-ag-sbp-menu'));
+          const r = el.getBoundingClientRect();
           if (item) hooks.openRecentRowMenu?.(item, r.right + 4, r.bottom + 4, 'sbp');
           return;
         }
-
-        if (t.closest('[data-ag-sbp-rename-input]')) {
+        if (hit('[data-ag-sbp-rename-input]')) {
           ev.stopPropagation();
           return;
         }
-
-        const row = t.closest('[data-ag-sbp-id]');
-        if (row) {
+        if ((el = hit('[data-ag-sbp-id]'))) {
           if (Date.now() - lastDragEndTs < 260) return;
-          const cid = row.getAttribute('data-ag-sbp-id');
+          const cid = el.getAttribute('data-ag-sbp-id');
           if (renamingId && renamingId === cid) return;
           hooks.closeRecentRowMenu?.();
           if (rtState.projectsViewOpen) hooks.closeProjectsView?.();
@@ -1222,16 +1195,26 @@ export function createSidebarProjectsModule(rt) {
     const doc = sec.ownerDocument || document;
     const { h: kh } = createDomKit(doc);
 
+    const budgetTipParts = [
+      L(
+        `项目区上限：单项目 ${maxPerProject || '∞'} · 合计 ${maxTotal || '∞'}（当前展示 ${allocated.totalVisible}/${allocated.totalChats}）`,
+        `Sidebar cap: ${maxPerProject || '∞'}/project · ${maxTotal || '∞'} total (${allocated.totalVisible}/${allocated.totalChats} shown)`
+      ),
+    ];
+    if (allocated.attentionTotal > 0) {
+      budgetTipParts.push(L(`活跃/未读优先展示（共 ${allocated.attentionTotal} 条）`, `${allocated.attentionTotal} active/unread prioritized`));
+    }
+    if (allocated.expandedOverrideCount > 0) {
+      budgetTipParts.push(L(`已有 ${allocated.expandedOverrideCount} 个项目临时展开，合上后自动恢复精简`, `${allocated.expandedOverrideCount} temporarily expanded; collapse to reset`));
+    }
     const projCountHintEl =
-      allocated.hiddenTotal > 0
+      allocated.hiddenTotal > 0 || allocated.expandedOverrideCount > 0
         ? kh(
             'span',
             {
               className: 'ag-sbp-budget-pill',
-              title: L(
-                `项目区上限：单项目 ${maxPerProject || '∞'} · 合计 ${maxTotal || '∞'}（当前展示 ${allocated.totalVisible}/${allocated.totalChats}）`,
-                `Sidebar cap: ${maxPerProject || '∞'}/project · ${maxTotal || '∞'} total (${allocated.totalVisible}/${allocated.totalChats} shown)`
-              ),
+              ...(allocated.expandedOverrideCount > 0 ? { 'data-expanded-override': '1' } : {}),
+              title: budgetTipParts.join('\n'),
             },
             `${allocated.totalVisible}/${allocated.totalChats}`
           )
@@ -1241,8 +1224,8 @@ export function createSidebarProjectsModule(rt) {
       ? []
       : allocated.items.map((p) => {
           const collapsedAttr = p.collapsed ? 'true' : 'false';
-          const badgeNodes = p.collapsed && FEAT.folderStatus ? renderCollapsedProjBadgeNodes(p.chats, kh, doc) : [];
-          const hdrTitle = buildCollapsedProjHeaderTitle(p);
+          const badgeNodes = p.collapsed && FEAT.folderStatus ? renderCollapsedProjBadgeNodes(p, kh, doc) : [];
+          const hdrTitle = buildProjHeaderTitle(p);
           const hdrEl = kh(
             'div',
             { className: 'ag-sbp-proj-hdr-wrap', 'data-collapsed': collapsedAttr },
@@ -1267,8 +1250,22 @@ export function createSidebarProjectsModule(rt) {
             const rows = p.visibleChats.map((c) => renderRowEl(c, activeId, nowSec, true, kh, doc));
             let footerToggle = null;
             if (p.hiddenCount > 0) {
-              footerToggle = kh('button', { type: 'button', className: 'ag-sbp-more-btn is-indented', 'data-ag-sbp-more-proj': p.id }, FEAT.i18n ? `展开余下 ${p.hiddenCount} 条` : `Show ${p.hiddenCount} more`);
-            } else if (p.expandedOverride && p.chats.length > (maxPerProject || DEFAULT_MAX_PER_PROJECT)) {
+              const moreLabel =
+                p.visibleChats.length === 0
+                  ? FEAT.i18n
+                    ? `展开全部 ${p.hiddenCount} 条`
+                    : `Show all ${p.hiddenCount}`
+                  : FEAT.i18n
+                    ? `展开余下 ${p.hiddenCount} 条`
+                    : `Show ${p.hiddenCount} more`;
+              const hintsEl = renderHiddenStatusHints(p.hiddenStatus, kh);
+              footerToggle = kh(
+                'button',
+                { type: 'button', className: 'ag-sbp-more-btn is-indented', 'data-ag-sbp-more-proj': p.id },
+                kh('span', { className: 'ag-sbp-more-label' }, moreLabel),
+                hintsEl
+              );
+            } else if (p.canCollapseToCompact) {
               footerToggle = kh('button', { type: 'button', className: 'ag-sbp-more-btn is-indented', 'data-ag-sbp-less-proj': p.id }, L('收起至精简视图', 'Show less'));
             }
             if (rows.length > 0 || footerToggle) {
@@ -1356,6 +1353,7 @@ export function createSidebarProjectsModule(rt) {
   }
 
   const onPrefsChanged = () => {
+    expandedProjectIds.clear();
     forceSortRefresh = true;
     lastSig = '';
     if (sortMenuOpen) renderSortMenu();

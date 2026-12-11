@@ -949,6 +949,7 @@ function renderSidebarList() {
     },
     onToggleCollapseProject: (projKey) => {
       if (!projKey) return;
+      state.expandedProjectGroups.delete(projKey);
       if (state.collapsedProjects.has(projKey)) state.collapsedProjects.delete(projKey);
       else state.collapsedProjects.add(projKey);
       writeStoredJsonSet(STORAGE_KEYS.collapsedProjects, state.collapsedProjects);

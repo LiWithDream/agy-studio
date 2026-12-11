@@ -271,6 +271,7 @@ export function bindNativeAndroidBridge({
   onFocusTarget,
   syncComposerControls,
   setActionNotice,
+  isConvoActionOpen,
   onCloseOverlays,
   onCloseModal,
   onNavigateToList,
@@ -329,11 +330,23 @@ export function bindNativeAndroidBridge({
 
   window.__agyNativeBack = () => {
     if (!state) return false;
-    if (state.modelPopoverOpen || state.contextPopoverOpen || state.moreMenuOpen) {
+    if (state.modelPopoverOpen || state.contextPopoverOpen || state.moreMenuOpen || state.inboxOpen) {
       onCloseOverlays?.();
       return true;
     }
-    if (state.viewer?.open || (state.newChatOpen && !state.newChatBusy)) {
+    const projectModalEl = typeof document !== 'undefined' ? document.getElementById('project-modal') : null;
+    if (projectModalEl) {
+      if (projectModalEl.dataset?.busy === '1') return true;
+      if (typeof onCloseModal === 'function') onCloseModal();
+      else projectModalEl.remove();
+      return true;
+    }
+    if (typeof isConvoActionOpen === 'function' && isConvoActionOpen()) {
+      onCloseModal?.();
+      return true;
+    }
+    if (state.viewer?.open || state.newChatOpen) {
+      if (state.newChatOpen && state.newChatBusy) return true;
       onCloseModal?.();
       return true;
     }

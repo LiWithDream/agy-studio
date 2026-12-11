@@ -127,6 +127,9 @@ export function createRemoteWsClient(identity, handlers = {}) {
   let handshakeTimer = null;
   let activeProbe = null;
   let attempt = 0;
+  let nonceRetryCount = 0;
+  let lastHandshakeError = '';
+  let networkSwitchGen = 0;
   let lastSeq = 0;
   let lastEpoch = '';
   let lastActivityAt = 0;
@@ -461,6 +464,8 @@ export function createRemoteWsClient(identity, handlers = {}) {
       }
       connected = true;
       attempt = 0;
+      nonceRetryCount = 0;
+      lastHandshakeError = '';
       startHeartbeat(socketGeneration);
       sendPing();
       emitStatus('connected', '');
@@ -492,6 +497,8 @@ export function createRemoteWsClient(identity, handlers = {}) {
       if (!connected) {
         connected = true;
         attempt = 0;
+        nonceRetryCount = 0;
+        lastHandshakeError = '';
         startHeartbeat(socketGeneration);
         emitStatus('connected', '');
         if (desiredWatchId) {
@@ -541,6 +548,7 @@ export function createRemoteWsClient(identity, handlers = {}) {
 
     if (msg.type === 'error') {
       const code = String(msg.error || msg.code || '');
+      if (!connected) lastHandshakeError = code;
       if (/revoked|unknown_device|fingerprint|demoted/i.test(code)) {
         disposed = true;
         clearTimers();
@@ -571,6 +579,8 @@ export function createRemoteWsClient(identity, handlers = {}) {
     }
     connectInFlight = true;
     connected = false;
+    lastHandshakeError = '';
+    const startSwitchGen = networkSwitchGen;
     emitStatus(attempt === 0 ? 'connecting' : 'reconnecting', '');
 
     try {
@@ -640,6 +650,10 @@ export function createRemoteWsClient(identity, handlers = {}) {
       }
 
       if (disposed) return;
+      if (networkSwitchGen !== startSwitchGen) {
+        scheduleReconnect(200, '网络切换，刷新鉴权凭证');
+        return;
+      }
 
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       connectionGeneration += 1;
@@ -716,7 +730,21 @@ export function createRemoteWsClient(identity, handlers = {}) {
         }
         if (reason === 'resume_probe_timeout' || reason === 'network_switch') {
           attempt = 0;
+          nonceRetryCount = 0;
           scheduleReconnect(200, '网络切换恢复中');
+          return;
+        }
+        const isNonceReject =
+          reason === 'invalid_or_expired_nonce' ||
+          (ev.code === 1008 && (!reason || /nonce/i.test(reason) || lastHandshakeError === 'invalid_or_expired_nonce'));
+        if (isNonceReject) {
+          if (nonceRetryCount < 1) {
+            nonceRetryCount += 1;
+            attempt = 0;
+            scheduleReconnect(250, '鉴权凭证已刷新，正在重试');
+          } else {
+            scheduleReconnect(Math.min(MAX_BACKOFF_MS, Math.max(1500, BASE_BACKOFF_MS * Math.pow(2, attempt))), '鉴权重试中');
+          }
           return;
         }
         scheduleReconnect(null, reason || `连接已断开 (${ev.code || 1006})`);
@@ -789,6 +817,10 @@ export function createRemoteWsClient(identity, handlers = {}) {
     }
 
     if (wasOffline || transportChanged || !connected) {
+      if (wasOffline || transportChanged) {
+        networkSwitchGen += 1;
+        nonceRetryCount = 0;
+      }
       probeOrReconnect({ forceProbe: wasOffline || transportChanged, closeReason: 'network_switch' });
     }
   };
@@ -899,14 +931,16 @@ export function createRemoteWsClient(identity, handlers = {}) {
     return snap;
   }
 
+  const optCid = (id) => (typeof id === 'string' && UUID_RE.test(id.trim()) ? id.trim() : '');
+  const badCid = (id) => (!id || !UUID_RE.test(String(id)) ? Promise.reject(new Error('invalid_cascade_id')) : null);
+
   function sendMessage(
     cascadeId,
     text = '',
     { idempotencyKey = createIdempotencyKey(), turboWriteConfirmed = false, media = [] } = {}
   ) {
-    if (!cascadeId || !UUID_RE.test(cascadeId)) {
-      return Promise.reject(new Error('invalid_cascade_id'));
-    }
+    const err = badCid(cascadeId);
+    if (err) return err;
     const cleanText = typeof text === 'string' ? text : '';
     const cleanMedia = Array.isArray(media)
       ? media
@@ -935,7 +969,7 @@ export function createRemoteWsClient(identity, handlers = {}) {
   }
 
   function fetchModels(cascadeId = '') {
-    const cid = typeof cascadeId === 'string' && UUID_RE.test(cascadeId.trim()) ? cascadeId.trim() : '';
+    const cid = optCid(cascadeId);
     return request('models.list', cid ? { cascadeId: cid } : {}, 8_000);
   }
 
@@ -946,7 +980,7 @@ export function createRemoteWsClient(identity, handlers = {}) {
     customLabel = '',
     idempotencyKey = createIdempotencyKey(),
   } = {}) {
-    const cid = typeof cascadeId === 'string' && UUID_RE.test(cascadeId.trim()) ? cascadeId.trim() : '';
+    const cid = optCid(cascadeId);
     if (model === undefined || model === null || model === '') {
       return Promise.reject(new Error('invalid_model'));
     }
@@ -967,9 +1001,8 @@ export function createRemoteWsClient(identity, handlers = {}) {
     cascadeId,
     { stepIndex, waitingStepHash, decision, answers = null, idempotencyKey = createIdempotencyKey() } = {}
   ) {
-    if (!cascadeId || !UUID_RE.test(cascadeId)) {
-      return Promise.reject(new Error('invalid_cascade_id'));
-    }
+    const err = badCid(cascadeId);
+    if (err) return err;
     const validDecision =
       decision === 'allow_once' ||
       decision === 'deny' ||
@@ -992,9 +1025,8 @@ export function createRemoteWsClient(identity, handlers = {}) {
   }
 
   function cancelConversation(cascadeId, { killBackgroundTasks = false, idempotencyKey = createIdempotencyKey() } = {}) {
-    if (!cascadeId || !UUID_RE.test(cascadeId)) {
-      return Promise.reject(new Error('invalid_cascade_id'));
-    }
+    const err = badCid(cascadeId);
+    if (err) return err;
     return request(
       'convo.cancel',
       {
@@ -1007,7 +1039,7 @@ export function createRemoteWsClient(identity, handlers = {}) {
   }
 
   function fetchStudioOverview(cascadeId = '') {
-    const cid = typeof cascadeId === 'string' && UUID_RE.test(cascadeId.trim()) ? cascadeId.trim() : '';
+    const cid = optCid(cascadeId);
     return request('studio.overview', cid ? { cascadeId: cid } : {}, 10_000);
   }
 
@@ -1017,16 +1049,12 @@ export function createRemoteWsClient(identity, handlers = {}) {
   }
 
   function fetchArtifacts(cascadeId) {
-    if (!cascadeId || !UUID_RE.test(cascadeId)) {
-      return Promise.reject(new Error('invalid_cascade_id'));
-    }
-    return request('convo.artifacts', { cascadeId }, 8_000);
+    return badCid(cascadeId) || request('convo.artifacts', { cascadeId }, 8_000);
   }
 
   function readArtifact(cascadeId, fileName) {
-    if (!cascadeId || !UUID_RE.test(cascadeId)) {
-      return Promise.reject(new Error('invalid_cascade_id'));
-    }
+    const err = badCid(cascadeId);
+    if (err) return err;
     if (!fileName || typeof fileName !== 'string') {
       return Promise.reject(new Error('invalid_artifact_name'));
     }
@@ -1034,9 +1062,8 @@ export function createRemoteWsClient(identity, handlers = {}) {
   }
 
   function fetchReceipt(cascadeId, { projectId = '', lang = 'zh' } = {}) {
-    if (!cascadeId || !UUID_RE.test(cascadeId)) {
-      return Promise.reject(new Error('invalid_cascade_id'));
-    }
+    const err = badCid(cascadeId);
+    if (err) return err;
     const pid = typeof projectId === 'string' ? projectId.trim() : '';
     return request(
       'convo.receipt',
@@ -1051,7 +1078,7 @@ export function createRemoteWsClient(identity, handlers = {}) {
 
   function fetchProjectGitStatus({ projectId = '', cascadeId = '' } = {}) {
     const pid = typeof projectId === 'string' ? projectId.trim() : '';
-    const cid = typeof cascadeId === 'string' && UUID_RE.test(cascadeId.trim()) ? cascadeId.trim() : '';
+    const cid = optCid(cascadeId);
     if (!pid && !cid) {
       return Promise.reject(new Error('project_or_cascade_required'));
     }
@@ -1064,7 +1091,7 @@ export function createRemoteWsClient(identity, handlers = {}) {
 
   function fetchProjectGitDiff({ projectId = '', cascadeId = '', filePath = '', commitHash = '' } = {}) {
     const pid = typeof projectId === 'string' ? projectId.trim() : '';
-    const cid = typeof cascadeId === 'string' && UUID_RE.test(cascadeId.trim()) ? cascadeId.trim() : '';
+    const cid = optCid(cascadeId);
     if (!pid && !cid) {
       return Promise.reject(new Error('project_or_cascade_required'));
     }
@@ -1081,19 +1108,15 @@ export function createRemoteWsClient(identity, handlers = {}) {
   }
 
   function fetchResumeState(cascadeId) {
-    if (!cascadeId || !UUID_RE.test(cascadeId)) {
-      return Promise.reject(new Error('invalid_cascade_id'));
-    }
-    return request('convo.resumeState', { cascadeId }, 8_000);
+    return badCid(cascadeId) || request('convo.resumeState', { cascadeId }, 8_000);
   }
 
   function resumeConversation(
     cascadeId,
     { expectedLastIdx, turboWriteConfirmed = false, idempotencyKey = createIdempotencyKey() } = {}
   ) {
-    if (!cascadeId || !UUID_RE.test(cascadeId)) {
-      return Promise.reject(new Error('invalid_cascade_id'));
-    }
+    const err = badCid(cascadeId);
+    if (err) return err;
     if (!Number.isInteger(expectedLastIdx) || expectedLastIdx < 0) {
       return Promise.reject(new Error('invalid_expected_last_idx'));
     }
@@ -1110,16 +1133,12 @@ export function createRemoteWsClient(identity, handlers = {}) {
   }
 
   function compactConversation(cascadeId, { idempotencyKey = createIdempotencyKey() } = {}) {
-    if (!cascadeId || !UUID_RE.test(cascadeId)) {
-      return Promise.reject(new Error('invalid_cascade_id'));
-    }
-    return request('convo.compact', { cascadeId, idempotencyKey }, 18_000);
+    return badCid(cascadeId) || request('convo.compact', { cascadeId, idempotencyKey }, 18_000);
   }
 
   function dismissOpusProposal(cascadeId, proposalId, { ts, idempotencyKey = createIdempotencyKey() } = {}) {
-    if (!cascadeId || !UUID_RE.test(cascadeId)) {
-      return Promise.reject(new Error('invalid_cascade_id'));
-    }
+    const err = badCid(cascadeId);
+    if (err) return err;
     if (!proposalId || typeof proposalId !== 'string') {
       return Promise.reject(new Error('invalid_proposal_id'));
     }
@@ -1144,7 +1163,7 @@ export function createRemoteWsClient(identity, handlers = {}) {
       {
         text: String(text),
         ...(projectId ? { projectId: String(projectId) } : {}),
-        idempotencyKey: idempotencyKey || `create-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+        idempotencyKey: idempotencyKey || createIdempotencyKey(),
         turboWriteConfirmed: Boolean(turboWriteConfirmed),
       },
       20_000
@@ -1152,9 +1171,8 @@ export function createRemoteWsClient(identity, handlers = {}) {
   }
 
   function annotateConversation(cascadeId, patch, { idempotencyKey = '' } = {}) {
-    if (!UUID_RE.test(String(cascadeId || ''))) {
-      return Promise.reject(new Error('invalid_cascade_id'));
-    }
+    const err = badCid(cascadeId);
+    if (err) return err;
     if (!patch || typeof patch !== 'object') {
       return Promise.reject(new Error('invalid_annotation_patch'));
     }
@@ -1163,7 +1181,7 @@ export function createRemoteWsClient(identity, handlers = {}) {
       {
         cascadeId,
         patch,
-        idempotencyKey: idempotencyKey || createIdempotencyKey('ann'),
+        idempotencyKey: idempotencyKey || createIdempotencyKey(),
       },
       10_000
     );
@@ -1236,7 +1254,7 @@ export function createRemoteWsClient(identity, handlers = {}) {
           name,
           folderPath,
           ...(createSubdir ? { createSubdir } : {}),
-          idempotencyKey: idempotencyKey || createIdempotencyKey('proj'),
+          idempotencyKey: idempotencyKey || createIdempotencyKey(),
         },
         12_000
       ),
@@ -1264,6 +1282,7 @@ export function createRemoteWsClient(identity, handlers = {}) {
       if (!disposed) {
         networkOnline = true;
         attempt = 0;
+        nonceRetryCount = 0;
         if (reconnectTimer) {
           clearTimeout(reconnectTimer);
           reconnectTimer = null;

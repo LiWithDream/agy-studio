@@ -64,7 +64,7 @@
 /* Zero-XSS Pure-DOM Markdown Typography */
 .rc-md{min-width:0;max-width:100%;gap:7px;font-size:14px;line-height:1.65;word-break:break-word}
 .rc-md-p{margin:0;white-space:pre-wrap}
-.rc-md-h{font-weight:700;line-height:1.38;margin-top:6px;color:var(--rc-fg);&[data-level="1"]{font-size:17px}&[data-level="2"]{font-size:15.5px}&[data-level="3"],&[data-level="4"]{font-size:14px}}
+.rc-md-h{font-weight:700;line-height:1.38;margin-top:6px;color:var(--rc-fg);&[data-level="1"]{font-size:17px}&[data-level="2"]{font-size:15.5px}&[data-level="3"],&[data-level="4"]{font-size:14px}&[data-level="5"]{font-size:13.2px}&[data-level="6"]{font-size:12.5px;color:var(--rc-muted)}}
 .rc-md-li{align-items:flex-start;gap:7px;padding-left:4px;&[data-depth="1"]{padding-left:18px}&[data-depth="2"]{padding-left:32px}}
 .rc-md-li-marker{flex:0 0 auto;color:var(--rc-muted);font-weight:600}
 .rc-md-li-body{min-width:0;flex:1 1 auto}
@@ -128,6 +128,10 @@
 
 .rc-math-cancel {
   text-decoration: line-through;
+}
+
+.rc-math-small {
+  font-size: 0.78em;
 }
 
 .rc-md-math-raw {

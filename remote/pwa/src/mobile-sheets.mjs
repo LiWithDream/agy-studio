@@ -224,34 +224,40 @@ export function renderNewChatModal(
   }
 }
 
+const WRITE_ERROR_MAP = {
+  forbidden_role_observe: '当前设备为只读角色 (observe)，无法执行远程写操作',
+  host_not_attached: 'Antigravity 桌面宿主未连接，无法执行写操作',
+  host_offline: 'Antigravity 桌面宿主未连接，无法执行写操作',
+  turbo_write_confirmation_required: '本机处于 TURBO 或未知权限模式，请先勾选高危确认框后再发送',
+  waiting_step_mismatch: '目标审批步骤已变化或已失效，已自动刷新最新状态',
+  write_rate_limited: '写操作过于频繁，请稍后再试',
+  too_many_concurrent_writes: '并发写请求过多，请等待当前操作完成',
+  idempotency_key_conflict: '请求幂等键冲突，已重置请求标识，请重新确认后发送',
+  outcome_unknown: '远端执行结果未知（请求超时或连接中断），已自动刷新会话状态，请确认是否已生效后再决定是否重发',
+  cascade_write_busy: '桌面端或另一请求正在操作该会话，请稍后再试',
+  resume_state_changed: '会话状态已更新，当前无需续跑，已自动刷新状态',
+  compact_requires_active_pane: '请先在桌面端激活对应会话窗口，或使用发送框触发压缩',
+  compact_rejected_or_busy: '当前会话正在运行或等待审批，请稍后再压缩上下文',
+  compact_unavailable: '当前宿主版本暂不支持远程触发 /compact',
+  artifact_not_found: '未找到对应的文档 Artifact',
+  sensitive_file_blocked: '该文件属于敏感凭据/环境变量，已按安全策略禁止查看',
+  not_a_git_repo: '当前目录不是 Git 仓库',
+  project_not_authorized: '该项目目录未在桌面端授权列表中',
+  create_not_supported: '当前宿主版本暂不支持远程新建会话，请重启桌面端后重试',
+  project_not_found: '未找到目标项目，请刷新后重试',
+  model_not_found: '未找到目标模型选项，已保持当前模型',
+  invalid_model: '未找到目标模型选项，已保持当前模型',
+  unsupported_media_mime: '仅支持 PNG / JPEG / WebP / GIF 格式图片',
+  media_payload_too_large: '图片附件体积过大，请减少张数或换小尺寸截图',
+  image_too_large: '图片附件体积过大，请减少张数或换小尺寸截图',
+  too_many_media_items: '单次最多附带 4 张图片',
+  annotate_not_supported: '当前桌面宿主暂不支持远程修改会话属性，请重启桌面端后重试',
+  invalid_title: '会话标题不能为空',
+};
+
 export function formatWriteError(err) {
   const code = String(err?.code || err?.message || '操作失败');
-  if (code === 'forbidden_role_observe') return '当前设备为只读角色 (observe)，无法执行远程写操作';
-  if (code === 'host_not_attached' || code === 'host_offline') return 'Antigravity 桌面宿主未连接，无法执行写操作';
-  if (code === 'turbo_write_confirmation_required') return '本机处于 TURBO 或未知权限模式，请先勾选高危确认框后再发送';
-  if (code === 'waiting_step_mismatch') return '目标审批步骤已变化或已失效，已自动刷新最新状态';
-  if (code === 'write_rate_limited') return '写操作过于频繁，请稍后再试';
-  if (code === 'too_many_concurrent_writes') return '并发写请求过多，请等待当前操作完成';
-  if (code === 'idempotency_key_conflict') return '请求幂等键冲突，已重置请求标识，请重新确认后发送';
-  if (code === 'outcome_unknown') return '远端执行结果未知（请求超时或连接中断），已自动刷新会话状态，请确认是否已生效后再决定是否重发';
-  if (code === 'cascade_write_busy') return '桌面端或另一请求正在操作该会话，请稍后再试';
-  if (code === 'resume_state_changed') return '会话状态已更新，当前无需续跑，已自动刷新状态';
-  if (code === 'compact_requires_active_pane') return '请先在桌面端激活对应会话窗口，或使用发送框触发压缩';
-  if (code === 'compact_rejected_or_busy') return '当前会话正在运行或等待审批，请稍后再压缩上下文';
-  if (code === 'compact_unavailable') return '当前宿主版本暂不支持远程触发 /compact';
-  if (code === 'artifact_not_found') return '未找到对应的文档 Artifact';
-  if (code === 'sensitive_file_blocked') return '该文件属于敏感凭据/环境变量，已按安全策略禁止查看';
-  if (code === 'not_a_git_repo') return '当前目录不是 Git 仓库';
-  if (code === 'project_not_authorized') return '该项目目录未在桌面端授权列表中';
-  if (code === 'create_not_supported') return '当前宿主版本暂不支持远程新建会话，请重启桌面端后重试';
-  if (code === 'project_not_found') return '未找到目标项目，请刷新后重试';
-  if (code === 'model_not_found' || code === 'invalid_model') return '未找到目标模型选项，已保持当前模型';
-  if (code === 'unsupported_media_mime') return '仅支持 PNG / JPEG / WebP / GIF 格式图片';
-  if (code === 'media_payload_too_large' || code === 'image_too_large') return '图片附件体积过大，请减少张数或换小尺寸截图';
-  if (code === 'too_many_media_items') return '单次最多附带 4 张图片';
-  if (code === 'annotate_not_supported') return '当前桌面宿主暂不支持远程修改会话属性，请重启桌面端后重试';
-  if (code === 'invalid_title') return '会话标题不能为空';
-  return code;
+  return WRITE_ERROR_MAP[code] || code;
 }
 
 export function createNewChatController({
@@ -357,15 +363,35 @@ export function createNewChatController({
 export function createMobileHistoryController({
   state,
   getLayoutMode,
+  hasOpenModal = null,
   onNavigateToList,
   onNavigateToDetail,
   onCloseOverlays,
   onCloseModal,
 }) {
   let bound = false;
+  let suppressNextPop = '';
+  let suppressTimer = null;
 
   const isMobile = () => getLayoutMode() === 'mobile';
   const hasHistory = () => typeof window !== 'undefined' && window.history && typeof window.history.pushState === 'function';
+
+  function clearSuppressPop() {
+    suppressNextPop = '';
+    if (suppressTimer) {
+      clearTimeout(suppressTimer);
+      suppressTimer = null;
+    }
+  }
+
+  function armSuppressPop(kind) {
+    clearSuppressPop();
+    suppressNextPop = kind;
+    suppressTimer = setTimeout(() => {
+      suppressTimer = null;
+      suppressNextPop = '';
+    }, 500);
+  }
 
   function ensureBaseState() {
     if (!hasHistory()) return;
@@ -391,13 +417,15 @@ export function createMobileHistoryController({
   }
 
   function leaveDetail() {
+    onNavigateToList?.();
     if (isMobile() && hasHistory() && window.history.state?.rcView === 'detail') {
+      armSuppressPop('detail');
       try {
         window.history.back();
-        return;
-      } catch {}
+      } catch {
+        clearSuppressPop();
+      }
     }
-    onNavigateToList?.();
   }
 
   function enterModal() {
@@ -413,20 +441,26 @@ export function createMobileHistoryController({
     } catch {}
   }
 
-  function leaveModal() {
+  function leaveModal({ alreadyClosed = false } = {}) {
+    if (!alreadyClosed) onCloseModal?.();
     if (isMobile() && hasHistory() && window.history.state?.rcView === 'modal') {
+      armSuppressPop('modal');
       try {
         window.history.back();
-        return;
-      } catch {}
+      } catch {
+        clearSuppressPop();
+      }
     }
-    onCloseModal?.();
   }
 
   function handlePopState(ev) {
+    if (suppressNextPop) {
+      clearSuppressPop();
+      return;
+    }
     if (!isMobile()) return;
     const nextState = ev?.state || {};
-    const hadOverlay = Boolean(state.modelPopoverOpen || state.contextPopoverOpen || state.moreMenuOpen);
+    const hadOverlay = Boolean(state.modelPopoverOpen || state.contextPopoverOpen || state.moreMenuOpen || state.inboxOpen);
 
     if (hadOverlay) {
       onCloseOverlays?.();
@@ -438,7 +472,11 @@ export function createMobileHistoryController({
       return;
     }
 
-    if ((state.viewer?.open || state.newChatOpen) && nextState.rcView !== 'modal') {
+    const modalOpen =
+      typeof hasOpenModal === 'function'
+        ? Boolean(hasOpenModal())
+        : Boolean(state.viewer?.open || state.newChatOpen || (typeof document !== 'undefined' && document.getElementById('project-modal')));
+    if (modalOpen && nextState.rcView !== 'modal') {
       onCloseModal?.();
       return;
     }

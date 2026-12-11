@@ -17,37 +17,24 @@ const ALERTS_STORAGE_KEY = 'rc:alertsEnabled';
 const ALERTS_PROJECT_STORAGE_KEY = 'rc:alertsIncludeProject';
 const AUTH_RELOAD_TS_KEY = 'agy_remote_auth_reload_ts';
 
-function readAlertsPref() {
+function readBoolPref(key) {
   try {
-    const raw = window.localStorage.getItem(ALERTS_STORAGE_KEY);
-    if (raw === 'false') return false;
-    return true;
+    return window.localStorage.getItem(key) !== 'false';
   } catch {
     return true;
   }
 }
 
-function writeAlertsPref(enabled) {
+function writeBoolPref(key, enabled) {
   try {
-    window.localStorage.setItem(ALERTS_STORAGE_KEY, enabled ? 'true' : 'false');
+    window.localStorage.setItem(key, enabled ? 'true' : 'false');
   } catch {}
 }
 
-function readAlertsProjectPref() {
-  try {
-    const raw = window.localStorage.getItem(ALERTS_PROJECT_STORAGE_KEY);
-    if (raw === 'false') return false;
-    return true;
-  } catch {
-    return true;
-  }
-}
-
-function writeAlertsProjectPref(enabled) {
-  try {
-    window.localStorage.setItem(ALERTS_PROJECT_STORAGE_KEY, enabled ? 'true' : 'false');
-  } catch {}
-}
+const readAlertsPref = () => readBoolPref(ALERTS_STORAGE_KEY);
+const writeAlertsPref = (v) => writeBoolPref(ALERTS_STORAGE_KEY, v);
+const readAlertsProjectPref = () => readBoolPref(ALERTS_PROJECT_STORAGE_KEY);
+const writeAlertsProjectPref = (v) => writeBoolPref(ALERTS_PROJECT_STORAGE_KEY, v);
 
 function truncateAlertChars(raw, maxChars, suffix) {
   const clean = String(raw || '').replace(/\s+/g, ' ').trim();
@@ -596,6 +583,22 @@ export function renderConnectionNoticeBar(noticeBar, { state, alertManager = nul
     noticeBar.append(
       el('span', {
         text: 'Antigravity 桌面窗口当前未挂载 CDP，已自动降级为 SQLite / Transcript 只读历史模式（无实时流与审批态）。',
+      })
+    );
+  } else if (state.swUpdateAvailable) {
+    noticeBar.classList.remove('rc-hidden');
+    noticeBar.setAttribute('data-tone', 'info');
+    noticeBar.append(
+      el('span', { text: '应用已更新到最新版，刷新即可生效。' }),
+      el('button', {
+        type: 'button',
+        className: 'rc-btn is-sm is-primary',
+        text: '立即刷新',
+        onClick: () => {
+          try {
+            window.location.reload();
+          } catch {}
+        },
       })
     );
   } else {

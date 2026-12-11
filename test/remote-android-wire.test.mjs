@@ -29,6 +29,10 @@ function extractBraceBlock(source, markerPattern) {
       }
       continue;
     }
+    if (ch === "'" && source[i + 1] && (source[i + 2] === "'" || (source[i + 1] === '\\' && source[i + 3] === "'"))) {
+      i += source[i + 1] === '\\' ? 3 : 2;
+      continue;
+    }
     if (ch === '"') {
       inString = true;
     } else if (ch === '{') {
@@ -87,24 +91,74 @@ test('Android NativeWsWatcher "deltas" replay branch returns true on handled bat
   assert.doesNotMatch(singleDeltaBlock, /optJSONObject\(\s*"summaries"\s*\)/, 'dead data.summaries map fallback should be removed');
 });
 
-test('Android NativeWsWatcher keeps cold-welcome lastSeq=0 handshake invariant and accurate ping cadence', () => {
+test('Android NativeWsWatcher sends tracked lastSeq/lastEpoch for incremental replay and preserves ping cadence', () => {
   const wsServer = readSrc(WS_SERVER_PATH);
   const watcherKt = readSrc(WATCHER_KT_PATH);
 
-  // Handshake must remain cold-welcome (lastSeq=0, lastEpoch="") until Phase 3 watcher replay filtering lands
+  // Handshake binds tracked helloSeq/helloEpoch into both signedText and hello JSON
   assert.match(
     watcherKt,
-    /val\s+signedText\s*=\s*"maga-remote\/1:hello:\$nonce:\$deviceId:0:"/,
-    'signedText must keep cold-welcome :0: seq/epoch binding'
+    /val\s+helloSeq\s*=\s*if\s*\(\s*lastEpoch\.isNotEmpty\(\)\s*&&\s*lastSeq\s*>\s*0L\s*\)\s*lastSeq\s*else\s*0L/,
+    'connectAndReadSession must compute helloSeq from tracked lastSeq/lastEpoch'
+  );
+  assert.match(
+    watcherKt,
+    /val\s+helloEpoch\s*=\s*if\s*\(\s*helloSeq\s*>\s*0L\s*\)\s*lastEpoch\s*else\s*""/,
+    'connectAndReadSession must compute helloEpoch from tracked lastEpoch'
+  );
+  assert.match(
+    watcherKt,
+    /val\s+signedText\s*=\s*"maga-remote\/1:hello:\$nonce:\$deviceId:\$helloSeq:\$helloEpoch"/,
+    'signedText must sign tracked helloSeq/helloEpoch'
   );
   const helloBlock = extractBraceBlock(watcherKt, /val\s+hello\s*=\s*JSONObject\(\)\.apply\s*\{/);
   assert.match(helloBlock, /put\(\s*"protocol"\s*,\s*"maga-remote\/1"\s*\)/);
-  assert.match(helloBlock, /put\(\s*"lastSeq"\s*,\s*0\s*\)/);
-  assert.match(helloBlock, /put\(\s*"lastEpoch"\s*,\s*""\s*\)/);
+  assert.match(helloBlock, /put\(\s*"lastSeq"\s*,\s*helloSeq\s*\)/);
+  assert.match(helloBlock, /put\(\s*"lastEpoch"\s*,\s*helloEpoch\s*\)/);
   assert.match(helloBlock, /put\(\s*"watcher"\s*,\s*true\s*\)/);
+
+  // Overflow / replayOverflow / epoch mismatch must reset lastSeq=0L and lastEpoch=""
+  const deltasBlock = extractBraceBlock(watcherKt, /"deltas"\s*->\s*\{/);
+  assert.match(deltasBlock, /optBoolean\(\s*"replayOverflow"\s*,\s*false\s*\)/);
+  assert.match(deltasBlock, /epoch\s*!=\s*lastEpoch/);
+  assert.match(deltasBlock, /lastSeq\s*=\s*0L[\s\S]*?lastEpoch\s*=\s*""/);
 
   // Verify server ping cadence (20s base, 60s = 3x tick for watcherOnly) matches Kotlin opcode 0x9 comment
   assert.match(wsServer, /DEFAULT_PING_INTERVAL_MS\s*=\s*20_000/);
   assert.match(wsServer, /watcherPingTicks\s*%\s*3\s*!==\s*0/);
   assert.match(watcherKt, /0x9\s*->\s*sendFrame\(output,\s*0xA,\s*payload\).*20s normal \/ 60s watcher/);
+});
+
+test('Android Kotlin reliability invariants: Throwable finally reset, WAIT exclusion, KeepAlive lock, 302 reauth & API<29 dedupe', () => {
+  const watcherKt = readSrc(WATCHER_KT_PATH);
+  const keepAliveKt = readSrc('remote/android/app/src/main/java/com/agystudio/remote/KeepAliveService.kt');
+  const mainKt = readSrc('remote/android/app/src/main/java/com/agystudio/remote/MainActivity.kt');
+
+  // 1. NativeWsWatcher.runLoop catches Throwable and resets runningFlag in finally
+  const runLoopBlock = extractBraceBlock(watcherKt, /private\s+fun\s+runLoop\(\)\s*\{/);
+  assert.match(runLoopBlock, /catch\s*\([^)]*:\s*Throwable\)/, 'runLoop must catch Throwable');
+  assert.match(runLoopBlock, /finally\s*\{[\s\S]*runningFlag\.set\(false\)/, 'runLoop finally must clear runningFlag');
+
+  // 2. NativeWsWatcher.isRunningStatus excludes "WAIT"
+  const runningBlock = extractBraceBlock(watcherKt, /private\s+fun\s+isRunningStatus\([^)]*\):\s*Boolean\s*\{/);
+  assert.doesNotMatch(runningBlock, /"WAIT"/, 'isRunningStatus must exclude WAIT so approvals do not inflate running count');
+  assert.match(runningBlock, /"RUN"/);
+
+  // 3. KeepAliveService synchronizes @Volatile lastRenderedKey
+  assert.match(keepAliveKt, /@Volatile\s+private\s+var\s+lastRenderedKey:\s*String/);
+  assert.match(keepAliveKt, /private\s+val\s+renderLock\s*=\s*Any\(\)/);
+  assert.match(keepAliveKt, /synchronized\(renderLock\)[\s\S]*lastRenderedKey/);
+
+  // 4. MainActivity onDownloadFile handles 302 Cloudflare Access expiry & API<29 filename dedupe
+  const dlBlock = extractBraceBlock(mainKt, /override\s+fun\s+onDownloadFile\([^)]*\):\s*Boolean\s*\{/);
+  assert.match(dlBlock, /\b302\b/, 'onDownloadFile must detect HTTP 302 redirects');
+  assert.match(dlBlock, /\?reauth=/, 'onDownloadFile must trigger reauth navigation on Cloudflare Access expiry');
+  assert.match(dlBlock, /resolveUniqueDownloadFile\(/, 'API < 29 download branch must deduplicate filenames');
+  const dedupeBlock = extractBraceBlock(mainKt, /private\s+fun\s+resolveUniqueDownloadFile\([^)]*\):\s*File\s*\{/);
+  assert.match(dedupeBlock, /"\$base \(\$idx\)\$ext"/, 'dedupe must format file (1).ext');
+
+  // 5. MainActivity Back gesture differentiates SPA root vs non-SPA pages
+  const backBlock = extractBraceBlock(mainKt, /private\s+fun\s+bindBackGesture\(\)\s*\{/);
+  assert.match(backBlock, /window\.__agyNativeBack/);
+  assert.match(backBlock, /"2"\s*->\s*handleExitConfirmation\(\)/);
 });

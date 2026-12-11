@@ -3,6 +3,7 @@
  */
 import { createProjectSharedContext } from './shared.mjs';
 import { desktopRpc } from '../../../../studio/shared/rpc-client.mjs';
+import { h, setChildren, renderIcon } from '../../core/dom-svg.mjs';
 import { createProjectMentionsMedia } from './mentions-media.mjs';
 import { createProjectNativeStore } from './native-store.mjs';
 import { createProjectModals } from './modals.mjs';
@@ -92,7 +93,7 @@ export function createProjectsModule(rt, modelApi) {
   const {
     emitProjectsEvent,
     fetchProjectWorkspaceStatus,
-    buildProjectsGridViewHtml,
+    buildProjectsGridView,
   } = workspaceUi;
 
   const governanceUi = createProjectGovernanceUi({
@@ -264,9 +265,11 @@ export function createProjectsModule(rt, modelApi) {
       row.setAttribute('data-active', isAct ? 'true' : 'false');
       const v = pickVariantForFamily(fam, activeEffort);
       const effText = v && v.effort ? displayEffortLabel(v.effort) : '';
-      row.innerHTML =
-        `<span class="ag-pd-mm-name">${escapeHtml(fam.baseName)}</span>` +
-        `<span class="ag-pd-mm-meta">${effText ? escapeHtml(effText) : ''}${isAct ? '<span class="ag-pd-mm-check" aria-hidden="true">✓</span>' : ''}</span>`;
+      setChildren(
+        row,
+        h('span', { className: 'ag-pd-mm-name' }, fam.baseName),
+        h('span', { className: 'ag-pd-mm-meta' }, effText || '', isAct && h('span', { className: 'ag-pd-mm-check', 'aria-hidden': 'true' }, '✓'))
+      );
       row.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -1038,17 +1041,17 @@ export function createProjectsModule(rt, modelApi) {
     fetchProjectWorkspaceStatus,
     bindProjectWorkspaceEvents: workspaceUi.bindProjectWorkspaceEvents,
     formatInstructionsPreview: workspaceUi.formatInstructionsPreview,
-    buildTopbarHtml: workspaceUi.buildTopbarHtml,
-    buildProjectHeroHtml: workspaceUi.buildProjectHeroHtml,
-    buildWorkspacePulseSectionHtml: workspaceUi.buildWorkspacePulseSectionHtml,
-    buildCockpitGovernanceCardHtml: governanceUi.buildCockpitGovernanceCardHtml,
+    buildTopbar: workspaceUi.buildTopbar,
+    buildProjectHero: workspaceUi.buildProjectHero,
+    buildWorkspacePulseSection: workspaceUi.buildWorkspacePulseSection,
+    buildCockpitGovernanceCard: governanceUi.buildCockpitGovernanceCard,
     bindCockpitGovernanceEvents: governanceUi.bindCockpitGovernanceEvents,
-    buildQuickActionsStripHtml: workspaceUi.buildQuickActionsStripHtml,
-    buildRecentsHeaderHtml: workspaceUi.buildRecentsHeaderHtml,
-    buildDetailChatsHtml: workspaceUi.buildDetailChatsHtml,
-    buildDetailFilesHtml: workspaceUi.buildDetailFilesHtml,
-    buildDetailScheduledHtml: workspaceUi.buildDetailScheduledHtml,
-    buildFolderMenuHtml: workspaceUi.buildFolderMenuHtml,
+    buildQuickActionsStrip: workspaceUi.buildQuickActionsStrip,
+    buildRecentsHeader: workspaceUi.buildRecentsHeader,
+    buildDetailChats: workspaceUi.buildDetailChats,
+    buildDetailFiles: workspaceUi.buildDetailFiles,
+    buildDetailScheduled: workspaceUi.buildDetailScheduled,
+    buildFolderMenu: workspaceUi.buildFolderMenu,
     suggestionsUi,
     renderProjectsView,
     enterProjectWorkspace,
@@ -1085,12 +1088,15 @@ export function createProjectsModule(rt, modelApi) {
     const hadSearchFocus = prevSearchEl && document.activeElement === prevSearchEl;
     const selStart = hadSearchFocus ? prevSearchEl.selectionStart : null;
 
-    el.innerHTML = buildProjectsGridViewHtml({
-      allProjects,
-      FEAT,
-      RECENT_MORE_SVG,
-      formatProjectTimeAgo,
-    });
+    setChildren(
+      el,
+      buildProjectsGridView({
+        allProjects,
+        FEAT,
+        RECENT_MORE_SVG,
+        formatProjectTimeAgo,
+      })
+    );
 
     const searchInput = el.querySelector('#ag-proj-search-input');
     if (searchInput) {
@@ -1354,9 +1360,11 @@ export function createProjectsModule(rt, modelApi) {
       navBtn.setAttribute('data-testid', 'claude-projects-nav-button');
       navBtn.setAttribute('data-ag-i18n-ignore', '1');
       navBtn.className = autoBtn.className;
-      navBtn.innerHTML =
-        `<span class="shrink-0 flex items-center">${SVG_CLAUDE_PROJECTS_ICON}</span>` +
-        `<span class="truncate ag-proj-nav-label">${L('项目', 'Projects')}</span>`;
+      setChildren(
+        navBtn,
+        h('span', { className: 'shrink-0 flex items-center' }, renderIcon(SVG_CLAUDE_PROJECTS_ICON)),
+        h('span', { className: 'truncate ag-proj-nav-label' }, L('项目', 'Projects'))
+      );
       navBtn.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -1399,8 +1407,8 @@ export function createProjectsModule(rt, modelApi) {
       if (rtState.projectsViewOpen) renderProjectsView();
     },
     syncConvProjectTopbar,
-    buildCockpitPolicyBarHtml: worktreeUi.buildCockpitPolicyBarHtml,
-    buildCockpitWorktreeStripHtml: worktreeUi.buildCockpitWorktreeStripHtml,
+    buildCockpitPolicyBar: worktreeUi.buildCockpitPolicyBar,
+    buildCockpitWorktreeStrip: worktreeUi.buildCockpitWorktreeStrip,
     bindCockpitWorktreeEvents: worktreeUi.bindCockpitWorktreeEvents,
     getConversationBranchBadge: worktreeUi.getConversationBranchBadge,
   });

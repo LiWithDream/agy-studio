@@ -2,9 +2,11 @@
  * Enhanced Right Overview Panel (compact shortcuts, live context & cache, dual-window quotas, subagents & skills).
  */
 import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
+import { createDomKit, domSignature } from '../../../studio/shared/dom-kit.mjs';
+import { setChildren, strokeSvg, renderIcon } from '../core/dom-svg.mjs';
 
 export function createOverviewPanelModule(rt, metricsQuota) {
-  const { FEAT, L, FILE_MANAGER_EN, state: rtState, later, cancelLater, escapeHtml, hooks } = rt;
+  const { FEAT, L, FILE_MANAGER_EN, state: rtState, later, cancelLater, hooks } = rt;
   const {
     SVG_COMPACT_ICON,
     SVG_COMPACT_DONE,
@@ -77,7 +79,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
   let ovMinuteTickerId = null;
   let ovWorkspaceMemo = { ts: 0, key: '', value: null };
   let ovCompactMemo = { ts: 0, key: '', status: 'idle' };
-  let lastOverviewSectionsHtml = '';
+  let lastOverviewSectionsSig = '';
   let lastOverviewSectionsEl = null;
 
   function invalidateOverviewSnapshotCache() {
@@ -240,8 +242,14 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     return cached ? cached.data : null;
   }
 
-  function buildOvChevronSvg(isOpen) {
-    return `<svg class="ag-ov-chev" data-open="${isOpen ? 'true' : 'false'}" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 4l4 4-4 4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  function buildOvChevronSvg(isOpen, doc) {
+    return strokeSvg(
+      12,
+      ['M6 4l4 4-4 4'],
+      { class: 'ag-ov-chev', 'data-open': isOpen ? 'true' : 'false', 'stroke-width': '1.8' },
+      '0 0 16 16',
+      doc
+    );
   }
 
   function onOverviewSectionsClick(e) {
@@ -394,31 +402,46 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     if (!force && sectionsEl.getAttribute('data-render-sig') === renderSig) return;
     sectionsEl.setAttribute('data-render-sig', renderSig);
 
+    const doc = sectionsEl.ownerDocument || document;
+    const { h: kh } = createDomKit(doc);
+
     /* ---- 1. Environment Card ---- */
     const git = snap && snap.workspace && snap.workspace.git ? snap.workspace.git : null;
     const isWt = Boolean(snap && snap.workspace && snap.workspace.isWorktree);
     const effectiveDir = (snap && snap.workspace && snap.workspace.worktreePath) || ws.dirPath || '';
-    const wtTagHtml = isWt ? `<span class="ag-ov-wt-tag">wt</span>` : '';
-    const gitPillHtml = git
-      ? `<span class="ag-ov-git-pill">${wtTagHtml}${escapeHtml(git.branch)}${
+    const gitPillEl = git
+      ? kh(
+          'span',
+          { className: 'ag-ov-git-pill' },
+          isWt && kh('span', { className: 'ag-ov-wt-tag' }, 'wt'),
+          git.branch,
           git.added > 0 || git.deleted > 0
-            ? ` · <span class="ag-ov-git-add">+${git.added}</span> <span class="ag-ov-git-del">-${git.deleted}</span>`
+            ? [
+                ' · ',
+                kh('span', { className: 'ag-ov-git-add' }, `+${git.added}`),
+                ' ',
+                kh('span', { className: 'ag-ov-git-del' }, `-${git.deleted}`),
+              ]
             : git.changedFiles > 0
-              ? ` · <span class="ag-ov-muted">${git.changedFiles} ${L('变更', 'chg')}</span>`
-              : ''
-        }</span>`
-      : '';
+              ? [' · ', kh('span', { className: 'ag-ov-muted' }, `${git.changedFiles} ${L('变更', 'chg')}`)]
+              : null
+        )
+      : null;
     const dirName = (ws.project && ws.project.name) || (snap && snap.workspace && snap.workspace.name) || '';
     const shortDir = effectiveDir ? formatShortHomePath(effectiveDir) : '';
-    const folderRowHtml = effectiveDir
-      ? `<button type="button" class="ag-ov-row-btn ag-ov-folder-btn" data-ag-ov-action="copy-path" title="${escapeHtml(effectiveDir)}">
-          <span class="ag-ov-row-left">
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M2 4.2a1 1 0 0 1 1-1h3.5l1.3 1.4H13a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4.2z"/></svg>
-            <span class="ag-ov-row-title">${escapeHtml(dirName)}</span>
-          </span>
-          <span class="ag-ov-mono-muted">${escapeHtml(shortDir)}</span>
-        </button>`
-      : `<div class="ag-ov-empty-inline ag-ov-env-pad">${L('未绑定项目目录', 'No workspace folder bound')}</div>`;
+    const folderRowEl = effectiveDir
+      ? kh(
+          'button',
+          { type: 'button', className: 'ag-ov-row-btn ag-ov-folder-btn', 'data-ag-ov-action': 'copy-path', title: effectiveDir },
+          kh(
+            'span',
+            { className: 'ag-ov-row-left' },
+            strokeSvg(13, ['M2 4.2a1 1 0 0 1 1-1h3.5l1.3 1.4H13a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4.2z'], { 'stroke-width': '1.4', 'stroke-linecap': null, 'stroke-linejoin': null }, '0 0 16 16', doc),
+            kh('span', { className: 'ag-ov-row-title' }, dirName)
+          ),
+          kh('span', { className: 'ag-ov-mono-muted' }, shortDir)
+        )
+      : kh('div', { className: 'ag-ov-empty-inline ag-ov-env-pad' }, L('未绑定项目目录', 'No workspace folder bound'));
 
     const rulesList = (snap && Array.isArray(snap.rules) && snap.rules) || [];
     const hasGlobalRule = rulesList.some((r) => r.scope === 'global');
@@ -434,53 +457,60 @@ export function createOverviewPanelModule(rt, metricsQuota) {
       : L('未配置', 'None');
     const canEditRules = Boolean((ws.project && ws.project.dirPath) || globalRulePath);
 
-    const envCardHtml = `
-      <section class="ag-ov-card" data-ov-card="environment">
-        <div class="ag-ov-card-hdr">
-          <button type="button" class="ag-ov-hdr-toggle" data-ag-ov-collapse="environment">
-            ${buildOvChevronSvg(ovCollapseState.environment)}
-            <span>${L('工作环境', 'Environment')}</span>
-          </button>
-          <div class="ag-ov-hdr-actions">
-            ${
-              ws.project && ws.project.id && FEAT.projects
-                ? `<button type="button" class="ag-ov-hdr-action" data-ag-ov-action="open-project">${L('项目页 ↗', 'Project ↗')}</button>`
-                : ''
-            }
-            ${
-              ws.dirPath
-                ? `<button type="button" class="ag-ov-hdr-action" data-ag-ov-action="finder">${escapeHtml(FILE_MANAGER_EN || 'Finder')} ↗</button>`
-                : ''
-            }
-          </div>
-        </div>
-        ${
-          ovCollapseState.environment
-            ? `<div class="ag-ov-card-body ag-ov-env-body">
-                <div class="ag-ov-kv-row ag-ov-env-pad">
-                  <span class="ag-ov-row-left">
-                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="1.8" y="2.5" width="12.4" height="8.5" rx="1.4"/><path d="M5.5 13.5h5M8 11v2.5" stroke-linecap="round"/></svg>
-                    <span>${L('本机工作区', 'This computer')}</span>
-                  </span>
-                  ${gitPillHtml}
-                </div>
-                ${folderRowHtml}
-                <div class="ag-ov-rule-pill">
-                  <span class="ag-ov-row-left">
-                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 2h5.2l3.3 3.3V14H4V2z"/><path d="M9 2v3.5h3.5M6 8.5h4M6 11h3" stroke-linecap="round"/></svg>
-                    <span class="ag-ov-mono">AGENTS.md</span>
-                    <span class="ag-ov-muted ag-ov-trunc">${escapeHtml(ruleSummary)}</span>
-                  </span>
-                  ${
-                    canEditRules
-                      ? `<button type="button" class="ag-ov-mini-btn" data-ag-ov-action="edit-rules" data-path="${escapeHtml(globalRulePath)}">${ws.project && ws.project.dirPath ? L('编辑', 'Edit') : L('查看', 'Open')}</button>`
-                      : ''
-                  }
-                </div>
-              </div>`
-            : ''
-        }
-      </section>`;
+    const envCardEl = kh(
+      'section',
+      { className: 'ag-ov-card', 'data-ov-card': 'environment' },
+      kh(
+        'div',
+        { className: 'ag-ov-card-hdr' },
+        kh(
+          'button',
+          { type: 'button', className: 'ag-ov-hdr-toggle', 'data-ag-ov-collapse': 'environment' },
+          buildOvChevronSvg(ovCollapseState.environment, doc),
+          kh('span', null, L('工作环境', 'Environment'))
+        ),
+        kh(
+          'div',
+          { className: 'ag-ov-hdr-actions' },
+          ws.project && ws.project.id && FEAT.projects && kh('button', { type: 'button', className: 'ag-ov-hdr-action', 'data-ag-ov-action': 'open-project' }, L('项目页 ↗', 'Project ↗')),
+          ws.dirPath && kh('button', { type: 'button', className: 'ag-ov-hdr-action', 'data-ag-ov-action': 'finder' }, `${FILE_MANAGER_EN || 'Finder'} ↗`)
+        )
+      ),
+      ovCollapseState.environment &&
+        kh(
+          'div',
+          { className: 'ag-ov-card-body ag-ov-env-body' },
+          kh(
+            'div',
+            { className: 'ag-ov-kv-row ag-ov-env-pad' },
+            kh(
+              'span',
+              { className: 'ag-ov-row-left' },
+              strokeSvg(13, [['rect', { x: 1.8, y: 2.5, width: 12.4, height: 8.5, rx: 1.4 }], 'M5.5 13.5h5M8 11v2.5'], { 'stroke-width': '1.4', 'stroke-linejoin': null }, '0 0 16 16', doc),
+              kh('span', null, L('本机工作区', 'This computer'))
+            ),
+            gitPillEl
+          ),
+          folderRowEl,
+          kh(
+            'div',
+            { className: 'ag-ov-rule-pill' },
+            kh(
+              'span',
+              { className: 'ag-ov-row-left' },
+              strokeSvg(13, ['M4 2h5.2l3.3 3.3V14H4V2z', 'M9 2v3.5h3.5M6 8.5h4M6 11h3'], { 'stroke-width': '1.4', 'stroke-linejoin': null }, '0 0 16 16', doc),
+              kh('span', { className: 'ag-ov-mono' }, 'AGENTS.md'),
+              kh('span', { className: 'ag-ov-muted ag-ov-trunc' }, ruleSummary)
+            ),
+            canEditRules &&
+              kh(
+                'button',
+                { type: 'button', className: 'ag-ov-mini-btn', 'data-ag-ov-action': 'edit-rules', 'data-path': globalRulePath },
+                ws.project && ws.project.dirPath ? L('编辑', 'Edit') : L('查看', 'Open')
+              )
+          )
+        )
+    );
 
     /* ---- 2. Context Card (T3 Style) ---- */
     let topPctText = hasCtx ? `${stats.pct}% ${L('已用', 'used')}` : L('暂无消耗', 'No data');
@@ -497,7 +527,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
       : 1;
     let cachedBarW = stats ? Math.min(100, (Number(stats.cached || 0) / shareDenom) * 100) : 0;
     let uncachedBarW = stats ? Math.min(100 - cachedBarW, (Number(stats.uncached || 0) / shareDenom) * 100) : 0;
-    let compactBtnHtml = '';
+    let compactBtnEl = null;
 
     if (compactStatus === 'compacting') {
       topPctText = preUsed ? L(`正在压缩 ${preUsed}…`, `Compacting ${preUsed}…`) : L('正在压缩…', 'Compacting…');
@@ -505,21 +535,21 @@ export function createOverviewPanelModule(rt, metricsQuota) {
       topPctLevel = '';
       cachedBarW = 14;
       uncachedBarW = 0;
-      compactBtnHtml = `<button type="button" class="ag-ov-compact-btn" data-ag-ov-action="compact" data-state="compacting" disabled>${SVG_COMPACT_ICON}<span>${L('压缩中…', 'Compacting…')}</span></button>`;
+      compactBtnEl = kh('button', { type: 'button', className: 'ag-ov-compact-btn', 'data-ag-ov-action': 'compact', 'data-state': 'compacting', disabled: true }, renderIcon(SVG_COMPACT_ICON, doc), kh('span', null, L('压缩中…', 'Compacting…')));
     } else if (compactStatus === 'compacted') {
       topPctText = summaryLabel && limitLabel ? `${summaryPct}% ${L('已用', 'used')}` : L('已完成压缩', 'Compacted');
       topRatioText = summaryLabel && limitLabel ? `${summaryLabel} / ${limitLabel}` : L('下轮刷新', 'Next turn');
       topPctLevel = '';
       cachedBarW = summaryPct > 0 ? Math.max(2, summaryPct) : 2;
       uncachedBarW = 0;
-      compactBtnHtml = `<button type="button" class="ag-ov-compact-btn" data-ag-ov-action="compact" data-state="compacted" disabled>${SVG_COMPACT_DONE}<span>${L('已压缩', 'Compacted')}</span></button>`;
+      compactBtnEl = kh('button', { type: 'button', className: 'ag-ov-compact-btn', 'data-ag-ov-action': 'compact', 'data-state': 'compacted', disabled: true }, renderIcon(SVG_COMPACT_DONE, doc), kh('span', null, L('已压缩', 'Compacted')));
     } else if (!hasCtx) {
-      compactBtnHtml = `<button type="button" class="ag-ov-compact-btn" data-ag-ov-action="compact" data-state="empty" disabled>${SVG_COMPACT_ICON}<span>${L('压缩', 'Compact')}</span></button>`;
+      compactBtnEl = kh('button', { type: 'button', className: 'ag-ov-compact-btn', 'data-ag-ov-action': 'compact', 'data-state': 'empty', disabled: true }, renderIcon(SVG_COMPACT_ICON, doc), kh('span', null, L('压缩', 'Compact')));
     } else if (paneRunning) {
-      compactBtnHtml = `<button type="button" class="ag-ov-compact-btn" data-ag-ov-action="compact" data-state="busy" disabled title="${escapeHtml(L('请等待当前回复结束后压缩', 'Wait for response to finish'))}">${SVG_COMPACT_ICON}<span>${L('压缩', 'Compact')}</span></button>`;
+      compactBtnEl = kh('button', { type: 'button', className: 'ag-ov-compact-btn', 'data-ag-ov-action': 'compact', 'data-state': 'busy', disabled: true, title: L('请等待当前回复结束后压缩', 'Wait for response to finish') }, renderIcon(SVG_COMPACT_ICON, doc), kh('span', null, L('压缩', 'Compact')));
     } else {
-      const urgAttr = stats.pct >= 85 ? ' data-urgent="crit"' : stats.pct >= 70 ? ' data-urgent="warn"' : '';
-      compactBtnHtml = `<button type="button" class="ag-ov-compact-btn" data-ag-ov-action="compact" data-state="ready"${urgAttr} title="${escapeHtml(L('立即执行 /compact 压缩上下文', 'Run /compact'))}">${SVG_COMPACT_ICON}<span>${L('压缩', 'Compact')}</span></button>`;
+      const urgent = stats.pct >= 85 ? 'crit' : stats.pct >= 70 ? 'warn' : null;
+      compactBtnEl = kh('button', { type: 'button', className: 'ag-ov-compact-btn', 'data-ag-ov-action': 'compact', 'data-state': 'ready', ...(urgent ? { 'data-urgent': urgent } : {}), title: L('立即执行 /compact 压缩上下文', 'Run /compact') }, renderIcon(SVG_COMPACT_ICON, doc), kh('span', null, L('压缩', 'Compact')));
     }
 
     const cachedPctStr = stats ? ((Number(stats.cached || 0) / shareDenom) * 100).toFixed(1) : '0.0';
@@ -527,70 +557,98 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     const freePctVal = stats ? Math.max(0, 100 - Number(cachedPctStr) - Number(uncachedPctStr)) : 100;
     const freePctStr = freePctVal.toFixed(1);
 
-    const ctxCardHtml = `
-      <section class="ag-ov-card" data-ov-card="context">
-        <div class="ag-ov-card-hdr">
-          <button type="button" class="ag-ov-hdr-toggle" data-ag-ov-collapse="context">
-            ${buildOvChevronSvg(ovCollapseState.context)}
-            <span>${L('上下文', 'Context')}</span>
-          </button>
-          <div class="ag-ov-ctx-hdr-meta">
-            <span class="ag-ov-ctx-pct" data-level="${topPctLevel}">${escapeHtml(topPctText)}</span>
-            ${topRatioText ? `<span class="ag-ov-muted">${escapeHtml(topRatioText)}</span>` : ''}
-          </div>
-        </div>
-        ${
-          ovCollapseState.context
-            ? `<div class="ag-ov-card-body">
-                <div class="ag-ov-stacked-bar">
-                  <div class="ag-ov-bar-cached" style="width:${cachedBarW.toFixed(2)}%"></div>
-                  <div class="ag-ov-bar-uncached" style="width:${uncachedBarW.toFixed(2)}%"></div>
-                </div>
-                ${
-                  stats
-                    ? `<div class="ag-ov-breakdown">
-                        <div class="ag-ov-bd-row">
-                          <span class="ag-ov-bd-lbl"><i class="ag-ov-dot ag-ov-dot-blue"></i><span>${L('缓存上下文', 'Cached context')}</span></span>
-                          <span class="ag-ov-bd-vals"><span>${escapeHtml(fmtOvTokens(stats.cached))}</span><span class="ag-ov-muted ag-ov-pct-w">${cachedPctStr}%</span></span>
-                        </div>
-                        <div class="ag-ov-bd-row">
-                          <span class="ag-ov-bd-lbl"><i class="ag-ov-dot ag-ov-dot-amber"></i><span>${L('新增上下文', 'Uncached context')}</span></span>
-                          <span class="ag-ov-bd-vals"><span>${escapeHtml(fmtOvTokens(stats.uncached))}</span><span class="ag-ov-muted ag-ov-pct-w">${uncachedPctStr}%</span></span>
-                        </div>
-                        <div class="ag-ov-bd-row">
-                          <span class="ag-ov-bd-lbl"><i class="ag-ov-dot ag-ov-dot-free"></i><span class="ag-ov-muted">${L('剩余空间', 'Free space')}</span></span>
-                          <span class="ag-ov-bd-vals ag-ov-muted"><span>${escapeHtml(fmtOvTokens(stats.remain))}</span><span class="ag-ov-pct-w">${freePctStr}%</span></span>
-                        </div>
-                      </div>
-                      <div class="ag-ov-submetrics">
-                        <div class="ag-ov-kv-row">
-                          <span class="ag-ov-muted">${L('缓存命中率', 'Prompt cache')}</span>
-                          <span><strong class="ag-ov-blue-txt">${stats.lastCacheRate}%</strong> <span class="ag-ov-muted">${L('· 累计', '· avg')} ${stats.sessionCacheRate}%</span></span>
-                        </div>
-                        <div class="ag-ov-kv-row">
-                          <span class="ag-ov-muted">${L('累计输出', 'Output split')}</span>
-                          <span>${L('思考', 'Think')} ${escapeHtml(fmtOvTokens(stats.totalThink))} · ${L('正文', 'Resp')} ${escapeHtml(fmtOvTokens(stats.totalResp))}</span>
-                        </div>
-                      </div>`
-                    : `<div class="ag-ov-empty-inline">${L('发送消息后将显示实时上下文与缓存拆解', 'Context and cache telemetry appear after the first turn')}</div>`
-                }
-                <div class="ag-ov-ctx-footer">
-                  <span class="ag-ov-muted">${stats ? `${stats.turns} ${L('轮', 'turns')} · ${stats.calls} ${L('次调用', 'calls')}` : ''}</span>
-                  ${compactBtnHtml}
-                </div>
-              </div>`
-            : ''
-        }
-      </section>`;
+    const ctxCardEl = kh(
+      'section',
+      { className: 'ag-ov-card', 'data-ov-card': 'context' },
+      kh(
+        'div',
+        { className: 'ag-ov-card-hdr' },
+        kh(
+          'button',
+          { type: 'button', className: 'ag-ov-hdr-toggle', 'data-ag-ov-collapse': 'context' },
+          buildOvChevronSvg(ovCollapseState.context, doc),
+          kh('span', null, L('上下文', 'Context'))
+        ),
+        kh(
+          'div',
+          { className: 'ag-ov-ctx-hdr-meta' },
+          kh('span', { className: 'ag-ov-ctx-pct', 'data-level': topPctLevel }, topPctText),
+          topRatioText && kh('span', { className: 'ag-ov-muted' }, topRatioText)
+        )
+      ),
+      ovCollapseState.context &&
+        kh(
+          'div',
+          { className: 'ag-ov-card-body' },
+          kh(
+            'div',
+            { className: 'ag-ov-stacked-bar' },
+            kh('div', { className: 'ag-ov-bar-cached', style: { width: `${cachedBarW.toFixed(2)}%` } }),
+            kh('div', { className: 'ag-ov-bar-uncached', style: { width: `${uncachedBarW.toFixed(2)}%` } })
+          ),
+          stats
+            ? [
+                kh(
+                  'div',
+                  { className: 'ag-ov-breakdown' },
+                  kh(
+                    'div',
+                    { className: 'ag-ov-bd-row' },
+                    kh('span', { className: 'ag-ov-bd-lbl' }, kh('i', { className: 'ag-ov-dot ag-ov-dot-blue' }), kh('span', null, L('缓存上下文', 'Cached context'))),
+                    kh('span', { className: 'ag-ov-bd-vals' }, kh('span', null, fmtOvTokens(stats.cached)), kh('span', { className: 'ag-ov-muted ag-ov-pct-w' }, `${cachedPctStr}%`))
+                  ),
+                  kh(
+                    'div',
+                    { className: 'ag-ov-bd-row' },
+                    kh('span', { className: 'ag-ov-bd-lbl' }, kh('i', { className: 'ag-ov-dot ag-ov-dot-amber' }), kh('span', null, L('新增上下文', 'Uncached context'))),
+                    kh('span', { className: 'ag-ov-bd-vals' }, kh('span', null, fmtOvTokens(stats.uncached)), kh('span', { className: 'ag-ov-muted ag-ov-pct-w' }, `${uncachedPctStr}%`))
+                  ),
+                  kh(
+                    'div',
+                    { className: 'ag-ov-bd-row' },
+                    kh('span', { className: 'ag-ov-bd-lbl' }, kh('i', { className: 'ag-ov-dot ag-ov-dot-free' }), kh('span', { className: 'ag-ov-muted' }, L('剩余空间', 'Free space'))),
+                    kh('span', { className: 'ag-ov-bd-vals ag-ov-muted' }, kh('span', null, fmtOvTokens(stats.remain)), kh('span', { className: 'ag-ov-pct-w' }, `${freePctStr}%`))
+                  )
+                ),
+                kh(
+                  'div',
+                  { className: 'ag-ov-submetrics' },
+                  kh(
+                    'div',
+                    { className: 'ag-ov-kv-row' },
+                    kh('span', { className: 'ag-ov-muted' }, L('缓存命中率', 'Prompt cache')),
+                    kh('span', null, kh('strong', { className: 'ag-ov-blue-txt' }, `${stats.lastCacheRate}%`), ' ', kh('span', { className: 'ag-ov-muted' }, `${L('· 累计', '· avg')} ${stats.sessionCacheRate}%`))
+                  ),
+                  kh(
+                    'div',
+                    { className: 'ag-ov-kv-row' },
+                    kh('span', { className: 'ag-ov-muted' }, L('累计输出', 'Output split')),
+                    kh('span', null, `${L('思考', 'Think')} ${fmtOvTokens(stats.totalThink)} · ${L('正文', 'Resp')} ${fmtOvTokens(stats.totalResp)}`)
+                  )
+                ),
+              ]
+            : kh('div', { className: 'ag-ov-empty-inline' }, L('发送消息后将显示实时上下文与缓存拆解', 'Context and cache telemetry appear after the first turn')),
+          kh(
+            'div',
+            { className: 'ag-ov-ctx-footer' },
+            kh('span', { className: 'ag-ov-muted' }, stats ? `${stats.turns} ${L('轮', 'turns')} · ${stats.calls} ${L('次调用', 'calls')}` : ''),
+            compactBtnEl
+          )
+        )
+    );
 
     /* ---- 3. Quota Card (Google Blue + Used % aligned with elapsed time cursor) ---- */
     const tierDisplay = rtState.cachedUserTierName ? rtState.cachedUserTierName.trim() : '';
     const isQuotaSpinning = Date.now() < ovRefreshSpinUntil;
-    let quotaInnerHtml = '';
+    let quotaInnerNodes = [];
     if (groups.length === 0) {
-      quotaInnerHtml = `<div class="ag-ov-empty-inline">${
-        rtState.quotaFetchInFlight ? L('正在读取实时套餐限额…', 'Loading plan quotas…') : L('点击右上角刷新读取实时配额', 'Click refresh to load plan quotas')
-      }</div>`;
+      quotaInnerNodes = [
+        kh(
+          'div',
+          { className: 'ag-ov-empty-inline' },
+          rtState.quotaFetchInFlight ? L('正在读取实时套餐限额…', 'Loading plan quotas…') : L('点击右上角刷新读取实时配额', 'Click refresh to load plan quotas')
+        ),
+      ];
     } else {
       const pIdx = ovPrimaryIdx >= 0 && ovPrimaryIdx < groups.length ? ovPrimaryIdx : 0;
       const featuredIndices = [pIdx];
@@ -610,59 +668,61 @@ export function createOverviewPanelModule(rt, metricsQuota) {
 
       const renderQuotaBoxes = (grp) => {
         const gShort = localizeGroupShortName(grp.displayName);
-        return sortBuckets(grp.buckets)
-          .map((b) => {
-            const rem =
-              b.remaining && b.remaining.case === 'remainingFraction' && typeof b.remaining.value === 'number'
-                ? b.remaining.value
-                : typeof b.remainingFraction === 'number'
-                  ? b.remainingFraction
-                  : 1;
-            const usedRaw = Math.max(0, Math.min(100, (1 - rem) * 100));
-            const remRaw = Math.max(0, Math.min(100, 100 - usedRaw));
-            const usedPctStr = fmtOvQuotaPct(usedRaw);
-            const remPctStr = fmtOvQuotaPct(remRaw);
-            const barRaw = isRemainingMode ? remRaw : usedRaw;
-            const winTag = localizeQuotaWindowTag(b.window, b.displayName || '');
-            const col = ovQuotaUsedColor(usedRaw, grp);
-            const litCount = barRaw <= 0 ? 0 : Math.min(20, Math.max(1, Math.round(barRaw / 5)));
-            const segsHtml = Array.from({ length: 20 }, (_, i) =>
-              `<span class="ag-ov-seg" style="background:${i < litCount ? col : 'var(--ag-ov-track)'}"></span>`
-            ).join('');
-            const elapsedPct = computeWindowElapsedPct(b, usedRaw);
-            const cursorHtml =
-              elapsedPct !== null
-                ? `<div class="ag-ov-time-track" title="${escapeHtml(L(`窗口时间已流逝 ${elapsedPct}%`, `Window elapsed ${elapsedPct}%`))}">
-                    <div class="ag-ov-time-fill" style="width:${elapsedPct}%"></div>
-                    <span class="ag-ov-time-cursor" style="left:${elapsedPct}%"></span>
-                  </div>`
-                : '';
-            const resetTxt = formatResetLabel(b, usedRaw);
-            const boxTip = isRemainingMode
-              ? L(`可用 ${remPctStr}% · 已用 ${usedPctStr}%`, `${remPctStr}% left · ${usedPctStr}% used`)
-              : L(`已用 ${usedPctStr}% · 剩余 ${remPctStr}%`, `${usedPctStr}% used · ${remPctStr}% left`);
-            const pctLabel = isRemainingMode
-              ? `${remPctStr}% ${L('可用', 'left')}`
-              : `${usedPctStr}% ${L('已用', 'used')}`;
-            return `<div class="ag-ov-quota-box" title="${escapeHtml(boxTip)}">
-              <div class="ag-ov-kv-row">
-                <span class="ag-ov-row-left">
-                  <i class="ag-ov-qdot" style="background:${col}"></i>
-                  <span class="ag-ov-qtitle">${escapeHtml(gShort)} · ${escapeHtml(winTag)}</span>
-                </span>
-                <span class="ag-ov-qpct">${escapeHtml(pctLabel)}</span>
-              </div>
-              <div class="ag-ov-seg-bar">${segsHtml}</div>
-              ${cursorHtml}
-              ${resetTxt ? `<div class="ag-ov-reset-txt">${escapeHtml(resetTxt)}</div>` : ''}
-            </div>`;
-          })
-          .join('');
+        return sortBuckets(grp.buckets).map((b) => {
+          const rem =
+            b.remaining && b.remaining.case === 'remainingFraction' && typeof b.remaining.value === 'number'
+              ? b.remaining.value
+              : typeof b.remainingFraction === 'number'
+                ? b.remainingFraction
+                : 1;
+          const usedRaw = Math.max(0, Math.min(100, (1 - rem) * 100));
+          const remRaw = Math.max(0, Math.min(100, 100 - usedRaw));
+          const usedPctStr = fmtOvQuotaPct(usedRaw);
+          const remPctStr = fmtOvQuotaPct(remRaw);
+          const barRaw = isRemainingMode ? remRaw : usedRaw;
+          const winTag = localizeQuotaWindowTag(b.window, b.displayName || '');
+          const col = ovQuotaUsedColor(usedRaw, grp);
+          const litCount = barRaw <= 0 ? 0 : Math.min(20, Math.max(1, Math.round(barRaw / 5)));
+          const segs = Array.from({ length: 20 }, (_, i) =>
+            kh('span', { className: 'ag-ov-seg', style: { background: i < litCount ? col : 'var(--ag-ov-track)' } })
+          );
+          const elapsedPct = computeWindowElapsedPct(b, usedRaw);
+          const cursorEl =
+            elapsedPct !== null
+              ? kh(
+                  'div',
+                  { className: 'ag-ov-time-track', title: L(`窗口时间已流逝 ${elapsedPct}%`, `Window elapsed ${elapsedPct}%`) },
+                  kh('div', { className: 'ag-ov-time-fill', style: { width: `${elapsedPct}%` } }),
+                  kh('span', { className: 'ag-ov-time-cursor', style: { left: `${elapsedPct}%` } })
+                )
+              : null;
+          const resetTxt = formatResetLabel(b, usedRaw);
+          const boxTip = isRemainingMode
+            ? L(`可用 ${remPctStr}% · 已用 ${usedPctStr}%`, `${remPctStr}% left · ${usedPctStr}% used`)
+            : L(`已用 ${usedPctStr}% · 剩余 ${remPctStr}%`, `${usedPctStr}% used · ${remPctStr}% left`);
+          const pctLabel = isRemainingMode
+            ? `${remPctStr}% ${L('可用', 'left')}`
+            : `${usedPctStr}% ${L('已用', 'used')}`;
+          return kh(
+            'div',
+            { className: 'ag-ov-quota-box', title: boxTip },
+            kh(
+              'div',
+              { className: 'ag-ov-kv-row' },
+              kh('span', { className: 'ag-ov-row-left' }, kh('i', { className: 'ag-ov-qdot', style: { background: col } }), kh('span', { className: 'ag-ov-qtitle' }, `${gShort} · ${winTag}`)),
+              kh('span', { className: 'ag-ov-qpct' }, pctLabel)
+            ),
+            kh('div', { className: 'ag-ov-seg-bar' }, segs),
+            cursorEl,
+            resetTxt && kh('div', { className: 'ag-ov-reset-txt' }, resetTxt)
+          );
+        });
       };
 
-      const primaryHtml = featuredIndices
-        .map((idx, pos) => `${pos > 0 ? '<div class="ag-ov-pool-sep"></div>' : ''}${renderQuotaBoxes(groups[idx])}`)
-        .join('');
+      const primaryNodes = featuredIndices.flatMap((idx, pos) => [
+        pos > 0 && kh('div', { className: 'ag-ov-pool-sep' }),
+        ...renderQuotaBoxes(groups[idx]),
+      ]);
 
       const otherRows = [];
       groups.forEach((g, idx) => {
@@ -688,49 +748,65 @@ export function createOverviewPanelModule(rt, metricsQuota) {
             ? L(`可用 ${remPctStr}% · 已用 ${usedPctStr}%`, `${remPctStr}% left · ${usedPctStr}% used`)
             : L(`已用 ${usedPctStr}% · 剩余 ${remPctStr}%`, `${usedPctStr}% used · ${remPctStr}% left`);
           const rowTip = resetTxt ? `${rowTipBase} · ${resetTxt}` : rowTipBase;
-          otherRows.push(`<div class="ag-ov-other-pool-row" title="${escapeHtml(rowTip)}">
-            <span class="ag-ov-muted ag-ov-trunc">${escapeHtml(gShort)}${winTag ? ` · ${escapeHtml(winTag)}` : ''}</span>
-            <span class="ag-ov-mini-meter-wrap">
-              <span class="ag-ov-mini-track"><span class="ag-ov-mini-fill" style="width:${barRaw.toFixed(1)}%;background:${col}"></span></span>
-              <span class="ag-ov-mini-pct">${displayPctStr}%</span>
-            </span>
-          </div>`);
+          otherRows.push(
+            kh(
+              'div',
+              { className: 'ag-ov-other-pool-row', title: rowTip },
+              kh('span', { className: 'ag-ov-muted ag-ov-trunc' }, `${gShort}${winTag ? ` · ${winTag}` : ''}`),
+              kh(
+                'span',
+                { className: 'ag-ov-mini-meter-wrap' },
+                kh('span', { className: 'ag-ov-mini-track' }, kh('span', { className: 'ag-ov-mini-fill', style: { width: `${barRaw.toFixed(1)}%`, background: col } })),
+                kh('span', { className: 'ag-ov-mini-pct' }, `${displayPctStr}%`)
+              )
+            )
+          );
         }
       });
 
-      const otherHtml =
+      const otherEl =
         otherRows.length > 0
-          ? `<div class="ag-ov-other-pools">
-              <button type="button" class="ag-ov-sub-toggle" data-ag-ov-collapse="otherPools">
-                <span class="ag-ov-row-left">
-                  ${buildOvChevronSvg(ovCollapseState.otherPools)}
-                  <span class="ag-ov-muted">${L('其他模型池', 'Other model pools')}</span>
-                </span>
-                <span class="ag-ov-muted">${otherRows.length}</span>
-              </button>
-              ${ovCollapseState.otherPools ? `<div class="ag-ov-other-pools-list">${otherRows.join('')}</div>` : ''}
-            </div>`
-          : '';
+          ? kh(
+              'div',
+              { className: 'ag-ov-other-pools' },
+              kh(
+                'button',
+                { type: 'button', className: 'ag-ov-sub-toggle', 'data-ag-ov-collapse': 'otherPools' },
+                kh('span', { className: 'ag-ov-row-left' }, buildOvChevronSvg(ovCollapseState.otherPools, doc), kh('span', { className: 'ag-ov-muted' }, L('其他模型池', 'Other model pools'))),
+                kh('span', { className: 'ag-ov-muted' }, String(otherRows.length))
+              ),
+              ovCollapseState.otherPools && kh('div', { className: 'ag-ov-other-pools-list' }, otherRows)
+            )
+          : null;
 
-      quotaInnerHtml = `${primaryHtml}${otherHtml}`;
+      quotaInnerNodes = [...primaryNodes, otherEl];
     }
 
-    const quotaCardHtml = `
-      <section class="ag-ov-card" data-ov-card="quota">
-        <div class="ag-ov-card-hdr">
-          <button type="button" class="ag-ov-hdr-toggle" data-ag-ov-collapse="quota">
-            ${buildOvChevronSvg(ovCollapseState.quota)}
-            <span>Antigravity</span>
-            ${tierDisplay ? `<span class="ag-ov-tier-pill">${escapeHtml(tierDisplay)}</span>` : ''}
-          </button>
-          <div class="ag-ov-hdr-actions">
-            <button type="button" class="ag-ov-icon-btn" data-ag-ov-action="refresh-quota" title="${escapeHtml(L('刷新实时配额', 'Refresh quota'))}" aria-label="${escapeHtml(L('刷新配额', 'Refresh quota'))}">
-              <svg class="${isQuotaSpinning ? 'ag-ov-spinning' : ''}" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.4-3.55" stroke-linecap="round"/><path d="M13.4 2.5v2.6h-2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            </button>
-          </div>
-        </div>
-        ${ovCollapseState.quota ? `<div class="ag-ov-card-body ag-ov-quota-body">${quotaInnerHtml}</div>` : ''}
-      </section>`;
+    const quotaCardEl = kh(
+      'section',
+      { className: 'ag-ov-card', 'data-ov-card': 'quota' },
+      kh(
+        'div',
+        { className: 'ag-ov-card-hdr' },
+        kh(
+          'button',
+          { type: 'button', className: 'ag-ov-hdr-toggle', 'data-ag-ov-collapse': 'quota' },
+          buildOvChevronSvg(ovCollapseState.quota, doc),
+          kh('span', null, 'Antigravity'),
+          tierDisplay && kh('span', { className: 'ag-ov-tier-pill' }, tierDisplay)
+        ),
+        kh(
+          'div',
+          { className: 'ag-ov-hdr-actions' },
+          kh(
+            'button',
+            { type: 'button', className: 'ag-ov-icon-btn', 'data-ag-ov-action': 'refresh-quota', title: L('刷新实时配额', 'Refresh quota'), 'aria-label': L('刷新配额', 'Refresh quota') },
+            strokeSvg(13, ['M13.2 8a5.2 5.2 0 1 1-1.4-3.55', 'M13.4 2.5v2.6h-2.6'], { class: isQuotaSpinning ? 'ag-ov-spinning' : '' }, '0 0 16 16', doc)
+          )
+        )
+      ),
+      ovCollapseState.quota && kh('div', { className: 'ag-ov-card-body ag-ov-quota-body' }, quotaInnerNodes)
+    );
 
     /* ---- 4. Connectors & Inventory (Claude Code Style, Default Collapsed; native Subagents section lives below) ---- */
     const skillsData = (snap && snap.skills) || { total: 0, userCount: 0, items: [] };
@@ -739,122 +815,108 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     const shownConns = ovCollapseState.connectorsExtra ? connList : connList.slice(0, 5);
     const hiddenConnCount = Math.max(0, connList.length - 5);
 
-    const connectorsCardHtml = `
-      <section class="ag-ov-card" data-ov-card="connectors">
-        <div class="ag-ov-card-hdr">
-          <button type="button" class="ag-ov-hdr-toggle" data-ag-ov-collapse="connectors">
-            ${buildOvChevronSvg(ovCollapseState.connectors)}
-            <span>${L('连接器与能力', 'Connectors & Skills')}</span>
-          </button>
-          <span class="ag-ov-muted ag-ov-tabular">${L(`${connList.length} MCP · ${skillsData.total} 技能`, `${connList.length} MCP · ${skillsData.total} Skills`)}</span>
-        </div>
-        ${
-          ovCollapseState.connectors
-            ? `<div class="ag-ov-card-body ag-ov-conn-wrap">
-                <div class="ag-ov-inv-group">
-                  <button type="button" class="ag-ov-inv-toggle" data-ag-ov-collapse="invMemory">
-                    <span class="ag-ov-row-left">${buildOvChevronSvg(ovCollapseState.invMemory)}<span>${L('记忆与规则', 'Memory / Rules')}</span></span>
-                    <span class="ag-ov-muted ag-ov-tabular">${rulesList.length}</span>
-                  </button>
-                  ${
-                    ovCollapseState.invMemory
-                      ? `<div class="ag-ov-inv-items">
-                          ${
-                            rulesList.length > 0
-                              ? rulesList
-                                  .map(
-                                    (r) =>
-                                      `<button type="button" class="ag-ov-inv-link" data-ag-ov-action="${r.scope === 'project' ? 'edit-rules' : 'reveal-path'}" data-path="${escapeHtml(r.path)}">${escapeHtml(r.label)}</button>`
-                                  )
-                                  .join('')
-                              : `<div class="ag-ov-empty-inline">${L('暂无规则文件', 'No rule files')}</div>`
-                          }
-                        </div>`
-                      : ''
-                  }
+    const connectorsCardEl = kh(
+      'section',
+      { className: 'ag-ov-card', 'data-ov-card': 'connectors' },
+      kh(
+        'div',
+        { className: 'ag-ov-card-hdr' },
+        kh(
+          'button',
+          { type: 'button', className: 'ag-ov-hdr-toggle', 'data-ag-ov-collapse': 'connectors' },
+          buildOvChevronSvg(ovCollapseState.connectors, doc),
+          kh('span', null, L('连接器与能力', 'Connectors & Skills'))
+        ),
+        kh('span', { className: 'ag-ov-muted ag-ov-tabular' }, L(`${connList.length} MCP · ${skillsData.total} 技能`, `${connList.length} MCP · ${skillsData.total} Skills`))
+      ),
+      ovCollapseState.connectors &&
+        kh(
+          'div',
+          { className: 'ag-ov-card-body ag-ov-conn-wrap' },
+          kh(
+            'div',
+            { className: 'ag-ov-inv-group' },
+            kh(
+              'button',
+              { type: 'button', className: 'ag-ov-inv-toggle', 'data-ag-ov-collapse': 'invMemory' },
+              kh('span', { className: 'ag-ov-row-left' }, buildOvChevronSvg(ovCollapseState.invMemory, doc), kh('span', null, L('记忆与规则', 'Memory / Rules'))),
+              kh('span', { className: 'ag-ov-muted ag-ov-tabular' }, String(rulesList.length))
+            ),
+            ovCollapseState.invMemory &&
+              kh(
+                'div',
+                { className: 'ag-ov-inv-items' },
+                rulesList.length > 0
+                  ? rulesList.map((r) =>
+                      kh('button', { type: 'button', className: 'ag-ov-inv-link', 'data-ag-ov-action': r.scope === 'project' ? 'edit-rules' : 'reveal-path', 'data-path': r.path }, r.label)
+                    )
+                  : kh('div', { className: 'ag-ov-empty-inline' }, L('暂无规则文件', 'No rule files'))
+              ),
+            kh(
+              'button',
+              { type: 'button', className: 'ag-ov-inv-toggle', 'data-ag-ov-collapse': 'invSkills' },
+              kh('span', { className: 'ag-ov-row-left' }, buildOvChevronSvg(ovCollapseState.invSkills, doc), kh('span', null, L('技能清单', 'Skills'))),
+              kh('span', { className: 'ag-ov-muted ag-ov-tabular' }, String(skillsData.total))
+            ),
+            ovCollapseState.invSkills &&
+              kh(
+                'div',
+                { className: 'ag-ov-inv-items' },
+                skillsData.items.slice(0, 12).map((s) =>
+                  kh('button', { type: 'button', className: 'ag-ov-inv-link', 'data-ag-ov-action': 'reveal-path', 'data-path': s.path, title: s.source }, s.name)
+                ),
+                skillsData.total > 12 &&
+                  kh('button', { type: 'button', className: 'ag-ov-inv-more', 'data-ag-ov-action': 'open-skills-dir' }, L(`… 其余 ${skillsData.total - 12} 项（打开技能目录）`, `… ${skillsData.total - 12} more (open folder)`))
+              ),
+            kh(
+              'button',
+              { type: 'button', className: 'ag-ov-inv-toggle', 'data-ag-ov-collapse': 'invAgents' },
+              kh('span', { className: 'ag-ov-row-left' }, buildOvChevronSvg(ovCollapseState.invAgents, doc), kh('span', null, L('自定义子 Agent', 'Custom agents'))),
+              kh('span', { className: 'ag-ov-muted ag-ov-tabular' }, String(agentsData.total))
+            ),
+            ovCollapseState.invAgents &&
+              kh(
+                'div',
+                { className: 'ag-ov-inv-items' },
+                agentsData.items.length > 0
+                  ? agentsData.items.map((a) =>
+                      kh('button', { type: 'button', className: 'ag-ov-inv-link', 'data-ag-ov-action': 'reveal-path', 'data-path': a.path }, a.name)
+                    )
+                  : kh('button', { type: 'button', className: 'ag-ov-inv-more', 'data-ag-ov-action': 'open-agents-dir' }, L('暂无自定义 Agent · 打开目录', 'None yet · open folder'))
+              )
+          ),
+          kh(
+            'div',
+            { className: 'ag-ov-conn-sub' },
+            kh('div', { className: 'ag-ov-conn-title' }, L('已连接服务', 'Connectors')),
+            shownConns.length > 0
+              ? shownConns.map((c) => {
+                  const letterMatch = String(c.name || c.id || 'M').match(/[A-Za-z0-9]/);
+                  const mono = letterMatch ? letterMatch[0].toUpperCase() : 'M';
+                  return kh(
+                    'button',
+                    { type: 'button', className: 'ag-ov-conn-row', 'data-ag-ov-action': 'open-plugins', title: L('打开扩展插件管理', 'Open Extensions & Plugins') },
+                    kh('span', { className: 'ag-ov-row-left' }, kh('span', { className: 'ag-ov-monogram' }, mono), kh('span', { className: 'ag-ov-trunc' }, c.name)),
+                    kh('i', { className: 'ag-ov-dot ag-ov-dot-green' })
+                  );
+                })
+              : kh('div', { className: 'ag-ov-empty-inline' }, L('暂无已配置的 MCP 连接器', 'No MCP connectors configured')),
+            hiddenConnCount > 0 &&
+              kh(
+                'button',
+                { type: 'button', className: 'ag-ov-show-more', 'data-ag-ov-action': 'toggle-connectors-more' },
+                ovCollapseState.connectorsExtra ? L('收起', 'Show less') : L(`展开更多 (${hiddenConnCount})`, `Show more (${hiddenConnCount})`)
+              )
+          )
+        )
+    );
 
-                  <button type="button" class="ag-ov-inv-toggle" data-ag-ov-collapse="invSkills">
-                    <span class="ag-ov-row-left">${buildOvChevronSvg(ovCollapseState.invSkills)}<span>${L('技能清单', 'Skills')}</span></span>
-                    <span class="ag-ov-muted ag-ov-tabular">${skillsData.total}</span>
-                  </button>
-                  ${
-                    ovCollapseState.invSkills
-                      ? `<div class="ag-ov-inv-items">
-                          ${skillsData.items
-                            .slice(0, 12)
-                            .map(
-                              (s) =>
-                                `<button type="button" class="ag-ov-inv-link" data-ag-ov-action="reveal-path" data-path="${escapeHtml(s.path)}" title="${escapeHtml(s.source)}">${escapeHtml(s.name)}</button>`
-                            )
-                            .join('')}
-                          ${
-                            skillsData.total > 12
-                              ? `<button type="button" class="ag-ov-inv-more" data-ag-ov-action="open-skills-dir">${L(`… 其余 ${skillsData.total - 12} 项（打开技能目录）`, `… ${skillsData.total - 12} more (open folder)`)}</button>`
-                              : ''
-                          }
-                        </div>`
-                      : ''
-                  }
-
-                  <button type="button" class="ag-ov-inv-toggle" data-ag-ov-collapse="invAgents">
-                    <span class="ag-ov-row-left">${buildOvChevronSvg(ovCollapseState.invAgents)}<span>${L('自定义子 Agent', 'Custom agents')}</span></span>
-                    <span class="ag-ov-muted ag-ov-tabular">${agentsData.total}</span>
-                  </button>
-                  ${
-                    ovCollapseState.invAgents
-                      ? `<div class="ag-ov-inv-items">
-                          ${
-                            agentsData.items.length > 0
-                              ? agentsData.items
-                                  .map(
-                                    (a) =>
-                                      `<button type="button" class="ag-ov-inv-link" data-ag-ov-action="reveal-path" data-path="${escapeHtml(a.path)}">${escapeHtml(a.name)}</button>`
-                                  )
-                                  .join('')
-                              : `<button type="button" class="ag-ov-inv-more" data-ag-ov-action="open-agents-dir">${L('暂无自定义 Agent · 打开目录', 'None yet · open folder')}</button>`
-                          }
-                        </div>`
-                      : ''
-                  }
-                </div>
-
-                <div class="ag-ov-conn-sub">
-                  <div class="ag-ov-conn-title">${L('已连接服务', 'Connectors')}</div>
-                  ${
-                    shownConns.length > 0
-                      ? shownConns
-                          .map((c) => {
-                            const letterMatch = String(c.name || c.id || 'M').match(/[A-Za-z0-9]/);
-                            const mono = letterMatch ? letterMatch[0].toUpperCase() : 'M';
-                            return `<button type="button" class="ag-ov-conn-row" data-ag-ov-action="open-plugins" title="${escapeHtml(L('打开扩展插件管理', 'Open Extensions & Plugins'))}">
-                              <span class="ag-ov-row-left">
-                                <span class="ag-ov-monogram">${escapeHtml(mono)}</span>
-                                <span class="ag-ov-trunc">${escapeHtml(c.name)}</span>
-                              </span>
-                              <i class="ag-ov-dot ag-ov-dot-green"></i>
-                            </button>`;
-                          })
-                          .join('')
-                      : `<div class="ag-ov-empty-inline">${L('暂无已配置的 MCP 连接器', 'No MCP connectors configured')}</div>`
-                  }
-                  ${
-                    hiddenConnCount > 0
-                      ? `<button type="button" class="ag-ov-show-more" data-ag-ov-action="toggle-connectors-more">${
-                          ovCollapseState.connectorsExtra ? L('收起', 'Show less') : L(`展开更多 (${hiddenConnCount})`, `Show more (${hiddenConnCount})`)
-                        }</button>`
-                      : ''
-                  }
-                </div>
-              </div>`
-            : ''
-        }
-      </section>`;
-
-    const nextHtml = `${envCardHtml}${ctxCardHtml}${quotaCardHtml}${connectorsCardHtml}`;
-    if (sectionsEl !== lastOverviewSectionsEl || nextHtml !== lastOverviewSectionsHtml || !sectionsEl.firstElementChild) {
+    const cards = [envCardEl, ctxCardEl, quotaCardEl, connectorsCardEl];
+    const nextSig = cards.map((c) => domSignature(c)).join('');
+    if (sectionsEl !== lastOverviewSectionsEl || nextSig !== lastOverviewSectionsSig || !sectionsEl.firstElementChild) {
       lastOverviewSectionsEl = sectionsEl;
-      lastOverviewSectionsHtml = nextHtml;
-      sectionsEl.innerHTML = nextHtml;
+      lastOverviewSectionsSig = nextSig;
+      setChildren(sectionsEl, ...cards);
       if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
         try { window.dispatchEvent(new CustomEvent('agy:overview-rendered')); } catch {}
       }
@@ -996,7 +1058,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     ovSnapshotCache.clear();
     ovWorkspaceMemo = { ts: 0, key: '', value: null };
     ovCompactMemo = { ts: 0, key: '', status: 'idle' };
-    lastOverviewSectionsHtml = '';
+    lastOverviewSectionsSig = '';
     lastOverviewSectionsEl = null;
     const sectionsEl = document.getElementById('ag-claude-ov-sections');
     if (sectionsEl) sectionsEl.remove();

@@ -2,7 +2,7 @@
  * Live Zero-Reload UI Localization Engine (i18n) & native macOS Context Menu localization.
  */
 export function createI18nModule(rt) {
-  const { FEAT, state: rtState, cancelLater, docRoot } = rt;
+  const { FEAT, state: rtState, frame, later, cancelLater, docRoot } = rt;
 
   /* ==========================================================================
    * 8b. Live Zero-Reload UI Localization Engine (`i18n`, off / English by default)
@@ -14,8 +14,17 @@ export function createI18nModule(rt) {
     'code, pre, kbd, samp, textarea, input, style, script, noscript, [contenteditable="true"], [data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, [data-testid="skill-scope-item-pill"], bdi.context-scope-mention, .monaco-editor, .monaco-diff-editor, .xterm, [class*="onyx-key"], .prose, .markdown, [class*="chat-message"], [class*="group/file-title"], [data-testid="conversation-row-sidebar"] a[href^="/c/"], [data-testid="conversation-row-sidebar"] span.truncate, [data-testid="conversation-navigator-turn"], .msg-body, #raw, #swarm-title, #ag-live-metrics-pill, #ag-live-metrics-tooltip, [data-ag-i18n-ignore="1"], #ag-claude-quota-popover, #ag-claude-ux-settings-nav, #ag-claude-ux-settings-panel, #ag-claude-recent-section, #ag-recent-row-menu, #ag-project-action-menu, [data-testid="model-selector-trigger"], [data-testid="permissions-selector-trigger"]';
   const UX_I18N_ATTR_EXCLUDE =
     'code, pre, kbd, samp, style, script, noscript, [data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, [data-testid="skill-scope-item-pill"], bdi.context-scope-mention, .monaco-editor, .monaco-diff-editor, .xterm, #ag-live-metrics-pill, #ag-live-metrics-tooltip, [data-ag-i18n-ignore="1"], #ag-claude-quota-popover, #ag-claude-ux-settings-nav, #ag-claude-ux-settings-panel, #ag-claude-recent-section, #ag-recent-row-menu, #ag-project-action-menu, [data-testid="model-selector-trigger"], [data-testid="permissions-selector-trigger"]';
+  const UX_I18N_FAST_IGNORE_TAGS = new Set(['CODE', 'PRE', 'KBD', 'SAMP', 'TEXTAREA', 'INPUT', 'STYLE', 'SCRIPT', 'NOSCRIPT']);
+  const UX_I18N_MIN_FLUSH_GAP_MS = 60;
+  const UX_I18N_MAX_DIRTY_ROOTS = 256;
+  const UX_I18N_SYNC_BURST_BUDGET = 2;
+  const UX_I18N_SYNC_MAX_ROOTS = 8;
   let uxI18nObserver = null;
   let uxI18nFlushTimer = 0;
+  let uxI18nFlushRaf = 0;
+  let uxI18nLastFlushTs = 0;
+  let uxI18nBurstWindowTs = 0;
+  let uxI18nBurstCount = 0;
   let uxI18nDirtyRoots = new Set();
   let uxI18nDictRef = null;
   let uxI18nDictCi = null;
@@ -25,10 +34,25 @@ export function createI18nModule(rt) {
     const body = typeof document !== 'undefined' ? document.body : null;
     const docEl = typeof document !== 'undefined' ? document.documentElement : null;
     while (cur && cur.nodeType === 1) {
+      if (UX_I18N_FAST_IGNORE_TAGS.has(cur.tagName)) return true;
       if (
         cur.hasAttribute?.('data-ag-i18n-ignore') ||
         cur.hasAttribute?.('data-maga-own') ||
-        cur.hasAttribute?.('data-markdown-root')
+        cur.hasAttribute?.('data-markdown-root') ||
+        cur.getAttribute?.('contenteditable') === 'true' ||
+        cur.getAttribute?.('data-testid') === 'user-message-content'
+      ) {
+        return true;
+      }
+      const cl = cur.classList;
+      if (
+        cl &&
+        (cl.contains('prose') ||
+          cl.contains('markdown') ||
+          cl.contains('monaco-editor') ||
+          cl.contains('monaco-diff-editor') ||
+          cl.contains('xterm') ||
+          cl.contains('agy-user-bubble'))
       ) {
         return true;
       }
@@ -372,6 +396,63 @@ export function createI18nModule(rt) {
     } catch {}
   }
 
+  function disconnectLegacyI18nObserver() {
+    if (typeof window !== 'undefined' && window.__ag_i18n_observer) {
+      try {
+        window.__ag_i18n_observer.disconnect();
+      } catch {}
+      window.__ag_i18n_observer = null;
+    }
+  }
+
+  function flushUxI18nDirtyRoots() {
+    uxI18nFlushRaf = 0;
+    uxI18nFlushTimer = 0;
+    if (rtState.disposed || !FEAT.i18n || !uxI18nDirtyRoots.size) {
+      uxI18nDirtyRoots.clear();
+      return;
+    }
+    const batch = uxI18nDirtyRoots;
+    uxI18nDirtyRoots = new Set();
+    uxI18nLastFlushTs = Date.now();
+    for (const r of batch) {
+      if (!r || !r.isConnected || isFastI18nIgnored(r)) continue;
+      let covered = false;
+      let p = r.parentElement;
+      while (p && p !== document.body) {
+        if (batch.has(p)) {
+          covered = true;
+          break;
+        }
+        p = p.parentElement;
+      }
+      if (!covered) uxTranslateSubtree(r);
+    }
+    if (uxI18nObserver) {
+      try {
+        uxI18nObserver.takeRecords();
+      } catch {}
+    }
+  }
+
+  function scheduleUxI18nFlush() {
+    if (rtState.disposed || !FEAT.i18n || !uxI18nDirtyRoots.size) return;
+    if (uxI18nFlushRaf || uxI18nFlushTimer) return;
+    const elapsed = Date.now() - uxI18nLastFlushTs;
+    if (elapsed >= UX_I18N_MIN_FLUSH_GAP_MS && typeof requestAnimationFrame === 'function') {
+      uxI18nFlushRaf =
+        typeof frame === 'function'
+          ? frame(flushUxI18nDirtyRoots)
+          : requestAnimationFrame(flushUxI18nDirtyRoots);
+      return;
+    }
+    const delay = Math.max(16, UX_I18N_MIN_FLUSH_GAP_MS - Math.max(0, elapsed));
+    uxI18nFlushTimer =
+      typeof later === 'function'
+        ? later(flushUxI18nDirtyRoots, delay)
+        : setTimeout(flushUxI18nDirtyRoots, delay);
+  }
+
   function stopUxI18nObserver() {
     if (uxI18nObserver) {
       try {
@@ -379,11 +460,24 @@ export function createI18nModule(rt) {
       } catch {}
       uxI18nObserver = null;
     }
+    disconnectLegacyI18nObserver();
+    if (uxI18nFlushRaf) {
+      if (typeof cancelAnimationFrame === 'function') {
+        try {
+          cancelAnimationFrame(uxI18nFlushRaf);
+        } catch {}
+      }
+      uxI18nFlushRaf = 0;
+    }
     if (uxI18nFlushTimer) {
-      cancelLater(uxI18nFlushTimer);
+      if (typeof cancelLater === 'function') cancelLater(uxI18nFlushTimer);
+      else clearTimeout(uxI18nFlushTimer);
       uxI18nFlushTimer = 0;
     }
     uxI18nDirtyRoots.clear();
+    uxI18nLastFlushTs = 0;
+    uxI18nBurstWindowTs = 0;
+    uxI18nBurstCount = 0;
   }
 
   function applyUiI18nState(enabled) {
@@ -392,50 +486,51 @@ export function createI18nModule(rt) {
     }
     if (!enabled) {
       stopUxI18nObserver();
-      if (window.__ag_i18n_observer) {
-        try {
-          window.__ag_i18n_observer.disconnect();
-        } catch {}
-        window.__ag_i18n_observer = null;
-      }
       if (document.body) uxRestoreAllTranslations(document.body);
       return;
     }
     if (document.body) {
+      disconnectLegacyI18nObserver();
       uxTranslateSubtree(document.body);
       if (!uxI18nObserver && typeof MutationObserver !== 'undefined') {
         uxI18nObserver = new MutationObserver((mutations) => {
           if (rtState.disposed || !FEAT.i18n) return;
-          const roots = new Set();
+          let addedAny = false;
+          const enqueue = (node) => {
+            if (!node || uxI18nDirtyRoots.has(node) || isFastI18nIgnored(node)) return;
+            if (uxI18nDirtyRoots.size >= UX_I18N_MAX_DIRTY_ROOTS) return;
+            uxI18nDirtyRoots.add(node);
+            addedAny = true;
+          };
           for (const m of mutations) {
             if (m.target && isFastI18nIgnored(m.target)) continue;
             if (m.type === 'characterData' && m.target) {
-              roots.add(m.target);
+              enqueue(m.target);
             } else if (m.type === 'childList') {
               for (const n of m.addedNodes) {
-                if ((n.nodeType === 1 || n.nodeType === 3) && !isFastI18nIgnored(n)) {
-                  roots.add(n);
-                }
+                if (n.nodeType === 1 || n.nodeType === 3) enqueue(n);
               }
             } else if (m.type === 'attributes' && m.target && m.target.nodeType === 1) {
-              roots.add(m.target);
+              enqueue(m.target);
             }
           }
-          if (!roots.size) return;
-          for (const r of roots) {
-            if (!r || !r.isConnected) continue;
-            let covered = false;
-            let p = r.parentElement;
-            while (p && p !== document.body) {
-              if (roots.has(p)) {
-                covered = true;
-                break;
-              }
-              p = p.parentElement;
-            }
-            if (!covered) uxTranslateSubtree(r);
+          if (!addedAny) return;
+          const now = Date.now();
+          if (now - uxI18nBurstWindowTs >= UX_I18N_MIN_FLUSH_GAP_MS) {
+            uxI18nBurstWindowTs = now;
+            uxI18nBurstCount = 0;
           }
-          if (uxI18nObserver) uxI18nObserver.takeRecords();
+          if (
+            !uxI18nFlushRaf &&
+            !uxI18nFlushTimer &&
+            uxI18nBurstCount < UX_I18N_SYNC_BURST_BUDGET &&
+            uxI18nDirtyRoots.size <= UX_I18N_SYNC_MAX_ROOTS
+          ) {
+            uxI18nBurstCount += 1;
+            flushUxI18nDirtyRoots();
+            return;
+          }
+          scheduleUxI18nFlush();
         });
         uxI18nObserver.observe(document.body, {
           childList: true,

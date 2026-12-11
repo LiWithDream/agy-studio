@@ -157,8 +157,28 @@ export function isVisibleFast(el) {
   return el.offsetParent !== null;
 }
 
+const ROW_FLEX_CLEANUP_KEY = '__agyRowFlexResizeCleanup';
 let rowFlexCache = new WeakMap();
 let rowFlexResizeBound = false;
+let rowFlexResizeHandler = null;
+
+/**
+ * Removes the shared `window` resize listener backing `isRowFlexParent` and clears
+ * its memoization cache. Safe to call repeatedly or across hot-reinjections.
+ */
+export function disposeRowFlexCache() {
+  rowFlexCache = new WeakMap();
+  if (typeof window !== 'undefined') {
+    if (rowFlexResizeHandler && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('resize', rowFlexResizeHandler);
+    }
+    if (window[ROW_FLEX_CLEANUP_KEY] === disposeRowFlexCache) {
+      delete window[ROW_FLEX_CLEANUP_KEY];
+    }
+  }
+  rowFlexResizeHandler = null;
+  rowFlexResizeBound = false;
+}
 
 /**
  * Checks whether `el` is a row-oriented flex container, memoizing `getComputedStyle`
@@ -167,14 +187,17 @@ let rowFlexResizeBound = false;
 export function isRowFlexParent(el) {
   if (!el || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return false;
   if (!rowFlexResizeBound && typeof window.addEventListener === 'function') {
+    if (typeof window[ROW_FLEX_CLEANUP_KEY] === 'function') {
+      try {
+        window[ROW_FLEX_CLEANUP_KEY]();
+      } catch {}
+    }
     rowFlexResizeBound = true;
-    window.addEventListener(
-      'resize',
-      () => {
-        rowFlexCache = new WeakMap();
-      },
-      { passive: true }
-    );
+    rowFlexResizeHandler = () => {
+      rowFlexCache = new WeakMap();
+    };
+    window.addEventListener('resize', rowFlexResizeHandler, { passive: true });
+    window[ROW_FLEX_CLEANUP_KEY] = disposeRowFlexCache;
   }
   if (rowFlexCache.has(el)) return rowFlexCache.get(el);
   let res = false;

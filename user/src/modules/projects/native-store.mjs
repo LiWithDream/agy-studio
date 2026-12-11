@@ -2,6 +2,7 @@
  * Native Redux/Fiber store bindings, project CRUD RPCs, context/file deltas & project action menu.
  */
 import { desktopRpc } from '../../../../studio/shared/rpc-client.mjs';
+import { h, setChildren, renderIcon } from '../../core/dom-svg.mjs';
 
 export function createProjectNativeStore(ctx) {
   const { FEAT, L, FILE_MANAGER_ZH, FILE_MANAGER_EN, rtState, escapeHtml, setLeafText, pState, ICONS, pHooks, activeReactFiber, invalidateOverviewSnapshotCache, isSidebarVisibleSummary, isSummaryPinned, classifySidebarConversation, pickDominantRunningSubkind, protoSeconds, findSidebarBindings, scheduleSidebarSync, closeRecentRowMenu, getActiveCascadeId } = ctx;
@@ -596,19 +597,23 @@ export function createProjectNativeStore(ctx) {
       ? L('确认删除？（保留本地文件）', 'Confirm delete? (keeps files)')
       : L('删除项目', 'Delete project');
 
-    let itemsHtml = '';
-    itemsHtml += `<button type="button" class="ag-rm-item" data-ag-pm-act="rename"${canUpdate ? '' : ' disabled'}>${RECENT_RENAME_SVG}<span class="ag-rm-label">${escapeHtml(L('重命名项目', 'Rename project'))}</span></button>`;
-    if (proj.dirPath) {
-      itemsHtml += `<button type="button" class="ag-rm-item" data-ag-pm-act="reveal"${canReveal ? '' : ' disabled'}>${RECENT_FOLDER_SVG}<span class="ag-rm-label">${escapeHtml(revealLabel)}</span></button>`;
-    }
-    itemsHtml += `<button type="button" class="ag-rm-item" data-ag-pm-act="settings"${!proj.isBuiltin ? '' : ' disabled'}>${SVG_PROJ_SETTINGS}<span class="ag-rm-label">${escapeHtml(L('项目权限设置', 'Project settings'))}</span></button>`;
-    if (canUpdate && getRawNativeProjectRecord(proj.id, pm)) {
-      itemsHtml += `<button type="button" class="ag-rm-item" data-ag-pm-act="archive">${RECENT_ARCHIVE_SVG}<span class="ag-rm-label">${escapeHtml(L('归档项目', 'Archive project'))}</span></button>`;
-    }
-    itemsHtml += `<div class="ag-rm-sep"></div>`;
-    itemsHtml += `<button type="button" class="ag-rm-item ag-rm-danger" data-ag-pm-act="delete" data-confirm="${st.confirmDelete ? '1' : '0'}"${canDelete ? '' : ' disabled'}>${RECENT_TRASH_SVG}<span class="ag-rm-label">${escapeHtml(delLabel)}</span></button>`;
+    const doc = menu.ownerDocument || document;
+    const mkItem = (act, icon, label, extra = {}) =>
+      h('button', { doc, type: 'button', className: 'ag-rm-item', 'data-ag-pm-act': act, ...extra }, renderIcon(icon, doc), h('span', { doc, className: 'ag-rm-label' }, label));
 
-    menu.innerHTML = itemsHtml;
+    setChildren(
+      menu,
+      mkItem('rename', RECENT_RENAME_SVG, L('重命名项目', 'Rename project'), { disabled: !canUpdate }),
+      proj.dirPath && mkItem('reveal', RECENT_FOLDER_SVG, revealLabel, { disabled: !canReveal }),
+      mkItem('settings', SVG_PROJ_SETTINGS, L('项目权限设置', 'Project settings'), { disabled: Boolean(proj.isBuiltin) }),
+      canUpdate && getRawNativeProjectRecord(proj.id, pm) && mkItem('archive', RECENT_ARCHIVE_SVG, L('归档项目', 'Archive project')),
+      h('div', { doc, className: 'ag-rm-sep' }),
+      mkItem('delete', RECENT_TRASH_SVG, delLabel, {
+        className: 'ag-rm-item ag-rm-danger',
+        'data-confirm': st.confirmDelete ? '1' : '0',
+        disabled: !canDelete,
+      })
+    );
 
     const menuW = 216;
     const menuH = Math.max(140, menu.offsetHeight || 168);
@@ -664,28 +669,48 @@ export function createProjectNativeStore(ctx) {
       document.body.appendChild(rtState.projectsModalEl);
     }
     const st = rtState.projectsModalState;
-    const errHtml = st.error ? `<div class="ag-pm-error">${escapeHtml(st.error)}</div>` : '';
-    rtState.projectsModalEl.innerHTML = `
-      <div class="ag-pm-dialog" role="dialog" aria-modal="true" aria-label="${escapeHtml(L('重命名项目', 'Rename project'))}">
-        <div class="ag-pm-hdr">
-          <div class="ag-pm-title-wrap">
-            <span class="ag-pm-icon">${SVG_CLAUDE_PROJECTS_ICON}</span>
-            <h2 class="ag-pm-title">${escapeHtml(L('重命名项目', 'Rename project'))}</h2>
-          </div>
-          <button type="button" class="ag-pm-close" data-ag-pm-close="true" aria-label="${escapeHtml(L('关闭', 'Close'))}">×</button>
-        </div>
-        <div class="ag-pm-field">
-          <input id="ag-pm-rename-input" class="ag-pm-input" type="text" value="${escapeHtml(st.name)}" placeholder="${escapeHtml(L('输入项目名称…', 'Enter project name…'))}" />
-        </div>
-        ${errHtml}
-        <div class="ag-pm-footer">
-          <button type="button" class="ag-pm-secondary-btn" data-ag-pm-close="true">${L('取消', 'Cancel')}</button>
-          <button type="button" class="ag-pm-primary-btn" data-ag-pm-rename-save="true" ${st.saving || !String(st.name || '').trim() ? 'disabled' : ''}>${
+    const doc = rtState.projectsModalEl.ownerDocument || document;
+    setChildren(
+      rtState.projectsModalEl,
+      h(
+        'div',
+        { doc, className: 'ag-pm-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': L('重命名项目', 'Rename project') },
+        h(
+          'div',
+          { doc, className: 'ag-pm-hdr' },
+          h(
+            'div',
+            { doc, className: 'ag-pm-title-wrap' },
+            h('span', { doc, className: 'ag-pm-icon' }, renderIcon(SVG_CLAUDE_PROJECTS_ICON, doc)),
+            h('h2', { doc, className: 'ag-pm-title' }, L('重命名项目', 'Rename project'))
+          ),
+          h('button', { doc, type: 'button', className: 'ag-pm-close', 'data-ag-pm-close': 'true', 'aria-label': L('关闭', 'Close') }, '×')
+        ),
+        h(
+          'div',
+          { doc, className: 'ag-pm-field' },
+          h('input', {
+            doc,
+            id: 'ag-pm-rename-input',
+            className: 'ag-pm-input',
+            type: 'text',
+            value: st.name,
+            placeholder: L('输入项目名称…', 'Enter project name…'),
+          })
+        ),
+        st.error && h('div', { doc, className: 'ag-pm-error' }, st.error),
+        h(
+          'div',
+          { doc, className: 'ag-pm-footer' },
+          h('button', { doc, type: 'button', className: 'ag-pm-secondary-btn', 'data-ag-pm-close': 'true' }, L('取消', 'Cancel')),
+          h(
+            'button',
+            { doc, type: 'button', className: 'ag-pm-primary-btn', 'data-ag-pm-rename-save': 'true', disabled: Boolean(st.saving || !String(st.name || '').trim()) },
             st.saving ? L('保存中…', 'Saving…') : L('保存', 'Save')
-          }</button>
-        </div>
-      </div>
-    `;
+          )
+        )
+      )
+    );
     const input = rtState.projectsModalEl.querySelector('#ag-pm-rename-input');
     const saveBtn = rtState.projectsModalEl.querySelector('[data-ag-pm-rename-save]');
     const doSubmit = async () => {

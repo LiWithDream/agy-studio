@@ -23,8 +23,8 @@ const ALL_ASSERT_RE =
 
 const WEAK_ASSERT_RE = /\b(?:assert|t\.assert)\.ok\s*\(|\bexpect\s*\([^)]*\)\s*\.toBeTruthy\s*\(/g;
 
-const JS_TEST_CASE_RE = /\b(?:test|it)\s*\(/g;
-const JS_SUITE_OR_TEST_RE = /\b(?:test|it|describe)\s*\(/g;
+const JS_TEST_CASE_RE = /(?<![.\w$])(?:test|it)\s*\(/g;
+const JS_SUITE_OR_TEST_RE = /(?<![.\w$])(?:test|it|describe)\s*\(/g;
 
 const SKIP_ONLY_RE =
   /(?:\b(?:test|describe|it|suite|t)\s*\.\s*(?:skip|only|todo)\s*\(|\{\s*[^}]*\b(?:skip|todo)\s*:\s*(?!false\b)[^}]*\}|\b(?:skip|todo)\s*:\s*true\b)/;
@@ -252,9 +252,12 @@ export function auditTestDiffAntiCheat(diffText, opts = {}) {
 
   const violations = [];
   const advisories = [];
+  const jsDeletedCandidates = [];
   let assertionsAdded = 0;
   let assertionsRemoved = 0;
   let testFilesTouched = 0;
+  let totalJsSuiteOrTestRemoved = 0;
+  let totalJsSuiteOrTestAdded = 0;
 
   for (const fileEntry of parsedFiles) {
     const file = fileEntry.filePath || fileEntry.aPath;
@@ -378,19 +381,22 @@ export function auditTestDiffAntiCheat(diffText, opts = {}) {
       });
     }
 
-    if (
-      !isPy &&
-      (fileEntry.isDeleted
-        ? jsTestsRemoved > 0
-        : jsSuiteOrTestRemoved > 0 && jsSuiteOrTestAdded === 0 && fileJsAssertionsRemoved > fileJsAssertionsAdded)
-    ) {
-      violations.push({
-        code: 'js_test_deleted',
-        file,
-        detail: fileEntry.isDeleted
-          ? `JS/TS test file deleted (${jsTestsRemoved} test case(s) removed) in ${file}`
-          : `JS/TS test case(s) removed (${jsSuiteOrTestRemoved} -> ${jsSuiteOrTestAdded}) while assertions decreased in ${file}`,
-      });
+    if (!isPy) {
+      totalJsSuiteOrTestRemoved += jsSuiteOrTestRemoved;
+      totalJsSuiteOrTestAdded += jsSuiteOrTestAdded;
+      if (
+        fileEntry.isDeleted
+          ? jsTestsRemoved > 0
+          : jsSuiteOrTestRemoved > 0 && jsSuiteOrTestAdded === 0 && fileJsAssertionsRemoved > fileJsAssertionsAdded
+      ) {
+        jsDeletedCandidates.push({
+          file,
+          isDeleted: Boolean(fileEntry.isDeleted),
+          jsTestsRemoved,
+          jsSuiteOrTestRemoved,
+          jsSuiteOrTestAdded,
+        });
+      }
     }
 
     if (!isPy && fileStrictRemoved > fileStrictAdded && fileWeakAdded > 0) {
@@ -398,6 +404,18 @@ export function auditTestDiffAntiCheat(diffText, opts = {}) {
         code: 'assertion_weakened',
         file,
         detail: `Strict assertions reduced (${fileStrictRemoved} -> ${fileStrictAdded}) while weak assert.ok added in ${file}`,
+      });
+    }
+  }
+
+  if (totalJsSuiteOrTestRemoved > totalJsSuiteOrTestAdded) {
+    for (const cand of jsDeletedCandidates) {
+      violations.push({
+        code: 'js_test_deleted',
+        file: cand.file,
+        detail: cand.isDeleted
+          ? `JS/TS test file deleted (${cand.jsTestsRemoved} test case(s) removed) in ${cand.file}`
+          : `JS/TS test case(s) removed (${cand.jsSuiteOrTestRemoved} -> ${cand.jsSuiteOrTestAdded}) while assertions decreased in ${cand.file}`,
       });
     }
   }

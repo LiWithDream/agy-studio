@@ -458,13 +458,52 @@ test('receipt-service tracks observation probe freshness relative to deploy, scr
   assert.ok(rStale.warnings.includes('observation_stale_before_deploy'));
   assert.notEqual(rStale.fingerprint, rIsolated.fingerprint);
 
-  // 3. Fresh scratch observation artifact newer than deploy -> fresh_observed
+  // 3. Unbacked scratch artifact alone cannot fake fresh_observed (stays stale_pre_deploy)
   const scratchDir = path.join(brainDir, cid, 'scratch');
   fs.mkdirSync(scratchDir, { recursive: true });
   const snapPath = path.join(scratchDir, 'probe-clip.png');
   fs.writeFileSync(snapPath, 'fake-png-bytes', 'utf8');
   const postDeployDate = new Date(probeAtMs + 120_000);
   fs.utimesSync(snapPath, postDeployDate, postDeployDate);
+
+  const rUnbacked = await buildEvidenceReceipt(
+    { cid, repoRoot: repoDir, worktreePath: repoDir },
+    { allowUnregistered: true, brainDir, stateDir, deployMetaPath }
+  );
+  assert.equal(rUnbacked.observation.status, 'stale_pre_deploy');
+  assert.equal(rUnbacked.observation.freshSinceDeploy, false);
+  assert.equal(rUnbacked.observation.matchedArtifactsCount, 0);
+
+  // 3b. Adding a passed post-deploy probe command matching the artifact window flips to fresh_observed
+  const postProbeRows = [
+    {
+      step_index: 5,
+      type: 'PLANNER_RESPONSE',
+      source: 'MODEL',
+      status: 'DONE',
+      created_at: new Date(probeAtMs + 119_000).toISOString(),
+      tool_calls: [
+        {
+          id: 'tc-obs-2',
+          name: 'run_command',
+          args: { CommandLine: 'API_KEY=fake_token_1234567890 node scripts/custom-obs.mjs --post-deploy', Cwd: repoDir },
+        },
+      ],
+    },
+    {
+      step_index: 6,
+      type: 'GENERIC',
+      source: 'MODEL',
+      status: 'DONE',
+      tool_call_id: 'tc-obs-2',
+      content: `Created At: ${new Date(probeAtMs + 119_500).toISOString()}\nCompleted At: ${new Date(probeAtMs + 121_000).toISOString()}\nCommand exited with code 0.\nOK`,
+    },
+  ];
+  fs.appendFileSync(
+    path.join(logDir, 'transcript_full.jsonl'),
+    `${postProbeRows.map((r) => JSON.stringify(r)).join('\n')}\n`,
+    'utf8'
+  );
 
   const rFresh = await buildEvidenceReceipt(
     { cid, repoRoot: repoDir, worktreePath: repoDir },
@@ -473,6 +512,7 @@ test('receipt-service tracks observation probe freshness relative to deploy, scr
   assert.equal(rFresh.observation.status, 'fresh_observed');
   assert.equal(rFresh.observation.freshSinceDeploy, true);
   assert.equal(rFresh.observation.freshArtifactsCount, 1);
+  assert.equal(rFresh.observation.matchedArtifactsCount, 1);
   assert.equal(rFresh.warnings.includes('observation_stale_before_deploy'), false);
 
   // 4. Remote sanitization redacts observation command secrets & antiCheat.advisories paths

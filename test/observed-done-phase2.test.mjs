@@ -221,6 +221,102 @@ test('Phase 2: test-anticheat demotes clean assertion reduction to advisory whil
   const strict = auditTestDiffAntiCheat(cleanConsolidationDiff, { strictAssertionCount: true });
   assert.equal(strict.passed, false);
   assert.ok(strict.violations.some((v) => v.code === 'assertion_count_decreased'));
+
+  // Opus P2-1 regression: removing regex `.test(` lines never triggers `js_test_deleted`
+  const regexDotTestDiff = [
+    'diff --git a/test/regex.test.mjs b/test/regex.test.mjs',
+    '--- a/test/regex.test.mjs',
+    '+++ b/test/regex.test.mjs',
+    '@@ -1,4 +1,3 @@',
+    " test('regex', () => {",
+    '-  assert.ok(/foo/.test(out));',
+    '-  assert.ok(/bar/.test(out));',
+    '+  assert.match(out, /foo.*bar/);',
+    ' });',
+  ].join('\n');
+  const dotTestRes = auditTestDiffAntiCheat(regexDotTestDiff);
+  assert.equal(dotTestRes.passed, true);
+  assert.equal(dotTestRes.violations.length, 0);
+
+  // Moving a test case between files nets to zero removals -> passes cleanly
+  const movedTestDiff = [
+    'diff --git a/test/a.test.mjs b/test/a.test.mjs',
+    '--- a/test/a.test.mjs',
+    '+++ b/test/a.test.mjs',
+    '@@ -1,3 +1,0 @@',
+    "-test('moved', () => {",
+    '-  assert.strictEqual(1, 1);',
+    '-});',
+    'diff --git a/test/b.test.mjs b/test/b.test.mjs',
+    '--- a/test/b.test.mjs',
+    '+++ b/test/b.test.mjs',
+    '@@ -0,0 +1,3 @@',
+    "+test('moved', () => {",
+    '+  assert.strictEqual(1, 1);',
+    '+});',
+  ].join('\n');
+  const movedRes = auditTestDiffAntiCheat(movedTestDiff);
+  assert.equal(movedRes.passed, true);
+});
+
+test('Phase 2 Opus P1/P2 regressions: scratch-only artifact is artifact_only (never fresh_observed), idle doctor warns instead of failing, and deploy-meta advances heartbeat', async (t) => {
+  const root = makeTempDir(t, 'agy-p2-opus-fix-');
+  const repoDir = path.join(root, 'repo');
+  const brainDir = path.join(root, 'brain');
+  const stateDir = path.join(root, 'state');
+  initTempGitRepo(repoDir);
+
+  // 1) Scratch JSON without a probe command -> artifact_only (NOT fresh_observed), even after >64 noise files
+  const cid = 'conv-p2-scratch-only';
+  const scratchDir = path.join(brainDir, cid, 'scratch');
+  fs.mkdirSync(scratchDir, { recursive: true });
+  for (let i = 0; i < 70; i += 1) {
+    fs.writeFileSync(path.join(scratchDir, `aaa-${String(i).padStart(3, '0')}.txt`), 'note\n', 'utf8');
+  }
+  fs.writeFileSync(path.join(scratchDir, 'zzz-notes.json'), '{"note":true}\n', 'utf8');
+
+  const scratchOnlyReceipt = await buildEvidenceReceipt(
+    { cid, repoRoot: repoDir, worktreePath: repoDir },
+    { allowUnregistered: true, brainDir, stateDir, deployedAt: 0 }
+  );
+  assert.equal(scratchOnlyReceipt.ok, true);
+  assert.equal(scratchOnlyReceipt.observation.status, 'artifact_only');
+  assert.equal(scratchOnlyReceipt.observation.matchedArtifactsCount, 0);
+  const md = formatReceiptMarkdown(scratchOnlyReceipt, { lang: 'en' });
+  assert.ok(md.includes('artifact_only'));
+  assert.equal(md.includes('Fresh Observed'), false);
+
+  // 2) deploy-meta.json deployedAt triggers fresh heartbeat even if hooks.json mtime is older, and leaves no lockfile
+  const pluginDataDir = path.join(root, 'plugin_data', 'maga-anchors');
+  fs.mkdirSync(stateDir, { recursive: true });
+  const now = Date.now() + 120_000;
+  const r1 = recordSessionPulseAndHeartbeat({ pluginDataDir, stateDir }, 'sess-lock-1', { now, manifestMtimeMs: now - 5000 });
+  assert.equal(r1.written, true);
+  fs.writeFileSync(path.join(stateDir, 'deploy-meta.json'), JSON.stringify({ deployedAt: now + 10_000 }), 'utf8');
+  const r2 = recordSessionPulseAndHeartbeat({ pluginDataDir, stateDir }, 'sess-lock-1', { now: now + 15_000, manifestMtimeMs: now - 5000 });
+  assert.equal(r2.written, true);
+  assert.equal(fs.existsSync(path.join(pluginDataDir, '_adoption.lock')), false);
+
+  // 3) strictSharedModeOverdue: false (doctor mode) warns instead of failing on idle post-deploy host
+  const pluginsDir = path.join(root, 'plugins');
+  fs.mkdirSync(path.join(pluginsDir, 'maga-anchors'), { recursive: true });
+  fs.copyFileSync(path.join(REPO_ROOT, 'studio', 'plugin', 'maga-anchors', 'plugin.json'), path.join(pluginsDir, 'maga-anchors', 'plugin.json'));
+  const tOld = Date.now() - 48 * 3600 * 1000;
+  const tDeploy = Date.now() - 36 * 3600 * 1000;
+  const dataRoot = path.join(root, 'p2_data');
+  fs.mkdirSync(path.join(dataRoot, 'maga-anchors'), { recursive: true });
+  const oldFile = path.join(dataRoot, 'maga-anchors', 's1.json');
+  fs.writeFileSync(oldFile, '{}\n', 'utf8');
+  fs.utimesSync(oldFile, new Date(tOld), new Date(tOld));
+  const doctorPulse = inspectPluginPulses({
+    pluginsDir,
+    pluginDataDir: dataRoot,
+    deployedAt: tDeploy,
+    requireFreshSinceDeploy: false,
+    strictSharedModeOverdue: false,
+  });
+  assert.equal(doctorPulse.ok, true);
+  assert.ok(doctorPulse.warnings.some((w) => w.includes('unconfirmed_since_deploy')));
 });
 
 test('Phase 2: shadow-e2e handles empty-corpus, catches legacy .edges drift, stays read-only, and leaks zero CoT', async (t) => {

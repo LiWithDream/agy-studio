@@ -114,8 +114,16 @@ function resolveRepoDeployedAt(gitSnap, opts = {}) {
   return Number.isFinite(ts) && ts > 0 ? Math.floor(ts) : 0;
 }
 
-function scanScratchObservationArtifacts(cid, { brainDir = ANTIGRAVITY_BRAIN_DIR, freshSinceMs = 0 } = {}) {
-  const empty = { latestArtifactMtimeMs: 0, freshArtifactsCount: 0 };
+function scanScratchObservationArtifacts(
+  cid,
+  { brainDir = ANTIGRAVITY_BRAIN_DIR, freshSinceMs = 0, probeWindows = [] } = {}
+) {
+  const empty = {
+    latestArtifactMtimeMs: 0,
+    matchedArtifactMtimeMs: 0,
+    freshArtifactsCount: 0,
+    matchedArtifactsCount: 0,
+  };
   if (!cid || !SAFE_CID_RE.test(cid) || !brainDir) return empty;
   const scratchDir = path.join(brainDir, path.basename(cid), 'scratch');
   let entries;
@@ -124,22 +132,37 @@ function scanScratchObservationArtifacts(cid, { brainDir = ANTIGRAVITY_BRAIN_DIR
   } catch {
     return empty;
   }
-  let latestArtifactMtimeMs = 0;
-  let freshArtifactsCount = 0;
-  for (const entry of entries.slice(0, MAX_SCRATCH_ARTIFACT_ENTRIES)) {
-    if (!entry || !entry.name || !OBSERVATION_ARTIFACT_EXT_RE.test(entry.name)) continue;
-    if (entry.isDirectory()) continue;
+  const filtered = entries.filter(
+    (entry) => entry && entry.name && !entry.isDirectory() && OBSERVATION_ARTIFACT_EXT_RE.test(entry.name)
+  );
+  const statted = [];
+  for (const entry of filtered.slice(0, 512)) {
     const abs = path.join(scratchDir, entry.name);
     try {
       const st = fs.statSync(abs, { throwIfNoEntry: false });
       if (!st || !st.isFile()) continue;
       const mtimeMs = Math.floor(st.mtimeMs || 0);
-      if (mtimeMs <= 0) continue;
-      if (mtimeMs > latestArtifactMtimeMs) latestArtifactMtimeMs = mtimeMs;
-      if (mtimeMs >= freshSinceMs) freshArtifactsCount += 1;
+      if (mtimeMs > 0) statted.push({ mtimeMs });
     } catch {}
   }
-  return { latestArtifactMtimeMs, freshArtifactsCount };
+  statted.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  let latestArtifactMtimeMs = 0;
+  let matchedArtifactMtimeMs = 0;
+  let freshArtifactsCount = 0;
+  let matchedArtifactsCount = 0;
+  for (const item of statted.slice(0, MAX_SCRATCH_ARTIFACT_ENTRIES)) {
+    const { mtimeMs } = item;
+    if (mtimeMs > latestArtifactMtimeMs) latestArtifactMtimeMs = mtimeMs;
+    if (mtimeMs >= freshSinceMs) freshArtifactsCount += 1;
+    const inProbeWindow = probeWindows.some(
+      (w) => mtimeMs >= w.startedAt - 2000 && mtimeMs <= w.completedAt + 5000
+    );
+    if (inProbeWindow) {
+      matchedArtifactsCount += 1;
+      if (mtimeMs > matchedArtifactMtimeMs) matchedArtifactMtimeMs = mtimeMs;
+    }
+  }
+  return { latestArtifactMtimeMs, matchedArtifactMtimeMs, freshArtifactsCount, matchedArtifactsCount };
 }
 
 function readOpusReviewStamp(cid, transcript, { stateDir = STATE_DIR, proposalsDir, pluginDataDir, now = Date.now() } = {}) {
@@ -728,25 +751,40 @@ export async function buildEvidenceReceipt(
 
   const deployedAt = resolveRepoDeployedAt(gitSnap, opts);
   const freshSinceMs = Math.max(deployedAt || 0, Number(verification.commandStats?.lastEditAt || 0));
+  const passedProbeWindows = (Array.isArray(transcript?.commands) ? transcript.commands : [])
+    .filter((c) => c.isObservationCommand && c.scopedToWorktree !== false && c.status === 'passed')
+    .map((c) => {
+      const startedAt = Number(c.startedAt || c.completedAt || 0);
+      const completedAt = Number(c.completedAt || c.startedAt || 0);
+      return startedAt > 0 || completedAt > 0
+        ? { startedAt: startedAt || completedAt, completedAt: Math.max(startedAt, completedAt) }
+        : null;
+    })
+    .filter(Boolean);
   const scratchObs = scanScratchObservationArtifacts(cleanCid, {
     brainDir: opts.brainDir || ANTIGRAVITY_BRAIN_DIR,
     freshSinceMs,
+    probeWindows: passedProbeWindows,
   });
-  const latestArtifactMtimeMs = scratchObs.latestArtifactMtimeMs;
-  const lastObservationAt =
-    Math.max(Number(verification.commandStats?.lastObservationAt || 0), latestArtifactMtimeMs) || null;
+  const lastProbeAt = Number(verification.commandStats?.lastObservationAt || 0);
+  const commandBackedAt = Math.max(lastProbeAt, scratchObs.matchedArtifactMtimeMs) || null;
+  const lastObservationAt = commandBackedAt || (scratchObs.latestArtifactMtimeMs || null);
   const freshSinceDeploy =
-    deployedAt > 0 ? Boolean(lastObservationAt && lastObservationAt >= deployedAt) : null;
+    deployedAt > 0
+      ? Boolean(commandBackedAt && commandBackedAt >= deployedAt)
+      : null;
   const staleAfterEdit = Boolean(
-    lastObservationAt &&
+    commandBackedAt &&
       verification.commandStats?.lastEditAt &&
-      verification.commandStats.lastEditAt > lastObservationAt + 1500
+      verification.commandStats.lastEditAt > commandBackedAt + 1500
   );
   let obsStatus = 'unobserved';
-  if (lastObservationAt) {
+  if (commandBackedAt) {
     if (deployedAt > 0 && !freshSinceDeploy) obsStatus = 'stale_pre_deploy';
     else if (staleAfterEdit) obsStatus = 'stale_after_edit';
     else obsStatus = 'fresh_observed';
+  } else if (scratchObs.latestArtifactMtimeMs > 0) {
+    obsStatus = 'artifact_only';
   }
   const observation = {
     acceptanceConfigPresent: Boolean(acceptanceConfig?.present),
@@ -756,6 +794,7 @@ export async function buildEvidenceReceipt(
     lastObservationAt,
     lastObservationCommand: String(verification.commandStats?.lastObservationCommand || ''),
     freshArtifactsCount: scratchObs.freshArtifactsCount,
+    matchedArtifactsCount: scratchObs.matchedArtifactsCount,
     deployedAt: deployedAt || null,
     freshSinceDeploy,
     staleAfterEdit,
@@ -1009,6 +1048,7 @@ export function sanitizeReceiptForRemote(receipt, { homeDir = HOME } = {}) {
           lastObservationAt: receipt.observation.lastObservationAt ?? null,
           lastObservationCommand: redactCommandText(receipt.observation.lastObservationCommand || '', 160),
           freshArtifactsCount: Number(receipt.observation.freshArtifactsCount || 0),
+          matchedArtifactsCount: Number(receipt.observation.matchedArtifactsCount || 0),
           deployedAt: receipt.observation.deployedAt ?? null,
           freshSinceDeploy:
             typeof receipt.observation.freshSinceDeploy === 'boolean'
@@ -1144,6 +1184,7 @@ export function formatReceiptMarkdown(receipt, { lang = 'en' } = {}) {
     const obs = receipt.observation;
     const obsLabels = {
       fresh_observed: zh ? '✅ 已实测 (`fresh_observed`)' : '✅ Fresh Observed (`fresh_observed`)',
+      artifact_only: zh ? '⚠️ 仅产物文件、无探针实跑 (`artifact_only`)' : '⚠️ Artifact Only — No Probe Run (`artifact_only`)',
       stale_pre_deploy: zh ? '⚠️ 部署前旧观测 (`stale_pre_deploy`)' : '⚠️ Stale Pre-Deploy (`stale_pre_deploy`)',
       stale_after_edit: zh ? '⚠️ 改后旧观测 (`stale_after_edit`)' : '⚠️ Stale After Edit (`stale_after_edit`)',
       unobserved: zh ? '⚪ 未观测 (`unobserved`)' : '⚪ Unobserved (`unobserved`)',

@@ -295,6 +295,7 @@ export async function runDoctor() {
   const pluginPulses = inspectPluginPulses({
     deployedAt: Number(deployMeta.meta?.deployedAt || 0),
     requireFreshSinceDeploy: false,
+    strictSharedModeOverdue: false,
   });
   const acceptanceCfg = loadAcceptanceConfig(REPO_ROOT);
   const acceptanceProbes = Array.isArray(acceptanceCfg?.probes) ? acceptanceCfg.probes : [];

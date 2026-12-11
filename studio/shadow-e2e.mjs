@@ -392,6 +392,7 @@ function checkCharters(stateDir, { brainDir, conversationsDir, maxCharters = DEF
     shadowStateDir = stageReadOnlyShadowState(stateDir, sampled, parsedEntries.map((e) => e.doc));
     const shadowPaths = {
       stateDir: shadowStateDir,
+      pluginDataDir: path.join(shadowStateDir, 'plugin-data'),
       brainDir,
       conversationsDir,
     };

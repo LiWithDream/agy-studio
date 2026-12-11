@@ -166,6 +166,7 @@ export function inspectPluginPulses({
   maxSkewMs,
   deployedAt = 0,
   requireFreshSinceDeploy = false,
+  strictSharedModeOverdue = true,
   alwaysActivePlugins,
   conditionalPlugins,
 } = {}) {
@@ -327,7 +328,7 @@ export function inspectPluginPulses({
       status = 'stale';
       lagHours = Math.round((peerLatestMtimeMs - item.latestMtimeMs) / 3600000);
       failures.push(`plugin_pulse_stale(${item.name},lag=${lagHours}h)`);
-    } else if (!confirmedSinceDeploy && (requireFreshSinceDeploy || sharedModeOverdue)) {
+    } else if (!confirmedSinceDeploy && (requireFreshSinceDeploy || (strictSharedModeOverdue && sharedModeOverdue))) {
       status = 'unconfirmed_since_deploy';
       failures.push(`plugin_pulse_unconfirmed_since_deploy(${item.name})`);
     } else if (item.fileCount === 0) {

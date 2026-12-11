@@ -1,133 +1,139 @@
-<div align="center">
+<p align="center"><img src="./docs/images/icons/hero-emblem.png" width="96" alt="AGY Studio"></p>
 
-<img src="./docs/images/icons/hero-emblem.png" alt="AGY Studio" width="60" height="60" />
+<h1 align="center">AGY Studio</h1>
 
-# AGY Studio
+<p align="center">Enhanced desktop workbench for Google Antigravity Desktop (macOS &amp; Windows).</p>
 
-**Spawning parallel agents is easy. Trusting what they merge is not.**  
-Git worktree isolation, exit-code merge verification, parallel subagents, and phone approvals for **Google Antigravity Desktop** — macOS & Windows, zero changes to official binaries.
-
-[![Latest Release](https://img.shields.io/github/v/release/LiWithDream/agy-studio?style=flat-square&color=4285F4)](https://github.com/LiWithDream/agy-studio/releases)
-[![Platform](https://img.shields.io/badge/macOS%20%7C%20Windows-10%2F11-1f2328?style=flat-square)](#safe-by-construction)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](./LICENSE)
-
-**English** · [简体中文](./README.zh-CN.md) · [Documentation](https://liwithdream.github.io/agy-studio/) · [Install Guide](./INSTALL.md)
-
-**Install in one prompt:** paste `"Read https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md and follow it to install AGY Studio for me."` into Antigravity · [terminal & Windows ↓](#install)
-
-<br />
-
-<img src="./docs/images/demo-verify-land-v2.webp" alt="AGY Studio topbar Verify and Land catching a masked npm test || true failure and cross-worktree conflict, disabling Land until rebased and verified with real rc=0" width="100%" />
-
-</div>
+<p align="center">
+  <strong>English</strong> ·
+  <a href="./README.zh-CN.md">简体中文</a> ·
+  <a href="https://liwithdream.github.io/agy-studio/">Docs</a> ·
+  <a href="./INSTALL.md">Install Guide</a>
+</p>
 
 ---
 
-## The Second Half of Parallel Agents
+Gemini 4 is a seriously capable model, but the official Antigravity client and engineering tooling haven't caught up. If you're used to Claude Code or Codex, you feel the gap immediately.
 
-Worktrees solve file conflicts. **AGY Studio solves trust.**
+AGY Studio redesigns Antigravity's desktop experience and engineering workflow around four core areas:
 
-Antigravity Desktop is already fast at writing code. What breaks down at multi-repo scale is everything around the merge: shared checkouts collide, `npm test || true` gets reported as passing, long threads forget original constraints after two compactions, and blocking shell approvals freeze while you step away.
+- **[Desktop Workbench](#desktop-workbench)** — Keep dozens of repos and conversations organized, see remaining quotas, context, cache hit rate, and token speed at a glance, and customize the interface to your taste.
+- **[Parallel Branches](#parallel-branches)** — Run multiple sessions against the same repo in isolated Git worktrees, with automatic log-based verification and conflict checks before merging.
+- **[Autonomy and Evolution](#autonomy-and-evolution)** — Auto-resume interrupted runs, compact before prompt cache expires while keeping your decisions intact, bring in Opus or Codex for cross-model review, and feed recurring lessons back into project rules.
+- **[Remote Control](#remote-control)** — Step away from your desk without pausing long jobs: approve commands, inspect diffs and math formulas, and steer sessions from your phone or tablet.
 
-> **`Fork`** into isolated branches → **`Verify`** real exit codes & collisions → **`Land`** cleanly to `main`
+![Vanilla Antigravity vs AGY Studio](./docs/images/compare-vanilla-vs-studio-v2.webp)
 
-### Your agent says the tests passed. We check the exit code.
+## Desktop Workbench
 
-Before anything merges back to `main`, the topbar worktree menu parses the real shell execution log instead of trusting the model's summary:
+AGY Studio reworks the main interface so multi-repo switching, live status, model controls, and visual customization fit together naturally for heavy daily use.
 
-- **Unmasks false greens**: catches `npm test || true`, `cmd; echo ok`, and piped commands where a failing test stage was swallowed, and marks tests stale the moment files change afterward.
-- **Test-integrity check**: flags deleted test cases, newly skipped assertions (JS/TS and Python), or weakened checks before you approve.
-- **Cross-worktree collision radar**: runs a non-mutating in-memory `git merge-tree` against sibling worktrees to catch overlapping files and merge conflicts before unlocking **Land → `main`** — with opt-in `push` (off by default) and one-click Markdown PR summaries.
+### Multi-Project Organization
 
-[Verify, collision radar & safe landing →](https://liwithdream.github.io/agy-studio/workflows/verify-and-land)
+Keep multiple repositories and dozens of threads organized in a unified sidebar and Projects overview. The top bar displays the active project, branch, and thread title so switching context stays effortless.
 
----
+![Projects Overview](./docs/images/projects-hub-v2.png)
 
-### 1. Run parallel agents in one repo without stepping on each other
+### Quotas & Live Telemetry
 
-Every conversation binds to its own Git worktree while your primary `main` checkout stays clean. Choose `observe`, `protect-main`, or `worktree-only` for each repository in Git Workflow settings.
+5-hour and weekly remaining quotas stay visible in the main view and quota popover, alongside real-time context usage, prompt cache hit rate, cumulative output, compaction count, generation speed (`tok/s`), and time-to-first-token (TTFT).
 
-<img src="./docs/images/demo-git-worktree-v2.webp" alt="Per-chat Git worktrees, dirty diff inspection, and per-repo workflow guardrails inside AGY Studio" width="100%" />
+### Streamlined Controls
 
-[Worktrees & project guardrails →](https://liwithdream.github.io/agy-studio/projects/worktrees-and-governance)
+The model menu brings the Orchestrator toggle and effort slider into one picker, lets you hide unused models, and remembers reasoning effort per model family.
 
----
+![Streamlined Model Menu](./docs/images/demo-model-menu-v2.webp)
 
-### 2. Delegate research, implementation, verification & cross-model review
+Conversation ergonomics are tightened as well: a pinned step-plan bar sits right above the composer, active tool calls and long code blocks auto-collapse, and sent messages can be edited and resent in place.
 
-- **Parallel subagents (`maga-fleet`)**: read-only `scout` runs on `flash`, while `worker`, `runner`, and the AC-driven `verifier` (`PASS | PARTIAL | FAIL`) inherit your active model—protected by two-stage `300k`/`420k` relay handoff gates and parent reuse guards.
-- **2-reviewer cross-family Review Gate (`Opus High | Codex`)**: choose **`Claude Opus 5.5 (High)`** or optional local **`Codex CLI`** (read-only `code_review` & `analysis` modes, `session_id` resume, dual-slot OAuth/API-Key config, and official 5h/7d Codex quota as a 3rd pool alongside Gemini and Claude)—pausing transparently on Opus quota floors with zero silent auto-substitution.
-- **Observed-Done probes**: verify real desktop DOM/screenshots and real-corpus integrity locally via `npm run probe:live` and `npm run probe:shadow`.
+### Customizable Interface
 
-[Parallel subagents & verifier protocol →](https://liwithdream.github.io/agy-studio/workflows/parallel-subagents) · [Autonomy, Auto-Compact & Review Gates →](https://liwithdream.github.io/agy-studio/workflows/autonomy-and-gates)
+Shape the workspace to match your preferences with the built-in Appearance Studio: choose from built-in wallpapers or drag, paste, or upload your own, combine translucent surfaces, accent themes, and corner styles, and reset anytime. Full Simplified Chinese localization and independent CJK/Latin font sizing are also built in.
 
----
+![Appearance Studio Live Customization](./docs/images/demo-appearance-v2.webp)
 
-### 3. Step away without coming back to a frozen prompt or drifted context
+More in the docs: [Cockpit & Dock](https://liwithdream.github.io/agy-studio/cockpit/overview-and-dock)
 
-Long sessions stay accurate and clean even when you leave your desk:
-- **Warm-cache Auto-Compact, Token Cap & EOS Leak Guard**: resumes dropped runs silently, compacts on warm cache with an explicit absolute token cap (`300k` seeded under `fleet`) for `512k`/`1M` windows, and isolates hallucinated `<SYSTEM_MESSAGE>` turn-boundary tails behind reversible quarantine bars while breaking context contagion automatically.
-- **Lineage Working Memory v4 & Workspace Hygiene v2**: records trajectory-verified vetoes, dead-ends, and locked metrics via the `anchor_record` MCP with bounded post-compaction re-anchoring and an opt-in 72h Repo Pitfall Radar; keeps active repos clean via a repo-scoped Overview Hygiene card, squash-merge orphan worktree cleanup, and 24h reversible archive undo (`node studio/cli.mjs maintain --undo`).
-- **Mobile approvals**: when an agent hits a blocking shell prompt or locked file, approve it from your phone over a **local-loopback PWA or native Android client** — with raw chain-of-thought stripped and branch merges strictly locked to desktop.
+## Parallel Branches
 
-<img src="./docs/images/demo-remote-phone-v2.png" alt="AGY Studio Remote PWA side-by-side mobile approval inbox and live thread confirmation with local loopback security boundaries" width="100%" />
+AGY Studio lets you work on multiple branches concurrently and automates verification before anything lands.
 
-[Working memory & workspace hygiene →](https://liwithdream.github.io/agy-studio/workflows/lineage-and-learn) · [Mobile remote access →](https://liwithdream.github.io/agy-studio/remote/remote-control)
+### One Worktree per Session
 
----
+Each session automatically gets its own Git worktree so parallel edits against the same repository never collide and `main` stays clean. Protection rules can be set per repo: observe only, protect `main`, or require worktrees for all changes.
 
-## How It Fits Together
+![Git Worktree per Session](./docs/images/demo-git-worktree-v2.webp)
 
-| Parallel Worktree Lifecycle | Antigravity Desktop | Typical Worktree Mode | Antigravity + AGY Studio |
-| :--- | :---: | :---: | :---: |
-| Isolated Git worktree per chat | —¹ | ✓ | ✓ |
-| Real exit-code verification (unmasks `\|\| true`) | — | — | ✓ |
-| Test-integrity check (deleted / skipped tests) | — | — | ✓ |
-| Cross-worktree merge-conflict radar before landing | — | — | ✓ |
-| Trajectory-verified working memory & repo hygiene | — | — | ✓ |
-| 2-reviewer cross-family gate (`Opus High \| Codex`) & 3-pool quotas | — | — | ✓ |
+### Automatic Verification Before Merge
 
-<sub>¹ As of Google Antigravity Desktop 2.38.0.</sub>
+Before unlocking the merge button to `main`, the top bar runs three checks:
 
-<details>
-<summary><strong>See Multi-Repo Hub, Before vs. After &amp; Everyday Cockpit Polish</strong></summary>
+1. **Real exit-code check**: reads local command execution logs directly to verify actual exit statuses.
+2. **Test integrity check**: detects deleted tests or newly added `skip` markers in the diff.
+3. **Parallel conflict scan**: checks sibling active worktrees in the same repository to flag overlapping files upfront.
 
-<br />
+![Pre-Merge Verification](./docs/images/demo-verify-land-v2.webp)
 
-AGY Studio also brings every active repository into one calm hub and trims daily friction inside the chat pane:
+When opening a PR, copy a structured Markdown change summary in one click. The overview page also lets you clean up stale sessions and merged orphan worktrees per repo.
 
-- **Desktop Appearance Studio**: 10 curated built-in wallpapers plus custom local PNG/JPEG/WebP uploads (up to 8 MB), background-only blur (text & code stay 100% sharp; zero `backdrop-filter` on Windows), adaptive contrast scrim, corner radius scale (`compact` / `default` / `rounded`), 7 accent color palettes, and 1-click reset.
-- **Multi-Repo Workspace Hub & Overview Hygiene**: track active Git worktrees, running subagents, background commands, pending locks, and repo-scoped stale/orphan cleanup with 24h reversible undo.
-- **Pinned step checklist & quiet tool rows**: keep active step plans anchored above the composer while leaving running tool drawers collapsed into compact single-line rows (always honoring manual opens and approvals).
-- **Streamlined two-row dock & 3-pool quotas**: unified Orchestrator toggle, per-family thinking-effort defaults, live `tok/s`, cache hit rate, **Gemini / Claude / optional Codex** 5h & weekly pace markers, and non-destructive in-place prompt editing.
+More in the docs: [Verify & Land](https://liwithdream.github.io/agy-studio/workflows/verify-and-land) · [Worktrees & Governance](https://liwithdream.github.io/agy-studio/projects/worktrees-and-governance)
 
-<img src="./docs/images/projects-hub-v2.png" alt="AGY Studio multi-repo workspace hub showing active worktrees, subagents, background commands, and locks" width="100%" />
+## Autonomy and Evolution
 
-<br />
+For large refactors and overnight runs, AGY Studio keeps long sessions steady, adds cross-model review, and turns repeated fixes into durable project rules.
 
-<img src="./docs/images/compare-vanilla-vs-studio-v2.webp" alt="Side-by-side comparison of vanilla Antigravity Desktop and AGY Studio" width="100%" />
+### Reliable Long-Running Sessions
 
-<br />
+- **Auto-resume**: detects interrupted streams or timeouts and continues automatically.
+- **Cache-aware compaction**: compacts before prompt cache expires when context approaches high water or enters a long wait.
+- **Persistent working memory**: decisions, ruled-out paths, and key metrics carry across multiple compactions so you don't repeat yourself.
 
-<img src="./docs/images/demo-model-menu-v2.webp" alt="Unified Orchestrator switch, model picker, and per-family thinking effort bar" width="100%" />
+### Cross-Model Review & Autonomy Modes
 
-[Full desktop cockpit reference →](https://liwithdream.github.io/agy-studio/cockpit/overview-and-dock)
+Call in **Claude Opus 5.5 (High)** or local **Codex CLI** for cross-model review on plans, high-risk diffs, or releases. Once local Codex CLI is connected, its remaining quota appears alongside your existing quotas in the main view.
 
-</details>
+Switch between three autonomy presets from the bottom bar:
 
----
+- `Solo`: minimal prompts for freeform exploration and writing.
+- `Guarded` *(default)*: day-to-day guardrails that notify without interrupting.
+- `Fleet`: built for unattended multi-repo runs with automatic compaction and end-of-task verification.
 
-## Install
+![Autonomy Presets](./docs/images/demo-autonomy-capsule-v2.webp)
 
-Requires **macOS** (Apple Silicon / Intel) or **Windows 10/11** (x64 / ARM64), **Node.js `>= 22`**, and **Google Antigravity Desktop 2.0** (contract baseline `2.36.x`; live-verified on macOS `2.38.0`).
+### Parallel Subagents & Rule Distillation
 
-### Paste This into Antigravity or Claude Code
+Split complex work across `scout` (research), `worker` (coding), `runner` (test loops), and `verifier` (independent checks). Search dumps and test logs stay inside subagents instead of crowding your main context, with live progress shown in the bottom bar.
+
+Use `Learn` to distill recurring fixes and conventions across sessions back into project rules.
+
+More in the docs: [Parallel Subagents](https://liwithdream.github.io/agy-studio/workflows/parallel-subagents) · [Working Memory & Hygiene](https://liwithdream.github.io/agy-studio/workflows/lineage-and-learn)
+
+## Remote Control
+
+Leave long tasks or experiments running and check in from anywhere. Approve blocked commands, send follow-up instructions, upload files, and review diffs and commits from your phone or tablet. Math formulas render natively so experimental results are easy to read on the go.
+
+![Remote Control on Mobile](./docs/images/demo-remote-phone-v2.png)
+
+Two clients are included:
+
+- **Web PWA**: 3-column remote workbench on desktop and tablet screens, responsive on phones.
+- **Native Android app**: supports background keep-alive and push notifications.
+
+Enable it in Settings and pair with Tailscale or Cloudflare Access for remote access outside your local network.
+
+More in the docs: [Remote Control](https://liwithdream.github.io/agy-studio/remote/remote-control)
+
+## Quick Start
+
+Requirements: macOS or Windows 10/11 (Linux is not supported yet), Node.js 22+, and Google Antigravity Desktop 2.0.
+
+**Paste This into Antigravity or Claude Code (Recommended)**:
 
 ```text
-Read https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md and follow it to install or update AGY Studio for me.
+Read https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md and follow the steps to install or update AGY Studio for me.
 ```
 
-**Or run the installer from your terminal:**
+**Manual install**:
 
 ```bash
 # macOS
@@ -135,40 +141,21 @@ curl -fsSL https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install
 ```
 
 ```powershell
-# Windows 10/11 PowerShell
+# Windows PowerShell
 irm https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.ps1 | iex
 ```
 
-Pause anytime with `npm run studio:off` / `npm run studio:on`, update from Settings, or uninstall cleanly with `bash ./uninstall.sh` (macOS) / `.\uninstall.ps1` (Windows). Offline archives and CLI flags live in [INSTALL.md](./INSTALL.md).
+Toggle or uninstall anytime:
+
+```bash
+npm run studio:off   # Temporarily return to vanilla Antigravity
+npm run studio:on    # Re-enable AGY Studio
+```
+
+To uninstall, run `bash ./uninstall.sh` on macOS or `.\uninstall.ps1` on Windows. Full instructions are in [INSTALL.md](./INSTALL.md).
+
+**How it runs & platform status**: AGY Studio runs via a local background daemon, runtime injection scripts, and standalone plugins without modifying the official Antigravity installation, so official updates continue working normally. Daily-tested on macOS with Antigravity `2.39.0` (compatible with `2.33–2.39`); Windows passes automated CI but hasn't had long-term real-machine testing yet.
 
 ---
 
-## Safe by Construction
-
-| Boundary | Guarantee |
-| :--- | :--- |
-| **Official app & configs untouched** | Attaches at runtime over local CDP without altering `Antigravity.app`, `Antigravity.exe`, `app.asar`, `~/.gemini/AGENTS.md`, `config.json`, or `antigravity_state.pbtxt`. |
-| **Local-only & CoT-private** | Verification, collision checks, and rule distillation run locally with zero telemetry and never stream raw chain-of-thought to Remote. *(Optional starter suggestions use your own Gemini API key.)* |
-| **Safe-mode on host updates** | If an Antigravity release changes internal DOM, React Fiber, or SQLite contracts across two probes, Studio drops into read-only safe mode so the official client keeps working. |
-| **Explicit writes & access scope** | Branch merges stay desktop-only (`git push` defaults off). Remote binds `127.0.0.1:18791` and is off by default; place Cloudflare Access, Tailscale, or your own auth in front of any reverse proxy. macOS & Windows 10/11 only (no Linux). |
-
----
-
-## FAQ
-
-- **Will this break official Antigravity auto-updates?**  
-  No. AGY Studio never patches application files on disk. You can disable it in one command (`npm run studio:off`) or remove it completely without reinstalling Antigravity.
-- **Can my phone accidentally merge broken code to `main`?**  
-  No. Mobile Remote lets you read diffs, inspect receipts, and approve/deny blocked steps, while branch merges and `git push` are strictly enforced as desktop-only actions.
-- **Does it force strict worktree rules on every quick scratch repo?**  
-  Choose the workflow mode and gates for each project under **Settings → Git Workflow**.
-
----
-
-## Docs & Acknowledgments
-
-- Full 12-page handbook (plugins, cluster policies, CLI/prefs schema, troubleshooting): **[Documentation](https://liwithdream.github.io/agy-studio/)**
-- Contributing & local test suite: [CONTRIBUTING.md](./CONTRIBUTING.md)
-
-Built with ideas and MIT-licensed components from [hongqi7/Anti-Claude](https://github.com/hongqi7/Anti-Claude), [Lumidarin/agy-capsule](https://github.com/Lumidarin/agy-capsule), [antigravity-Codex-Claude-effort-slider](https://github.com/LLYSH-HANNARI/antigravity-Codex-Claude-effort-slider), and [oil-oil/agy-fast-io](https://github.com/oil-oil/agy-fast-io).  
-<sub>Independent open-source project (not affiliated with Google) · Formerly MAGA · MIT License</sub>
+If AGY Studio makes Antigravity work better for you, consider giving it a Star — and feel free to open an Issue for bugs or ideas.

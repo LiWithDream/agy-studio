@@ -9,14 +9,22 @@
 - **严格只读与零改动**：
   - 官方客户端二进制及资源包（`/Applications/Antigravity.app`、`Antigravity.exe`、`app.asar` 保持 `0 bytes` 修改）
   - `~/.gemini/config/config.json`、`~/.gemini/antigravity/antigravity_state.pbtxt` 与个人 `~/.gemini/AGENTS.md`
-  - 历史对话数据库（`conversations/*.db`，只读打开并按 `-wal`/`-shm`/`-journal` 存在情况安全降级）
+  - 历史对话数据库（`conversations/*.db`，严格以 `PRAGMA query_only = ON` 只读打开，结合 `-wal`/`-shm`/`-journal` 旁路文件预检、活跃 WAL 临时副本只读回退以及空闲库 `?immutable=1` 安全降级）
+
+---
+
+## 纯 DOM 渲染与体积守卫
+
+- **100% 纯 DOM 桌面与移动端渲染**：`studio/modules/`、`user/src/` 与 `remote/pwa/` 全部通过原生 DOM API 构建界面（`0` 处 `innerHTML`），杜绝不安全的 HTML 拼接并保障流式更新与宿主 React 状态稳定共存。
+- **自动化 CSS/JS 体积与 `!important` 棘轮约束**：静态架构不变量持续卡控桌面端 JS/CSS 与 Remote PWA 产物体积预算及 `!important` 上限，避免样式与脚本随版本演进膨胀。
+- **只读 SQLite `-wal`/`-shm` 临时副本隔离加固**：守护进程与插件读取器统一启用 `PRAGMA query_only = ON`、`-wal`/`-shm` 旁路文件预检及活跃库临时副本只读回退，彻底避免与 Antigravity Desktop 写事务争抢锁。
 
 ---
 
 ## 已知限制（Known Limitations）
 
 1. **暂不支持 Linux**：当前维护与双端 CI 回归覆盖 macOS 与 Windows 10/11（需 Node.js `>= 22`）。
-2. **依赖桌面宿主内部结构**：界面与统计能力基于 Antigravity Desktop `2.36.x` 契约，遇到跨大版本 DOM / Fiber 改版可能暂退安全模式等待适配。
+2. **依赖桌面宿主内部结构**：界面与统计能力基于 Antigravity Desktop `2.33–2.39` 契约基线（macOS `2.39.0` 实测通过），遇到跨大版本 DOM / Fiber 改版可能暂退安全模式等待适配。
 3. **在桌面端确认分支合入**：Remote PWA 与 Android 支持审阅、审批与发送指令。
 4. **项目冷启动 AI 建议**：开启后需使用你自己的 Gemini API Key 发送脱敏项目摘要（其余用量、回执、经验提炼均完全离线零 LLM）。
 

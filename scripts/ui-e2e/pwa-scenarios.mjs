@@ -1,12 +1,19 @@
 /**
- * AGY Studio Remote Control PWA — 20 Parallel Real-Chrome UI Scenarios
- * Exercises Pairing, Mobile/Tablet/Desktop layouts, Markdown/Math stress,
- * Composer popovers & soft-keyboard bounds, Decision Inbox contrast,
- * Overview usage chart keyboard a11y, Settings/More sheet, Viewer Drawer,
- * and Modals/Sheets with full DOM + Contrast + Overflow + Tap-Target audits.
+ * AGY Studio Remote Control PWA — 32 Parallel Real-Chrome UI Scenarios
+ * Exercises Pairing & errors, Mobile/Tablet/Desktop layouts, Markdown/Math stress,
+ * File uploads/downloads, Composer slash/popovers & soft-keyboard bounds,
+ * AskQuestion multi-select, Opus Gate & Resume banners, Offline/Reconnect,
+ * Decision Inbox & Swarm alerts, Overview usage chart keyboard a11y,
+ * Settings/More sheet & Unpair, Viewer Drawer commits/race hygiene,
+ * Strict mobile tap-target ergonomics, Desktop sidebar zero-overflow,
+ * and Modal keyboard focus-trap/Escape handling.
  */
 import path from 'node:path';
-import { pairAndBootPwa, seedPwaStorage } from './pwa-harness.mjs';
+import {
+  pairAndBootPwa,
+  seedPwaStorage,
+} from './pwa-harness.mjs';
+import { getPwaPhase2Scenarios } from './pwa-scenarios-phase2.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -698,5 +705,11 @@ export function getPwaScenarios(baseUrl) {
         await audit('desktop-empty-cold', { checkTapTargets: false });
       }
     ),
+
+    ...getPwaPhase2Scenarios(baseUrl, {
+      sleep,
+      openConversationByTitle,
+      makeScenario,
+    }),
   ];
 }

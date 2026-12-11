@@ -88,6 +88,7 @@
   --ms-fg: #1C1C1A;
   --ms-muted: #575651;
   --ms-accent: #1D5AA8;
+  --ms-accent-fg: #FFFFFF;
   --ms-switch-off: #DCDCD8;
   --ms-danger: #B91C1C;
 }
@@ -101,6 +102,7 @@
   --ms-fg: #ECECE8;
   --ms-muted: #B2B1AA;
   --ms-accent: #80C4FF;
+  --ms-accent-fg: #141413;
   --ms-switch-off: #3B3B38;
   --ms-danger: #F87171;
 }
@@ -984,7 +986,11 @@
   font-size: 11px;
   font-weight: 600;
   background: rgba(47, 117, 195, 0.14);
-  color: #2f75c3;
+  color: #1E4F9A;
+}
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) .agy-ms-wf-lock {
+  background: rgba(96, 165, 250, 0.18);
+  color: #93C5FD;
 }
 .agy-ms-wf-event-row {
   display: flex;
@@ -1505,7 +1511,7 @@ html[data-agy-motion="off"] #agy-maga-settings-trigger svg {
   padding: 1px 6px;
   border-radius: 999px;
   background: color-mix(in srgb, #D97706 14%, transparent);
-  color: #B45309;
+  color: #9A3412;
   letter-spacing: 0;
   text-transform: none;
 }

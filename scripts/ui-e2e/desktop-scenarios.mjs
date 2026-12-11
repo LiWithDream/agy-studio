@@ -1,11 +1,15 @@
 /**
- * 24 Independent Real-Chrome UI E2E Scenarios for AGY Studio Desktop Injected UI
+ * 40 Independent Real-Chrome UI E2E Scenarios for AGY Studio Desktop Injected UI
  * (`scripts/ui-e2e/desktop-scenarios.mjs`).
- * Covers Overview Usage & Digest, Settings Drawer tabs/stacking/Win32 lite, Autonomy Pill & Menu,
- * Footer Capsules & Win32 perf-lite animations, Subagent Split & Menu, Topbar Worktree Menu,
- * Handoff Lineage + Step Plan stacking, Projects Grid/Detail/Empty, Inline Undo Edit, and Sidebar Stress.
+ * Covers Overview Usage & Digest, Settings Drawer L1/L2/L3 tabs/stacking/Win32 lite,
+ * Native Settings Host, Appearance Studio v2 True Glass (Light/Dark/Win32/Browser-Hole/Accents),
+ * Autonomy Pill & Menu (Opus Gate, Auto-Compact, Resume, Verify & Land), Footer Capsules &
+ * Shadow DOM Capsule Picker, Quota Popover, Subagent Split, Topbar Worktree Menu,
+ * Handoff Lineage + Expanded Charter Card + Narrow Split, Projects Grid/Detail/Empty,
+ * Inline Undo Edit, and Sidebar Stress.
  */
 import path from 'node:path';
+import { getDesktopPhase2Scenarios } from './desktop-scenarios-phase2.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -882,5 +886,14 @@ export function getDesktopScenarios(baseUrl) {
         return finishScenario(audit, assertions, screenshots, [], info);
       }
     ),
+
+    ...getDesktopPhase2Scenarios(baseUrl, {
+      sleep,
+      openHarness,
+      snap,
+      mkAssert,
+      finishScenario,
+      makeScenario,
+    }),
   ];
 }

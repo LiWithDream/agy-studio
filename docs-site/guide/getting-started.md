@@ -1,6 +1,6 @@
 # Getting Started
 
-Requirements: **macOS** (Apple Silicon / Intel) or **Windows 10/11** (x64 / ARM64), **Node.js ≥ 22**, and **Google Antigravity Desktop 2.0** (verified baseline `2.36.x`). Linux is not supported.
+Requirements: **macOS** (Apple Silicon / Intel) or **Windows 10/11** (x64 / ARM64), **Node.js ≥ 22**, and **Google Antigravity Desktop 2.0** (`2.33–2.39` baseline; live-verified on macOS `2.39.0`). Linux is not supported.
 
 ## 1. Install or Update
 

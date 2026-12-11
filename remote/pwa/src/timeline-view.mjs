@@ -423,11 +423,11 @@ export function renderDetailTimeline({
         ? onOpenGitDiff
           ? btn(
               'rc-pill rc-branch-pill is-clickable',
-              `⎇ ${wtMeta.branch}`,
+              el('span.rc-branch-pill-label', `⎇ ${wtMeta.branch}`),
               () => cache.callbacks.onOpenGitDiff?.({ cascadeId: cache.cid, projectId: cache.wtProjectId }),
               { 'data-tone': 'info', title: '查看当前分支 Git 变更与 Diff' }
             )
-          : el('span.rc-pill.rc-branch-pill', { 'data-tone': 'info' }, `⎇ ${wtMeta.branch}`)
+          : el('span.rc-pill.rc-branch-pill', { 'data-tone': 'info' }, el('span.rc-branch-pill-label', `⎇ ${wtMeta.branch}`))
         : null,
       snap?.source ? el('span.rc-detail-source', `来源: ${snap.source}`) : null
     );

@@ -367,6 +367,11 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-pan
   padding: 2px 6px;
 }
 
+#ag-claude-ov-sections .ag-ov-env-pad > .ag-ov-row-left {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 #ag-claude-ov-sections .ag-ov-env-body > .ag-ov-rule-pill {
   margin: 2px 6px 0;
 }
@@ -477,6 +482,8 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-pan
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 150px;
   overflow: hidden;
   text-overflow: ellipsis;

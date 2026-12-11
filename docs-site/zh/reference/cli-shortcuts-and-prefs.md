@@ -41,6 +41,7 @@
 | `npm run test` | `npm run build && node --test "test/*.test.mjs"` |
 | `npm run test:invariants` | `node --test test/invariants.static.test.mjs test/ultra-quality-invariants.test.mjs test/architecture.invariants.test.mjs` |
 | `npm run test:smoke` | `node scripts/ci/smoke-prebuilt.mjs` |
+| `npm run test:ui:chrome` | `node scripts/ui-e2e/run.mjs` |
 | `npm run test:coverage` | `npm run build && node scripts/ci/coverage-report.mjs` |
 | `npm run install-all` | `npm run build:user && node studio/cli.mjs install` |
 | `npm run build:hooks` | `node studio/build-hooks.mjs` |

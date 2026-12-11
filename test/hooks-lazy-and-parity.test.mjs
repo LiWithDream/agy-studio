@@ -700,12 +700,24 @@ test('anchors-mcp-server records adoption directly into plugin_data/maga-anchors
     [
       JSON.stringify({ step_index: 1, type: 'GENERIC', status: 'DONE', content: `Completed\n${JSON.stringify(parsedToolRes)}` }),
       JSON.stringify({ step_index: 2, type: 'GENERIC', status: 'DONE', content: `Completed\n${JSON.stringify(receipt2)}` }),
+      JSON.stringify({
+        step_index: 3,
+        type: 'GENERIC',
+        status: 'DONE',
+        content: `Created At: 2026-12-11T12:00:00+08:00\nShowing lines 1-2 of 2\n1: ${JSON.stringify({ ...receipt2, nominationId: 'nom:deadbeef0001' })}`,
+      }),
+      JSON.stringify({
+        step_index: 4,
+        type: 'GENERIC',
+        status: 'DONE',
+        content: `Command exited with code 0.\nCommand output:\n${JSON.stringify({ ...receipt2, nominationId: 'nom:deadbeef0002' })}`,
+      }),
     ].join('\n') + '\n',
     'utf8'
   );
   evaluateStopBoundary({ hookEventName: 'Stop', conversationId: 'conv_mcp_dedup_1', transcriptPath: tfPath }, { ...hookOpts, now: now + 2000 });
   adoption = JSON.parse(fs.readFileSync(adoptionPath, 'utf8'));
-  assert.equal(adoption.calls, 2, 'Stop deduplicates nom #1 and backfills missed nom #2');
+  assert.equal(adoption.calls, 2, 'Stop deduplicates nom #1, backfills missed nom #2, and rejects read_file/run_command spoofs');
 
   // 4. Child-process stdio MCP server execution (isDirectMain) records adoption cleanly without leaking stdout logs
   const mcpServerPath = path.join(REPO, 'studio', 'plugin', 'maga-anchors', 'mcp', 'anchors-mcp-server.mjs');

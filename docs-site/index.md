@@ -55,7 +55,7 @@ import { withBase } from 'vitepress';
 <div class="agy-quickstart-panel">
 <div class="agy-quickstart-head">
 <h2>Install in One Agent Prompt</h2>
-<span class="agy-quickstart-meta">macOS &amp; Windows 10/11 · Node.js ≥ 22 · Antigravity Desktop 2.0 (2.36.x baseline · live-verified macOS 2.38.0)</span>
+<span class="agy-quickstart-meta">macOS &amp; Windows 10/11 · Node.js ≥ 22 · Antigravity Desktop 2.0 (2.33–2.39 baseline · live-verified macOS 2.39.0)</span>
 </div>
 
 ```text
@@ -69,7 +69,7 @@ Read https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md an
 </div>
 <div class="agy-trust-item">
 <span class="agy-trust-label">Host-Drift Safe-Mode</span>
-<span class="agy-trust-desc">Contract baseline 2.36.x (live-verified on macOS 2.38.0); engages read-only safe mode after two failed host contract probes.</span>
+<span class="agy-trust-desc">Contract baseline 2.33–2.39 (live-verified on macOS 2.39.0); engages read-only safe mode after two failed host contract probes.</span>
 </div>
 <div class="agy-trust-item">
 <span class="agy-trust-label">Reversible Toggle &amp; Uninstall</span>

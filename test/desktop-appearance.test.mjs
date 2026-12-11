@@ -566,7 +566,7 @@ test('appearance runtime: Pure-DOM mount/update/race-guard/preview/upload/clear/
   assert.equal(appearanceCss.includes('[data-ag-preset]'), false, 'appearance.css must not rely on unset [data-ag-preset]');
   assert.ok(appearanceCss.includes('html[data-agy-wallpaper="on"] body[data-agy-theme],'));
   assert.ok(appearanceCss.includes('html[data-agy-wallpaper="on"] body[data-agy-theme].dark'));
-  assert.ok(appearanceCss.includes('html[data-agy-wallpaper="on"]:not([data-ag-theme-mode="dark"]) body:not(.dark)'));
+  assert.ok(appearanceCss.includes('html[data-agy-wallpaper="on"]:not([data-ag-theme-mode="dark"]):not(.dark) body:not(.dark)'));
 
   // Regression: narrow host stacking rule to #root/#app only (never broad body > div) with explicit z-index: 1 above bg (z-index: 0)
   assert.equal(appearanceCss.includes('body > div:not('), false, 'must not apply position:relative to arbitrary body > div portals');
@@ -581,10 +581,10 @@ test('appearance runtime: Pure-DOM mount/update/race-guard/preview/upload/clear/
   assert.ok(appearanceCss.includes('html[data-agy-radius="compact"] :is(#antigravity\\.agentSidePanelInputBox'));
   assert.ok(appearanceCss.includes('html[data-agy-radius="compact"] #agy-autonomy-pill#agy-autonomy-pill'));
   assert.ok(
-    appearanceCss.includes('html[data-agy-wallpaper="on"]:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-panel"][data-ag-ov-enhanced="1"]')
+    appearanceCss.includes('html[data-agy-wallpaper="on"]:not([data-ag-theme-mode="dark"]):not(.dark) body:not(.dark) [data-testid="overview-panel"][data-ag-ov-enhanced="1"]')
   );
   assert.ok(
-    appearanceCss.includes('html[data-agy-accent]:not([data-agy-accent="default"]):not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-panel"][data-ag-ov-enhanced="1"]')
+    appearanceCss.includes('html[data-agy-accent]:not([data-agy-accent="default"]):not([data-ag-theme-mode="dark"]):not(.dark) body:not(.dark) [data-testid="overview-panel"][data-ag-ov-enhanced="1"]')
   );
 
   // Regression: Dark mono & all dark accents define accessible --agy-accent-fg (>= 4.5:1 WCAG AA) consumed by primary buttons & pills

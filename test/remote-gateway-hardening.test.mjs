@@ -680,6 +680,13 @@ test('PWA SW update banner renders persistent reload control & Android Back coor
     assert.doesNotMatch(wsSrc, /createIdempotencyKey\(['"](?:ann|proj)['"]\)/, 'dead prefix args must be removed');
 
     // 2. Android Back closes inboxOpen, #project-modal, convoActionSheet, and detail while popping pushState cleanly
+    const waitForHistoryView = async (expected, timeoutMs = 1500) => {
+      const deadline = Date.now() + timeoutMs;
+      while (dom.window.history.state?.rcView !== expected && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      return dom.window.history.state?.rcView;
+    };
     let backCalls = 0;
     const origBack = dom.window.history.back.bind(dom.window.history);
     dom.window.history.back = () => {
@@ -767,7 +774,7 @@ test('PWA SW update banner renders persistent reload control & Android Back coor
     assert.equal(dom.window.__agyNativeBack(), true);
     assert.equal(dom.window.document.getElementById('project-modal'), null, 'Back must dismiss #project-modal');
     assert.equal(backCalls, 1, 'dismissing project modal must pop pushState entry');
-    await new Promise((r) => setTimeout(r, 20));
+    await waitForHistoryView('detail');
     assert.equal(dom.window.history.state?.rcView, 'detail', 'history must return cleanly to detail');
 
     // Open convoActionSheet -> Back #3 closes it and pops modal history entry
@@ -777,14 +784,14 @@ test('PWA SW update banner renders persistent reload control & Android Back coor
     assert.equal(dom.window.__agyNativeBack(), true);
     assert.equal(sheet.isOpen(), false, 'Back must dismiss convoActionSheet');
     assert.equal(backCalls, 2);
-    await new Promise((r) => setTimeout(r, 20));
+    await waitForHistoryView('detail');
     assert.equal(dom.window.history.state?.rcView, 'detail');
 
     // Back #4 leaves detail -> list and pops detail history entry
     assert.equal(dom.window.__agyNativeBack(), true);
     assert.equal(state.mobileView, 'list');
     assert.equal(backCalls, 3);
-    await new Promise((r) => setTimeout(r, 20));
+    await waitForHistoryView('list');
     assert.equal(dom.window.history.state?.rcView, 'list');
 
     // Back #5 on list returns false (clean exit delegation)
@@ -823,7 +830,7 @@ test('PWA SW update banner renders persistent reload control & Android Back coor
     assert.equal(dom.window.history.state?.rcView, 'detail');
     assert.equal(dom.window.history.state?.cid, newCid);
     assert.equal(dom.window.__agyNativeBack(), true);
-    await new Promise((r) => setTimeout(r, 20));
+    await waitForHistoryView('list');
     assert.equal(dom.window.history.state?.rcView, 'list', 'Back after newChat submit must land on list, never stale modal');
 
     // Case B: submit without cascadeId -> calls leaveModal() and pops modal back to list
@@ -833,7 +840,7 @@ test('PWA SW update banner renders persistent reload control & Android Back coor
     hist.enterModal();
     assert.equal(dom.window.history.state?.rcView, 'modal');
     await newChat.submit();
-    await new Promise((r) => setTimeout(r, 20));
+    await waitForHistoryView('list');
     assert.equal(dom.window.history.state?.rcView, 'list', 'newChat submit without cid must pop modal history entry');
 
     unbind();

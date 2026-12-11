@@ -3,7 +3,7 @@
  * Interrupted-Task Silent Resume Banner, and Opus Gate Proposal Card.
  * Strict invariant: NEVER use unsafe HTML injection APIs; build DOM with createElement + textContent only.
  */
-import { appendNodes, btn, clearNode, createSvgIcon, el } from './ui-helpers.mjs';
+import { activateFocusTrap, appendNodes, btn, clearNode, createSvgIcon, el, releaseFocusTrap } from './ui-helpers.mjs';
 import {
   GLASS_LEVELS,
   buildAppearanceTuningBlocks,
@@ -290,9 +290,11 @@ export function renderMobileMoreMenu(container, opts = {}) {
     container.onclick = null;
     container.onpointerdown = null;
     container.__rcDownOnBackdrop = undefined;
+    releaseFocusTrap(container);
     return;
   }
 
+  const prevActiveEl = container.ownerDocument?.activeElement || null;
   const wasHidden = container.classList.contains('rc-hidden');
   const hostClean = String(hostLine || '在线').trim();
   const hostBase = hostClean.replace(/\s*·\s*\d+ms\s*$/, '');
@@ -435,7 +437,7 @@ export function renderMobileMoreMenu(container, opts = {}) {
       )
     );
 
-  const mkCloseBtn = () => btn('rc-more-close-btn', '×', onStop(onClose), { 'aria-label': '关闭设置' });
+  const mkCloseBtn = () => (onClose ? btn('rc-more-close-btn', '×', onStop(onClose), { 'aria-label': '关闭设置' }) : null);
 
   const footerVis = {
     context: composerFooterVis?.context !== false,
@@ -726,7 +728,7 @@ export function renderMobileMoreMenu(container, opts = {}) {
           'aria-label': '返回上一级设置',
         }),
         el('span.rc-more-subtitle', activeCat.title),
-        onClose ? mkCloseBtn() : el('span.rc-more-head-spacer')
+        mkCloseBtn() || el('span.rc-more-head-spacer')
       )
     );
     for (const grp of activeCat.groups) body.appendChild(el('div.rc-more-group', ...grp));
@@ -743,7 +745,7 @@ export function renderMobileMoreMenu(container, opts = {}) {
     if (activeCat.hint) body.appendChild(el('div.rc-more-hint-note', activeCat.hint));
   } else {
     const isOffline = !hostOnline || /离线/.test(hostClean);
-    sheet.appendChild(el('div.rc-more-root-head', el('span.rc-more-root-title', '设置'), onClose ? mkCloseBtn() : null));
+    sheet.appendChild(el('div.rc-more-root-head', el('span.rc-more-root-title', '设置'), mkCloseBtn()));
     appendNodes(
       body,
       el(
@@ -778,6 +780,7 @@ export function renderMobileMoreMenu(container, opts = {}) {
       });
     }
   }
+  activateFocusTrap(container, sheet, prevActiveEl);
 }
 
 const convoActionDom = new WeakMap();
@@ -811,8 +814,10 @@ export function renderConvoActionSheet(
       convoActionDom.delete(container);
     }
     container.classList.add('rc-hidden');
+    releaseFocusTrap(container);
     return;
   }
+  const prevActiveEl = container.ownerDocument?.activeElement || null;
   container.classList.remove('rc-hidden');
 
   const canMutate = Boolean(canWrite && online && !busy);
@@ -857,17 +862,17 @@ export function renderConvoActionSheet(
       );
       const cancelBtn = btn('rc-btn is-sm', '取消', () => onCancelRename?.(), { disabled: Boolean(busy) });
       bindBackdrop();
-      container.appendChild(
-        el(
-          'div.rc-convo-sheet',
-          { role: 'dialog', 'aria-modal': 'true', 'aria-label': '重命名会话', onClick: (ev) => ev?.stopPropagation?.() },
-          el('div.rc-convo-sheet-head', el('div.rc-convo-sheet-title', '重命名对话'), mkClose()),
-          input,
-          el('div.rc-convo-sheet-foot', cancelBtn, saveBtn)
-        )
+      const card = el(
+        'div.rc-convo-sheet',
+        { role: 'dialog', 'aria-modal': 'true', 'aria-label': '重命名会话', onClick: (ev) => ev?.stopPropagation?.() },
+        el('div.rc-convo-sheet-head', el('div.rc-convo-sheet-title', '重命名对话'), mkClose()),
+        input,
+        el('div.rc-convo-sheet-foot', cancelBtn, saveBtn)
       );
-      dom = { mode: 'rename', cid: convo.id, input, saveBtn, cancelBtn };
+      container.appendChild(card);
+      dom = { mode: 'rename', cid: convo.id, card, input, saveBtn, cancelBtn };
       convoActionDom.set(container, dom);
+      activateFocusTrap(container, card, prevActiveEl, input);
       setTimeout(() => {
         try {
           input.focus();
@@ -879,6 +884,7 @@ export function renderConvoActionSheet(
       dom.saveBtn.textContent = busy ? '保存中…' : '保存';
       dom.saveBtn.disabled = !canMutate || !String(renameValue || '').trim();
       dom.cancelBtn.disabled = Boolean(busy);
+      if (dom.card) activateFocusTrap(container, dom.card, prevActiveEl);
     }
     return;
   }
@@ -896,25 +902,25 @@ export function renderConvoActionSheet(
       { 'data-act': act, ...(mut ? { disabled: !canMutate, ...(mutateHint ? { title: mutateHint } : {}) } : {}) }
     );
 
-  container.appendChild(
+  const sheet = el(
+    'div.rc-convo-sheet',
+    { role: 'dialog', 'aria-modal': 'true', 'aria-label': '会话操作栏', onClick: (ev) => ev?.stopPropagation?.() },
     el(
-      'div.rc-convo-sheet',
-      { role: 'dialog', 'aria-modal': 'true', 'aria-label': '会话操作栏', onClick: (ev) => ev?.stopPropagation?.() },
-      el(
-        'div.rc-convo-sheet-head',
-        el('div.rc-convo-sheet-meta', el('div.rc-convo-sheet-title', titleText), el('div.rc-mono.rc-convo-sheet-cid', convo.id)),
-        mkClose()
-      ),
-      el(
-        'div.rc-convo-sheet-list',
-        mkSheetItem('pin', '📌', convo.pinned ? '取消置顶' : '置顶对话', onTogglePin, { mut: true }),
-        mkSheetItem('rename', '✎', '重命名', onStartRename, { mut: true }),
-        mkSheetItem('copy-id', '⧉', '复制对话 ID', onCopyId),
-        mkSheetItem('copy-transcript', '📄', '复制对话内容 (Markdown)', onCopyTranscript),
-        el('div.rc-more-divider'),
-        mkSheetItem('archive', '🗄', confirmArchive ? '再次点击确认归档' : '归档对话', onArchive, { mut: true, danger: confirmArchive })
-      ),
-      mutateHint ? el('div.rc-convo-sheet-hint', mutateHint) : null
-    )
+      'div.rc-convo-sheet-head',
+      el('div.rc-convo-sheet-meta', el('div.rc-convo-sheet-title', titleText), el('div.rc-mono.rc-convo-sheet-cid', convo.id)),
+      mkClose()
+    ),
+    el(
+      'div.rc-convo-sheet-list',
+      mkSheetItem('pin', '📌', convo.pinned ? '取消置顶' : '置顶对话', onTogglePin, { mut: true }),
+      mkSheetItem('rename', '✎', '重命名', onStartRename, { mut: true }),
+      mkSheetItem('copy-id', '⧉', '复制对话 ID', onCopyId),
+      mkSheetItem('copy-transcript', '📄', '复制对话内容 (Markdown)', onCopyTranscript),
+      el('div.rc-more-divider'),
+      mkSheetItem('archive', '🗄', confirmArchive ? '再次点击确认归档' : '归档对话', onArchive, { mut: true, danger: confirmArchive })
+    ),
+    mutateHint ? el('div.rc-convo-sheet-hint', mutateHint) : null
   );
+  container.appendChild(sheet);
+  activateFocusTrap(container, sheet, prevActiveEl);
 }

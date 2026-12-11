@@ -55,7 +55,7 @@ import { withBase } from 'vitepress';
 <div class="agy-quickstart-panel">
 <div class="agy-quickstart-head">
 <h2>一行提示词交给 Agent 自动安装</h2>
-<span class="agy-quickstart-meta">macOS &amp; Windows 10/11 · Node.js ≥ 22 · Antigravity Desktop 2.0（2.36.x 基线 · macOS 2.38.0 实测通过）</span>
+<span class="agy-quickstart-meta">macOS &amp; Windows 10/11 · Node.js ≥ 22 · Antigravity Desktop 2.0（2.33–2.39 基线 · macOS 2.39.0 实测通过）</span>
 </div>
 
 ```text
@@ -69,7 +69,7 @@ import { withBase } from 'vitepress';
 </div>
 <div class="agy-trust-item">
 <span class="agy-trust-label">宿主漂移安全模式</span>
-<span class="agy-trust-desc">契约基线 2.36.x（macOS 2.38.0 实测通过）；若宿主升级破坏关键契约，连续两次探测失败即退回只读安全模式。</span>
+<span class="agy-trust-desc">契约基线 2.33–2.39（macOS 2.39.0 实测通过）；若宿主升级破坏关键契约，连续两次探测失败即退回只读安全模式。</span>
 </div>
 <div class="agy-trust-item">
 <span class="agy-trust-label">随时暂停与还原</span>

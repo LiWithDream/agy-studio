@@ -70,67 +70,25 @@ function renderQuotaCard(quota) {
   }
 
   const body = el('div', { className: 'rc-ov-card-stack' });
-  const hasClaude = hasFiniteQuotaPool(quota?.claude);
-  const hasGemini = hasFiniteQuotaPool(quota?.gemini);
-  const hasCodex = hasFiniteQuotaPool(quota?.codex);
+  const pools = [
+    { name: 'Claude', pool: quota?.claude, tone: 'accent', fillColor: '' },
+    { name: 'Gemini', pool: quota?.gemini, tone: 'blue', fillColor: '' },
+    { name: formatCodexPoolLabel(quota?.codexPlanType), pool: quota?.codex, tone: 'ok', fillColor: '#10A37F' },
+  ].filter((p) => hasFiniteQuotaPool(p.pool));
 
-  if (hasClaude) {
+  for (const { name, pool, tone, fillColor } of pools) {
     body.appendChild(
       el(
         'div',
         { className: 'rc-ov-pool' },
-        el('div', { className: 'rc-ov-pool-name', text: 'Claude' }),
-        buildMeterRow('5 小时剩余', quota.claude.fiveHourRemainingPct, {
-          resetSec: quota.claude.fiveHourResetSec,
-          tone: 'accent',
-        }),
-        buildMeterRow('周配额剩余', quota.claude.weeklyRemainingPct, {
-          resetSec: quota.claude.weeklyResetSec,
-          tone: 'accent',
-        })
+        el('div', { className: 'rc-ov-pool-name', text: name }),
+        buildMeterRow('5 小时剩余', pool.fiveHourRemainingPct, { resetSec: pool.fiveHourResetSec, tone, fillColor }),
+        buildMeterRow('周配额剩余', pool.weeklyRemainingPct, { resetSec: pool.weeklyResetSec, tone, fillColor })
       )
     );
   }
 
-  if (hasGemini) {
-    body.appendChild(
-      el(
-        'div',
-        { className: 'rc-ov-pool' },
-        el('div', { className: 'rc-ov-pool-name', text: 'Gemini' }),
-        buildMeterRow('5 小时剩余', quota.gemini.fiveHourRemainingPct, {
-          resetSec: quota.gemini.fiveHourResetSec,
-          tone: 'blue',
-        }),
-        buildMeterRow('周配额剩余', quota.gemini.weeklyRemainingPct, {
-          resetSec: quota.gemini.weeklyResetSec,
-          tone: 'blue',
-        })
-      )
-    );
-  }
-
-  if (hasCodex) {
-    body.appendChild(
-      el(
-        'div',
-        { className: 'rc-ov-pool' },
-        el('div', { className: 'rc-ov-pool-name', text: formatCodexPoolLabel(quota?.codexPlanType) }),
-        buildMeterRow('5 小时剩余', quota.codex.fiveHourRemainingPct, {
-          resetSec: quota.codex.fiveHourResetSec,
-          tone: 'ok',
-          fillColor: '#10A37F',
-        }),
-        buildMeterRow('周配额剩余', quota.codex.weeklyRemainingPct, {
-          resetSec: quota.codex.weeklyResetSec,
-          tone: 'ok',
-          fillColor: '#10A37F',
-        })
-      )
-    );
-  }
-
-  if (!hasClaude && !hasGemini && !hasCodex) {
+  if (pools.length === 0) {
     body.appendChild(el('div', { className: 'rc-convo-meta', text: '等待宿主同步模型配额…' }));
   }
 
@@ -291,6 +249,12 @@ function renderUsageCard(todayUsage, { usageDays = [], usageRange = 'day', onCha
       colNode.addEventListener('pointerenter', activateCol);
       colNode.addEventListener('focus', activateCol);
       colNode.addEventListener('click', activateCol);
+      colNode.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          activateCol();
+        }
+      });
       colNodes.push(colNode);
       barsRow.appendChild(colNode);
     }

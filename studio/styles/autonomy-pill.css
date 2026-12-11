@@ -235,9 +235,11 @@
   z-index: 2 !important;
   display: inline-flex !important;
   align-items: center !important;
+  flex: 1 1 auto !important;
   gap: 5px !important;
   height: 100% !important;
   min-width: 0 !important;
+  overflow: hidden !important;
   padding: 0 8px !important;
   border: none !important;
   background: transparent !important;
@@ -362,6 +364,7 @@
   display: inline-flex !important;
   align-items: center !important;
   justify-content: center !important;
+  flex-shrink: 0 !important;
   width: 20px !important;
   height: 20px !important;
   margin-right: 3px !important;
@@ -488,8 +491,8 @@ html[data-agy-motion="off"] #agy-autonomy-menu .agy-am-handed-chev {
  * ========================================================================== */
 
 #agy-autonomy-menu#agy-autonomy-menu {
-  --agy-am-accent: #2F75C3;
-  --agy-am-rev: #C15F3C;
+  --agy-am-accent: #1D5AA8;
+  --agy-am-rev: #8F3B1D;
   contain: layout style !important;
   overscroll-behavior: contain;
   position: fixed;
@@ -511,8 +514,8 @@ html[data-agy-motion="off"] #agy-autonomy-menu .agy-am-handed-chev {
 }
 
 :is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-menu#agy-autonomy-menu {
-  --agy-am-accent: #60A5FA;
-  --agy-am-rev: #E07B53;
+  --agy-am-accent: #80C4FF;
+  --agy-am-rev: #F9B99F;
   background: var(--popover, var(--card, #232321));
   color: var(--foreground, #F0EFEA);
 }
@@ -574,15 +577,15 @@ html[data-agy-motion="off"] #agy-autonomy-menu .agy-am-handed-chev {
 }
 #agy-autonomy-menu .agy-am-status-chip[data-profile="guarded"]:not(.is-custom) {
   background: color-mix(in srgb, #2563EB 13%, transparent);
-  color: #2563EB;
+  color: #1D4ED8;
 }
 :is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-menu .agy-am-status-chip[data-profile="guarded"]:not(.is-custom) {
   background: color-mix(in srgb, #60A5FA 16%, transparent);
-  color: #7BB7F8;
+  color: #93C5FD;
 }
 #agy-autonomy-menu .agy-am-status-chip[data-profile="fleet"]:not(.is-custom) {
   background: color-mix(in srgb, #6D4AE6 13%, transparent);
-  color: #6D4AE6;
+  color: #5230C8;
 }
 :is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-menu .agy-am-status-chip[data-profile="fleet"]:not(.is-custom) {
   background: color-mix(in srgb, #A78BFA 16%, transparent);
@@ -590,10 +593,10 @@ html[data-agy-motion="off"] #agy-autonomy-menu .agy-am-handed-chev {
 }
 #agy-autonomy-menu .agy-am-status-chip.is-custom {
   background: color-mix(in srgb, #D97706 14%, transparent);
-  color: #B45309;
+  color: #8F4403;
 }
 :is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-menu .agy-am-status-chip.is-custom {
-  color: #FBBF24;
+  color: #FCD34D;
 }
 
 #agy-autonomy-menu .agy-am-close {
@@ -931,8 +934,9 @@ html[data-agy-motion="off"] #agy-autonomy-menu .agy-am-handed-chev {
   border-radius: 8px;
 }
 #agy-autonomy-menu .agy-am-sec.is-focus {
-  padding: 5px 6px;
-  margin: -3px -6px;
+  padding: 5px 8px;
+  margin: 0;
+  box-sizing: border-box;
   background: color-mix(in srgb, var(--agy-am-rev) 8%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--agy-am-rev) 26%, transparent);
 }
@@ -977,10 +981,10 @@ html[data-agy-motion="off"] #agy-autonomy-menu .agy-am-handed-chev {
 }
 #agy-autonomy-menu .agy-am-quota.is-low {
   background: color-mix(in srgb, #DC2626 14%, transparent);
-  color: #DC2626;
+  color: #B91C1C;
 }
 :is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-menu .agy-am-quota.is-low {
-  color: #F87171;
+  color: #FCA5A5;
 }
 
 #agy-autonomy-menu .agy-am-seg {
@@ -1008,30 +1012,33 @@ html[data-agy-motion="off"] #agy-autonomy-menu .agy-am-handed-chev {
   border: none;
   border-radius: 6px;
   background: transparent;
-  color: var(--muted-foreground, #787774);
+  color: #575651;
   font-family: inherit;
   font-size: 11px;
   font-weight: 500;
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease;
 }
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-menu .agy-am-seg-btn {
+  color: #B4B3AC;
+}
 #agy-autonomy-menu .agy-am-seg-btn[data-agy-auto-profile="solo"] {
-  --agy-am-prof-accent: #5C5A55;
+  --agy-am-prof-accent: #4E4C47;
 }
 :is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-menu .agy-am-seg-btn[data-agy-auto-profile="solo"] {
-  --agy-am-prof-accent: #D4D1C8;
+  --agy-am-prof-accent: #E0DDD5;
 }
 #agy-autonomy-menu .agy-am-seg-btn[data-agy-auto-profile="guarded"] {
-  --agy-am-prof-accent: #2563EB;
+  --agy-am-prof-accent: #1A46B8;
 }
 :is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-menu .agy-am-seg-btn[data-agy-auto-profile="guarded"] {
-  --agy-am-prof-accent: #60A5FA;
+  --agy-am-prof-accent: #93C5FD;
 }
 #agy-autonomy-menu .agy-am-seg-btn[data-agy-auto-profile="fleet"] {
-  --agy-am-prof-accent: #6D4AE6;
+  --agy-am-prof-accent: #5230C8;
 }
 :is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-menu .agy-am-seg-btn[data-agy-auto-profile="fleet"] {
-  --agy-am-prof-accent: #A78BFA;
+  --agy-am-prof-accent: #C4B5FD;
 }
 #agy-autonomy-menu .agy-am-seg-ico {
   display: inline-flex;

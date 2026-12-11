@@ -662,6 +662,37 @@ function renderContextPopoverPanel(
   );
 }
 
+const attachPopoverState = new WeakMap();
+
+export function closeAttachPopover(refsOrPopover, { restoreFocus = false } = {}) {
+  const attachPopover =
+    refsOrPopover && typeof refsOrPopover === 'object' && 'attachPopover' in refsOrPopover
+      ? refsOrPopover.attachPopover
+      : refsOrPopover;
+  if (!attachPopover) return false;
+  const wasOpen = attachPopover.dataset?.open === 'true' || !attachPopover.classList.contains('rc-hidden');
+  const prev = attachPopoverState.get(attachPopover);
+  if (prev?.cleanup) prev.cleanup();
+  const triggerBtn =
+    (refsOrPopover && refsOrPopover.composerFooter?.querySelector?.('.rc-attach-btn')) ||
+    prev?.triggerBtn ||
+    (typeof document !== 'undefined' ? document.querySelector?.('.rc-attach-btn') : null);
+  attachPopover.classList.add('rc-hidden');
+  if (attachPopover.dataset) attachPopover.dataset.open = 'false';
+  else attachPopover.setAttribute('data-open', 'false');
+  clearNode(attachPopover);
+  if (triggerBtn) {
+    triggerBtn.setAttribute('aria-expanded', 'false');
+    if (restoreFocus && wasOpen) {
+      try {
+        triggerBtn.focus?.();
+      } catch {}
+    }
+  }
+  attachPopoverState.delete(attachPopover);
+  return wasOpen;
+}
+
 export function renderComposerFooterBar(
   refs,
   {
@@ -733,25 +764,21 @@ export function renderComposerFooterBar(
 
   // 1. Single "+" attach trigger with compact popover: Camera / Image / File
   const attachPopover = refs?.attachPopover || null;
-  const closeAttachPopover = () => {
-    if (!attachPopover) return;
-    attachPopover.classList.add('rc-hidden');
-    attachPopover.dataset.open = 'false';
-    clearNode(attachPopover);
-  };
   if (attachPopover && (!canWrite || !hasSelection || !online || sendBusy || mediaCount >= 4 || modelPopoverOpen || contextPopoverOpen)) {
-    closeAttachPopover();
+    closeAttachPopover(refs);
   }
   if (canWrite && hasSelection) {
     const attachDisabled = !online || sendBusy || mediaCount >= 4;
+    const isAttachOpen = Boolean(attachPopover && attachPopover.dataset?.open === 'true');
     const triggerNodes = [el('span', { className: 'rc-attach-plus', text: '+' })];
     if (mediaCount > 0) {
       triggerNodes.push(el('span', { className: 'rc-attach-count', text: ` ${mediaCount}/4` }));
     }
+    let attachBtn = null;
     const openAttachPopover = () => {
       if (!attachPopover || attachDisabled) return;
-      if (attachPopover.dataset.open === 'true') {
-        closeAttachPopover();
+      if (attachPopover.dataset?.open === 'true') {
+        closeAttachPopover(refs);
         return;
       }
       onCloseModelPopover?.();
@@ -772,7 +799,7 @@ export function renderComposerFooterBar(
               'data-attach-kind': item.key,
               onClick: (ev) => {
                 ev?.stopPropagation?.();
-                closeAttachPopover();
+                closeAttachPopover(refs);
                 item.onPick();
               },
             },
@@ -781,40 +808,63 @@ export function renderComposerFooterBar(
           )
         );
       }
-      attachPopover.dataset.open = 'true';
+      if (attachPopover.dataset) attachPopover.dataset.open = 'true';
+      else attachPopover.setAttribute('data-open', 'true');
       attachPopover.classList.remove('rc-hidden');
-      if (typeof document !== 'undefined') {
-        const onDocClick = (ev) => {
-          const target = ev?.target;
-          if (target && (attachPopover.contains(target) || target.closest?.('.rc-attach-btn'))) return;
-          closeAttachPopover();
+      attachBtn?.setAttribute('aria-expanded', 'true');
+      const prev = attachPopoverState.get(attachPopover);
+      if (prev?.cleanup) prev.cleanup();
+      const onDocClick = (ev) => {
+        const target = ev?.target;
+        if (target && (attachPopover.contains(target) || target.closest?.('.rc-attach-btn'))) return;
+        closeAttachPopover(refs);
+      };
+      const onDocKeydown = (ev) => {
+        if (ev?.isComposing || ev?.keyCode === 229) return;
+        if (ev?.key !== 'Escape') return;
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
+        closeAttachPopover(refs, { restoreFocus: true });
+      };
+      const cleanup = () => {
+        if (typeof document !== 'undefined') {
           document.removeEventListener('click', onDocClick, true);
-        };
+          document.removeEventListener('keydown', onDocKeydown, true);
+        }
+      };
+      attachPopoverState.set(attachPopover, { triggerBtn: attachBtn, cleanup });
+      if (typeof document !== 'undefined') {
         document.addEventListener('click', onDocClick, true);
+        document.addEventListener('keydown', onDocKeydown, true);
       }
     };
-    leftCluster.appendChild(
-      el(
-        'button',
-        {
-          type: 'button',
-          className: 'rc-footer-pill rc-attach-btn',
-          'data-has-media': mediaCount > 0 ? 'true' : 'false',
-          disabled: attachDisabled,
-          'aria-label': '添加附件（相机、图片、文件）',
-          title: '添加附件：相机、图片、文件（最多 4 个）',
-          onClick: (ev) => {
-            ev?.stopPropagation?.();
-            if (attachPopover) {
-              openAttachPopover();
-            } else {
-              onPickImages?.();
-            }
-          },
+    attachBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: 'rc-footer-pill rc-attach-btn',
+        'data-has-media': mediaCount > 0 ? 'true' : 'false',
+        'aria-haspopup': attachPopover ? 'menu' : null,
+        'aria-expanded': attachPopover ? (isAttachOpen ? 'true' : 'false') : null,
+        disabled: attachDisabled,
+        'aria-label': '添加附件（相机、图片、文件）',
+        title: '添加附件：相机、图片、文件（最多 4 个）',
+        onClick: (ev) => {
+          ev?.stopPropagation?.();
+          if (attachPopover) {
+            openAttachPopover();
+          } else {
+            onPickImages?.();
+          }
         },
-        ...triggerNodes
-      )
+      },
+      ...triggerNodes
     );
+    if (attachPopover && isAttachOpen) {
+      const prev = attachPopoverState.get(attachPopover);
+      if (prev) prev.triggerBtn = attachBtn;
+    }
+    leftCluster.appendChild(attachBtn);
   }
 
   // 2. Desktop-parity Model & Effort capsule
@@ -1112,24 +1162,29 @@ export function renderStepPlanBar(container, { plan = null, expanded = false, on
   const progressFill = el('span', { className: 'rc-step-plan-progress-fill', 'data-tone': tone });
   progressFill.style.width = `${pct}%`;
 
-  const headBtn = el(
+  const headEl = el(
     'div',
     {
-      role: 'button',
-      tabindex: '0',
       className: 'rc-step-plan-head',
-      'aria-expanded': expanded ? 'true' : 'false',
-      onClick: () => onToggle?.(!expanded),
-      onKeydown: (ev) => {
-        if (ev.key === 'Enter' || ev.key === ' ') {
-          ev.preventDefault();
-          onToggle?.(!expanded);
-        }
+      onClick: (ev) => {
+        if (ev?.target?.closest?.('.rc-step-plan-dismiss')) return;
+        onToggle?.(!expanded);
       },
     },
     el(
       'span',
-      { className: 'rc-step-plan-left' },
+      {
+        className: 'rc-step-plan-left',
+        role: 'button',
+        tabindex: '0',
+        'aria-expanded': expanded ? 'true' : 'false',
+        onKeydown: (ev) => {
+          if (ev.key === 'Enter' || ev.key === ' ') {
+            ev.preventDefault();
+            onToggle?.(!expanded);
+          }
+        },
+      },
       plan.inProgress > 0
         ? el('span', { className: 'rc-pulse rc-step-plan-pulse' })
         : el('span', {
@@ -1166,7 +1221,7 @@ export function renderStepPlanBar(container, { plan = null, expanded = false, on
     )
   );
 
-  container.appendChild(headBtn);
+  container.appendChild(headEl);
 
   if (expanded) {
     const listEl = el(

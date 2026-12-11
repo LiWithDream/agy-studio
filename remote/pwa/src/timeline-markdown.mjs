@@ -5,22 +5,20 @@
 import { renderLatexToMathDom } from './math-render.mjs';
 import { copyTextWithFeedback, el } from './ui-helpers.mjs';
 
-const BARE_URL_RE = /https?:\/\/[^\s<>"'`\u3000-\u303f\uff00-\uffef]+/gi;
-const DISPLAY_ENV_RE = /^\s*\\begin\{(equation\*?|align\*?|aligned|gather\*?|cases|pmatrix|bmatrix|vmatrix)\}/;
+const DISPLAY_ENV_RE =
+  /^\s*\\begin\{(equation\*?|align\*?|aligned|gather\*?|cases|dcases|rcases|array|matrix|pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|smallmatrix)\}/;
+const ASCII_WORD_RE = /[A-Za-z0-9]/;
+const BARE_URL_START_RE = /^https?:\/\/[^\s<>"'`\u3000-\u303f\uff00-\uffef]+/i;
 
 function trimTrailingUrlPunct(rawUrl) {
   let url = String(rawUrl || '');
   while (url.length > 0) {
     const last = url[url.length - 1];
-    if (/[.,;:!?。，；：！？》】」』]/.test(last)) {
-      url = url.slice(0, -1);
-      continue;
-    }
-    if (last === ')' && (url.match(/\(/g)?.length || 0) < (url.match(/\)/g)?.length || 0)) {
-      url = url.slice(0, -1);
-      continue;
-    }
-    if (last === ']' && (url.match(/\[/g)?.length || 0) < (url.match(/\]/g)?.length || 0)) {
+    if (
+      /[.,;:!?。，；：！？》】」』]/.test(last) ||
+      (last === ')' && (url.match(/\(/g)?.length || 0) < (url.match(/\)/g)?.length || 0)) ||
+      (last === ']' && (url.match(/\[/g)?.length || 0) < (url.match(/\]/g)?.length || 0))
+    ) {
       url = url.slice(0, -1);
       continue;
     }
@@ -29,36 +27,10 @@ function trimTrailingUrlPunct(rawUrl) {
   return url;
 }
 
-function appendPlainTextWithLinks(parent, text) {
-  if (!text) return;
-  BARE_URL_RE.lastIndex = 0;
-  let lastIdx = 0;
-  let m;
-  while ((m = BARE_URL_RE.exec(text)) !== null) {
-    const raw = m[0];
-    const cleanUrl = trimTrailingUrlPunct(raw);
-    if (!cleanUrl || cleanUrl.length < 10) continue;
-    if (m.index > lastIdx) {
-      parent.appendChild(document.createTextNode(text.slice(lastIdx, m.index)));
-    }
-    parent.appendChild(
-      el('a', {
-        className: 'rc-md-link',
-        href: cleanUrl,
-        target: '_blank',
-        rel: 'noopener noreferrer',
-        text: cleanUrl,
-      })
-    );
-    const trailing = raw.slice(cleanUrl.length);
-    if (trailing) {
-      parent.appendChild(document.createTextNode(trailing));
-    }
-    lastIdx = m.index + raw.length;
-  }
-  if (lastIdx < text.length) {
-    parent.appendChild(document.createTextNode(text.slice(lastIdx)));
-  }
+function countRun(str, start, ch) {
+  let end = start;
+  while (end < str.length && str[end] === ch) end += 1;
+  return end - start;
 }
 
 function extractBrainArtifactFromFileUrl(href) {
@@ -102,6 +74,25 @@ function findInlineDollarClose(line, openIdx) {
   return -1;
 }
 
+function buildBracketMatchMap(src) {
+  const map = new Map();
+  const stack = [];
+  for (let k = 0; k < src.length; k += 1) {
+    const c = src[k];
+    if (c === '\\') {
+      k += 1;
+      continue;
+    }
+    if (c === '\n') {
+      stack.length = 0;
+      continue;
+    }
+    if (c === '[') stack.push(k);
+    else if (c === ']' && stack.length > 0) map.set(stack.pop(), k);
+  }
+  return map;
+}
+
 function parseMarkdownLink(src, startIdx, closeBracket) {
   if (closeBracket <= startIdx + 1 || src[closeBracket + 1] !== '(') return null;
   const label = src.slice(startIdx + 1, closeBracket);
@@ -129,16 +120,15 @@ function parseMarkdownLink(src, startIdx, closeBracket) {
 }
 
 function parseInlineCodeSpan(src, startIdx) {
-  let tickEnd = startIdx;
-  while (tickEnd < src.length && src[tickEnd] === '`') tickEnd += 1;
-  const tickLen = tickEnd - startIdx;
+  const tickLen = countRun(src, startIdx, '`');
+  const tickEnd = startIdx + tickLen;
   let search = tickEnd;
   while (search < src.length) {
     const idx = src.indexOf('`', search);
-    if (idx === -1) return { tickEnd, matched: false };
-    let runEnd = idx;
-    while (runEnd < src.length && src[runEnd] === '`') runEnd += 1;
-    if (runEnd - idx === tickLen) {
+    if (idx === -1) return { matched: false, end: tickEnd };
+    const runLen = countRun(src, idx, '`');
+    const runEnd = idx + runLen;
+    if (runLen === tickLen) {
       let text = src.slice(tickEnd, idx);
       if (text.length >= 2 && text.startsWith(' ') && text.endsWith(' ') && /[^ ]/.test(text)) {
         text = text.slice(1, -1);
@@ -147,7 +137,7 @@ function parseInlineCodeSpan(src, startIdx) {
     }
     search = runEnd;
   }
-  return { tickEnd, matched: false };
+  return { matched: false, end: tickEnd };
 }
 
 function findClosingLatexDelim(line, startIdx, delim) {
@@ -157,6 +147,72 @@ function findClosingLatexDelim(line, startIdx, delim) {
     idx = line.indexOf(delim, idx + delim.length);
   }
   return -1;
+}
+
+function findEmphasisClose(src, pos, delimChar, delimLen, getLinkAt) {
+  const startIdx = pos + delimLen;
+  if (!src[startIdx] || /\s/.test(src[startIdx])) return null;
+  let k = startIdx;
+  let innerOpen = false;
+  while (k < src.length) {
+    const c = src[k];
+    if (c === '\n') break;
+    if (c === '\\') {
+      const next = src[k + 1];
+      const ce = next === '(' ? findClosingLatexDelim(src, k + 2, '\\)') : next === '[' ? findClosingLatexDelim(src, k + 2, '\\]') : -1;
+      k = ce > k + 2 ? ce + 2 : k + 2;
+      continue;
+    }
+    if (c === '`') { k = parseInlineCodeSpan(src, k).end; continue; }
+    if (c === '$') {
+      const isBlk = src[k + 1] === '$';
+      const ce = isBlk ? findClosingLatexDelim(src, k + 2, '$$') : findInlineDollarClose(src, k);
+      if (ce > k + (isBlk ? 2 : 1)) { k = ce + (isBlk ? 2 : 1); continue; }
+    }
+    if (c === '[') {
+      const lm = getLinkAt(k);
+      if (lm) { k = lm.end; continue; }
+    }
+    if (c === delimChar) {
+      const runLen = countRun(src, k, delimChar);
+      const runEnd = k + runLen;
+      const before = k > startIdx ? src[k - 1] : '';
+      const after = src[runEnd] || '';
+      const canClose = Boolean(before) && !/\s/.test(before) && (delimChar !== '_' || !ASCII_WORD_RE.test(after));
+      const canOpen = Boolean(after) && !/\s/.test(after) && (delimChar !== '_' || !ASCII_WORD_RE.test(before));
+      if (runLen === delimLen && canClose) return { inner: src.slice(startIdx, k), end: runEnd, delimLen };
+      if (runLen === 3 && canClose && innerOpen && delimLen < 3) return { inner: src.slice(startIdx, runEnd - delimLen), end: runEnd, delimLen };
+      if (runLen + delimLen === 3) innerOpen = innerOpen ? !canClose : canOpen;
+      k = runEnd;
+      continue;
+    }
+    k += 1;
+  }
+  return null;
+}
+
+function matchEmphasis(src, pos, delimChar, getLinkAt) {
+  const openRun = countRun(src, pos, delimChar);
+  const openEnd = pos + openRun;
+  if (
+    openRun === 0 ||
+    openRun > 3 ||
+    (delimChar === '_' && pos > 0 && ASCII_WORD_RE.test(src[pos - 1])) ||
+    !src[openEnd] ||
+    /\s/.test(src[openEnd])
+  ) {
+    return { match: null, skipTo: openEnd };
+  }
+  for (const len of openRun === 3 ? [3, 2, 1] : [openRun]) {
+    const found = findEmphasisClose(src, pos, delimChar, len, getLinkAt);
+    if (found?.inner) return { match: found, skipTo: openEnd };
+  }
+  return { match: null, skipTo: openEnd };
+}
+
+function isClosingFence(line, fenceChar, fenceLen) {
+  const trimmed = String(line || '').trim();
+  return trimmed.length >= fenceLen && countRun(trimmed, 0, fenceChar) === trimmed.length;
 }
 
 function appendLinkToken(parent, label, href, rawMatch, mdOpts) {
@@ -204,13 +260,23 @@ function appendInlineMarkdown(parent, line, depth = 0, mdOpts = null) {
   const src = String(line ?? '');
   let pos = 0;
   let plainStart = 0;
-  let nextCloseBracket = -2;
-  let badCloseBracket = -1;
+  let bracketMap = null;
+  let hasLinkSyntax = null;
+
+  const getLinkAt = (idx) => {
+    if (hasLinkSyntax === false) return null;
+    if (hasLinkSyntax === null) {
+      const sep = src.indexOf('](');
+      hasLinkSyntax = sep !== -1 && src.indexOf(')', sep + 2) !== -1;
+      if (!hasLinkSyntax) return null;
+      bracketMap = buildBracketMatchMap(src);
+    }
+    const closeBracket = bracketMap.get(idx);
+    return closeBracket !== undefined ? parseMarkdownLink(src, idx, closeBracket) : null;
+  };
 
   const flushPlain = (endIdx) => {
-    if (endIdx > plainStart) {
-      appendPlainTextWithLinks(parent, src.slice(plainStart, endIdx));
-    }
+    if (endIdx > plainStart) parent.appendChild(document.createTextNode(src.slice(plainStart, endIdx)));
   };
 
   while (pos < src.length) {
@@ -256,8 +322,28 @@ function appendInlineMarkdown(parent, line, depth = 0, mdOpts = null) {
         plainStart = pos;
         continue;
       }
-      pos = codeSpan.tickEnd;
+      pos = codeSpan.end;
       continue;
+    }
+
+    if ((ch === 'h' || ch === 'H') && (src[pos + 1] === 't' || src[pos + 1] === 'T')) {
+      const m = BARE_URL_START_RE.exec(src.slice(pos));
+      const cleanUrl = m ? trimTrailingUrlPunct(m[0]) : '';
+      if (cleanUrl && cleanUrl.length >= 10) {
+        flushPlain(pos);
+        parent.appendChild(
+          el('a', {
+            className: 'rc-md-link',
+            href: cleanUrl,
+            target: '_blank',
+            rel: 'noopener noreferrer',
+            text: cleanUrl,
+          })
+        );
+        pos += cleanUrl.length;
+        plainStart = pos;
+        continue;
+      }
     }
 
     if (ch === '$') {
@@ -283,48 +369,40 @@ function appendInlineMarkdown(parent, line, depth = 0, mdOpts = null) {
     }
 
     if (ch === '[') {
-      if (nextCloseBracket !== -1 && nextCloseBracket <= pos) {
-        nextCloseBracket = src.indexOf(']', pos + 1);
-      }
-      if (nextCloseBracket > pos + 1 && nextCloseBracket !== badCloseBracket) {
-        const link = parseMarkdownLink(src, pos, nextCloseBracket);
-        if (link) {
-          flushPlain(pos);
-          appendLinkToken(parent, link.label, link.href, link.raw, mdOpts);
-          pos = link.end;
-          plainStart = pos;
-          continue;
-        }
-        badCloseBracket = nextCloseBracket;
+      const link = getLinkAt(pos);
+      if (link) {
+        flushPlain(pos);
+        appendLinkToken(parent, link.label, link.href, link.raw, mdOpts);
+        pos = link.end;
+        plainStart = pos;
+        continue;
       }
     }
 
-    if (ch === '*') {
-      if (src[pos + 1] === '*') {
-        const m = /^\*\*([^*\n]+)\*\*/.exec(src.slice(pos));
-        if (m) {
-          flushPlain(pos);
+    if ((ch === '*' || ch === '_') && !isEscapedAt(src, pos)) {
+      const { match: emMatch, skipTo } = matchEmphasis(src, pos, ch, getLinkAt);
+      if (emMatch) {
+        flushPlain(pos);
+        if (emMatch.delimLen === 3) {
           const strong = el('strong');
-          if (depth < 2) appendInlineMarkdown(strong, m[1], depth + 1, mdOpts);
-          else strong.textContent = m[1];
-          parent.appendChild(strong);
-          pos += m[0].length;
-          plainStart = pos;
-          continue;
-        }
-      } else {
-        const m = /^\*([^*\n]+)\*/.exec(src.slice(pos));
-        if (m) {
-          flushPlain(pos);
           const em = el('em');
-          if (depth < 2) appendInlineMarkdown(em, m[1], depth + 1, mdOpts);
-          else em.textContent = m[1];
-          parent.appendChild(em);
-          pos += m[0].length;
-          plainStart = pos;
-          continue;
+          if (depth < 4) appendInlineMarkdown(em, emMatch.inner, depth + 1, mdOpts);
+          else em.textContent = emMatch.inner;
+          strong.appendChild(em);
+          parent.appendChild(strong);
+        } else {
+          const tag = emMatch.delimLen === 2 ? 'strong' : 'em';
+          const node = el(tag);
+          if (depth < 4) appendInlineMarkdown(node, emMatch.inner, depth + 1, mdOpts);
+          else node.textContent = emMatch.inner;
+          parent.appendChild(node);
         }
+        pos = emMatch.end;
+        plainStart = pos;
+        continue;
       }
+      pos = skipTo;
+      continue;
     }
 
     if (ch === '~' && src[pos + 1] === '~') {
@@ -332,7 +410,7 @@ function appendInlineMarkdown(parent, line, depth = 0, mdOpts = null) {
       if (m) {
         flushPlain(pos);
         const del = el('del', { className: 'rc-md-del' });
-        if (depth < 2) appendInlineMarkdown(del, m[1], depth + 1, mdOpts);
+        if (depth < 4) appendInlineMarkdown(del, m[1], depth + 1, mdOpts);
         else del.textContent = m[1];
         parent.appendChild(del);
         pos += m[0].length;
@@ -365,16 +443,14 @@ function parseTableCells(line) {
       continue;
     }
     if (mathEnd === -1 && ch === '`' && !isEscapedAt(inner, idx)) {
-      let runEnd = idx;
-      while (runEnd < inner.length && inner[runEnd] === '`') runEnd += 1;
-      const runLen = runEnd - idx;
-      if (codeTickLen === 0) {
-        if (parseInlineCodeSpan(inner, idx).matched) codeTickLen = runLen;
-      } else if (runLen === codeTickLen) {
-        codeTickLen = 0;
+      const runLen = countRun(inner, idx, '`');
+      if (codeTickLen > 0) {
+        if (runLen === codeTickLen) codeTickLen = 0;
+      } else if (parseInlineCodeSpan(inner, idx).matched) {
+        codeTickLen = runLen;
       }
-      cur += inner.slice(idx, runEnd);
-      idx = runEnd - 1;
+      cur += inner.slice(idx, idx + runLen);
+      idx += runLen - 1;
       continue;
     }
     if (codeTickLen === 0 && ch === '$' && !isEscapedAt(inner, idx)) {
@@ -487,13 +563,16 @@ export function renderSafeMarkdown(text, mdOpts = null) {
 
   while (i < lines.length) {
     const line = lines[i];
-    const fenceStart = /^\s*```([^\s`]*)\s*$/.exec(line);
-    if (fenceStart) {
+    const fenceStart = /^\s*(`{3,}|~{3,})([^\n]*)$/.exec(line);
+    const fenceChar = fenceStart ? fenceStart[1][0] : '';
+    const rawFenceInfo = fenceStart ? (fenceStart[2] || '').trim() : '';
+    if (fenceStart && !(fenceChar === '`' && rawFenceInfo.includes('`'))) {
       flushParagraph();
-      const lang = (fenceStart[1] || '').trim();
+      const fenceLen = fenceStart[1].length;
+      const lang = rawFenceInfo.split(/\s+/)[0] || '';
       const codeLines = [];
       i += 1;
-      while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) {
+      while (i < lines.length && !isClosingFence(lines[i], fenceChar, fenceLen)) {
         codeLines.push(lines[i]);
         i += 1;
       }
@@ -585,7 +664,7 @@ export function renderSafeMarkdown(text, mdOpts = null) {
     if (i + 1 < lines.length && line.includes('|') && lines[i + 1].includes('-')) {
       const headerCells = parseTableCells(line);
       const aligns = parseTableAlignments(lines[i + 1]);
-      if (headerCells && aligns && headerCells.length >= 2 && headerCells.length === aligns.length) {
+      if (headerCells && aligns && headerCells.length >= 1 && headerCells.length === aligns.length) {
         flushParagraph();
         const theadRow = el('tr');
         headerCells.forEach((cellText, colIdx) => {

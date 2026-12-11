@@ -46,8 +46,12 @@ div[data-ag-sb-unified="empty"],
   font-size: 12px !important;
   line-height: 16px !important;
   font-weight: 400 !important;
-  color: #8E8D88 !important;
+  color: #5F5E59 !important;
   cursor: pointer !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-sidebar-projects :is(.ag-sbp-sec-hdr, .ag-sbp-sec-add, .ag-sbp-proj-chev, .ag-sbp-side, .ag-sbp-more-btn) {
+  color: #A6A59F !important;
 }
 
 #ag-claude-sidebar-projects .ag-sbp-sec-hdr:hover {
@@ -61,7 +65,7 @@ div[data-ag-sb-unified="empty"],
 #ag-claude-sidebar-projects .ag-sbp-sec-chev {
   display: inline-flex !important;
   align-items: center !important;
-  opacity: 0.72 !important;
+  opacity: 1 !important;
   transition: transform 140ms ease !important;
 }
 
@@ -76,12 +80,12 @@ div[data-ag-sb-unified="empty"],
   line-height: 15px !important;
   font-variant-numeric: tabular-nums !important;
   background-color: rgba(31, 30, 29, 0.06) !important;
-  color: #7D7C77 !important;
+  color: #5F5E59 !important;
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-sidebar-projects .ag-sbp-budget-pill {
   background-color: rgba(255, 255, 255, 0.08) !important;
-  color: #9A9994 !important;
+  color: #A6A59F !important;
 }
 
 #ag-claude-sidebar-projects .ag-sbp-sec-add {
@@ -92,7 +96,7 @@ div[data-ag-sb-unified="empty"],
   border: none !important;
   border-radius: 6px !important;
   background: transparent !important;
-  color: #8E8D88 !important;
+  color: #5F5E59 !important;
   display: inline-flex !important;
   align-items: center !important;
   justify-content: center !important;
@@ -167,7 +171,7 @@ div[data-ag-sb-unified="empty"],
 #ag-claude-sidebar-projects .ag-sbp-proj-chev {
   display: inline-flex !important;
   align-items: center !important;
-  color: #8E8D88 !important;
+  color: #5F5E59 !important;
   flex-shrink: 0 !important;
   transition: transform 140ms ease !important;
 }
@@ -299,7 +303,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-claude-sidebar-project
   gap: 4px !important;
   flex-shrink: 0 !important;
   font-size: 11.5px !important;
-  color: #8E8D88 !important;
+  color: #5F5E59 !important;
   font-variant-numeric: tabular-nums !important;
 }
 
@@ -383,7 +387,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-claude-sidebar-project
   align-items: center !important;
   font-family: var(--font-sans) !important;
   font-size: 11.5px !important;
-  color: #8E8D88 !important;
+  color: #5F5E59 !important;
   cursor: pointer !important;
   transition: background-color 110ms ease, color 110ms ease !important;
 }
@@ -906,7 +910,11 @@ html[data-agy-motion="off"] .ag-run-bg-dot::after {
   }
 }
 
-/* Windows / Lite Perf Mode: eliminate non-composited <svg> and inner-SVG <g>/<path> animations */
+/* Windows / Lite Perf Mode: eliminate all non-lite infinite sidebar orbit/SVG animations,
+ * keeping only the lightweight opacity-only agLiteStatusPulse on .ag-run-ico unless motion="off". */
+html[data-agy-perf="lite"] .ag-folder-orbit,
+html[data-agy-perf="lite"] .ag-run-bg-dot,
+html[data-agy-perf="lite"] .ag-run-bg-dot::after,
 html[data-agy-perf="lite"] .ag-run-ico-subagent .ag-run-bot-body,
 html[data-agy-perf="lite"] .ag-run-ico-subagent .ag-run-bot-eyes,
 html[data-agy-perf="lite"] .ag-run-ico-subagent .ag-run-bot-antenna,
@@ -922,19 +930,19 @@ html[data-agy-perf="lite"] .ag-pend-svg,
 html[data-agy-perf="lite"] svg[data-testid="status-task-running"],
 html[data-agy-perf="lite"] svg[data-testid="status-task-running"] path {
   animation: none !important;
+  will-change: auto !important;
 }
 
-/* Compositor-only opacity pulse on HTML <span> wrapper keeps running status cue alive with zero PaintArtifactCompositor rebuilds */
 html[data-agy-perf="lite"]:not([data-agy-motion="off"]) .ag-run-ico {
-  will-change: opacity !important;
-  animation: agLiteStatusPulse 1.8s ease-in-out infinite !important;
+  animation: agLiteStatusPulse 2.4s ease-in-out infinite !important;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  html[data-agy-perf="lite"]:not([data-agy-motion="off"]) .ag-run-ico {
-    animation: none !important;
-    will-change: auto !important;
-  }
+html[data-agy-motion="off"] .ag-run-ico {
+  animation: none !important;
+}
+
+html[data-agy-perf="lite"] .ag-run-bg-dot::after {
+  opacity: 0 !important;
 }
 
 /* Guarantee hidden native project containers never leak animations even against lite-mode selectors */

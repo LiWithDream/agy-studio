@@ -324,11 +324,15 @@
 
 #ag-claude-projects-view .ag-proj-card-meta {
   font-size: 12px;
-  color: #8A8984;
+  color: #5C5B56;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card-meta {
+  color: #AEADA6;
 }
 
 #ag-claude-projects-view .ag-proj-card-tag {
@@ -358,7 +362,7 @@
   border-radius: 999px;
   background-color: rgba(47, 117, 195, 0.09);
   border: 1px solid rgba(47, 117, 195, 0.18);
-  color: #2F75C3;
+  color: #1D5AA8;
   font-size: 11px;
   font-weight: 500;
   line-height: 1.35;
@@ -380,9 +384,14 @@
   padding: 48px 24px;
   text-align: center;
   font-size: 13.5px;
-  color: #7D7C77;
+  color: #5C5B56;
   border: 1px dashed rgba(31, 30, 29, 0.14);
   border-radius: 14px;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-empty {
+  color: #AEADA6;
+  border-color: rgba(255, 255, 255, 0.14);
 }
 
 /* Modal overlay (Claude "Use an existing folder" style) */
@@ -404,6 +413,12 @@
 
 :is(html[data-agy-platform="win32"], html[data-agy-motion="off"]) #ag-claude-project-modal {
   backdrop-filter: none !important;
+}
+
+html[data-agy-perf="lite"] #ag-claude-projects-view .ag-proj-card-status[data-kind="pending"] .ag-proj-status-dot,
+html[data-agy-perf="lite"] #ag-claude-projects-view .ag-proj-status-dot {
+  animation: none !important;
+  will-change: auto;
 }
 
 #ag-claude-project-modal .ag-pm-dialog {

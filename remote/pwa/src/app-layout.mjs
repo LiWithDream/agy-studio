@@ -2,7 +2,7 @@
  * AGY Studio Remote PWA — Responsive Layout Attributes, Keyboard Shortcuts & Shell Event Handlers
  * Strict invariant: NEVER use unsafe HTML injection APIs; build DOM with createElement + textContent only.
  */
-import { autoResizeTextarea } from './composer-bar.mjs';
+import { autoResizeTextarea, closeAttachPopover } from './composer-bar.mjs';
 import {
   STORAGE_KEYS,
   applyThemePref,
@@ -20,6 +20,9 @@ import {
   resolveLayoutMode,
 } from './ui-helpers.mjs';
 import { createIdempotencyKey } from './ws-client.mjs';
+
+const stateMobileHistory = new WeakMap();
+const stateConvoActionSheet = new WeakMap();
 
 export function resolveAppLayoutMode(state) {
   const w = typeof window !== 'undefined' ? window.innerWidth : DESKTOP_BREAKPOINT_PX;
@@ -117,8 +120,12 @@ export function bindGlobalUiListeners({
   viewerCtrl,
   syncComposerControls,
   refreshDecisionInbox,
+  mobileHistory = null,
+  convoActionSheet = null,
 }) {
   if (typeof window === 'undefined') return;
+  if (state && mobileHistory) stateMobileHistory.set(state, mobileHistory);
+  if (state && convoActionSheet) stateConvoActionSheet.set(state, convoActionSheet);
   let resizeRaf = 0;
   window.addEventListener('resize', () => {
     if (resizeRaf) return;
@@ -137,18 +144,75 @@ export function bindGlobalUiListeners({
   window.addEventListener('keydown', (ev) => {
     if (ev.isComposing || ev.keyCode === 229) return;
     const workspaceRefs = getWorkspaceRefs();
-    if (ev.key === 'Escape' && (state.modelPopoverOpen || state.contextPopoverOpen || state.moreMenuOpen || state.newChatOpen || state.viewer.open || state.inboxOpen)) {
-      state.modelPopoverOpen = false;
-      state.contextPopoverOpen = false;
-      state.moreMenuOpen = false;
-      if (!state.newChatBusy) state.newChatOpen = false;
-      if (state.viewer.open) state.viewer.open = false;
-      if (state.inboxOpen) state.inboxOpen = false;
-      renderMoreMenu();
-      renderNewChatOverlay();
-      viewerCtrl.render();
-      renderDecisionInbox();
-      syncComposerControls();
+    const attachOpen = Boolean(workspaceRefs?.attachPopover?.dataset?.open === 'true');
+    const sheetCtrl = convoActionSheet || stateConvoActionSheet.get(state) || null;
+    const convoSheetOpen = Boolean(sheetCtrl?.isOpen?.());
+    if (
+      ev.key === 'Escape' &&
+      (attachOpen ||
+        convoSheetOpen ||
+        state.modelPopoverOpen ||
+        state.contextPopoverOpen ||
+        state.moreMenuOpen ||
+        state.newChatOpen ||
+        state.viewer?.open ||
+        state.inboxOpen)
+    ) {
+      const mh = mobileHistory || stateMobileHistory.get(state) || null;
+      const hadPopovers = Boolean(state.modelPopoverOpen || state.contextPopoverOpen);
+      const hadMoreMenu = Boolean(state.moreMenuOpen);
+      const hadInbox = Boolean(state.inboxOpen);
+      const hadViewer = Boolean(state.viewer?.open);
+      const hadNewChat = Boolean(state.newChatOpen && !state.newChatBusy);
+
+      if (attachOpen) {
+        closeAttachPopover(workspaceRefs, { restoreFocus: true });
+      }
+      if (hadPopovers) {
+        state.modelPopoverOpen = false;
+        state.contextPopoverOpen = false;
+        syncComposerControls?.();
+      }
+      if (hadMoreMenu) {
+        state.moreMenuOpen = false;
+        renderMoreMenu?.();
+      }
+      if (hadInbox) {
+        state.inboxOpen = false;
+        renderDecisionInbox?.();
+      }
+
+      const isMobileModal =
+        resolveAppLayoutMode(state) === 'mobile' && window.history?.state?.rcView === 'modal';
+      const popHistory = () => {
+        if (!isMobileModal) return;
+        try { window.history.back(); } catch {}
+      };
+      if (convoSheetOpen) {
+        sheetCtrl.close();
+      } else if (hadViewer) {
+        if (typeof viewerCtrl?.close === 'function') viewerCtrl.close();
+        else {
+          state.viewer.open = false;
+          viewerCtrl?.render?.();
+          if (typeof mh?.leaveModal === 'function') mh.leaveModal();
+          else popHistory();
+        }
+      } else if (hadNewChat) {
+        if (typeof mh?.leaveModal === 'function') {
+          mh.leaveModal();
+          if (!isMobileModal && state.newChatOpen) {
+            state.newChatOpen = false;
+            state.newChatError = '';
+            renderNewChatOverlay?.();
+          }
+        } else {
+          state.newChatOpen = false;
+          state.newChatError = '';
+          renderNewChatOverlay?.();
+          popHistory();
+        }
+      }
       return;
     }
     if (!(ev.metaKey || ev.ctrlKey) || ev.altKey) return;
@@ -246,6 +310,8 @@ export function buildWorkspaceShellHandlers({
   attachImageFiles,
   handleCancelConvo,
 }) {
+  if (state && mobileHistory) stateMobileHistory.set(state, mobileHistory);
+  if (state && convoActionSheet) stateConvoActionSheet.set(state, convoActionSheet);
   return {
     onToggleSidebar: () => {
       state.sidebarCollapsed = !state.sidebarCollapsed;

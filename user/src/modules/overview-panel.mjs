@@ -409,24 +409,29 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     const git = snap && snap.workspace && snap.workspace.git ? snap.workspace.git : null;
     const isWt = Boolean(snap && snap.workspace && snap.workspace.isWorktree);
     const effectiveDir = (snap && snap.workspace && snap.workspace.worktreePath) || ws.dirPath || '';
-    const gitPillEl = git
-      ? kh(
-          'span',
-          { className: 'ag-ov-git-pill' },
-          isWt && kh('span', { className: 'ag-ov-wt-tag' }, 'wt'),
-          git.branch,
-          git.added > 0 || git.deleted > 0
-            ? [
-                ' · ',
-                kh('span', { className: 'ag-ov-git-add' }, `+${git.added}`),
-                ' ',
-                kh('span', { className: 'ag-ov-git-del' }, `-${git.deleted}`),
-              ]
-            : git.changedFiles > 0
-              ? [' · ', kh('span', { className: 'ag-ov-muted' }, `${git.changedFiles} ${L('变更', 'chg')}`)]
-              : null
-        )
-      : null;
+    const gitAdded = Number(git?.added) || 0;
+    const gitDeleted = Number(git?.deleted) || 0;
+    const gitChangedFiles = Number(git?.changedFiles) || 0;
+    const gitBranch = typeof git?.branch === 'string' ? git.branch : '';
+    const gitPillEl =
+      git && gitBranch
+        ? kh(
+            'span',
+            { className: 'ag-ov-git-pill' },
+            isWt && kh('span', { className: 'ag-ov-wt-tag' }, 'wt'),
+            gitBranch,
+            gitAdded > 0 || gitDeleted > 0
+              ? [
+                  ' · ',
+                  kh('span', { className: 'ag-ov-git-add' }, `+${gitAdded}`),
+                  ' ',
+                  kh('span', { className: 'ag-ov-git-del' }, `-${gitDeleted}`),
+                ]
+              : gitChangedFiles > 0
+                ? [' · ', kh('span', { className: 'ag-ov-muted' }, `${gitChangedFiles} ${L('变更', 'chg')}`)]
+                : null
+          )
+        : null;
     const dirName = (ws.project && ws.project.name) || (snap && snap.workspace && snap.workspace.name) || '';
     const shortDir = effectiveDir ? formatShortHomePath(effectiveDir) : '';
     const folderRowEl = effectiveDir
@@ -513,20 +518,58 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     );
 
     /* ---- 2. Context Card (T3 Style) ---- */
-    let topPctText = hasCtx ? `${stats.pct}% ${L('已用', 'used')}` : L('暂无消耗', 'No data');
-    let topRatioText = hasCtx ? `${fmtOvTokens(stats.ctx)} / ${stats.limitStr}` : '';
+    const finiteNonNeg = (v) => {
+      if (v === null || v === undefined || v === '') return NaN;
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0 ? n : NaN;
+    };
+    const safeCtx = stats ? finiteNonNeg(stats.ctx) : NaN;
+    const safeLimit = stats ? finiteNonNeg(stats.limit) : NaN;
+    const safeCached = stats ? finiteNonNeg(stats.cached) : NaN;
+    const safeUncached = stats ? finiteNonNeg(stats.uncached) : NaN;
+    const safeRemain = stats ? finiteNonNeg(stats.remain) : NaN;
+    const rawPct = stats ? finiteNonNeg(stats.pct) : NaN;
+    const derivedPct =
+      Number.isFinite(rawPct)
+        ? Math.min(100, rawPct)
+        : Number.isFinite(safeCtx) && Number.isFinite(safeLimit) && safeLimit > 0
+          ? Math.min(100, Math.round((safeCtx / safeLimit) * 100))
+          : NaN;
+    const pctNum = Number.isFinite(derivedPct) ? derivedPct : 0;
+    const safeLimitStr =
+      typeof stats?.limitStr === 'string' && stats.limitStr.trim()
+        ? stats.limitStr.trim()
+        : Number.isFinite(safeLimit) && safeLimit > 0
+          ? fmtOvTokens(safeLimit)
+          : '—';
+    const rawLastCache = stats ? finiteNonNeg(stats.lastCacheRate) : NaN;
+    const rawSessionCache = stats ? finiteNonNeg(stats.sessionCacheRate) : NaN;
+    const lastCacheText = Number.isFinite(rawLastCache) ? `${rawLastCache}%` : '—';
+    const sessionCacheText = Number.isFinite(rawSessionCache) ? `${rawSessionCache}%` : '—';
+    const safeTurns = stats && Number.isFinite(finiteNonNeg(stats.turns)) ? Math.round(finiteNonNeg(stats.turns)) : 0;
+    const safeCalls = stats && Number.isFinite(finiteNonNeg(stats.calls)) ? Math.round(finiteNonNeg(stats.calls)) : 0;
+    const safeSummaryPct = Number.isFinite(Number(summaryPct)) ? Math.max(0, Math.min(100, Number(summaryPct))) : 0;
+
+    let topPctText = hasCtx ? `${pctNum}% ${L('已用', 'used')}` : L('暂无消耗', 'No data');
+    let topRatioText = hasCtx ? `${fmtOvTokens(Number.isFinite(safeCtx) ? safeCtx : 0)} / ${safeLimitStr}` : '';
     let topPctLevel = '';
-    if (stats) {
-      if (stats.pct >= 90) topPctLevel = 'crit';
-      else if (stats.pct >= 75) topPctLevel = 'warn';
+    if (stats && Number.isFinite(derivedPct)) {
+      if (pctNum >= 90) topPctLevel = 'crit';
+      else if (pctNum >= 75) topPctLevel = 'warn';
     }
 
-    const limitTok = stats ? Math.max(1, Number(stats.limit) || 1) : 1;
-    const shareDenom = stats
-      ? Math.max(limitTok, Number(stats.ctx || 0), Number(stats.cached || 0) + Number(stats.uncached || 0))
-      : 1;
-    let cachedBarW = stats ? Math.min(100, (Number(stats.cached || 0) / shareDenom) * 100) : 0;
-    let uncachedBarW = stats ? Math.min(100 - cachedBarW, (Number(stats.uncached || 0) / shareDenom) * 100) : 0;
+    const limitTok = Number.isFinite(safeLimit) && safeLimit > 0 ? safeLimit : 1;
+    const cachedNum = Number.isFinite(safeCached) ? safeCached : 0;
+    const uncachedNum = Number.isFinite(safeUncached) ? safeUncached : 0;
+    const ctxNum = Number.isFinite(safeCtx) ? safeCtx : 0;
+    const remainNum = Number.isFinite(safeRemain)
+      ? safeRemain
+      : Number.isFinite(safeLimit) && safeLimit > 0
+        ? Math.max(0, safeLimit - ctxNum)
+        : 0;
+    const shareDenom = stats ? Math.max(limitTok, ctxNum, cachedNum + uncachedNum, 1) : 1;
+    let cachedBarW = stats ? Math.min(100, (cachedNum / shareDenom) * 100) : 0;
+    let uncachedBarW = stats ? Math.min(100 - cachedBarW, (uncachedNum / shareDenom) * 100) : 0;
     let compactBtnEl = null;
 
     if (compactStatus === 'compacting') {
@@ -537,10 +580,10 @@ export function createOverviewPanelModule(rt, metricsQuota) {
       uncachedBarW = 0;
       compactBtnEl = kh('button', { type: 'button', className: 'ag-ov-compact-btn', 'data-ag-ov-action': 'compact', 'data-state': 'compacting', disabled: true }, renderIcon(SVG_COMPACT_ICON, doc), kh('span', null, L('压缩中…', 'Compacting…')));
     } else if (compactStatus === 'compacted') {
-      topPctText = summaryLabel && limitLabel ? `${summaryPct}% ${L('已用', 'used')}` : L('已完成压缩', 'Compacted');
+      topPctText = summaryLabel && limitLabel ? `${safeSummaryPct}% ${L('已用', 'used')}` : L('已完成压缩', 'Compacted');
       topRatioText = summaryLabel && limitLabel ? `${summaryLabel} / ${limitLabel}` : L('下轮刷新', 'Next turn');
       topPctLevel = '';
-      cachedBarW = summaryPct > 0 ? Math.max(2, summaryPct) : 2;
+      cachedBarW = safeSummaryPct > 0 ? Math.max(2, safeSummaryPct) : 2;
       uncachedBarW = 0;
       compactBtnEl = kh('button', { type: 'button', className: 'ag-ov-compact-btn', 'data-ag-ov-action': 'compact', 'data-state': 'compacted', disabled: true }, renderIcon(SVG_COMPACT_DONE, doc), kh('span', null, L('已压缩', 'Compacted')));
     } else if (!hasCtx) {
@@ -548,12 +591,12 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     } else if (paneRunning) {
       compactBtnEl = kh('button', { type: 'button', className: 'ag-ov-compact-btn', 'data-ag-ov-action': 'compact', 'data-state': 'busy', disabled: true, title: L('请等待当前回复结束后压缩', 'Wait for response to finish') }, renderIcon(SVG_COMPACT_ICON, doc), kh('span', null, L('压缩', 'Compact')));
     } else {
-      const urgent = stats.pct >= 85 ? 'crit' : stats.pct >= 70 ? 'warn' : null;
+      const urgent = pctNum >= 85 ? 'crit' : pctNum >= 70 ? 'warn' : null;
       compactBtnEl = kh('button', { type: 'button', className: 'ag-ov-compact-btn', 'data-ag-ov-action': 'compact', 'data-state': 'ready', ...(urgent ? { 'data-urgent': urgent } : {}), title: L('立即执行 /compact 压缩上下文', 'Run /compact') }, renderIcon(SVG_COMPACT_ICON, doc), kh('span', null, L('压缩', 'Compact')));
     }
 
-    const cachedPctStr = stats ? ((Number(stats.cached || 0) / shareDenom) * 100).toFixed(1) : '0.0';
-    const uncachedPctStr = stats ? ((Number(stats.uncached || 0) / shareDenom) * 100).toFixed(1) : '0.0';
+    const cachedPctStr = stats ? ((cachedNum / shareDenom) * 100).toFixed(1) : '0.0';
+    const uncachedPctStr = stats ? ((uncachedNum / shareDenom) * 100).toFixed(1) : '0.0';
     const freePctVal = stats ? Math.max(0, 100 - Number(cachedPctStr) - Number(uncachedPctStr)) : 100;
     const freePctStr = freePctVal.toFixed(1);
 
@@ -595,19 +638,19 @@ export function createOverviewPanelModule(rt, metricsQuota) {
                     'div',
                     { className: 'ag-ov-bd-row' },
                     kh('span', { className: 'ag-ov-bd-lbl' }, kh('i', { className: 'ag-ov-dot ag-ov-dot-blue' }), kh('span', null, L('缓存上下文', 'Cached context'))),
-                    kh('span', { className: 'ag-ov-bd-vals' }, kh('span', null, fmtOvTokens(stats.cached)), kh('span', { className: 'ag-ov-muted ag-ov-pct-w' }, `${cachedPctStr}%`))
+                    kh('span', { className: 'ag-ov-bd-vals' }, kh('span', null, fmtOvTokens(cachedNum)), kh('span', { className: 'ag-ov-muted ag-ov-pct-w' }, `${cachedPctStr}%`))
                   ),
                   kh(
                     'div',
                     { className: 'ag-ov-bd-row' },
                     kh('span', { className: 'ag-ov-bd-lbl' }, kh('i', { className: 'ag-ov-dot ag-ov-dot-amber' }), kh('span', null, L('新增上下文', 'Uncached context'))),
-                    kh('span', { className: 'ag-ov-bd-vals' }, kh('span', null, fmtOvTokens(stats.uncached)), kh('span', { className: 'ag-ov-muted ag-ov-pct-w' }, `${uncachedPctStr}%`))
+                    kh('span', { className: 'ag-ov-bd-vals' }, kh('span', null, fmtOvTokens(uncachedNum)), kh('span', { className: 'ag-ov-muted ag-ov-pct-w' }, `${uncachedPctStr}%`))
                   ),
                   kh(
                     'div',
                     { className: 'ag-ov-bd-row' },
                     kh('span', { className: 'ag-ov-bd-lbl' }, kh('i', { className: 'ag-ov-dot ag-ov-dot-free' }), kh('span', { className: 'ag-ov-muted' }, L('剩余空间', 'Free space'))),
-                    kh('span', { className: 'ag-ov-bd-vals ag-ov-muted' }, kh('span', null, fmtOvTokens(stats.remain)), kh('span', { className: 'ag-ov-pct-w' }, `${freePctStr}%`))
+                    kh('span', { className: 'ag-ov-bd-vals ag-ov-muted' }, kh('span', null, fmtOvTokens(remainNum)), kh('span', { className: 'ag-ov-pct-w' }, `${freePctStr}%`))
                   )
                 ),
                 kh(
@@ -617,7 +660,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
                     'div',
                     { className: 'ag-ov-kv-row' },
                     kh('span', { className: 'ag-ov-muted' }, L('缓存命中率', 'Prompt cache')),
-                    kh('span', null, kh('strong', { className: 'ag-ov-blue-txt' }, `${stats.lastCacheRate}%`), ' ', kh('span', { className: 'ag-ov-muted' }, `${L('· 累计', '· avg')} ${stats.sessionCacheRate}%`))
+                    kh('span', null, kh('strong', { className: 'ag-ov-blue-txt' }, lastCacheText), ' ', kh('span', { className: 'ag-ov-muted' }, `${L('· 累计', '· avg')} ${sessionCacheText}`))
                   ),
                   kh(
                     'div',
@@ -631,7 +674,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
           kh(
             'div',
             { className: 'ag-ov-ctx-footer' },
-            kh('span', { className: 'ag-ov-muted' }, stats ? `${stats.turns} ${L('轮', 'turns')} · ${stats.calls} ${L('次调用', 'calls')}` : ''),
+            kh('span', { className: 'ag-ov-muted' }, stats ? `${safeTurns} ${L('轮', 'turns')} · ${safeCalls} ${L('次调用', 'calls')}` : ''),
             compactBtnEl
           )
         )
@@ -809,8 +852,19 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     );
 
     /* ---- 4. Connectors & Inventory (Claude Code Style, Default Collapsed; native Subagents section lives below) ---- */
-    const skillsData = (snap && snap.skills) || { total: 0, userCount: 0, items: [] };
-    const agentsData = (snap && snap.agents) || { total: 0, items: [] };
+    const rawSkills = (snap && snap.skills) || {};
+    const skillsItems = Array.isArray(rawSkills.items) ? rawSkills.items : [];
+    const skillsData = {
+      total: Number.isFinite(Number(rawSkills.total)) ? Number(rawSkills.total) : skillsItems.length,
+      userCount: Number.isFinite(Number(rawSkills.userCount)) ? Number(rawSkills.userCount) : 0,
+      items: skillsItems,
+    };
+    const rawAgents = (snap && snap.agents) || {};
+    const agentsItems = Array.isArray(rawAgents.items) ? rawAgents.items : [];
+    const agentsData = {
+      total: Number.isFinite(Number(rawAgents.total)) ? Number(rawAgents.total) : agentsItems.length,
+      items: agentsItems,
+    };
     const connList = (snap && Array.isArray(snap.connectors) && snap.connectors) || [];
     const shownConns = ovCollapseState.connectorsExtra ? connList : connList.slice(0, 5);
     const hiddenConnCount = Math.max(0, connList.length - 5);

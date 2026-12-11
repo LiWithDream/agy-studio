@@ -157,7 +157,7 @@ export function createAutonomyPillRuntime({
       );
       const dismissBtn = makeOwnEl('button', 'agy-auto-dismiss', '×', {
         hidden: true,
-        'aria-label': 'Dismiss',
+        'aria-label': L('关闭提示', 'Dismiss'),
       });
 
       pill.append(canvas, mainBtn, dismissBtn);
@@ -288,7 +288,7 @@ export function createAutonomyPillRuntime({
       if (disBtn) {
         const wantHidden = !vm.canDismiss;
         if (disBtn.hidden !== wantHidden) disBtn.hidden = wantHidden;
-        const dismissLbl = L('忽略提示', 'Dismiss');
+        const dismissLbl = snap.isZh ? '关闭提示' : 'Dismiss';
         if (disBtn.title !== dismissLbl) disBtn.title = dismissLbl;
         setAttr(disBtn, 'aria-label', dismissLbl);
       }
@@ -309,6 +309,14 @@ export function createAutonomyPillRuntime({
     }
 
     return pillVisualChanged;
+  }
+
+  const onCloseFloatingMenus = () => {
+    if (disposed) return;
+    menuCtl.closeMenu();
+  };
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('agy:close-floating-menus', onCloseFloatingMenus);
   }
 
   const offStudioPrefs = studioPrefs?.subscribe?.(() => {
@@ -349,6 +357,9 @@ export function createAutonomyPillRuntime({
   function dispose() {
     if (disposed) return;
     disposed = true;
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('agy:close-floating-menus', onCloseFloatingMenus);
+    }
     fxCtl.dispose();
     menuCtl.dispose();
     actions.dispose();

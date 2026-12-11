@@ -96,12 +96,13 @@ body[data-agy-font] {
   --agy-pill-bg-hover: rgba(28, 28, 26, 0.082);
   --agy-pill-border: rgba(28, 28, 26, 0.095);
   --agy-pill-border-hover: rgba(28, 28, 26, 0.165);
-  --agy-speed-fast: #15803D;
-  --agy-speed-mid: #B45309;
-  --agy-speed-slow: #DC2626;
-  --agy-speed-active: #4F46E5;
-  --agy-sub-run: #2563EB;
-  --agy-sub-done: #059669;
+  --agy-pill-muted: #55544F;
+  --agy-speed-fast: #0F6A30;
+  --agy-speed-mid: #964204;
+  --agy-speed-slow: #B91C1C;
+  --agy-speed-active: #4338CA;
+  --agy-sub-run: #1D4ED8;
+  --agy-sub-done: #047857;
   --agy-lineage-accent: #B83A6B;
   --agy-lineage-fg: #9A2C58;
   --agy-lineage-cta-fg: #FFFFFF;
@@ -120,6 +121,7 @@ body[data-agy-font] {
   --agy-pill-bg-hover: rgba(255, 255, 255, 0.098);
   --agy-pill-border: rgba(255, 255, 255, 0.105);
   --agy-pill-border-hover: rgba(255, 255, 255, 0.18);
+  --agy-pill-muted: #B4B3AC;
   --agy-speed-fast: #4ADE80;
   --agy-speed-mid: #FBBF24;
   --agy-speed-slow: #F87171;

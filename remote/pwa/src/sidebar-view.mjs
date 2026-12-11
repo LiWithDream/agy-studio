@@ -215,22 +215,31 @@ function buildConversationRow(state, c, onSelectConversation, { showProjectSub =
     ? el('span', { className: 'rc-convo-meta-time', text: `· ${formatRelativeTime(c.lastModifiedTime)}` })
     : null;
 
-  const rowAttrs = {
+  const titleText = c.title || c.summary || c.id.slice(0, 8);
+  const titleEl = el('span', {
+    className: 'rc-convo-title',
     role: 'button',
     tabindex: '0',
+    'aria-current': isSelected ? 'true' : null,
+    text: titleText,
+    onKeydown: (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        onSelectConversation?.(c.id);
+      }
+    },
+  });
+
+  const rowAttrs = {
     className: `rc-convo-item${c.pinned ? ' is-pinned' : ''}`,
     'data-selected': isSelected ? 'true' : 'false',
     'data-waiting': waitCount > 0 ? 'true' : 'false',
     'data-pinned': c.pinned ? 'true' : 'false',
     'data-running': fgRunning && waitCount === 0 ? 'true' : 'false',
     'data-unread': isUnread ? 'true' : 'false',
-    onClick: () => onSelectConversation?.(c.id),
-    onKeydown: (ev) => {
-      if (ev.key === 'Enter' || ev.key === ' ') {
-        if (ev.target && ev.target.closest?.('.rc-convo-act-btn')) return;
-        ev.preventDefault();
-        onSelectConversation?.(c.id);
-      }
+    onClick: (ev) => {
+      if (ev?.target?.closest?.('.rc-convo-act-btn')) return;
+      onSelectConversation?.(c.id);
     },
   };
 
@@ -250,7 +259,7 @@ function buildConversationRow(state, c, onSelectConversation, { showProjectSub =
         el(
           'div',
           { className: 'rc-convo-top' },
-          el('span', { className: 'rc-convo-title', text: c.title || c.summary || c.id.slice(0, 8) }),
+          titleEl,
           timeEl,
           actBtnEl
         ),
@@ -275,7 +284,7 @@ function buildConversationRow(state, c, onSelectConversation, { showProjectSub =
       'div',
       { className: 'rc-convo-top' },
       dotEl,
-      el('span', { className: 'rc-convo-title', text: c.title || c.summary || c.id.slice(0, 8) }),
+      titleEl,
       statusPill,
       timeEl,
       actBtnEl
@@ -878,21 +887,27 @@ export function renderSidebarListView({
             'div',
             {
               className: 'rc-proj-group-head',
-              role: 'button',
-              tabindex: '0',
-              'aria-expanded': isCollapsed ? 'false' : 'true',
-              onClick: () => onToggleCollapseProject?.(grp.key),
-              onKeydown: (ev) => {
-                if (ev.key === 'Enter' || ev.key === ' ') {
-                  ev.preventDefault();
-                  onToggleCollapseProject?.(grp.key);
-                }
+              onClick: (ev) => {
+                if (ev?.target?.closest?.('.rc-proj-group-actions, button')) return;
+                onToggleCollapseProject?.(grp.key);
               },
             },
             createSvgIcon('folder', { size: 14, className: 'rc-svg-icon rc-proj-folder-icon' }),
             el(
               'span',
-              { className: 'rc-proj-group-main' },
+              {
+                className: 'rc-proj-group-main',
+                role: 'button',
+                tabindex: '0',
+                'aria-expanded': isCollapsed ? 'false' : 'true',
+                'aria-label': `${grp.name}（${grp.items.length} 个会话）`,
+                onKeydown: (ev) => {
+                  if (ev.key === 'Enter' || ev.key === ' ') {
+                    ev.preventDefault();
+                    onToggleCollapseProject?.(grp.key);
+                  }
+                },
+              },
               el('span', { className: 'rc-proj-group-name', text: grp.name }),
               el('span', { className: 'rc-proj-group-count', text: `${grp.items.length} 个会话` })
             ),

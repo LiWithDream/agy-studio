@@ -870,6 +870,9 @@ export function renderMobileMoreMenu(container, opts = {}) {
 
   const sheet = el('div', {
     className: 'rc-more-sheet',
+    role: 'dialog',
+    'aria-modal': 'true',
+    'aria-label': activeCat?.title ? `设置：${activeCat.title}` : '设置与更多选项',
     onClick: (ev) => ev?.stopPropagation?.(),
   });
   sheet.appendChild(el('div', { className: 'rc-more-grabber', 'aria-hidden': 'true' }));
@@ -1081,6 +1084,7 @@ export function renderConvoActionSheet(
           onCommitRename?.(input.value);
         } else if (ev.key === 'Escape') {
           ev.preventDefault();
+          ev.stopPropagation();
           onCancelRename?.();
         }
       });

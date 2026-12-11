@@ -484,12 +484,30 @@ export function applySnapshotByteBudget(snapshot, maxBytes = MAX_SNAPSHOT_BYTES)
   }
   if (Buffer.byteLength(JSON.stringify(out), 'utf8') <= maxBytes) return out;
 
-  while (steps.length > 1 && Buffer.byteLength(JSON.stringify(out), 'utf8') > maxBytes) {
-    steps.shift();
-    out.hasMore = true;
+  // O(N) single-pass tail retention: measure envelope once, then walk newest->oldest so huge
+  // snapshots never re-stringify the whole payload on every dropped step.
+  out.hasMore = true;
+  out.steps = [];
+  const envelopeBytes = Buffer.byteLength(JSON.stringify(out), 'utf8');
+  const budgetForSteps = Math.max(0, maxBytes - envelopeBytes);
+  let usedBytes = 0;
+  let keepFrom = steps.length - 1;
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const stepBytes = Buffer.byteLength(JSON.stringify(steps[i]), 'utf8') + (i < steps.length - 1 ? 1 : 0);
+    if (i < steps.length - 1 && usedBytes + stepBytes > budgetForSteps) {
+      keepFrom = i + 1;
+      break;
+    }
+    usedBytes += stepBytes;
+    keepFrom = i;
   }
-  if (out.hasMore && steps.length > 0) {
-    out.nextBeforeIdx = steps[0].idx;
+  const retained = steps.slice(Math.max(0, Math.min(keepFrom, steps.length - 1)));
+  out.steps = retained;
+  while (out.steps.length > 1 && Buffer.byteLength(JSON.stringify(out), 'utf8') > maxBytes) {
+    out.steps.shift();
+  }
+  if (out.hasMore && out.steps.length > 0) {
+    out.nextBeforeIdx = out.steps[0].idx;
   }
   return out;
 }

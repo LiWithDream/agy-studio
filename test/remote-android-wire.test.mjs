@@ -117,7 +117,9 @@ test('Android NativeWsWatcher sends tracked lastSeq/lastEpoch for incremental re
   assert.match(helloBlock, /put\(\s*"lastEpoch"\s*,\s*helloEpoch\s*\)/);
   assert.match(helloBlock, /put\(\s*"watcher"\s*,\s*true\s*\)/);
 
-  // Overflow / replayOverflow / epoch mismatch must reset lastSeq=0L and lastEpoch=""
+  // Overflow / replayOverflow / epoch mismatch must reset lastSeq=0L and lastEpoch="" (and resync on welcome overflow)
+  const welcomeBlock = extractBraceBlock(watcherKt, /"welcome"\s*->\s*\{/);
+  assert.match(welcomeBlock, /if\s*\(\s*overflowed\s*\)\s*\{[\s\S]*lastEpoch\s*=\s*""[\s\S]*lastSeq\s*=\s*0L[\s\S]*closeActiveSocket\(\)[\s\S]*return\s+false/);
   const deltasBlock = extractBraceBlock(watcherKt, /"deltas"\s*->\s*\{/);
   assert.match(deltasBlock, /optBoolean\(\s*"replayOverflow"\s*,\s*false\s*\)/);
   assert.match(deltasBlock, /epoch\s*!=\s*lastEpoch/);
@@ -144,10 +146,12 @@ test('Android Kotlin reliability invariants: Throwable finally reset, WAIT exclu
   assert.doesNotMatch(runningBlock, /"WAIT"/, 'isRunningStatus must exclude WAIT so approvals do not inflate running count');
   assert.match(runningBlock, /"RUN"/);
 
-  // 3. KeepAliveService synchronizes @Volatile lastRenderedKey
+  // 3. KeepAliveService synchronizes @Volatile lastRenderedKey (including start() catch failure)
   assert.match(keepAliveKt, /@Volatile\s+private\s+var\s+lastRenderedKey:\s*String/);
   assert.match(keepAliveKt, /private\s+val\s+renderLock\s*=\s*Any\(\)/);
   assert.match(keepAliveKt, /synchronized\(renderLock\)[\s\S]*lastRenderedKey/);
+  const kaStartBlock = extractBraceBlock(keepAliveKt, /fun\s+start\([^)]*\):\s*Boolean\s*\{/);
+  assert.match(kaStartBlock, /synchronized\(renderLock\)\s*\{\s*isRunning\s*=\s*false\s+lastRenderedKey\s*=\s*""\s*\}/);
 
   // 4. MainActivity onDownloadFile handles 302 Cloudflare Access expiry & API<29 filename dedupe
   const dlBlock = extractBraceBlock(mainKt, /override\s+fun\s+onDownloadFile\([^)]*\):\s*Boolean\s*\{/);

@@ -577,6 +577,10 @@ export function createWsServer({
     function cleanupClient() {
       if (client.cleanedUp) return;
       client.cleanedUp = true;
+      client.initialSyncComplete = false;
+      rxBuf = Buffer.alloc(0);
+      fragChunks = null;
+      fragBytes = 0;
       clearTimeout(helloTimer);
       client.bufferingWelcome = false;
       client.welcomeBuffer = [];
@@ -601,6 +605,7 @@ export function createWsServer({
     }
 
     async function onTextFrame(utf8Text) {
+      if (client.closed) return;
       let parsed;
       try {
         parsed = JSON.parse(utf8Text);
@@ -642,11 +647,13 @@ export function createWsServer({
         return;
       }
 
+      if (client.closed || !client.initialSyncComplete) return;
       await handleAuthenticatedMessage(client, parsed);
     }
 
     let processing = Promise.resolve();
     function enqueueTextFrame(text) {
+      if (client.closed) return;
       client.markAlive();
       if (client.authenticated && client.initialSyncComplete) {
         let parsed = null;
@@ -700,7 +707,7 @@ export function createWsServer({
           }
         }
       }
-      processing = processing.then(() => onTextFrame(text)).catch(() => {});
+      processing = processing.then(() => (client.closed ? undefined : onTextFrame(text))).catch(() => {});
     }
 
     function consumeFrames() {

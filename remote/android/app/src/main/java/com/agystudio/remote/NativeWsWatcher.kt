@@ -737,10 +737,12 @@ object NativeWsWatcher {
                 if (overflowed) {
                     lastEpoch = ""
                     lastSeq = 0L
-                } else {
-                    lastEpoch = msg.optString("epoch", "").trim()
-                    lastSeq = msg.optLong("seq", 0L).coerceAtLeast(0L)
+                    seeded = false
+                    closeActiveSocket()
+                    return false
                 }
+                lastEpoch = msg.optString("epoch", "").trim()
+                lastSeq = msg.optLong("seq", 0L).coerceAtLeast(0L)
                 ingestProjects(msg.optJSONArray("projects"))
                 conversations.clear()
                 val arr = msg.optJSONArray("conversations")

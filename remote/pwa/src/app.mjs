@@ -341,7 +341,7 @@ const newChatCtrl = createNewChatController({
     state.turboConfirmedCids.add(cid);
     saveTurboConfirmedCid(state.identity, cid, true);
   },
-  onRequestClose: () => mobileHistory.leaveModal(),
+  onRequestClose: (opts) => mobileHistory.leaveModal(opts),
 });
 const renderNewChatOverlay = () => newChatCtrl.render();
 const mobileHistory = createMobileHistoryController({

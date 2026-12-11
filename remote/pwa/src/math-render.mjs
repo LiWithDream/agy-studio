@@ -86,8 +86,11 @@ const SPACING_CMD = Object.freeze({
   thickspace: '\u2005',
 });
 
-const SIZE_DELIM_BASE = { big: '1.2em', Big: '1.6em', bigg: '2.1em', Bigg: '2.6em' };
-const resolveSizeDelim = (cmd) => SIZE_DELIM_BASE[cmd.replace(/[lrm]$/, '')] || '';
+const SIZE_DELIM_BASE = Object.assign(Object.create(null), { big: '1.2em', Big: '1.6em', bigg: '2.1em', Bigg: '2.6em' });
+const resolveSizeDelim = (cmd) => {
+  const key = cmd.replace(/[lrm]$/, '');
+  return Object.hasOwn(SIZE_DELIM_BASE, key) ? SIZE_DELIM_BASE[key] : '';
+};
 
 const FONT_CMDS = Object.freeze({
   mathbb: 'bb',

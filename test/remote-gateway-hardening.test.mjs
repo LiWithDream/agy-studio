@@ -454,6 +454,71 @@ test('WS handshake serializes post-auth requests behind sendInitialSync and flus
   assert.equal(eofFrame, null, 'socket must end cleanly with EOF after close frame');
 });
 
+test('WS pipelined convo.send never executes after a mid-sync disconnect', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maga-rem-midsync-'));
+  const remoteDir = path.join(tmpDir, 'remote');
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  let releaseList = null;
+  let sendCalls = 0;
+  const mockUds = {
+    onTap: () => () => {},
+    onConnect: () => () => {},
+    async request(method) {
+      if (method === 'bridge.health') return { ok: true, hostAttached: true, globalPreset: 2, capabilities: {} };
+      if (method === 'convo.list') {
+        await new Promise((r) => { releaseList = r; });
+        return { ok: true, conversations: [] };
+      }
+      if (method === 'convo.send') {
+        sendCalls += 1;
+        return { ok: true };
+      }
+      return { ok: true };
+    },
+  };
+
+  const gw = await serverMod.createGatewayServer({
+    remoteDir,
+    port: 0,
+    writePid: false,
+    enableCompanionSocket: false,
+    udsClient: mockUds,
+  });
+  t.after(() => gw.close());
+
+  const { kp, deviceId } = await pairDevice(gw, remoteDir, { role: 'steer', code: 'MIDSYNC1' });
+  const { nonce } = await (await fetch(`http://127.0.0.1:${gw.port}/api/auth/challenge`)).json();
+  const ws = await rawWsUpgrade(gw.port, { Origin: `http://127.0.0.1:${gw.port}` });
+  t.after(() => ws.socket.destroy());
+
+  const sig = await signHello(kp.privateKey, { nonce, deviceId });
+  const helloFrame = makeMaskedClientFrame(1, Buffer.from(JSON.stringify({
+    type: 'hello', protocol: 'maga-remote/1', deviceId, nonce, signature: sig, lastSeq: 0, lastEpoch: '',
+  })));
+  const sendFrame = makeMaskedClientFrame(1, Buffer.from(JSON.stringify({
+    type: 'req',
+    reqId: 'send-after-close',
+    method: 'convo.send',
+    params: {
+      cascadeId: '44444444-4444-4444-8444-444444444444',
+      text: 'should not dispatch after disconnect',
+      idempotencyKey: 'idem-mid-sync-1',
+    },
+  })));
+  ws.socket.write(Buffer.concat([helloFrame, sendFrame]));
+
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(typeof releaseList, 'function', 'convo.list should be in flight');
+  // Disconnect client mid-sync before convo.list resolves
+  ws.socket.destroy();
+  await new Promise((r) => setTimeout(r, 30));
+  releaseList();
+  await new Promise((r) => setTimeout(r, 60));
+
+  assert.equal(sendCalls, 0, 'pipelined convo.send must NEVER execute after a mid-sync disconnect');
+});
+
 test('Mobile handoff auth resilience: challenge_client_mismatch avoids lockout while ws-client retries 1008 with fresh challenge', async (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maga-rem-handoff-'));
   t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
@@ -724,6 +789,53 @@ test('PWA SW update banner renders persistent reload control & Android Back coor
 
     // Back #5 on list returns false (clean exit delegation)
     assert.equal(dom.window.__agyNativeBack(), false);
+
+    // 3. newChatCtrl.submit() cleans up modal history state (no stale rcView: 'modal' beneath detail)
+    const newCid = '55555555-5555-4555-8555-555555555555';
+    const newChatHost = dom.window.document.createElement('div');
+    let createResult = { cascadeId: newCid };
+    const newChat = sheetsMod.createNewChatController({
+      state,
+      getRefs: () => ({ newChatModal: newChatHost }),
+      getWsClient: () => ({ createConversation: async () => createResult }),
+      canSteer: () => true,
+      isTurboPreset: () => false,
+      createIdempotencyKey: () => 'idem-newchat-1',
+      uuidRe: /^[0-9a-f-]{36}$/i,
+      setActionNotice: () => {},
+      selectConversation: (cid) => {
+        state.selectedId = cid;
+        state.mobileView = 'detail';
+        hist.enterDetail(cid);
+      },
+      refreshAllData: () => {},
+      onRequestClose: (opts) => hist.leaveModal(opts),
+    });
+
+    // Case A: open newChat from list -> submit with cascadeId -> replaces modal with detail (back returns to list)
+    state.mobileView = 'list';
+    state.newChatOpen = true;
+    state.newChatPrompt = 'hello from list';
+    hist.enterModal();
+    assert.equal(dom.window.history.state?.rcView, 'modal');
+    await newChat.submit();
+    assert.equal(state.newChatOpen, false);
+    assert.equal(dom.window.history.state?.rcView, 'detail');
+    assert.equal(dom.window.history.state?.cid, newCid);
+    assert.equal(dom.window.__agyNativeBack(), true);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(dom.window.history.state?.rcView, 'list', 'Back after newChat submit must land on list, never stale modal');
+
+    // Case B: submit without cascadeId -> calls leaveModal() and pops modal back to list
+    createResult = {};
+    state.newChatOpen = true;
+    state.newChatPrompt = 'hello without cid';
+    hist.enterModal();
+    assert.equal(dom.window.history.state?.rcView, 'modal');
+    await newChat.submit();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(dom.window.history.state?.rcView, 'list', 'newChat submit without cid must pop modal history entry');
+
     unbind();
   } finally {
     if (prevWin) Object.defineProperty(globalThis, 'window', prevWin);

@@ -68,7 +68,10 @@ class KeepAliveService : Service() {
                 ContextCompat.startForegroundService(context, intent)
                 true
             } catch (_: Exception) {
-                isRunning = false
+                synchronized(renderLock) {
+                    isRunning = false
+                    lastRenderedKey = ""
+                }
                 ServerPrefs.setKeepAliveEnabled(context, false)
                 false
             }

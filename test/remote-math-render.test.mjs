@@ -206,6 +206,22 @@ test('Markdown balanced-paren links, multi-backtick code spans, h5/h6 headings, 
     assert.equal(tbl.getAttribute('style'), null, 'must never emit inline style attribute');
     const timelineCss = fs.readFileSync(path.join(PWA_DIR, 'src', 'styles', 'timeline.css'), 'utf8');
     assert.match(timelineCss, /\.rc-math-small\s*\{[^}]*font-size\s*:/, 'timeline.css must style .rc-math-small');
+
+    // 6. SIZE_DELIM_BASE must never resolve Object.prototype keys (\constructorl / \toStringr)
+    const protoMath = mathMod.renderLatexToMathDom('\\constructorl x + \\toStringr y', { display: false });
+    assert.equal(protoMath.querySelector('mo[minsize]'), null, 'prototype-named commands must not match size delimiters');
+    assert.ok(protoMath.textContent.includes('constructorl'));
+    assert.ok(protoMath.textContent.includes('toStringr'));
+
+    // 7. Unclosed '[' runs must remain O(N) without quadratic rescanning
+    const t0 = performance.now();
+    const openRun = '['.repeat(16384);
+    const bigOpenNode = mdMod.renderSafeMarkdown(openRun);
+    const bigClosedNode = mdMod.renderSafeMarkdown(`${openRun}]`);
+    const elapsedMs = performance.now() - t0;
+    assert.equal(bigOpenNode.textContent.length, 16384);
+    assert.equal(bigClosedNode.textContent.length, 16385);
+    assert.ok(elapsedMs < 100, `16KB unclosed brackets must parse in <100ms (took ${elapsedMs.toFixed(1)}ms)`);
   });
 });
 

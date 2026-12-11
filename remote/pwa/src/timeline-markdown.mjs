@@ -102,8 +102,7 @@ function findInlineDollarClose(line, openIdx) {
   return -1;
 }
 
-function parseMarkdownLink(src, startIdx) {
-  const closeBracket = src.indexOf(']', startIdx + 1);
+function parseMarkdownLink(src, startIdx, closeBracket) {
   if (closeBracket <= startIdx + 1 || src[closeBracket + 1] !== '(') return null;
   const label = src.slice(startIdx + 1, closeBracket);
   if (label.includes('\n')) return null;
@@ -205,6 +204,8 @@ function appendInlineMarkdown(parent, line, depth = 0, mdOpts = null) {
   const src = String(line ?? '');
   let pos = 0;
   let plainStart = 0;
+  let nextCloseBracket = -2;
+  let badCloseBracket = -1;
 
   const flushPlain = (endIdx) => {
     if (endIdx > plainStart) {
@@ -282,13 +283,19 @@ function appendInlineMarkdown(parent, line, depth = 0, mdOpts = null) {
     }
 
     if (ch === '[') {
-      const link = parseMarkdownLink(src, pos);
-      if (link) {
-        flushPlain(pos);
-        appendLinkToken(parent, link.label, link.href, link.raw, mdOpts);
-        pos = link.end;
-        plainStart = pos;
-        continue;
+      if (nextCloseBracket !== -1 && nextCloseBracket <= pos) {
+        nextCloseBracket = src.indexOf(']', pos + 1);
+      }
+      if (nextCloseBracket > pos + 1 && nextCloseBracket !== badCloseBracket) {
+        const link = parseMarkdownLink(src, pos, nextCloseBracket);
+        if (link) {
+          flushPlain(pos);
+          appendLinkToken(parent, link.label, link.href, link.raw, mdOpts);
+          pos = link.end;
+          plainStart = pos;
+          continue;
+        }
+        badCloseBracket = nextCloseBracket;
       }
     }
 

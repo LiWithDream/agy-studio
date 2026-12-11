@@ -344,9 +344,12 @@ export function createNewChatController({
       state.newChatPrompt = '';
       state.newChatTurboConfirmed = Boolean(state.newChatTurboDefault);
       setActionNotice('新会话已启动');
-      if (res?.cascadeId && uuidRe.test(res.cascadeId)) {
+      const hasNewCid = Boolean(res?.cascadeId && uuidRe.test(res.cascadeId));
+      if (hasNewCid) {
         if (usedTurbo) onCreatedWithTurbo?.(res.cascadeId);
         selectConversation(res.cascadeId);
+      } else {
+        onRequestClose?.({ alreadyClosed: true });
       }
       refreshAllData();
     } catch (err) {
@@ -371,6 +374,7 @@ export function createMobileHistoryController({
 }) {
   let bound = false;
   let suppressNextPop = '';
+  let pendingReplaceDetailCid = '';
   let suppressTimer = null;
 
   const isMobile = () => getLayoutMode() === 'mobile';
@@ -378,18 +382,21 @@ export function createMobileHistoryController({
 
   function clearSuppressPop() {
     suppressNextPop = '';
+    pendingReplaceDetailCid = '';
     if (suppressTimer) {
       clearTimeout(suppressTimer);
       suppressTimer = null;
     }
   }
 
-  function armSuppressPop(kind) {
+  function armSuppressPop(kind, replaceDetailCid = '') {
     clearSuppressPop();
     suppressNextPop = kind;
+    pendingReplaceDetailCid = replaceDetailCid;
     suppressTimer = setTimeout(() => {
       suppressTimer = null;
       suppressNextPop = '';
+      pendingReplaceDetailCid = '';
     }, 500);
   }
 
@@ -408,7 +415,14 @@ export function createMobileHistoryController({
     try {
       ensureBaseState();
       const cur = window.history.state;
-      if (cur && cur.rcView === 'detail') {
+      if (cur && cur.rcView === 'modal') {
+        if (cur.fromView === 'detail') {
+          armSuppressPop('modal-to-detail', cid);
+          window.history.back();
+        } else {
+          window.history.replaceState({ rcView: 'detail', cid }, '');
+        }
+      } else if (cur && cur.rcView === 'detail') {
         window.history.replaceState({ rcView: 'detail', cid }, '');
       } else {
         window.history.pushState({ rcView: 'detail', cid }, '');
@@ -455,7 +469,13 @@ export function createMobileHistoryController({
 
   function handlePopState(ev) {
     if (suppressNextPop) {
+      const cidToReplace = pendingReplaceDetailCid;
       clearSuppressPop();
+      if (cidToReplace && hasHistory()) {
+        try {
+          window.history.replaceState({ rcView: 'detail', cid: cidToReplace }, '');
+        } catch {}
+      }
       return;
     }
     if (!isMobile()) return;

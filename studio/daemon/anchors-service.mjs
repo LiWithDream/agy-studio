@@ -39,6 +39,7 @@ import {
 } from './handoff-transcript.mjs';
 import {
   buildCharterViewModel,
+  filterEscortReceiptByActiveState,
   hasStoredCharterForCid,
   readCachedLineageCharterPreview,
   redistillLineageCharter,
@@ -313,7 +314,12 @@ function buildFastPendingV4Preview(cid, paths, { cached, gitRoots, handoffLineag
   );
   const milestoneCount = milestones.length;
   const milestoneDoneCount = milestones.filter((m) => m.status === 'done').length;
-  const latestReceipt = readEscortReceipts(cid, paths).latestReceipt || null;
+  const rawReceipt = readEscortReceipts(cid, paths).latestReceipt || null;
+  const blockedIds = new Set([...dismissedSet, ...resolvedSet]);
+  const activePitfallIds = Array.isArray(repoPitfalls)
+    ? new Set(repoPitfalls.map((p) => (p && typeof p.id === 'string' ? p.id.trim() : '')).filter(Boolean))
+    : null;
+  const latestReceipt = filterEscortReceiptByActiveState(rawReceipt, blockedIds, activePitfallIds);
   const hopIndex = Array.isArray(handoffLineage?.ancestors) ? handoffLineage.ancestors.length : 0;
   const hopCount = Math.max(hopIndex + 1, Array.isArray(handoffLineage?.chain) ? handoffLineage.chain.length : 1);
   const revision = validV4 ? Number(diskDoc.revision) || 0 : 0;

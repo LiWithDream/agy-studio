@@ -1,4 +1,4 @@
-// @generated from core/shared@d66fe2092cc63109d46cebeeff1ed62a8dae0460 DO NOT EDIT
+// @generated from core/shared@c191ce6b5d47eb614a9be658bebd2a94eda42106 DO NOT EDIT
 // core/shared/anchor-paths.mjs
 import fs3 from "node:fs";
 import os3 from "node:os";
@@ -548,10 +548,29 @@ function resolveAnchorPaths(opts = {}) {
   };
 }
 function isZhUiConfigured(paths, opts = {}) {
-  if (opts.lang === "zh") return true;
-  if (opts.lang === "en") return false;
-  const cfg = readJsonSafe(paths.userConfigFile, null);
-  return Boolean(cfg?.modules?.i18n === true);
+  if (opts?.lang === "zh") return true;
+  if (opts?.lang === "en") return false;
+  const prefsFile = opts?.studioPrefsFile || paths?.prefsFile || (paths?.stateDir ? path4.join(paths.stateDir, "studio-prefs.json") : "");
+  const prefs = prefsFile ? readJsonSafe(prefsFile, null) : null;
+  const userConfigFile = opts?.userConfigFile || paths?.userConfigFile || (paths?.stateDir ? path4.join(paths.stateDir, "user", "config.json") : "");
+  const cfg = userConfigFile ? readJsonSafe(userConfigFile, null) : null;
+  const hasPrefsI18n = typeof prefs?.uiModules?.i18n === "boolean";
+  const hasCfgI18n = typeof cfg?.modules?.i18n === "boolean";
+  if (hasPrefsI18n && hasCfgI18n) {
+    const uiUpdatedAt = Number(prefs?.uiPrefsUpdatedAt || 0);
+    if (uiUpdatedAt > 0) {
+      try {
+        const st = fs3.statSync(userConfigFile, { throwIfNoEntry: false });
+        if (st && st.mtimeMs > uiUpdatedAt + 500) return Boolean(cfg.modules.i18n);
+      } catch {
+      }
+      return Boolean(prefs.uiModules.i18n);
+    }
+    return Boolean(cfg.modules.i18n);
+  }
+  if (hasPrefsI18n) return Boolean(prefs.uiModules.i18n);
+  if (hasCfgI18n) return Boolean(cfg.modules.i18n);
+  return false;
 }
 function isAnchorsEnabled(prefsFile) {
   const raw = readJsonSafe(prefsFile, null);

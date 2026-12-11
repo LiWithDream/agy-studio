@@ -387,8 +387,8 @@ test('Contract 7: anchor_record MCP schema rejects forbidden/invalid params, val
   assert.equal(initResp.result.serverInfo.name, 'maga-anchors');
 
   const listResp = await dispatchJsonRpcMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
-  assert.equal(listResp.result.tools.length, 1);
-  assert.equal(listResp.result.tools[0].name, 'anchor_record');
+  assert.equal(listResp.result.tools.length, 2);
+  assert.deepEqual(listResp.result.tools.map((t) => t.name), ['anchor_record', 'milestone_record']);
 
   for (const badKey of ['cid', 'cwd', 'inferred_note', 'noop']) {
     const r = handleAnchorRecordCall({
@@ -1148,8 +1148,8 @@ test('Regression P1-B: immutable receipt snapshot survives dismiss_v4_item + rea
     assert.deepEqual(pktAfter.activeItems.map((x) => x.id), [item2.id]);
 
     const rec = readEscortReceipts(cid, env.paths);
-    assert.deepEqual(rec.latestReceipt?.items?.map((x) => x.id), [item1.id, item2.id], 'immutable receipt snapshot must keep both originally injected items');
-    assert.deepEqual(upd.view.latestReceipt?.items?.map((x) => x.id), [item1.id, item2.id]);
+    assert.deepEqual(rec.latestReceipt?.items?.map((x) => x.id), [item1.id, item2.id], 'immutable receipt snapshot on disk must keep both originally injected items');
+    assert.deepEqual(upd.view.latestReceipt?.items?.map((x) => x.id), [item2.id], 'charter view filters dismissed items out of active receipt banner');
   } finally {
     fs.rmSync(env.root, { recursive: true, force: true });
   }

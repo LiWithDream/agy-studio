@@ -7,6 +7,7 @@ import { getActiveRouteCid, isZhUi, L } from '../core/env.mjs';
 import { mountComposerTopBar } from '../core/ui-helpers.mjs';
 import { createAutonomyIconSvg, renderAutonomyIconInto } from '../shared/autonomy-icons.mjs';
 import {
+  collectBlockedReceiptIds,
   createLineageCharterCardView,
   formatEscortReceiptChip,
   getHardFactCounts,
@@ -15,6 +16,8 @@ import {
 } from './lineage-charter-card.mjs';
 
 export const HANDOFF_LINEAGE_BAR_ID = 'agy-handoff-lineage-bar';
+const CJK_RE = /[\u3400-\u9fff]/;
+const isLegacyEnPitfallStatement = (p) => { const s = String(p?.statement || p?.text || '').trim(); return Boolean(s) && !CJK_RE.test(s); };
 
 function isMotionReduced() {
   if (typeof document !== 'undefined' && document.documentElement?.getAttribute?.('data-agy-motion') === 'off') return true;
@@ -194,6 +197,7 @@ export function createHandoffLineageBarRuntime({ handoffController, onVisibility
       onMutate: async (patch) => (!disposed && currentCid && typeof handoffController?.updateCharter === 'function' ? handoffController.updateCharter(currentCid, patch) : false),
       onEscortRepoPitfalls: (ids) => triggerEscortPitfalls(ids),
       onDismissRepoPitfall: (id) => callCharterIdOp('dismissRepoPitfall', 'dismiss_repo_pitfall', id),
+      onDismissRepoPitfalls: (ids) => callCharterOp('dismissRepoPitfalls', 'dismiss_repo_pitfalls', ids, { ids }),
       onDismissV4Item: (id) => callCharterIdOp('dismissV4Item', 'dismiss_v4_item', id),
       onDismissV4Items: (ids) => callCharterOp('dismissV4Items', 'dismiss_v4_items', ids, { ids }),
       onResolveV4Item: (id) => callCharterIdOp('resolveV4Item', 'resolve_v4_item', id),
@@ -236,8 +240,14 @@ export function createHandoffLineageBarRuntime({ handoffController, onVisibility
     const parentTarget = !forwardTarget?.cid && ancestors.length > 0 ? ancestors[ancestors.length - 1] : null;
     const isAncestorMode = Boolean(!forwardTarget?.cid && parentTarget?.cid);
     const cs = handoff?.charterSummary || null;
-    const receipt = normalizeEscortReceipt(cs?.latestReceipt || handoff?.charterView?.latestReceipt || null);
-    const activePitfalls = (Array.isArray(handoff?.repoPitfalls) ? handoff.repoPitfalls : []).filter((p) => p && p.status !== 'dismissed');
+    const rawPitfalls = Array.isArray(handoff?.repoPitfalls) ? handoff.repoPitfalls : [];
+    const viewV4 = Array.isArray(handoff?.charterView?.v4Items) ? handoff.charterView.v4Items : [];
+    const receipt = normalizeEscortReceipt(
+      cs?.latestReceipt || handoff?.charterView?.latestReceipt || null,
+      viewV4,
+      { blockedIds: collectBlockedReceiptIds({ summary: cs, view: handoff?.charterView || null, v4Items: viewV4, repoPitfalls: rawPitfalls }) }
+    );
+    const activePitfalls = rawPitfalls.filter((p) => p && p.status !== 'dismissed');
     const unescortedPitfalls = activePitfalls.filter((p) => !p.escorted && p.status !== 'escorted');
     const counts = getHardFactCounts(cs);
     const milestoneCount = getMilestoneCount(cs, handoff?.charterView || null);
@@ -255,8 +265,12 @@ export function createHandoffLineageBarRuntime({ handoffController, onVisibility
     );
     const hasUnescortedPitfalls = Boolean(!forwardTarget?.cid && unescortedPitfalls.length > 0);
     const isRadarOnlyHop0 = Boolean(hasHop0Signal && hasUnescortedPitfalls && !hasOtherSignals);
-    const showRadarBar = isRadarOnlyHop0;
-    const showRadarPill = Boolean(isCharterMode && !isRadarOnlyHop0 && hasUnescortedPitfalls);
+    const allUnescortedLegacyEn = Boolean(
+      isZh && unescortedPitfalls.length > 0 && unescortedPitfalls.every(isLegacyEnPitfallStatement)
+    );
+    const useRadarBanner = Boolean(isRadarOnlyHop0 && !allUnescortedLegacyEn);
+    const showRadarBar = useRadarBanner;
+    const showRadarPill = Boolean(isCharterMode && !useRadarBanner && hasUnescortedPitfalls);
 
     const activeTarget = forwardTarget?.cid ? forwardTarget : parentTarget;
     const dismissKeyTarget = isAncestorMode && activeTarget
@@ -308,7 +322,7 @@ export function createHandoffLineageBarRuntime({ handoffController, onVisibility
     const title = activeTarget ? String(activeTarget.title || activeTarget.cid.slice(0, 8)) : '';
     const hopNum = Number(handoff?.hopIndex || ancestors.length || 1);
     const modeAttr = forwardTarget?.cid ? 'forward' : isAncestorMode ? 'ancestor' : 'charter';
-    const sig = `${cid}|${modeAttr}:${hopNum}|${activeTarget?.cid || ''}|${title}|${isZh ? 'zh' : 'en'}|${handoff.handedOff ? 1 : 0}|${expanded ? 1 : 0}|${cs?.revision || 0}:${cs?.hasSignal ? 1 : 0}:${milestoneCount}:${agreementCount}:${counts.deadEndCount}:${isDiscuss ? 1 : 0}|${receipt ? `${receipt.id}:${receipt.cpNum}:${receipt.count}:${receipt.isRepoPitfall ? 1 : 0}` : ''}|${unescortedPitfalls.length}:${isRadarOnlyHop0 ? 1 : 0}:${showRadarPill ? 1 : 0}`;
+    const sig = `${cid}|${modeAttr}:${hopNum}|${activeTarget?.cid || ''}|${title}|${isZh ? 'zh' : 'en'}|${handoff.handedOff ? 1 : 0}|${expanded ? 1 : 0}|${cs?.revision || 0}:${cs?.hasSignal ? 1 : 0}:${milestoneCount}:${agreementCount}:${counts.deadEndCount}:${isDiscuss ? 1 : 0}|${receipt ? `${receipt.id}:${receipt.cpNum}:${receipt.count}:${receipt.isRepoPitfall ? 1 : 0}` : ''}|${unescortedPitfalls.length}:${useRadarBanner ? 1 : 0}:${showRadarPill ? 1 : 0}`;
 
     if (bar.getAttribute('data-sig') !== sig) {
       const e = els;
@@ -318,11 +332,11 @@ export function createHandoffLineageBarRuntime({ handoffController, onVisibility
       if (isCharterMode) { setAttr(bar, 'data-agy-charter', '1'); setAttr(bar, 'data-expanded', expanded ? '1' : '0'); }
       else { bar.removeAttribute('data-agy-charter'); bar.removeAttribute('data-expanded'); }
 
-      e.topRowEl.hidden = isRadarOnlyHop0;
-      const dismissHost = isRadarOnlyHop0 ? e.radarActionsEl : e.topActionsEl;
+      e.topRowEl.hidden = useRadarBanner;
+      const dismissHost = useRadarBanner ? e.radarActionsEl : e.topActionsEl;
       if (e.dismissBtn.parentElement !== dismissHost) dismissHost.appendChild(e.dismissBtn);
 
-      if (!isRadarOnlyHop0) {
+      if (!useRadarBanner) {
         const tagTxt = isAncestorMode
           ? t(`谱系 H${hopNum}`, `Hop ${hopNum}`)
           : hasHop0Signal
@@ -333,7 +347,7 @@ export function createHandoffLineageBarRuntime({ handoffController, onVisibility
         const displayTarget = isAncestorMode
           ? title
           : hasHop0Signal
-            ? (hasCountsOrReceipt ? '' : isDiscuss ? t('等待讨论确认方案', 'Awaiting plan alignment') : t('暂无任务谱系记录', 'No lineage records yet'))
+            ? (hasCountsOrReceipt ? '' : isDiscuss ? t('等待讨论确认方案', 'Awaiting plan alignment') : showRadarPill ? '' : t('暂无任务谱系记录', 'No lineage records yet'))
             : title;
         const fullTitle = isAncestorMode
           ? t(`谱系第 ${hopNum} 跳 · 续自「${title}」（点击展开查看任务谱系）`, `Lineage Hop ${hopNum} · Continued from "${title}"`)

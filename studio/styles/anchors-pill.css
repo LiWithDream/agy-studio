@@ -143,7 +143,7 @@
 #agy-handoff-lineage-bar#agy-handoff-lineage-bar[data-agy-charter="1"] { flex-direction: column; align-items: stretch; gap: 5px; }
 #agy-handoff-lineage-bar .agy-hlb-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; width: 100%; min-width: 0; }
 
-#agy-handoff-lineage-bar :is(.agy-hlb-top, .agy-hlb-prefix, .agy-hlb-target, .agy-hlb-receipt-chip, .agy-hlb-chip, .agy-hlb-radar-pill, .agy-hlb-radar-bar, .agy-hlb-radar-btn, .agy-hlb-sec, .agy-hlb-col, .agy-hlb-drawer-hdr, .agy-hlb-loading, .agy-hlb-sync-pill, .agy-hlb-empty, .agy-hlb-hops-trail, .agy-hlb-truth-row, .agy-hlb-v4-list, .agy-hlb-v4-details, .agy-hlb-ms-detail, .agy-hlb-goal-edit, .agy-hlb-legacy-clear)[hidden] { display: none; }
+#agy-handoff-lineage-bar :is(.agy-hlb-top, .agy-hlb-prefix, .agy-hlb-target, .agy-hlb-receipt-chip, .agy-hlb-chip, .agy-hlb-radar-pill, .agy-hlb-radar-bar, .agy-hlb-radar-btn, .agy-hlb-sec, .agy-hlb-col, .agy-hlb-drawer-hdr, .agy-hlb-loading, .agy-hlb-sync-pill, .agy-hlb-empty, .agy-hlb-hops-trail, .agy-hlb-truth-row, .agy-hlb-v4-list, .agy-hlb-v4-details, .agy-hlb-ms-detail, .agy-hlb-goal-edit, .agy-hlb-legacy-clear, .agy-hlb-pitfalls-legacy-list)[hidden] { display: none; }
 #agy-handoff-lineage-bar :is(.agy-hlb-chips, .agy-hlb-expand, .agy-hlb-jump, .agy-hlb-drawer)[hidden] { display: none !important; }
 
 /* Receipt Chip, Subtle Radar Pill & Count Chips */
@@ -193,15 +193,25 @@
 #agy-handoff-lineage-bar .agy-hlb-receipt-summary { font-size: 11px; color: var(--hlb-fg); line-height: 1.4; }
 #agy-handoff-lineage-bar .agy-hlb-ms-row { display: flex; flex-direction: column; border-radius: 6px; padding: 4px 7px; background: color-mix(in srgb, currentColor 3.5%, transparent); border: 1px solid color-mix(in srgb, currentColor 7%, transparent); font-size: 11px; line-height: 1.38; }
 #agy-handoff-lineage-bar .agy-hlb-ms-row.is-active { background: color-mix(in srgb, var(--hlb-blue-bg) 55%, transparent); border-color: color-mix(in srgb, var(--hlb-blue) 26%, transparent); }
+#agy-handoff-lineage-bar .agy-hlb-ms-row.is-failed { background: color-mix(in srgb, var(--hlb-red-bg) 52%, transparent); border-color: color-mix(in srgb, var(--hlb-red) 28%, transparent); }
 #agy-handoff-lineage-bar .agy-hlb-ms-head { display: flex; align-items: flex-start; gap: 6px; min-width: 0; }
 #agy-handoff-lineage-bar :is(.agy-hlb-ms-row.is-expandable .agy-hlb-ms-head, .agy-hlb-v4-card.is-expandable .agy-hlb-v4-head) { cursor: pointer; }
 #agy-handoff-lineage-bar .agy-hlb-ms-glyph { flex-shrink: 0; width: 14px; text-align: center; font-size: 10.5px; font-weight: 700; line-height: 1.45; color: var(--hlb-muted); }
 #agy-handoff-lineage-bar .agy-hlb-ms-glyph.is-done { color: var(--hlb-green); }
 #agy-handoff-lineage-bar .agy-hlb-ms-glyph.is-active { color: var(--hlb-blue); }
+#agy-handoff-lineage-bar .agy-hlb-ms-glyph.is-failed { color: var(--hlb-red); }
 #agy-handoff-lineage-bar .agy-hlb-ms-title { flex: 1 1 0; min-width: 0; word-break: break-word; font-weight: 500; }
 #agy-handoff-lineage-bar .agy-hlb-ms-row.is-done .agy-hlb-ms-title { opacity: 0.85; }
 #agy-handoff-lineage-bar .agy-hlb-ms-detail { margin-top: 4px; padding: 4px 0 1px 20px; border-top: 1px dashed color-mix(in srgb, currentColor 11%, transparent); display: flex; flex-direction: column; gap: 3px; font-size: 10.5px; color: var(--hlb-sub); }
 #agy-handoff-lineage-bar .agy-hlb-ms-detail-txt { word-break: break-word; line-height: 1.4; }
+#agy-handoff-lineage-bar .agy-hlb-ms-substeps { display: flex; flex-direction: column; gap: 2px; }
+#agy-handoff-lineage-bar .agy-hlb-ms-substep { display: flex; align-items: flex-start; gap: 5px; min-width: 0; line-height: 1.38; }
+#agy-handoff-lineage-bar .agy-hlb-ms-substep-glyph { flex-shrink: 0; width: 12px; text-align: center; font-size: 9.5px; font-weight: 700; line-height: 1.45; color: var(--hlb-muted); }
+#agy-handoff-lineage-bar .agy-hlb-ms-substep-glyph.is-done { color: var(--hlb-green); }
+#agy-handoff-lineage-bar .agy-hlb-ms-substep-glyph.is-active { color: var(--hlb-blue); }
+#agy-handoff-lineage-bar .agy-hlb-ms-substep-glyph.is-failed { color: var(--hlb-red); }
+#agy-handoff-lineage-bar .agy-hlb-ms-substep-title { flex: 1 1 0; min-width: 0; word-break: break-word; color: var(--hlb-sub); }
+#agy-handoff-lineage-bar .agy-hlb-ms-substep.is-done .agy-hlb-ms-substep-title { opacity: 0.8; }
 
 /* Section 2: Dual-Column Grid & Dual-Layer Vertical Cards */
 #agy-handoff-lineage-bar .agy-hlb-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; width: 100%; }
@@ -234,6 +244,10 @@
 #agy-handoff-lineage-bar .agy-hlb-art-chip:hover { background: color-mix(in srgb, var(--hlb-accent) 11%, transparent); border-color: color-mix(in srgb, var(--hlb-accent) 36%, transparent); color: var(--hlb-accent-fg); }
 #agy-handoff-lineage-bar .agy-hlb-collapse-hdr { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px; margin-left: -4px; border: none; border-radius: 5px; background: transparent; color: var(--hlb-muted); font-family: inherit; font-size: 10.5px; font-weight: 650; cursor: pointer; }
 #agy-handoff-lineage-bar .agy-hlb-collapse-hdr:hover { background: color-mix(in srgb, currentColor 8%, transparent); color: var(--hlb-fg); }
+#agy-handoff-lineage-bar .agy-hlb-pitfalls-legacy-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 2px 1px; margin-top: 2px; border-top: 1px dashed color-mix(in srgb, currentColor 11%, transparent); }
+#agy-handoff-lineage-bar .agy-hlb-pitfalls-legacy-bar:first-child { margin-top: 0; padding-top: 0; border-top: none; }
+#agy-handoff-lineage-bar .agy-hlb-pitfalls-legacy-lbl { font-size: 10px; font-weight: 550; color: var(--hlb-muted); }
+#agy-handoff-lineage-bar .agy-hlb-pitfalls-legacy-list { display: flex; flex-direction: column; gap: 4px; }
 #agy-handoff-lineage-bar :is(.agy-hlb-hops-trail, .agy-hlb-truth-row) { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 #agy-handoff-lineage-bar .agy-hlb-hop-sep { font-size: 10px; color: var(--hlb-muted); }
 #agy-handoff-lineage-bar .agy-hlb-hop-chip { padding: 2px 6px; border-radius: 5px; border: 1px solid color-mix(in srgb, currentColor 16%, transparent); background: transparent; color: inherit; font-family: inherit; font-size: 10.5px; font-weight: 500; cursor: pointer; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

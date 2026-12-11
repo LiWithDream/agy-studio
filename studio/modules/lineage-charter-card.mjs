@@ -97,23 +97,31 @@ function extractV4DualLayer(item, tr) {
   };
 }
 
-export function normalizeEscortReceipt(rawReceipt, v4Items = []) {
+export function normalizeEscortReceipt(rawReceipt, v4Items = [], { blockedIds = null } = {}) {
   if (!rawReceipt || typeof rawReceipt !== 'object') return null;
   const kindRaw = str(rawReceipt.kind || rawReceipt.type || rawReceipt.source).toLowerCase();
   if (kindRaw.includes('abstained') || kindRaw.includes('missed')) return null;
 
+  const blocked = blockedIds instanceof Set ? blockedIds : Array.isArray(blockedIds) ? new Set(blockedIds.map(str).filter(Boolean)) : null;
   const byId = new Map();
   if (Array.isArray(v4Items)) for (const it of v4Items) if (it?.id) byId.set(String(it.id), it);
   const rawList = rawReceipt.items || rawReceipt.injectedItems || rawReceipt.reanchoredItems;
+  const hadRawItems = Array.isArray(rawList) && rawList.length > 0;
   const items = [];
   for (const entry of Array.isArray(rawList) ? rawList : []) {
     if (!entry) continue;
-    if (typeof entry === 'string') items.push(byId.get(entry) ? { ...byId.get(entry) } : { id: entry, statement: entry });
-    else if (typeof entry === 'object') {
-      const m = entry.id ? byId.get(String(entry.id)) : null;
-      items.push(m ? { ...m, ...entry } : entry);
-    }
+    const isStr = typeof entry === 'string';
+    const key = isStr ? str(entry) : entry.id ? String(entry.id) : '';
+    if (isStr && !key) continue;
+    const matched = key ? byId.get(key) : null;
+    const item = isStr ? (matched ? { ...matched } : { id: key, statement: key }) : typeof entry === 'object' ? (matched ? { ...matched, ...entry } : entry) : null;
+    if (!item) continue;
+    const st = str(item.status || matched?.status).toLowerCase();
+    if ((item.id && blocked?.has(String(item.id))) || st === 'dismissed' || st === 'resolved') continue;
+    items.push(item);
   }
+  if (hadRawItems && items.length === 0) return null;
+
   const count = items.length || Math.max(0, Number(rawReceipt.count ?? rawReceipt.injectedCount ?? rawReceipt.itemCount ?? 0) || 0);
   const summary = str(rawReceipt.summary);
   if (count <= 0 && !summary) return null;
@@ -124,6 +132,19 @@ export function normalizeEscortReceipt(rawReceipt, v4Items = []) {
   const id = String(rawReceipt.id || `${kindRaw || 'compaction'}:${cpNum}:${rawReceipt.escortRevision || 0}:${count}:${ts}`);
   return { id, isRepoPitfall, cpNum, count, items, summary, ts };
 }
+
+export function collectBlockedReceiptIds({ view = null, summary = null, v4Items = [], repoPitfalls = [] } = {}) {
+  const blocked = new Set();
+  for (const list of [view?.dismissedIds, view?.resolvedIds, summary?.dismissedIds, summary?.resolvedIds]) {
+    if (Array.isArray(list)) for (const rawId of list) { const id = str(rawId); if (id) blocked.add(id); }
+  }
+  for (const it of Array.isArray(v4Items) ? v4Items : []) if (it?.id && (it.status === 'dismissed' || it.status === 'resolved')) blocked.add(String(it.id));
+  for (const p of Array.isArray(repoPitfalls) ? repoPitfalls : []) if (p?.id && p.status === 'dismissed') blocked.add(String(p.id));
+  return blocked.size > 0 ? blocked : null;
+}
+
+const normMsStatus = (raw) => (/^(done|completed|finished)$/i.test(str(raw)) ? 'done' : /^(active|in[_-]progress|current|running)$/i.test(str(raw)) ? 'active' : /^(failed|error)$/i.test(str(raw)) ? 'failed' : 'pending');
+const msGlyph = (st) => (st === 'done' ? '✓' : st === 'active' ? '▶' : st === 'failed' ? '✕' : '○');
 
 export function formatEscortReceiptChip(receipt, isZh) {
   if (!receipt) return '';
@@ -202,7 +223,7 @@ function mkAccordionSec(cls, extraBtn) {
 }
 
 export function createLineageCharterCardView({
-  onOpenHop, onMutate, onEscortRepoPitfalls, onDismissRepoPitfall,
+  onOpenHop, onMutate, onEscortRepoPitfalls, onDismissRepoPitfall, onDismissRepoPitfalls,
   onDismissV4Item, onDismissV4Items, onResolveV4Item, onDismissMilestone, onSetGoal, onOpenArtifact,
 } = {}) {
   const drawerEl = makeOwnEl('div', 'agy-hlb-drawer', null, { hidden: true });
@@ -259,6 +280,7 @@ export function createLineageCharterCardView({
 
   let activeCid = '', refreshBusy = false, lastRenderSig = '', currentIsZh = true, currentGoalOverride = '';
   let goalEditing = false, goalInputEl = null, pitfallsExpanded = false, pitfallsCountCache = 0;
+  let pitfallsNormalCountCache = 0, pitfallsLegacyCountCache = 0, pitfallsLegacyExpanded = false;
   let legacyExpanded = false, legacyCountCache = 0, legacyIdsCache = [];
   const expandedDetailIds = new Set();
   const expandedMilestoneIds = new Set();
@@ -270,12 +292,23 @@ export function createLineageCharterCardView({
       ? onEscortRepoPitfalls(ids)
       : onMutate?.(Array.isArray(ids) && ids.length > 0 ? { op: 'escort_repo_pitfalls', ids, id: ids[0] } : { op: 'escort_repo_pitfalls' })
   );
+  const triggerDismissRepoPitfalls = (ids) => {
+    const cleanIds = (Array.isArray(ids) ? ids : []).filter(Boolean);
+    if (cleanIds.length === 0) return Promise.resolve(false);
+    return typeof onDismissRepoPitfalls === 'function'
+      ? onDismissRepoPitfalls(cleanIds)
+      : onMutate?.({ op: 'dismiss_repo_pitfalls', ids: cleanIds });
+  };
 
   function syncPitfallsToggleUi() {
     pitfallsList.hidden = !pitfallsExpanded;
     pitfallsToggleBtn.setAttribute('aria-expanded', pitfallsExpanded ? 'true' : 'false');
     const a = pitfallsExpanded ? '▴' : '▾';
-    setLeafText(pitfallsToggleBtn, trNow(`同仓避坑 (${pitfallsCountCache}) ${a}`, `Repo Pitfalls (${pitfallsCountCache}) ${a}`));
+    if (currentIsZh && pitfallsLegacyCountCache > 0 && pitfallsNormalCountCache === 0) {
+      setLeafText(pitfallsToggleBtn, `同仓避坑 (${pitfallsCountCache} · 早期英文) ${a}`);
+    } else {
+      setLeafText(pitfallsToggleBtn, trNow(`同仓避坑 (${pitfallsCountCache}) ${a}`, `Repo Pitfalls (${pitfallsCountCache}) ${a}`));
+    }
   }
 
   function syncLegacyToggleUi() {
@@ -389,24 +422,56 @@ export function createLineageCharterCardView({
     });
   }
 
+  function buildPitfallCard(p, tr, preExtracted = null) {
+    const { main, detailRows } = preExtracted || extractV4DualLayer({ ...p, kind: 'verified_dead_end' }, tr);
+    if (!main) return null;
+    const rows = [...detailRows];
+    const rawCid = str(p.sourceCid || p.cid || p.fromCid);
+    if (rawCid) rows.push([tr('来源会话', 'Source chat'), rawCid.slice(0, 8)]);
+    const actionNodes = [
+      p.escorted || p.status === 'escorted'
+        ? makeOwnEl('span', 'agy-hlb-v4-chip is-escorted', tr('已带入 ✓', 'Active ✓'))
+        : makeActionBtn('agy-hlb-radar-btn', tr('带入会话', 'Bring in'), { onAction: () => triggerEscortPitfalls(p.id ? [p.id] : null) }),
+    ];
+    if (p.id) {
+      actionNodes.push(makeActionBtn('agy-hlb-v4-act is-dismiss', tr('× 忽略', '× Ignore'), {
+        onAction: () => callIdOp(onDismissRepoPitfall, 'dismiss_repo_pitfall', p.id),
+      }));
+    }
+    return buildDualLayerCard({
+      cardKey: `pit:${p.id || main.slice(0, 40)}`, mod: 'dead', badgeLabel: tr('避坑', 'Pitfall'),
+      main, subMeta: formatAgeHours(p), detailRows: rows, actionNodes, tr,
+    });
+  }
+
   function renderMilestoneRow(m, tr) {
     const title = str(m.title || m.statement || m.text || m.label);
     if (!title) return null;
-    const stRaw = str(m.status).toLowerCase();
-    const status = stRaw === 'done' || stRaw === 'completed' || stRaw === 'finished' ? 'done'
-      : stRaw === 'active' || stRaw === 'in_progress' || stRaw === 'in-progress' || stRaw === 'current' || stRaw === 'running' ? 'active' : 'pending';
+    const status = normMsStatus(m.status);
     const detail = str(m.detail || m.summary || m.description);
-    const ev = formatEvidenceChip(m);
-    const hasDetails = Boolean(detail || ev);
+    const subSteps = Array.isArray(m.subSteps) ? m.subSteps.filter((s) => s && str(s.title)) : [];
+    const ev = str(m.evidenceRef || m.evidence_ref);
+    const hasDetails = Boolean(detail || subSteps.length > 0 || ev);
 
     const row = makeOwnEl('div', `agy-hlb-ms-row is-${status}${hasDetails ? ' is-expandable' : ''}`);
     const head = makeOwnEl('div', 'agy-hlb-ms-head');
-    head.append(makeOwnEl('span', `agy-hlb-ms-glyph is-${status}`, status === 'done' ? '✓' : status === 'active' ? '▶' : '○', { 'aria-hidden': 'true' }), makeOwnEl('span', 'agy-hlb-ms-title', title));
+    head.append(makeOwnEl('span', `agy-hlb-ms-glyph is-${status}`, msGlyph(status), { 'aria-hidden': 'true' }), makeOwnEl('span', 'agy-hlb-ms-title', title));
 
     let detailsEl = null, toggleBtn = null;
     if (hasDetails) {
       detailsEl = makeOwnEl('div', 'agy-hlb-ms-detail');
-      if (detail) detailsEl.appendChild(makeOwnEl('div', 'agy-hlb-ms-detail-txt', detail));
+      if (subSteps.length > 0) {
+        const subList = makeOwnEl('div', 'agy-hlb-ms-substeps');
+        for (const s of subSteps) {
+          const st = normMsStatus(s.status);
+          const subEl = makeOwnEl('div', `agy-hlb-ms-substep is-${st}`);
+          subEl.append(makeOwnEl('span', `agy-hlb-ms-substep-glyph is-${st}`, msGlyph(st), { 'aria-hidden': 'true' }), makeOwnEl('span', 'agy-hlb-ms-substep-title', str(s.title)));
+          subList.appendChild(subEl);
+        }
+        detailsEl.appendChild(subList);
+      } else if (detail) {
+        detailsEl.appendChild(makeOwnEl('div', 'agy-hlb-ms-detail-txt', detail));
+      }
       if (ev) {
         const evRow = makeOwnEl('div', 'agy-hlb-detail-row');
         evRow.append(makeOwnEl('span', 'agy-hlb-detail-lbl', tr('依据', 'Evidence')), makeOwnEl('span', 'agy-hlb-detail-val', ev));
@@ -440,7 +505,8 @@ export function createLineageCharterCardView({
   }
 
   function resetChatUiState(nextCid) {
-    activeCid = nextCid || ''; lastRenderSig = ''; pitfallsExpanded = false; legacyExpanded = false;
+    activeCid = nextCid || ''; lastRenderSig = ''; pitfallsExpanded = false; pitfallsLegacyExpanded = false;
+    pitfallsCountCache = 0; pitfallsNormalCountCache = 0; pitfallsLegacyCountCache = 0; legacyExpanded = false;
     expandedDetailIds.clear(); expandedMilestoneIds.clear(); closeGoalEditor();
   }
 
@@ -487,9 +553,10 @@ export function createLineageCharterCardView({
 
     const rawV4 = Array.isArray(view?.v4Items) ? view.v4Items : Array.isArray(view?.items) ? view.items : [];
     const activeV4 = rawV4.filter((it) => it && it.status !== 'dismissed' && it.status !== 'resolved');
-    const activeMilestones = (Array.isArray(view?.milestones) ? view.milestones : []).filter((m) => m && m.status !== 'dismissed').slice(0, 6);
+    const activeMilestones = (Array.isArray(view?.milestones) ? view.milestones : []).filter((m) => m && m.status !== 'dismissed').slice(0, 8);
     const chainArtifacts = (Array.isArray(view?.chainArtifacts) ? view.chainArtifacts : []).filter((a) => a && a.name && a.path).slice(0, 6);
-    const receipt = normalizeEscortReceipt(view?.latestReceipt || null, rawV4);
+    const blockedReceiptIds = collectBlockedReceiptIds({ view, v4Items: rawV4, repoPitfalls: mergedPitfalls });
+    const receipt = normalizeEscortReceipt(view?.latestReceipt || null, rawV4, { blockedIds: blockedReceiptIds });
     const goalText = str(view?.userGoalOverride);
     currentGoalOverride = goalText;
     const hopNodes = Array.isArray(view?.hopNodes) ? view.hopNodes : [];
@@ -498,7 +565,11 @@ export function createLineageCharterCardView({
     const viewSig = JSON.stringify([
       cid, currentIsZh ? 1 : 0, goalText, wtTruth,
       receipt ? [receipt.id, receipt.isRepoPitfall ? 1 : 0, receipt.cpNum, receipt.count, receipt.summary, receipt.items.map((x) => [x.id, x.kind, x.statement, x.text, x.tried, x.whyFailed, x.detail])] : null,
-      activeMilestones.map((m) => [m.id, m.status, m.title || m.statement || m.text, m.detail, m.evidenceRef]),
+      activeMilestones.map((m) => [
+        m.id, m.status, m.title || m.statement || m.text || m.label,
+        m.detail || m.summary || m.description, m.evidenceRef || m.evidence_ref,
+        Array.isArray(m.subSteps) ? m.subSteps.map((s) => (s ? [s.status, s.title] : null)) : null,
+      ]),
       activeV4.map((x) => [x.id, x.kind, x.statement, x.text, x.tried, x.whyFailed, x.reopenIf, x.detail, x.metricOrKey, x.value, x.evidenceRef, x.stepIndex ?? x.stepIdx]),
       chainArtifacts.map((a) => [a.hopIndex, a.name, a.path, a.mtimeMs]),
       activePitfalls.map((p) => [p.id, p.statement, p.tried, p.whyFailed, p.reopenIf, p.detail, p.evidenceRef, p.escorted ? 1 : 0, p.status, formatAgeHours(p), p.sourceCid || p.cid]),
@@ -575,29 +646,53 @@ export function createLineageCharterCardView({
     }
 
     pitfallsList.replaceChildren();
-    pitfallsCountCache = activePitfalls.length;
-    if (activePitfalls.length > 0) {
+    const normalPitfalls = [], legacyEnPitfalls = [];
+    for (const p of activePitfalls) {
+      const extracted = extractV4DualLayer({ ...p, kind: 'verified_dead_end' }, tr);
+      if (!extracted.main) continue;
+      if (currentIsZh && !CJK_RE.test(extracted.langSample)) legacyEnPitfalls.push({ p, extracted });
+      else normalPitfalls.push({ p, extracted });
+    }
+    pitfallsNormalCountCache = normalPitfalls.length;
+    pitfallsLegacyCountCache = legacyEnPitfalls.length;
+    pitfallsCountCache = normalPitfalls.length + legacyEnPitfalls.length;
+    if (pitfallsCountCache > 0) {
       secPitfalls.hidden = false;
       syncPitfallsToggleUi();
-      const unescorted = activePitfalls.filter((p) => !p.escorted && p.status !== 'escorted').length;
+      const unescorted = [...normalPitfalls, ...legacyEnPitfalls].filter(({ p }) => !p.escorted && p.status !== 'escorted').length;
       escortAllBtn.hidden = unescorted === 0;
       if (unescorted > 0) setLeafText(escortAllBtn, tr('全部带入', 'Bring all in'));
-      for (const p of activePitfalls) {
-        const { main, detailRows } = extractV4DualLayer({ ...p, kind: 'verified_dead_end' }, tr);
-        if (!main) continue;
-        const rows = [...detailRows];
-        const rawCid = str(p.sourceCid || p.cid || p.fromCid);
-        if (rawCid) rows.push([tr('来源会话', 'Source chat'), rawCid.slice(0, 8)]);
-        const actionNodes = [
-          p.escorted || p.status === 'escorted'
-            ? makeOwnEl('span', 'agy-hlb-v4-chip is-escorted', tr('已带入 ✓', 'Active ✓'))
-            : makeActionBtn('agy-hlb-radar-btn', tr('带入会话', 'Bring in'), { onAction: () => triggerEscortPitfalls(p.id ? [p.id] : null) }),
-        ];
-        if (p.id) actionNodes.push(makeActionBtn('agy-hlb-v4-act is-dismiss', tr('× 忽略', '× Ignore'), { onAction: () => callIdOp(onDismissRepoPitfall, 'dismiss_repo_pitfall', p.id) }));
-        pitfallsList.appendChild(buildDualLayerCard({
-          cardKey: `pit:${p.id || main.slice(0, 40)}`, mod: 'dead', badgeLabel: tr('避坑', 'Pitfall'),
-          main, subMeta: formatAgeHours(p), detailRows: rows, actionNodes, tr,
-        }));
+      const appendPitCards = (host, list) => { for (const { p, extracted } of list) { const c = buildPitfallCard(p, tr, extracted); if (c) host.appendChild(c); } };
+      appendPitCards(pitfallsList, normalPitfalls);
+      if (currentIsZh && legacyEnPitfalls.length > 0) {
+        const legacyPitfallIds = legacyEnPitfalls.map(({ p }) => p.id).filter(Boolean);
+        const legacyBar = makeOwnEl('div', 'agy-hlb-pitfalls-legacy-bar');
+        const clearBtn = legacyPitfallIds.length > 0
+          ? makeActionBtn('agy-hlb-v4-act is-dismiss agy-hlb-pitfalls-legacy-clear', '清理早期英文', {
+              title: '一键批量忽略这些早期英文避坑记录',
+              onAction: () => triggerDismissRepoPitfalls(legacyPitfallIds),
+            })
+          : null;
+        if (normalPitfalls.length === 0) {
+          legacyBar.appendChild(makeOwnEl('span', 'agy-hlb-pitfalls-legacy-lbl', '早期英文避坑（可一键清理）'));
+          if (clearBtn) legacyBar.appendChild(clearBtn);
+          pitfallsList.appendChild(legacyBar);
+          appendPitCards(pitfallsList, legacyEnPitfalls);
+        } else {
+          const legSubList = makeOwnEl('div', 'agy-hlb-pitfalls-legacy-list', null, { hidden: !pitfallsLegacyExpanded });
+          const legToggleBtn = makeOwnEl('button', 'agy-hlb-collapse-hdr agy-hlb-pitfalls-legacy-toggle', '', { 'aria-expanded': pitfallsLegacyExpanded ? 'true' : 'false' });
+          const syncLegSub = () => {
+            legSubList.hidden = !pitfallsLegacyExpanded;
+            legToggleBtn.setAttribute('aria-expanded', pitfallsLegacyExpanded ? 'true' : 'false');
+            setLeafText(legToggleBtn, `早期英文避坑 (${legacyEnPitfalls.length}) ${pitfallsLegacyExpanded ? '▴' : '▾'}`);
+          };
+          syncLegSub();
+          legToggleBtn.addEventListener('click', onStop(() => { pitfallsLegacyExpanded = !pitfallsLegacyExpanded; syncLegSub(); }));
+          legacyBar.appendChild(legToggleBtn);
+          if (clearBtn) legacyBar.appendChild(clearBtn);
+          appendPitCards(legSubList, legacyEnPitfalls);
+          pitfallsList.append(legacyBar, legSubList);
+        }
       }
       if (pitfallsList.childNodes.length === 0) secPitfalls.hidden = true;
     } else {
@@ -638,7 +733,8 @@ export function appendCharterPreviewToHandoffCard(cardEl, { charterSummary, isZh
   const counts = getHardFactCounts(charterSummary);
   const ms = getMilestoneCount(charterSummary);
   const agree = counts.vetoCount + counts.quantCount;
-  const receipt = normalizeEscortReceipt(charterSummary.latestReceipt || null);
+  const blockedReceiptIds = collectBlockedReceiptIds({ summary: charterSummary });
+  const receipt = normalizeEscortReceipt(charterSummary.latestReceipt || null, [], { blockedIds: blockedReceiptIds });
   const box = makeOwnEl('div', 'agy-am-charter-preview');
   const top = makeOwnEl('div', 'agy-am-cp-top');
   top.append(

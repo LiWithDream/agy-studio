@@ -350,17 +350,27 @@ test('3. Passive update_steps milestones, set_goal set/clear, dismiss_v4_items, 
     writeTranscript(env.brainDir, primaryCid, stepsTranscript);
     writeTranscript(env.brainDir, subagentCid, stepsTranscript);
 
-    // Primary-only extraction vs subagent returns [], title dedup keeps latest status, cap 6
+    // Primary-only extraction vs subagent returns [], plan-level aggregation yields 2 coarse stages with subSteps
     assert.deepEqual(extractPassiveMilestones(subagentCid, env.paths), []);
     const msPrimary = extractPassiveMilestones(primaryCid, env.paths);
-    assert.equal(msPrimary.length, MAX_PASSIVE_MILESTONES);
-    assert.equal(msPrimary.find((m) => m.title === '阶段 2：存储层')?.status, 'done');
-    assert.equal(msPrimary.some((m) => m.title === '阶段 6：Learn 桥接' && m.status === 'active'), true);
+    assert.equal(msPrimary.length, 2, 'two distinct update_steps plans aggregate into 2 coarse stages');
+    assert.equal(msPrimary[0].source, 'update_steps_plan');
+    assert.equal(msPrimary[0].status, 'done');
+    assert.equal(msPrimary[1].status, 'active');
+    assert.ok(Array.isArray(msPrimary[1].subSteps) && msPrimary[1].subSteps.length === 4);
 
-    // Replacing an older plan drops superseded active/pending ghosts while preserving done phases,
-    // and enforces the cap of 6 across done + new incoming steps.
+    // Backwards-compatible raw mergePassiveMilestones: replacing an older plan drops superseded active/pending ghosts
+    // while preserving done phases, and enforces the cap of 6 across done + new incoming steps.
+    const rawSix = [
+      { title: '阶段 1：协议层', status: 'done', stepIdx: 2, updatedAtMs: 1000 },
+      { title: '阶段 2：存储层', status: 'done', stepIdx: 6, updatedAtMs: 2000 },
+      { title: '阶段 3：历史归档 A', status: 'done', stepIdx: 2, updatedAtMs: 1000 },
+      { title: '阶段 6：Learn 桥接', status: 'active', stepIdx: 6, updatedAtMs: 2000 },
+      { title: '阶段 7：UI 抽屉', status: 'pending', stepIdx: 6, updatedAtMs: 2000 },
+      { title: '阶段 8：端到端验收', status: 'pending', stepIdx: 6, updatedAtMs: 2000 },
+    ];
     const mergedDropGhosts = mergePassiveMilestones(
-      msPrimary,
+      rawSix,
       [{ title: '阶段 9：发布校验', status: 'active', stepIdx: 10, updatedAtMs: Date.now() }],
       [],
       MAX_PASSIVE_MILESTONES
@@ -370,7 +380,7 @@ test('3. Passive update_steps milestones, set_goal set/clear, dismiss_v4_items, 
     assert.equal(mergedDropGhosts.some((m) => m.title === '阶段 6：Learn 桥接'), false);
 
     const mergedCap = mergePassiveMilestones(
-      msPrimary,
+      rawSix,
       [
         { title: '阶段 9：发布校验', status: 'active', stepIdx: 10, updatedAtMs: Date.now() },
         { title: '阶段 10：灰度监控', status: 'pending', stepIdx: 10, updatedAtMs: Date.now() },
@@ -385,7 +395,7 @@ test('3. Passive update_steps milestones, set_goal set/clear, dismiss_v4_items, 
 
     const gitRoots = { topLevel: repo, mainRoot: repo };
     const built = syncAndBuildLineageCharter(primaryCid, env.paths, { gitRoots, persist: true });
-    assert.equal(built.milestones.length, 6);
+    assert.equal(built.milestones.length, 2);
     assert.equal(built.v4Items.length, 2);
 
     // set_goal set & explicit clear

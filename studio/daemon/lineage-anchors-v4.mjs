@@ -16,6 +16,35 @@ import { redactSensitiveText } from '../../core/shared/redact.mjs';
 import { withReadOnlyDb } from '../../core/shared/sqlite.mjs';
 import { parseTranscriptLine, transcriptPaths } from '../../core/shared/transcript.mjs';
 import { sanitizeUntrustedSummaryBlock, unwrapHandoffUserRequestLines } from './handoff-transcript.mjs';
+import {
+  MAX_EXPLICIT_MILESTONES,
+  MAX_PASSIVE_MILESTONES,
+  extractExplicitMilestones,
+  extractPassiveMilestones,
+  isExplicitMilestone,
+  isPlanFallbackMilestone,
+  mergeMilestones,
+  mergePassiveMilestones,
+  normalizeExplicitMilestone,
+  normalizeMilestoneStatus,
+  normalizePassiveMilestone,
+  pickPlanHeadline,
+} from './lineage-milestones.mjs';
+
+export {
+  MAX_EXPLICIT_MILESTONES,
+  MAX_PASSIVE_MILESTONES,
+  extractExplicitMilestones,
+  extractPassiveMilestones,
+  isExplicitMilestone,
+  isPlanFallbackMilestone,
+  mergeMilestones,
+  mergePassiveMilestones,
+  normalizeExplicitMilestone,
+  normalizeMilestoneStatus,
+  normalizePassiveMilestone,
+  pickPlanHeadline,
+};
 
 export const LINEAGE_V4_DIR_NAME = 'lineage-v4';
 export const CHARTER_SCHEMA_VERSION = 4;
@@ -103,7 +132,6 @@ export const V4_PER_KIND_STORAGE_CAPS = Object.freeze({
   quant_anchor: 10,
 });
 export const MAX_STORED_V4_ITEMS = 30;
-export const MAX_PASSIVE_MILESTONES = 6;
 export const REPO_PITFALL_TTL_MS = 72 * 3600 * 1000;
 export const MAX_REANCHOR_ITEMS = 6;
 export const MAX_REANCHOR_CHARS = 2200;
@@ -443,6 +471,31 @@ function checkMcpPayloadRejected(raw) {
   return /"ok"\s*:\s*false\b|"received"\s*:\s*false\b/i.test(text);
 }
 
+function collectTurnResultSteps(steps, plannerIdx, maxCount) {
+  const out = [];
+  for (let j = plannerIdx + 1; j < steps.length && out.length < maxCount; j += 1) {
+    const st = steps[j];
+    if (!st || typeof st !== 'object') continue;
+    if (st.type === 'PLANNER_RESPONSE' || st.type === 'USER_INPUT' || st.type === 'CHECKPOINT') break;
+    if (st.type === 'GENERIC' || st.type === 'TOOL_RESULT') out.push(st);
+  }
+  return out;
+}
+
+function isStepMcpRejected(st) {
+  if (!st || typeof st !== 'object') return false;
+  return Boolean(
+    st.isError === true ||
+    st.is_error === true ||
+    st.status === 'ERROR' ||
+    st.status === 'FAILED' ||
+    (st.type === 'TOOL_RESULT' && Boolean(st.error)) ||
+    checkMcpPayloadRejected(st.content) ||
+    checkMcpPayloadRejected(st.output) ||
+    checkMcpPayloadRejected(st.result)
+  );
+}
+
 function collectRejectedToolCallPositions(steps) {
   const rejectedPosByCallId = new Map();
   const mark = (callId, pos) => {
@@ -509,7 +562,9 @@ export function extractVerifiedAnchorNominations(cidRaw, paths = {}, opts = {}) 
       if (s.type !== 'PLANNER_RESPONSE' || !Array.isArray(s.tool_calls)) return;
       const stepIdx = Number.isInteger(s.step_index) && s.step_index >= 0 ? s.step_index : idx;
       const createdAtMs = s.created_at ? Date.parse(s.created_at) || nowMs : nowMs;
-      for (const tc of s.tool_calls) {
+      let turnResults = null;
+      for (let tcIdx = 0; tcIdx < s.tool_calls.length; tcIdx += 1) {
+        const tc = s.tool_calls[tcIdx];
         const args = extractAnchorRecordArgs(tc);
         if (!args) continue;
         const callId = typeof tc.id === 'string' && tc.id.trim() ? tc.id.trim().slice(0, 120) : '';
@@ -518,6 +573,14 @@ export function extractVerifiedAnchorNominations(cidRaw, paths = {}, opts = {}) 
         const kind = typeof args.kind === 'string' ? args.kind.trim() : '';
         if (callId && rejectedCallPos.has(callId) && rejectedCallPos.get(callId) >= idx) {
           seenCallIds.add(callId);
+          rejected.push({ reason: 'mcp_rejected', kind, stepIdx, callId });
+          continue;
+        }
+        if (turnResults === null) turnResults = collectTurnResultSteps(steps, idx, s.tool_calls.length);
+        const paired = turnResults[tcIdx];
+        const pairedHasCallId = Boolean(paired && (paired.tool_call_id || paired.call_id || paired.callId));
+        if (paired && (!callId || !pairedHasCallId) && isStepMcpRejected(paired)) {
+          if (callId) seenCallIds.add(callId);
           rejected.push({ reason: 'mcp_rejected', kind, stepIdx, callId });
           continue;
         }
@@ -539,164 +602,6 @@ export function extractVerifiedAnchorNominations(cidRaw, paths = {}, opts = {}) 
 
   const items = reduceV4ItemsWithRevisions(rawCandidates, { cid });
   return { ok: true, isPrimary: primaryCheck.isPrimary, primaryReason: primaryCheck.reason, items, rejected, evidenceWatermark: watermark };
-}
-
-/* ---------- B2. Passive Deterministic Milestone Extraction (`update_steps`) ---------- */
-const MILESTONE_STATUS_RANK = Object.freeze({ pending: 0, active: 1, failed: 2, done: 3 });
-
-function normalizeMilestoneStatus(rawStatus) {
-  const s = String(rawStatus || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
-  if (s === 'done' || s === 'completed') return 'done';
-  if (s === 'in_progress' || s === 'active' || s === 'running') return 'active';
-  if (s === 'pending' || s === 'todo' || s === 'not_started') return 'pending';
-  if (s === 'failed' || s === 'error') return 'failed';
-  return '';
-}
-
-function normalizeMilestoneTitleKey(title) {
-  return String(title || '').trim().toLowerCase().replace(/\s+/g, ' ').trim();
-}
-
-export function normalizePassiveMilestone(raw) {
-  if (!raw || typeof raw !== 'object') return null;
-  const title = cleanRedacted(raw.title ?? raw.Title ?? '', 140);
-  const status = normalizeMilestoneStatus(raw.status ?? raw.Status);
-  if (!title || !status) return null;
-  const normTitle = normalizeMilestoneTitleKey(title);
-  if (!normTitle) return null;
-  return {
-    id: `ms:${sha1Short(normTitle)}`,
-    title,
-    status,
-    source: 'update_steps',
-    stepIdx: Number.isFinite(Number(raw.stepIdx)) ? Math.max(0, Math.floor(Number(raw.stepIdx))) : 0,
-    updatedAtMs: Number(raw.updatedAtMs) > 0 ? Math.floor(Number(raw.updatedAtMs)) : 0,
-  };
-}
-
-export function mergePassiveMilestones(existingMilestones, incomingMilestones, dismissedIds = [], limit = MAX_PASSIVE_MILESTONES) {
-  const dismissedSet = dismissedIds instanceof Set ? dismissedIds : new Set(Array.isArray(dismissedIds) ? dismissedIds : []);
-  const cap = Math.max(1, Math.min(12, Math.floor(Number(limit) || MAX_PASSIVE_MILESTONES)));
-  const incomingNorm = (Array.isArray(incomingMilestones) ? incomingMilestones : [])
-    .map((m) => normalizePassiveMilestone(m))
-    .filter((m) => m && !dismissedSet.has(m.id));
-  const incomingKeys = new Set(incomingNorm.map((m) => normalizeMilestoneTitleKey(m.title)));
-  const hasIncoming = incomingNorm.length > 0;
-  const byTitle = new Map();
-  const absorb = (arr, isIncoming) => {
-    for (let i = 0; i < (Array.isArray(arr) ? arr.length : 0); i += 1) {
-      const norm = isIncoming ? arr[i] : normalizePassiveMilestone(arr[i]);
-      if (!norm || dismissedSet.has(norm.id)) continue;
-      const key = normalizeMilestoneTitleKey(norm.title);
-      // Drop superseded non-done ghost steps from replaced older plans once a newer plan is active.
-      if (!isIncoming && hasIncoming && !incomingKeys.has(key) && norm.status !== 'done') continue;
-      const prev = byTitle.get(key);
-      if (!prev) {
-        byTitle.set(key, { ms: norm, isIncoming, seq: i });
-        continue;
-      }
-      const stepBetter = norm.stepIdx > prev.ms.stepIdx;
-      const stepEqual = norm.stepIdx === prev.ms.stepIdx;
-      const tsBetter = stepEqual && norm.updatedAtMs > prev.ms.updatedAtMs;
-      const tsEqual = stepEqual && norm.updatedAtMs === prev.ms.updatedAtMs;
-      const rankBetter = tsEqual && (MILESTONE_STATUS_RANK[norm.status] ?? 0) > (MILESTONE_STATUS_RANK[prev.ms.status] ?? 0);
-      const preferIncoming = tsEqual && (MILESTONE_STATUS_RANK[norm.status] ?? 0) === (MILESTONE_STATUS_RANK[prev.ms.status] ?? 0) && isIncoming;
-      if (stepBetter || tsBetter || rankBetter || preferIncoming) {
-        byTitle.set(key, { ms: norm, isIncoming, seq: i });
-      }
-    }
-  };
-  absorb(existingMilestones, false);
-  absorb(incomingNorm, true);
-
-  const entries = [...byTitle.values()];
-  if (entries.length <= cap) {
-    return entries
-      .sort((a, b) => (a.ms.stepIdx - b.ms.stepIdx) || (a.ms.updatedAtMs - b.ms.updatedAtMs) || (a.seq - b.seq) || a.ms.id.localeCompare(b.ms.id))
-      .map((e) => e.ms);
-  }
-  const activeOrFailed = entries.filter((e) => e.ms.status === 'active' || e.ms.status === 'failed')
-    .sort((a, b) => (b.ms.stepIdx - a.ms.stepIdx) || (a.seq - b.seq));
-  const pending = entries.filter((e) => e.ms.status === 'pending')
-    .sort((a, b) => (b.ms.stepIdx - a.ms.stepIdx) || (a.seq - b.seq));
-  const done = entries.filter((e) => e.ms.status === 'done')
-    .sort((a, b) => (b.ms.stepIdx - a.ms.stepIdx) || (b.ms.updatedAtMs - a.ms.updatedAtMs) || (b.seq - a.seq));
-  const picked = [...activeOrFailed, ...pending, ...done].slice(0, cap);
-  return picked
-    .sort((a, b) => (a.ms.stepIdx - b.ms.stepIdx) || (a.ms.updatedAtMs - b.ms.updatedAtMs) || (a.seq - b.seq) || a.ms.id.localeCompare(b.ms.id))
-    .map((e) => e.ms);
-}
-
-export function extractPassiveMilestones(cidRaw, paths = {}, opts = {}) {
-  const cid = getSafeCid(cidRaw);
-  if (!cid) return [];
-  const primaryCheck = opts.verifyPrimary === false
-    ? { ok: true, isPrimary: true, reason: 'skipped_by_opt' }
-    : verifyPrimaryParentChat(cid, { conversationsDir: opts.conversationsDir || paths?.conversationsDir, assumePrimaryForTest: opts.assumePrimaryForTest });
-  if (!primaryCheck.isPrimary) return [];
-
-  const tfPath = transcriptPaths(cid, { brainDir: opts.brainDir || paths?.brainDir })?.full || '';
-  const { lines } = readBoundedHeadTailLines(tfPath);
-  if (lines.length === 0) return [];
-  const nowMs = Number(opts.now) > 0 ? Math.floor(Number(opts.now)) : Date.now();
-  const byTitle = new Map();
-  let planSeq = 0;
-  let latestPlanKeys = new Set();
-
-  for (let idx = 0; idx < lines.length; idx += 1) {
-    if (!lines[idx].includes('update_steps')) continue;
-    const step = parseTranscriptLine(lines[idx]);
-    if (!step || step.type !== 'PLANNER_RESPONSE' || !Array.isArray(step.tool_calls)) continue;
-    const stepIdx = Number.isInteger(step.step_index) && step.step_index >= 0 ? step.step_index : idx;
-    const updatedAtMs = step.created_at ? Date.parse(step.created_at) || nowMs : nowMs;
-    for (const tc of step.tool_calls) {
-      const name = String(tc?.name || '').trim();
-      if (name !== 'update_steps' && !/:update_steps$/i.test(name)) continue;
-      const args = parseJsonObj(tc.args ?? tc.arguments);
-      const rawSteps = Array.isArray(args?.steps) ? args.steps : Array.isArray(args?.Steps) ? args.Steps : [];
-      if (rawSteps.length === 0) continue;
-      planSeq += 1;
-      const curKeys = new Set();
-      rawSteps.forEach((rawSt, orderInPlan) => {
-        const ms = normalizePassiveMilestone({
-          title: rawSt?.title ?? rawSt?.Title ?? '',
-          status: rawSt?.status ?? rawSt?.Status ?? '',
-          stepIdx,
-          updatedAtMs,
-        });
-        if (!ms) return;
-        const normTitle = normalizeMilestoneTitleKey(ms.title);
-        curKeys.add(normTitle);
-        byTitle.set(normTitle, { ms, planSeq, orderInPlan });
-      });
-      if (curKeys.size > 0) latestPlanKeys = curKeys;
-    }
-  }
-
-  if (byTitle.size === 0) return [];
-  const allEntries = [...byTitle.entries()].map(([key, val]) => ({ key, ...val, inLatest: latestPlanKeys.has(key) }));
-  const latestActive = allEntries.filter((e) => e.inLatest && (e.ms.status === 'active' || e.ms.status === 'failed'))
-    .sort((a, b) => a.orderInPlan - b.orderInPlan);
-  const latestPending = allEntries.filter((e) => e.inLatest && e.ms.status === 'pending')
-    .sort((a, b) => a.orderInPlan - b.orderInPlan);
-  const latestDone = allEntries.filter((e) => e.inLatest && e.ms.status === 'done')
-    .sort((a, b) => a.orderInPlan - b.orderInPlan);
-  const archivedDone = allEntries.filter((e) => !e.inLatest && e.ms.status === 'done')
-    .sort((a, b) => (b.planSeq - a.planSeq) || (b.ms.stepIdx - a.ms.stepIdx) || (b.orderInPlan - a.orderInPlan));
-
-  const picked = [];
-  const seen = new Set();
-  for (const bucket of [latestActive, latestPending, latestDone, archivedDone]) {
-    for (const entry of bucket) {
-      if (picked.length >= MAX_PASSIVE_MILESTONES) break;
-      if (seen.has(entry.key)) continue;
-      seen.add(entry.key);
-      picked.push(entry);
-    }
-    if (picked.length >= MAX_PASSIVE_MILESTONES) break;
-  }
-  picked.sort((a, b) => (a.planSeq - b.planSeq) || (a.orderInPlan - b.orderInPlan) || a.ms.id.localeCompare(b.ms.id));
-  return picked.map((e) => e.ms);
 }
 
 /* ---------- C. Local Active-Worktree Static Rule Dedup ---------- */
@@ -982,6 +887,21 @@ export function diffItemsAgainstCheckpoint(items, checkpointText = '') {
 
 export const getReanchorPacketFilePath = (cidRaw, stateDir) => v4SubPath(stateDir, 'reanchor', getSafeCid(cidRaw));
 
+function formatActiveMilestoneForPacket(raw, dismissedSet) {
+  if (!raw || typeof raw !== 'object' || !isExplicitMilestone(raw)) return null;
+  const norm = normalizeExplicitMilestone(raw);
+  if (!norm || norm.status !== 'active' || dismissedSet.has(norm.id)) return null;
+  return {
+    id: norm.id,
+    stageKey: norm.stageKey || '',
+    title: norm.title,
+    detail: norm.detail || '',
+    evidenceRef: norm.evidenceRef || '',
+    status: 'active',
+    source: 'milestone_record',
+  };
+}
+
 export function publishPostCompactionReanchorPacket(cidRaw, doc, paths = {}, opts = {}) {
   const cid = getSafeCid(cidRaw);
   if (!cid || !paths?.stateDir) return null;
@@ -1006,6 +926,12 @@ export function publishPostCompactionReanchorPacket(cidRaw, doc, paths = {}, opt
   const activeItems = [...filteredActive]
     .sort((a, b) => ((KIND_PRIORITY[a.kind] ?? 9) - (KIND_PRIORITY[b.kind] ?? 9)) || ((Number(b.stepIdx) || 0) - (Number(a.stepIdx) || 0)) || ((Number(b.createdAtMs) || 0) - (Number(a.createdAtMs) || 0)))
     .slice(0, 12);
+  const rawActiveMs = opts.activeMilestone !== undefined
+    ? opts.activeMilestone
+    : Array.isArray(doc?.milestones)
+      ? doc.milestones.find((m) => m?.source === 'milestone_record' && m?.status === 'active' && !dismissedSet.has(m.id)) || null
+      : null;
+  const activeMilestone = formatActiveMilestoneForPacket(rawActiveMs, dismissedSet);
   const cp = readLatestCompletedCheckpoint(cid, paths, opts);
   const diffed = diffItemsAgainstCheckpoint(filteredActive, cp.checkpointText);
   const charterVersion = Number(doc?.version) || 0;
@@ -1016,6 +942,7 @@ export function publishPostCompactionReanchorPacket(cidRaw, doc, paths = {}, opt
     completedCheckpointIdx: cp.completedCheckpointIdx, ...(cp.completedCount > 0 ? { compactionCount: cp.completedCount } : {}),
     checkpointDigest: cp.checkpointDigest, evidenceWatermark: String(opts.evidenceWatermark || ''),
     memoryVersion: charterVersion, tokenEstimate: diffed.tokenEstimate, items: diffed.items, activeItems,
+    activeMilestone,
     publishedAtMs: Number(opts.now) > 0 ? Math.floor(Number(opts.now)) : Date.now(),
   };
   const filePath = getReanchorPacketFilePath(cid, paths.stateDir);
@@ -1240,6 +1167,49 @@ export function dismissRepoPitfall(repoRoot, idRaw, paths = {}, opts = {}) {
   try { writeJsonAtomicSafe(filePath, persistDoc); }
   catch (err) { return { ok: false, error: String(err?.message || err).slice(0, 120) }; }
   return { ok: true, repoHash, id, remainingCount: nextItems.length };
+}
+
+export function dismissRepoPitfalls(repoRoot, rawIds, paths = {}, opts = {}) {
+  const cleanIds = [...new Set(
+    (Array.isArray(rawIds) ? rawIds : [])
+      .map((x) => (typeof x === 'string' ? x.trim().slice(0, 120) : ''))
+      .filter(Boolean)
+  )];
+  if (cleanIds.length === 0) return { ok: false, error: 'missing_pitfall_ids' };
+  const { mainRoot, repoHash } = resolveCanonicalRepoKey(repoRoot);
+  if (!repoHash || !paths?.stateDir) return { ok: false, error: 'missing_repo_root' };
+  const filePath = v4SubPath(paths.stateDir, 'repo-pitfalls', repoHash);
+  const nowMs = Number(opts.now) > 0 ? Math.floor(Number(opts.now)) : Date.now();
+  const state = loadPrunedRepoPitfalls(filePath, mainRoot, nowMs);
+  const idSet = new Set(cleanIds);
+  const dismissedSet = new Set(state.dismissedIds);
+  let newlyDismissed = 0;
+  const nextDismissedStatements = { ...state.dismissedStatements };
+  for (const id of cleanIds) {
+    if (!dismissedSet.has(id)) {
+      dismissedSet.add(id);
+      newlyDismissed += 1;
+    }
+    const matched = state.live.find((it) => it.id === id) || state.rawItems.find((it) => it && it.id === id);
+    if (matched?.statement) nextDismissedStatements[id] = cleanRedacted(matched.statement, 240);
+  }
+  const dismissedIds = [...dismissedSet].slice(-MAX_DISMISSED);
+  const dismissedStatements = normalizeDismissedStatementsMap(nextDismissedStatements);
+  const nextItems = state.live.filter((it) => !idSet.has(it.id));
+  const persistDoc = {
+    schema: 4, repoRoot: mainRoot, items: nextItems, dismissedIds,
+    ...(Object.keys(dismissedStatements).length > 0 ? { dismissedStatements } : {}),
+  };
+  try { writeJsonAtomicSafe(filePath, persistDoc); }
+  catch (err) { return { ok: false, error: String(err?.message || err).slice(0, 120) }; }
+  const removedLiveCount = state.live.length - nextItems.length;
+  return {
+    ok: true,
+    repoHash,
+    dismissedCount: Math.max(removedLiveCount, newlyDismissed),
+    remainingCount: nextItems.length,
+    items: nextItems,
+  };
 }
 
 export function escortRepoPitfallsForChat(cidRaw, repoRoot, ids, paths = {}, opts = {}) {

@@ -116,22 +116,38 @@ test('anchor-guard.mjs fast-path lazy dispatch skips reanchor, pulse-adoption & 
     {}
   );
 
-  // Verify node:sqlite is NOT loaded during import + PreToolUse + non-anchor PostToolUse
+  // Verify node:sqlite is NOT loaded during import of sqlite.mjs, anchor-guard (incl. Stop without .db & readCompactionGenerationCount without .db), or compact-check fast path
+  const sqliteUrl = pathToFileURL(path.join(REPO, 'core', 'shared', 'sqlite.mjs')).href;
   const guardUrl = pathToFileURL(path.join(REPO, 'studio', 'plugin', 'maga-anchors', 'hooks', 'anchor-guard.mjs')).href;
+  const compactUrl = pathToFileURL(path.join(REPO, 'studio', 'plugin', 'maga-auto-compact', 'hooks', 'compact-check.mjs')).href;
   const sqliteCheck = execFileSync(
     process.execPath,
     [
       '--input-type=module',
       '-e',
-      `import { evaluateLocksPreToolUse, evaluateActionLoopPostToolUse } from ${JSON.stringify(guardUrl)};
-       evaluateLocksPreToolUse({ hookEventName: 'PreToolUse', conversationId: 'conv_nosql_1', cwd: ${JSON.stringify(tmp)}, toolCall: { name: 'read_file', args: {} } }, { stateDir: ${JSON.stringify(stateDir)}, pluginDataDir: ${JSON.stringify(pluginDataDir)} });
-       evaluateActionLoopPostToolUse({ hookEventName: 'PostToolUse', conversationId: 'conv_nosql_1', cwd: ${JSON.stringify(tmp)}, toolCall: { name: 'run_command', args: { CommandLine: 'echo ok' } }, toolResult: { output: 'ok' } }, { stateDir: ${JSON.stringify(stateDir)}, pluginDataDir: ${JSON.stringify(pluginDataDir)} });
+      `import { getDatabaseSync, inspectSqliteFiles } from ${JSON.stringify(sqliteUrl)};
+       import { evaluateLocksPreToolUse, evaluateActionLoopPostToolUse, evaluateStopBoundary, readCompactionGenerationCount } from ${JSON.stringify(guardUrl)};
+       import { evaluateCompactHookEvent, readConversationContextSnapshot } from ${JSON.stringify(compactUrl)};
+       const opts = { stateDir: ${JSON.stringify(stateDir)}, pluginDataDir: ${JSON.stringify(pluginDataDir)}, conversationsDir: ${JSON.stringify(path.join(tmp, 'conversations'))} };
+       inspectSqliteFiles(${JSON.stringify(path.join(tmp, 'missing.db'))});
+       evaluateLocksPreToolUse({ hookEventName: 'PreToolUse', conversationId: 'conv_nosql_1', cwd: ${JSON.stringify(tmp)}, toolCall: { name: 'read_file', args: {} } }, opts);
+       evaluateActionLoopPostToolUse({ hookEventName: 'PostToolUse', conversationId: 'conv_nosql_1', cwd: ${JSON.stringify(tmp)}, toolCall: { name: 'run_command', args: { CommandLine: 'echo ok' } }, toolResult: { output: 'ok' } }, opts);
+       evaluateStopBoundary({ hookEventName: 'Stop', conversationId: 'conv_nosql_1' }, opts);
+       readCompactionGenerationCount('conv_nosql_1', opts);
+       evaluateCompactHookEvent({ hookEventName: 'Stop', conversationId: 'conv_nosql_1', stopReason: 'TOOL_CALL' }, opts);
+       readConversationContextSnapshot('conv_nosql_1', opts);
        const sqliteLoads = (process.moduleLoadList || []).filter((x) => /sqlite/i.test(x));
-       console.log(JSON.stringify(sqliteLoads));`,
+       console.log(JSON.stringify({ sqliteLoads, hasGetter: typeof getDatabaseSync === 'function' }));`,
     ],
     { encoding: 'utf8' }
   ).trim();
-  assert.deepEqual(JSON.parse(sqliteCheck), [], 'anchor-guard fast paths must not eagerly load node:sqlite');
+  const parsedSqliteCheck = JSON.parse(sqliteCheck);
+  assert.equal(parsedSqliteCheck.hasGetter, true);
+  assert.deepEqual(
+    parsedSqliteCheck.sqliteLoads,
+    [],
+    'sqlite.mjs import and anchor-guard/compact-check fast/missing-db paths must never eagerly load node:sqlite'
+  );
 });
 
 test('git-guard.mjs fast-path lazy dispatch skips t0-guards & secret-scanner on non-matching tools, edit_file & SessionStart', (t) => {
@@ -190,6 +206,13 @@ test('maga-anchors adoption matching handles prefixed MCP tool names, hooks.json
   assert.equal(isAnchorRecordToolCall({ name: 'mcp_maga-anchors_anchor_record' }), true);
   assert.equal(isAnchorRecordToolCall({ name: 'mcp_maga-anchors_maga-anchors_anchor_record' }), true);
   assert.equal(isAnchorRecordToolCall({ name: 'default_api:mcp_maga-anchors_maga-anchors_anchor_record' }), true);
+  assert.equal(isAnchorRecordToolCall({ name: 'maga-anchors:anchor_record' }), true);
+  assert.equal(isAnchorRecordToolCall({ name: 'maga-anchors/anchor_record' }), true);
+  assert.equal(isAnchorRecordToolCall({ name: 'maga-anchors.anchor_record' }), true);
+  // Negative tests: foreign servers or unrelated suffixes must NOT match
+  assert.equal(isAnchorRecordToolCall({ name: 'mcp_other-server_anchor_record' }), false);
+  assert.equal(isAnchorRecordToolCall({ name: 'foo_anchor_record' }), false);
+  assert.equal(isAnchorRecordToolCall({ name: 'other:anchor_record' }), false);
   assert.equal(
     isAnchorRecordToolCall({ name: 'call_mcp_tool', args: { ServerName: 'maga-anchors', ToolName: 'anchor_record' } }),
     true
@@ -335,6 +358,18 @@ test('uninstall.ps1 nvm/fnm lookup parity, maga-codex plan visibility & reconcil
   const installRes = reconcileCodexPlugin({ codexPluginEnabled: true }, { pluginsDir });
   assert.equal(installRes.ok, true);
   assert.equal(installRes.installed, true);
+  assert.equal(isCodexPluginInstalled({ pluginsDir }), true);
+
+  // Failed removal must NOT report pruned: true
+  const failedRemoveRes = reconcileCodexPlugin(
+    { codexPluginEnabled: false },
+    {
+      pluginsDir,
+      syncCodexFn: () => ({ ok: false, error: 'rm_failed', installed: true }),
+    }
+  );
+  assert.equal(failedRemoveRes.ok, false);
+  assert.equal(failedRemoveRes.pruned, false, 'failed codex plugin removal must never report pruned: true');
   assert.equal(isCodexPluginInstalled({ pluginsDir }), true);
 
   const pruneRes = reconcileCodexPlugin({ codexPluginEnabled: false }, { pluginsDir });

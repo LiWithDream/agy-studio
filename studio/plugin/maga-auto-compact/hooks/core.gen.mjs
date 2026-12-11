@@ -1,4 +1,4 @@
-// @generated from core/shared@6636596f5c01d3ef4db78103789e8a2f7bb3e42e DO NOT EDIT
+// @generated from core/shared@344f759ef2c2f48aa6259d8c18ab8c27fa7ba454 DO NOT EDIT
 // core/shared/auto-compact-core.mjs
 import os from "node:os";
 import path from "node:path";
@@ -247,7 +247,6 @@ function getDatabaseSync() {
   }
   return cachedDatabaseSync;
 }
-var DatabaseSync = /* @__PURE__ */ getDatabaseSync();
 function inspectSqliteFiles(dbPath) {
   let stat;
   try {
@@ -695,10 +694,10 @@ function getArgIgnoreCase(argsObj, keyLower) {
 }
 function withStepsTable(cid, opts, requireCols, fn) {
   const safeCid = typeof cid === "string" ? cid.trim() : "";
-  if (!SAFE_CID_RE.test(safeCid) || !DatabaseSync) return null;
+  if (!SAFE_CID_RE.test(safeCid)) return null;
   const dbPath = path.join(resolveConversationsDir(opts), `${path.basename(safeCid)}.db`);
   const meta = inspectSqliteFiles(dbPath);
-  if (!meta) return null;
+  if (!meta || !getDatabaseSync()) return null;
   try {
     return withReadOnlyDb(dbPath, (db) => {
       const hasSteps = Boolean(
@@ -757,7 +756,7 @@ function classifyQuietBoundary(cid, prefs = {}, opts = {}) {
     }
     return { quiet: true, reason: "no_db", activeCount: 0, checkpointCount: 0 };
   }
-  if (!DatabaseSync) {
+  if (!getDatabaseSync()) {
     if (opts.requireDb) {
       return { quiet: false, reason: "sqlite_unavailable", activeCount: 0, checkpointCount: 0 };
     }
@@ -991,7 +990,6 @@ function writeJsonAtomic(filePath, obj, opts) {
 `, opts);
 }
 export {
-  DatabaseSync,
   clampInt,
   classifyQuietBoundary,
   computeMinEffectiveWaitSec,
@@ -1000,6 +998,7 @@ export {
   extractPlannerResponseTextFromStepPayload,
   extractToolCallFromStep,
   findHallucinatedSystemTailIndex,
+  getDatabaseSync,
   getSafeCid,
   normalizeScheduleArgs,
   parseGenMetadataContextRow,

@@ -16,8 +16,6 @@ export function getDatabaseSync() {
   return cachedDatabaseSync;
 }
 
-export const DatabaseSync = /* @__PURE__ */ getDatabaseSync();
-
 export function inspectSqliteFiles(dbPath) {
   let stat;
   try {

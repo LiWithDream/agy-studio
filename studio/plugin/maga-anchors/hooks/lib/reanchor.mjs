@@ -1187,11 +1187,14 @@ export function hasRecordedNominationInEpoch(safeCid, paths, state, epochKey) {
   return false;
 }
 
+const ANCHOR_RECORD_DIRECT_TOOL_RE =
+  /^(?:(?:default_api:)?(?:mcp_maga-anchors(?:_maga-anchors)?_anchor_record|maga-anchors[:/.]anchor_record)|anchor_record)$/;
+
 export function isAnchorRecordToolCall(toolCall) {
   if (!toolCall || typeof toolCall !== 'object') return false;
   const name = String(toolCall.name || '').trim().toLowerCase();
   if (!name) return false;
-  if (name === 'anchor_record' || /(?:^|[_:/-])anchor_record$/.test(name)) return true;
+  if (ANCHOR_RECORD_DIRECT_TOOL_RE.test(name)) return true;
   if (name === 'call_mcp_tool') {
     let args = toolCall.args ?? toolCall.arguments;
     if (typeof args === 'string') {

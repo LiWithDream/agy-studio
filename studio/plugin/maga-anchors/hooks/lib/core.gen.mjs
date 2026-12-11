@@ -1,4 +1,4 @@
-// @generated from core/shared@bcdb3c0d447896982183520e8867586fd45d733d DO NOT EDIT
+// @generated from core/shared@d85fee2057927f4c81f7ae055a8fbe3ca207def8 DO NOT EDIT
 // core/shared/anchor-paths.mjs
 import fs3 from "node:fs";
 import os2 from "node:os";
@@ -653,10 +653,10 @@ function loadConvAnchorState(pluginDataDir, cid, fallbackAnchorsDataDir = "") {
 }
 function readCompactionGenerationCount(cid, opts = {}) {
   const safeCid = getSafeCid(cid);
-  if (!safeCid || !getDatabaseSync()) return 0;
+  if (!safeCid) return 0;
   const { conversationsDir } = resolveAnchorPaths(opts);
   const dbPath = path3.join(conversationsDir, `${safeCid}.db`);
-  if (!fs3.existsSync(dbPath)) return 0;
+  if (!fs3.existsSync(dbPath) || !getDatabaseSync()) return 0;
   try {
     return withReadOnlyDb(dbPath, (db) => {
       try {

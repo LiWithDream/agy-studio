@@ -50,8 +50,10 @@ function getDatabaseSync() {
 export function evaluateHighWaterCaptureNudge(...args) { return loadModSync('reanchor').evaluateHighWaterCaptureNudge(...args); }
 export function evaluateOptInRepoEscort(...args) { return loadModSync('reanchor').evaluateOptInRepoEscort(...args); }
 export function evaluatePostCompactionReanchor(...args) { return loadModSync('reanchor').evaluatePostCompactionReanchor(...args); }
+const ANCHOR_RECORD_DIRECT_TOOL_RE =
+  /^(?:(?:default_api:)?(?:mcp_maga-anchors(?:_maga-anchors)?_anchor_record|maga-anchors[:/.]anchor_record)|anchor_record)$/;
 function mayBeAnchorRecordTool(toolName) {
-  return toolName === 'call_mcp_tool' || toolName === 'anchor_record' || /(?:^|[_:/-])anchor_record$/.test(toolName);
+  return toolName === 'call_mcp_tool' || ANCHOR_RECORD_DIRECT_TOOL_RE.test(toolName);
 }
 
 const FILE_EDIT_TOOLS = new Set(['edit_file', 'write_file', 'write_to_file', 'replace_file_content', 'multi_replace_file_content']);
@@ -1110,10 +1112,10 @@ function readConversationDbInfo(cid, payload = null, opts = {}, { includeCompact
     const rawParent = String(payload.parentConversationId || payload.parent_conversation_id || '').trim();
     if (payload.isSubagent === true || (rawParent && rawParent !== safeCid)) return { isChild: true, sqlGen: 0 };
   }
-  const DatabaseSyncImpl = opts.DatabaseSyncImpl || getDatabaseSync();
-  if (!DatabaseSyncImpl) return { isChild: false, sqlGen: 0 };
   const dbPath = path.join(resolveAnchorPaths(opts).conversationsDir, `${safeCid}.db`);
   if (!fs.existsSync(dbPath)) return { isChild: false, sqlGen: 0 };
+  const DatabaseSyncImpl = opts.DatabaseSyncImpl || getDatabaseSync();
+  if (!DatabaseSyncImpl) return { isChild: false, sqlGen: 0 };
   let db = null;
   try {
     db = new DatabaseSyncImpl(dbPath, { readOnly: true, timeout: includeCompactionGen ? 40 : 30 });

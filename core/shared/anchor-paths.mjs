@@ -333,10 +333,10 @@ export function loadConvAnchorState(pluginDataDir, cid, fallbackAnchorsDataDir =
 
 export function readCompactionGenerationCount(cid, opts = {}) {
   const safeCid = getSafeCid(cid);
-  if (!safeCid || !getDatabaseSync()) return 0;
+  if (!safeCid) return 0;
   const { conversationsDir } = resolveAnchorPaths(opts);
   const dbPath = path.join(conversationsDir, `${safeCid}.db`);
-  if (!fs.existsSync(dbPath)) return 0;
+  if (!fs.existsSync(dbPath) || !getDatabaseSync()) return 0;
   try {
     return withReadOnlyDb(dbPath, (db) => {
       try {

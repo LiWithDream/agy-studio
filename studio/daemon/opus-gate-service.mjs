@@ -17,7 +17,7 @@ import {
   writeAtomicUtf8,
 } from '../../core/daemon/env.mjs';
 import {
-  DatabaseSync,
+  getDatabaseSync,
   inspectSqliteFiles,
   withReadOnlySqlite,
 } from '../../core/shared/sqlite-readonly.mjs';
@@ -46,7 +46,7 @@ export function clearSubagentDbCache() {
  */
 export function isSubagentConversationFromDb(cid, opts = {}) {
   const safeCid = typeof cid === 'string' ? cid.trim() : '';
-  const dbCtor = opts.DatabaseSyncImpl || DatabaseSync;
+  const dbCtor = opts.DatabaseSyncImpl || getDatabaseSync();
   if (!safeCid || !SAFE_CID_RE.test(safeCid) || !dbCtor) return false;
   const conversationsDir =
     opts.conversationsDir ||

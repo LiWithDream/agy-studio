@@ -319,7 +319,7 @@ test('createRpcClient retries once with registered legacy alias on unknown_actio
   );
 });
 
-test('studio-prefs supersedes pending retry timer when a newer patch arrives', async () => {
+test('studio-prefs supersedes pending retry timer when a newer patch arrives', async (t) => {
   const { JSDOM } = await import('jsdom');
   const { createStudioPrefsRuntime } = await import('../studio/modules/studio-prefs.mjs');
   const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1/' });
@@ -327,17 +327,30 @@ test('studio-prefs supersedes pending retry timer when a newer patch arrives', a
   globalThis.window = dom.window;
   globalThis.document = dom.window.document;
   globalThis.localStorage = dom.window.localStorage;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const savedWrites = [];
   let attempt = 0;
   let latestSaved = { showEffortBar: true, updatedAt: 1 };
+  let resolveFirstAttempt;
+  let resolveSecondAttempt;
+  const firstAttemptDone = new Promise((resolve) => {
+    resolveFirstAttempt = resolve;
+  });
+  const secondAttemptDone = new Promise((resolve) => {
+    resolveSecondAttempt = resolve;
+  });
   dom.window.__agProjectCall = async (action, payload) => {
     if (action === 'studio.prefs.get') return { ok: true, prefs: latestSaved };
     if (action === 'studio.prefs.save') {
       attempt += 1;
       const val = payload.replace ? payload.prefs?.showEffortBar : payload.showEffortBar;
       savedWrites.push(val);
-      if (attempt === 1) return { ok: false, error: 'rpc_timeout' };
+      if (attempt === 1) {
+        resolveFirstAttempt();
+        return { ok: false, error: 'rpc_timeout' };
+      }
       latestSaved = { showEffortBar: val, updatedAt: payload.updatedAt };
+      resolveSecondAttempt();
       return { ok: true, prefs: latestSaved };
     }
     return { ok: true };
@@ -345,13 +358,19 @@ test('studio-prefs supersedes pending retry timer when a newer patch arrives', a
   const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { showEffortBar: true, updatedAt: 1 } });
   try {
     studioPrefs.patch({ showEffortBar: false }, { immediate: true });
-    await new Promise((r) => setTimeout(r, 30));
+    await firstAttemptDone;
+    // Allow sendSaveRpc's .then handler to schedule the 450ms retryTimer deterministically.
+    await Promise.resolve();
+    await Promise.resolve();
     studioPrefs.patch({ showEffortBar: true }, { immediate: true });
-    await new Promise((r) => setTimeout(r, 520));
+    await secondAttemptDone;
+    t.mock.timers.tick(520);
+    await Promise.resolve();
     assert.deepEqual(savedWrites, [false, true], 'superseded retry must not replay stale false after newer true');
     assert.equal(studioPrefs.get().showEffortBar, true);
   } finally {
     studioPrefs.dispose();
+    t.mock.timers.reset();
     globalThis.window = saved.window;
     globalThis.document = saved.document;
     globalThis.localStorage = saved.localStorage;

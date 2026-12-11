@@ -3,7 +3,7 @@ import path from 'node:path';
 import { findHallucinatedSystemTailIndex } from '../../studio/shared/eos-leak-guard.mjs';
 import { SAFE_CID_RE } from './cid.mjs';
 import { parseProtoFields, parseProtoFieldsLast as parseProto, readUtf8 } from './proto-wire.mjs';
-import { DatabaseSync, inspectSqliteFiles, withReadOnlyDb } from './sqlite.mjs';
+import { getDatabaseSync, inspectSqliteFiles, withReadOnlyDb } from './sqlite.mjs';
 
 export { findHallucinatedSystemTailIndex };
 
@@ -470,10 +470,10 @@ function getArgIgnoreCase(argsObj, keyLower) {
 
 function withStepsTable(cid, opts, requireCols, fn) {
   const safeCid = typeof cid === 'string' ? cid.trim() : '';
-  if (!SAFE_CID_RE.test(safeCid) || !DatabaseSync) return null;
+  if (!SAFE_CID_RE.test(safeCid)) return null;
   const dbPath = path.join(resolveConversationsDir(opts), `${path.basename(safeCid)}.db`);
   const meta = inspectSqliteFiles(dbPath);
-  if (!meta) return null;
+  if (!meta || !getDatabaseSync()) return null;
   try {
     return withReadOnlyDb(dbPath, (db) => {
       const hasSteps = Boolean(
@@ -556,7 +556,7 @@ export function classifyQuietBoundary(cid, prefs = {}, opts = {}) {
     }
     return { quiet: true, reason: 'no_db', activeCount: 0, checkpointCount: 0 };
   }
-  if (!DatabaseSync) {
+  if (!getDatabaseSync()) {
     if (opts.requireDb) {
       return { quiet: false, reason: 'sqlite_unavailable', activeCount: 0, checkpointCount: 0 };
     }

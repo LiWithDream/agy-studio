@@ -2,9 +2,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { DatabaseSync, inspectSqliteFiles } from './sqlite.mjs';
+import { getDatabaseSync, inspectSqliteFiles } from './sqlite.mjs';
 
-export { DatabaseSync, inspectSqliteFiles };
+export { getDatabaseSync, inspectSqliteFiles };
 
 let uncTmpSeq = 0;
 
@@ -38,10 +38,11 @@ export function withReadOnlySqlite(
     platform = process.platform,
     forceTempCopy = false,
     tmpDir = os.tmpdir(),
-    DatabaseSyncImpl = DatabaseSync,
+    DatabaseSyncImpl,
   } = {}
 ) {
-  if (!DatabaseSyncImpl) throw new Error('sqlite_unavailable');
+  const DbCtor = DatabaseSyncImpl === undefined ? getDatabaseSync() : DatabaseSyncImpl;
+  if (!DbCtor) throw new Error('sqlite_unavailable');
   const requestedTimeout = Number(timeoutMs);
   const timeout = Number.isFinite(requestedTimeout)
     ? Math.max(0, Math.trunc(requestedTimeout))
@@ -65,7 +66,7 @@ export function withReadOnlySqlite(
           } catch {}
         }
       }
-      tmpDb = new DatabaseSyncImpl(tmpBase, options);
+      tmpDb = new DbCtor(tmpBase, options);
       if (timeout > 0) {
         try {
           tmpDb.exec(`PRAGMA busy_timeout = ${timeout}`);
@@ -95,7 +96,7 @@ export function withReadOnlySqlite(
     const location = pathToFileURL(dbPath);
     location.searchParams.set('immutable', '1');
     try {
-      db = new DatabaseSyncImpl(location, options);
+      db = new DbCtor(location, options);
     } catch (error) {
       if (!walTolerant) throw error;
     }
@@ -104,7 +105,7 @@ export function withReadOnlySqlite(
   }
   try {
     if (!db) {
-      db = new DatabaseSyncImpl(dbPath, options);
+      db = new DbCtor(dbPath, options);
       db.exec(`PRAGMA busy_timeout = ${timeout}`);
     }
     return fn(db);

@@ -4,10 +4,19 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export let DatabaseSync;
-try {
-  ({ DatabaseSync } = createRequire(import.meta.url)('node:sqlite'));
-} catch {}
+let cachedDatabaseSync;
+let databaseSyncLoaded = false;
+
+export function getDatabaseSync() {
+  if (databaseSyncLoaded) return cachedDatabaseSync;
+  databaseSyncLoaded = true;
+  try {
+    ({ DatabaseSync: cachedDatabaseSync } = createRequire(import.meta.url)('node:sqlite'));
+  } catch {
+    cachedDatabaseSync = undefined;
+  }
+  return cachedDatabaseSync;
+}
 
 let tempCopySeq = 0;
 const SQLITE_RETRYABLE_RE = /malformed|corrupt|busy|locked|disk i\/o|not a database/i;
@@ -82,10 +91,10 @@ export function withReadOnlyDb(
     immutable = true,
     tempCopyFallback = false,
     meta,
-    DatabaseSyncImpl = DatabaseSync,
+    DatabaseSyncImpl,
   } = {}
 ) {
-  const DbCtor = DatabaseSyncImpl;
+  const DbCtor = DatabaseSyncImpl === undefined ? getDatabaseSync() : DatabaseSyncImpl;
   if (!DbCtor) throw new Error('sqlite_unavailable');
   const requestedTimeout = Number(busyTimeoutMs ?? timeoutMs ?? 150);
   const timeout = Number.isFinite(requestedTimeout) ? Math.max(0, Math.trunc(requestedTimeout)) : 150;

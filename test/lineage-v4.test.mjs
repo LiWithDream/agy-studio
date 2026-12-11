@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { DatabaseSync } from '../core/shared/sqlite.mjs';
+import { getDatabaseSync } from '../core/shared/sqlite.mjs';
 import { createMilestoneHandoff, getAnchorsStatus, readRepoHandoffSnapshotAsync, syncAnchorsPlugin } from '../studio/daemon/anchors-service.mjs';
 import { generateHandoffTitle, recordHandoffLineage } from '../studio/daemon/handoff-lineage.mjs';
 import {
@@ -57,6 +57,7 @@ function encodeProtoStr(fieldNo, str) {
 
 function createConvDb(conversationsDir, cid, { parentId = '', rootId = '', checkpoints = [], omitMeta = false } = {}) {
   const dbPath = path.join(conversationsDir, `${cid}.db`);
+  const DatabaseSync = getDatabaseSync();
   const db = new DatabaseSync(dbPath);
   try {
     db.exec('CREATE TABLE IF NOT EXISTS trajectory_metadata_blob (data BLOB)');
@@ -1321,6 +1322,7 @@ test('Regression EOS-Cap: token-cap high-water nudge (85% of cap) & scanTailHand
 
     // Also verify readLatestContextUsage reads { ctxPct, ctxTokens } from SQLite gen_metadata
     const dbPath = createConvDb(env.conversationsDir, cidTok, { rootId: cidTok });
+    const DatabaseSync = getDatabaseSync();
     const db = new DatabaseSync(dbPath);
     db.exec('CREATE TABLE IF NOT EXISTS gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)');
     const pbV = (f, v) => Buffer.concat([encodeVarint(f * 8), encodeVarint(v)]);

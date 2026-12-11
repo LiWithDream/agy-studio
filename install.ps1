@@ -355,7 +355,7 @@ process.exit(1);
         $shortcutText = if ($NoShortcutArg) { 'skipped' } else { 'enabled' }
         Write-Output "AGY Studio Install Plan (win32, channel=$ChannelVal, mode=$Mode)"
         Write-Output "Install directory: $TargetDir"
-        Write-Output "Options: fast-io plugin=$fastIoText | auto-relaunch=$relaunchText | start-menu shortcut=$shortcutText"
+        Write-Output "Options: fast-io plugin=$fastIoText | codex plugin=off (opt-in) | auto-relaunch=$relaunchText | start-menu shortcut=$shortcutText"
         Write-Output ""
         Write-Output "Will create / manage:"
         Write-Output "  + %USERPROFILE%\.gemini\antigravity\anti-claude\ — AGY Studio runtime bundles (custom.js/css), prefs, and local state"
@@ -367,6 +367,11 @@ process.exit(1);
         if ($WithRulesArg -and -not $NoRulesArg) {
           Write-Output "  + %USERPROFILE%\.gemini\config\plugins\maga-fast-io\ — Optional fast-io & progress rhythm rules plugin (--with-rules / -WithRules)"
         }
+        Write-Output ""
+        Write-Output "Optional opt-in plugins (off by default):"
+        $fastIoShort = if ($WithRulesArg -and -not $NoRulesArg) { 'enabled' } else { 'off' }
+        Write-Output "  ? %USERPROFILE%\.gemini\config\plugins\maga-fast-io\ — Opt-in via --with-rules / -WithRules ($fastIoShort)"
+        Write-Output "  ? %USERPROFILE%\.gemini\config\plugins\maga-codex\ — Opt-in via Settings (codexPluginEnabled; reuses ~/.codex/ auth without copying secrets) (off)"
         Write-Output ""
         Write-Output "Will NEVER modify:"
         Write-Output "  - /Applications/Antigravity.app · Antigravity.exe · app.asar — 0 bytes modified; official signatures and auto-updates stay intact"

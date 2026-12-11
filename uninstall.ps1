@@ -95,9 +95,23 @@ Options:
         $candidates.Add((Join-Path $env:LOCALAPPDATA 'Programs\nodejs\node.exe'))
       }
       if ($env:NVM_SYMLINK) { $candidates.Add((Join-Path $env:NVM_SYMLINK 'node.exe')) }
+      if ($env:APPDATA) {
+        $nvmPattern = Join-Path $env:APPDATA 'nvm\*\node.exe'
+        Get-ChildItem -Path $nvmPattern -ErrorAction SilentlyContinue | ForEach-Object { $candidates.Add($_.FullName) }
+        $fnmStable = Join-Path $env:APPDATA 'fnm\node-versions\*\installation\node.exe'
+        Get-ChildItem -Path $fnmStable -ErrorAction SilentlyContinue | ForEach-Object { $candidates.Add($_.FullName) }
+      }
+      if ($env:LOCALAPPDATA) {
+        $fnmLocalStable = Join-Path $env:LOCALAPPDATA 'fnm\node-versions\*\installation\node.exe'
+        Get-ChildItem -Path $fnmLocalStable -ErrorAction SilentlyContinue | ForEach-Object { $candidates.Add($_.FullName) }
+        $fnmPattern = Join-Path $env:LOCALAPPDATA 'fnm_multishells\*\node.exe'
+        Get-ChildItem -Path $fnmPattern -ErrorAction SilentlyContinue | ForEach-Object { $candidates.Add($_.FullName) }
+      }
       if ($env:USERPROFILE) { $candidates.Add((Join-Path $env:USERPROFILE 'scoop\shims\node.exe')) }
+      $seen = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
       foreach ($cand in $candidates) {
-        if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf)) {
+        if (-not $cand -or -not $seen.Add($cand)) { continue }
+        if (Test-Path -LiteralPath $cand -PathType Leaf) {
           if ((Get-NodeMajor $cand) -ge 22) { return $cand }
         }
       }

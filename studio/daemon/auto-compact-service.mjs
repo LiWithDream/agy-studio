@@ -23,7 +23,7 @@ import {
   readCompletedCheckpointWatermark,
   readValidCheckpointCount,
 } from '../../core/shared/auto-compact-core.mjs';
-import { DatabaseSync, withReadOnlySqlite } from '../../core/shared/sqlite-readonly.mjs';
+import { getDatabaseSync, withReadOnlySqlite } from '../../core/shared/sqlite-readonly.mjs';
 import {
   extractPluginHookNodeBin,
   getPluginTargetDir as resolveManagedPluginTargetDir,
@@ -576,7 +576,7 @@ function decodeToolNameFromStepPayload(buf) {
 export function verifyLiveScheduleStepDecoder(
   conversationsDir = path.join(os.homedir(), '.gemini', 'antigravity', 'conversations')
 ) {
-  if (!DatabaseSync || !conversationsDir || !fs.existsSync(conversationsDir)) {
+  if (!getDatabaseSync() || !conversationsDir || !fs.existsSync(conversationsDir)) {
     return { status: 'no_samples', checkedRows: 0, decodedOk: 0, scheduleRows: 0 };
   }
   let candidates = [];

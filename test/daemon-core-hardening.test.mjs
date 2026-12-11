@@ -476,11 +476,12 @@ test('Fix 4: removeOrphanWorktree prunes stale pins.json & conv-worktrees/<cid>.
 
 test('Fix 5: UNC-safe withReadOnlySqlite, mtime-keyed positive/negative subagent cache, and Windows case-insensitive path comparisons', async () => {
   const {
-    DatabaseSync,
+    getDatabaseSync,
     isUncOrWslSqlitePath,
     needsTempCopyForSqlite,
     withReadOnlySqlite,
   } = await importRepo('core/shared/sqlite-readonly.mjs');
+  const DatabaseSync = getDatabaseSync();
   const { clearSubagentDbCache, isSubagentConversationFromDb } = await importRepo('studio/daemon/opus-gate-service.mjs');
   const { verifyLiveScheduleStepDecoder } = await importRepo('studio/daemon/auto-compact-service.mjs');
   const { isRevealPathAuthorized } = await importRepo('core/daemon/rpc/domains/host.mjs');

@@ -9,7 +9,7 @@ import { getSafeCid, SAFE_CID_RE, sha1Short } from '../core/shared/cid.mjs';
 import { readJsonSafe, renameWithWinRetry, writeAtomicUtf8, writeJsonAtomic } from '../core/shared/fs-atomic.mjs';
 import { findGitRootsNoSpawn, resolveCommonGitDir, resolveCommonGitDirAsync, verifyLinkedWorktree } from '../core/shared/git-paths.mjs';
 import { redactSensitiveText } from '../core/shared/redact.mjs';
-import { DatabaseSync, inspectSqliteFiles, withReadOnlyDb } from '../core/shared/sqlite.mjs';
+import { getDatabaseSync, inspectSqliteFiles, withReadOnlyDb } from '../core/shared/sqlite.mjs';
 import { iterateTranscript, parseTranscriptLine, readTranscriptTail, readTranscriptTailSync, stripThinking, transcriptPaths } from '../core/shared/transcript.mjs';
 import {
   ALLOWED_MEDIA_MIMES,
@@ -115,6 +115,7 @@ test('redaction removes tokens, embedded credentials and private key bodies', ()
 
 test('SQLite reads active WAL and closes connections even when the callback throws', (t) => {
   const dbPath = path.join(tempDir(t), 'conversation #1.db');
+  const DatabaseSync = getDatabaseSync();
   const writer = new DatabaseSync(dbPath);
   try {
     writer.exec("CREATE TABLE sample (name TEXT); INSERT INTO sample VALUES ('idle');");

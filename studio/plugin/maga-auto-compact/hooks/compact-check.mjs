@@ -12,11 +12,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  DatabaseSync,
   clampInt,
   computeMinEffectiveWaitSec,
   extractPlannerResponseTextFromStepPayload,
   findHallucinatedSystemTailIndex,
+  getDatabaseSync,
   getSafeCid,
   parseGenMetadataContextRow,
   parseProtoFieldsLast as parseProto,
@@ -236,11 +236,11 @@ function readContextLimitConfig(userConfigFile) {
  */
 export function readConversationContextSnapshot(cid, opts = {}) {
   const safeCid = getSafeCid(cid);
-  if (!safeCid || !DatabaseSync) return null;
+  if (!safeCid) return null;
   const nowMs = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
   const { conversationsDir, userConfigFile } = resolvePaths(opts);
   const dbPath = path.join(conversationsDir, `${safeCid}.db`);
-  if (!fs.existsSync(dbPath)) return null;
+  if (!fs.existsSync(dbPath) || !getDatabaseSync()) return null;
 
   try {
     return withReadOnlyDb(dbPath, (db) => {

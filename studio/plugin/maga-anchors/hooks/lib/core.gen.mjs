@@ -1,4 +1,4 @@
-// @generated from core/shared@5ee82c8284d3162853605b24a17fc547f1ad7328 DO NOT EDIT
+// @generated from core/shared@83a6c1a48800cdf1c871eca82950cd23ac8f0f4b DO NOT EDIT
 // core/shared/anchor-paths.mjs
 import fs3 from "node:fs";
 import os3 from "node:os";
@@ -331,10 +331,17 @@ import { createRequire } from "node:module";
 import os2 from "node:os";
 import path3 from "node:path";
 import { pathToFileURL } from "node:url";
-var DatabaseSync;
-try {
-  ({ DatabaseSync } = createRequire(import.meta.url)("node:sqlite"));
-} catch {
+var cachedDatabaseSync;
+var databaseSyncLoaded = false;
+function getDatabaseSync() {
+  if (databaseSyncLoaded) return cachedDatabaseSync;
+  databaseSyncLoaded = true;
+  try {
+    ({ DatabaseSync: cachedDatabaseSync } = createRequire(import.meta.url)("node:sqlite"));
+  } catch {
+    cachedDatabaseSync = void 0;
+  }
+  return cachedDatabaseSync;
 }
 var tempCopySeq = 0;
 var SQLITE_RETRYABLE_RE = /malformed|corrupt|busy|locked|disk i\/o|not a database/i;
@@ -400,9 +407,9 @@ function withReadOnlyDb(dbPath, fn, {
   immutable = true,
   tempCopyFallback = false,
   meta,
-  DatabaseSyncImpl = DatabaseSync
+  DatabaseSyncImpl
 } = {}) {
-  const DbCtor = DatabaseSyncImpl;
+  const DbCtor = DatabaseSyncImpl === void 0 ? getDatabaseSync() : DatabaseSyncImpl;
   if (!DbCtor) throw new Error("sqlite_unavailable");
   const requestedTimeout = Number(busyTimeoutMs ?? timeoutMs ?? 150);
   const timeout = Number.isFinite(requestedTimeout) ? Math.max(0, Math.trunc(requestedTimeout)) : 150;
@@ -725,10 +732,10 @@ function loadConvAnchorState(pluginDataDir, cid, fallbackAnchorsDataDir = "") {
 }
 function readCompactionGenerationCount(cid, opts = {}) {
   const safeCid = getSafeCid(cid);
-  if (!safeCid || !DatabaseSync) return 0;
+  if (!safeCid) return 0;
   const { conversationsDir } = resolveAnchorPaths(opts);
   const dbPath = path4.join(conversationsDir, `${safeCid}.db`);
-  if (!fs3.existsSync(dbPath)) return 0;
+  if (!fs3.existsSync(dbPath) || !getDatabaseSync()) return 0;
   try {
     return withReadOnlyDb(dbPath, (db) => {
       try {

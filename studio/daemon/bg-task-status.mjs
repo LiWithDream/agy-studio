@@ -6,7 +6,7 @@
 import { homedir } from 'node:os';
 import path from 'node:path';
 import {
-  DatabaseSync as DefaultDatabaseSync,
+  getDatabaseSync,
   inspectSqliteFiles,
   withReadOnlyDb,
 } from '../../core/shared/sqlite.mjs';
@@ -134,7 +134,7 @@ export function formatSubagentDetail(argsObj, toolName) {
 
 export function inspectConversationBgState(
   cid,
-  { conversationsDir = CONV_DIR, DatabaseSyncImpl = DefaultDatabaseSync } = {}
+  { conversationsDir = CONV_DIR, DatabaseSyncImpl = getDatabaseSync() } = {}
 ) {
   if (!cid || !SAFE_ID_RE.test(cid)) {
     return { kind: 'bg-wait', detail: '', toolName: '', count: 0, tasks: [], degraded: true };

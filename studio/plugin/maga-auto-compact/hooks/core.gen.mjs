@@ -1,4 +1,4 @@
-// @generated from core/shared@f54b11cf5e378a19279ef94b0a9ec0b87e333381 DO NOT EDIT
+// @generated from core/shared@3870c8b79aaefa4830d92d44539215ee20401e52 DO NOT EDIT
 // core/shared/auto-compact-core.mjs
 import os2 from "node:os";
 import path2 from "node:path";
@@ -237,10 +237,17 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-var DatabaseSync;
-try {
-  ({ DatabaseSync } = createRequire(import.meta.url)("node:sqlite"));
-} catch {
+var cachedDatabaseSync;
+var databaseSyncLoaded = false;
+function getDatabaseSync() {
+  if (databaseSyncLoaded) return cachedDatabaseSync;
+  databaseSyncLoaded = true;
+  try {
+    ({ DatabaseSync: cachedDatabaseSync } = createRequire(import.meta.url)("node:sqlite"));
+  } catch {
+    cachedDatabaseSync = void 0;
+  }
+  return cachedDatabaseSync;
 }
 var tempCopySeq = 0;
 var SQLITE_RETRYABLE_RE = /malformed|corrupt|busy|locked|disk i\/o|not a database/i;
@@ -306,9 +313,9 @@ function withReadOnlyDb(dbPath, fn, {
   immutable = true,
   tempCopyFallback = false,
   meta,
-  DatabaseSyncImpl = DatabaseSync
+  DatabaseSyncImpl
 } = {}) {
-  const DbCtor = DatabaseSyncImpl;
+  const DbCtor = DatabaseSyncImpl === void 0 ? getDatabaseSync() : DatabaseSyncImpl;
   if (!DbCtor) throw new Error("sqlite_unavailable");
   const requestedTimeout = Number(busyTimeoutMs ?? timeoutMs ?? 150);
   const timeout = Number.isFinite(requestedTimeout) ? Math.max(0, Math.trunc(requestedTimeout)) : 150;
@@ -766,10 +773,10 @@ function getArgIgnoreCase(argsObj, keyLower) {
 }
 function withStepsTable(cid, opts, requireCols, fn) {
   const safeCid = typeof cid === "string" ? cid.trim() : "";
-  if (!SAFE_CID_RE.test(safeCid) || !DatabaseSync) return null;
+  if (!SAFE_CID_RE.test(safeCid)) return null;
   const dbPath = path2.join(resolveConversationsDir(opts), `${path2.basename(safeCid)}.db`);
   const meta = inspectSqliteFiles(dbPath);
-  if (!meta) return null;
+  if (!meta || !getDatabaseSync()) return null;
   try {
     return withReadOnlyDb(dbPath, (db) => {
       const hasSteps = Boolean(
@@ -828,7 +835,7 @@ function classifyQuietBoundary(cid, prefs = {}, opts = {}) {
     }
     return { quiet: true, reason: "no_db", activeCount: 0, checkpointCount: 0 };
   }
-  if (!DatabaseSync) {
+  if (!getDatabaseSync()) {
     if (opts.requireDb) {
       return { quiet: false, reason: "sqlite_unavailable", activeCount: 0, checkpointCount: 0 };
     }
@@ -1062,7 +1069,6 @@ function writeJsonAtomic(filePath, obj, opts) {
 `, opts);
 }
 export {
-  DatabaseSync,
   clampInt,
   classifyQuietBoundary,
   computeMinEffectiveWaitSec,
@@ -1071,6 +1077,7 @@ export {
   extractPlannerResponseTextFromStepPayload,
   extractToolCallFromStep,
   findHallucinatedSystemTailIndex,
+  getDatabaseSync,
   getSafeCid,
   normalizeScheduleArgs,
   parseGenMetadataContextRow,

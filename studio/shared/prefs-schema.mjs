@@ -77,6 +77,7 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   hideThinkingProse: true,
   collapseToolDetails: true,
   stepPlanDockEnabled: true,
+  quarantineEosLeaks: true,
   resumeBannerEnabled: true,
   // Workspace & Panels
   overviewUsageEnabled: true,
@@ -105,6 +106,8 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   autoCompactThresholdPct: 50,
   autoCompactMinWaitSec: 300,
   autoCompactHighWaterPct: 0,
+  autoCompactHighWaterTokens: 0,
+  autoCompactEosLeakGuard: true,
   autoCompactTriggers: { longTimer: true, modelRequest: true, highWater: false },
   // Compaction Handoff & Deterministic Locks
   anchorsMode: 'semi',
@@ -176,6 +179,15 @@ export function sanitizeHighWaterPct(val, fallback) {
   return Math.max(65, Math.min(95, rounded));
 }
 
+export function sanitizeHighWaterTokens(val, fallback) {
+  if (val === null || val === undefined || val === '') return fallback;
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  const rounded = Math.round(n);
+  if (rounded <= 0) return 0;
+  return Math.max(120000, Math.min(800000, rounded));
+}
+
 export function sanitizeOpusCheckpoints(raw, defaults = DEFAULT_STUDIO_PREFS) {
   const def = defaults?.opusGateCheckpoints || DEFAULT_STUDIO_PREFS.opusGateCheckpoints;
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
@@ -209,6 +221,9 @@ export function buildAutonomyProfilePatch(profile, currentPrefs = null) {
   };
   if (key === 'fleet' && Number(currentPrefs?.autoCompactHighWaterPct || 0) <= 0) {
     patch.autoCompactHighWaterPct = 80;
+  }
+  if (key === 'fleet' && Number(currentPrefs?.autoCompactHighWaterTokens || 0) <= 0) {
+    patch.autoCompactHighWaterTokens = 300000;
   }
   return patch;
 }
@@ -458,6 +473,7 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     hideThinkingProse: boolOr('hideThinkingProse', def.hideThinkingProse),
     collapseToolDetails: boolOr('collapseToolDetails', def.collapseToolDetails),
     stepPlanDockEnabled: boolOr('stepPlanDockEnabled', def.stepPlanDockEnabled),
+    quarantineEosLeaks: boolOr('quarantineEosLeaks', def.quarantineEosLeaks !== false),
     resumeBannerEnabled,
     overviewUsageEnabled: boolOr('overviewUsageEnabled', def.overviewUsageEnabled),
     overviewUsageDefaultPeriod: enumOr('overviewUsageDefaultPeriod', def.overviewUsageDefaultPeriod),
@@ -488,6 +504,11 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     autoCompactThresholdPct: clampInt(src.autoCompactThresholdPct, 25, 85, def.autoCompactThresholdPct),
     autoCompactMinWaitSec: clampInt(src.autoCompactMinWaitSec, 60, 3600, def.autoCompactMinWaitSec),
     autoCompactHighWaterPct: sanitizeHighWaterPct(src.autoCompactHighWaterPct, def.autoCompactHighWaterPct),
+    autoCompactHighWaterTokens: sanitizeHighWaterTokens(
+      src.autoCompactHighWaterTokens,
+      def.autoCompactHighWaterTokens ?? 0
+    ),
+    autoCompactEosLeakGuard: boolOr('autoCompactEosLeakGuard', def.autoCompactEosLeakGuard !== false),
     autoCompactTriggers,
     anchorsMode,
     fleetVerifyMode,

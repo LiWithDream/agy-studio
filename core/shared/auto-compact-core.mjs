@@ -1,8 +1,11 @@
 import os from 'node:os';
 import path from 'node:path';
+import { findHallucinatedSystemTailIndex } from '../../studio/shared/eos-leak-guard.mjs';
 import { SAFE_CID_RE } from './cid.mjs';
 import { parseProtoFields, parseProtoFieldsLast as parseProto, readUtf8 } from './proto-wire.mjs';
 import { DatabaseSync, inspectSqliteFiles, withReadOnlyDb } from './sqlite.mjs';
+
+export { findHallucinatedSystemTailIndex };
 
 export function clampInt(val, min, max, fallback) {
   const n = Number(val);
@@ -340,6 +343,26 @@ export function parseGenMetadataContextRow(data) {
     return { inTok, cacheRead, ctx: inTok + cacheRead, maxCtx };
   } catch {
     return { inTok: 0, cacheRead: 0, ctx: 0, maxCtx: 0 };
+  }
+}
+
+/**
+ * Extracts assistant prose from a `step_type = 15` (`PLANNER_RESPONSE`) protobuf
+ * `step_payload` buffer (field 20 -> sub-field 8 `modifiedResponse`, falling back
+ * to sub-field 1 `response`). Never reads sub-field 3 (CoT/thinking — Invariant I12).
+ */
+export function extractPlannerResponseTextFromStepPayload(stepPayloadBuf) {
+  if (!(stepPayloadBuf instanceof Uint8Array) || stepPayloadBuf.length === 0) return '';
+  try {
+    const top = parseProto(stepPayloadBuf);
+    const prRaw = top.get(20);
+    if (!(prRaw instanceof Uint8Array) || prRaw.length === 0) return '';
+    const pr = parseProto(prRaw);
+    const modified = readUtf8(pr.get(8));
+    if (modified) return modified;
+    return readUtf8(pr.get(1));
+  } catch {
+    return '';
   }
 }
 

@@ -2,6 +2,8 @@
  * Conversation step stream unfold, 190ms collapse ghost, live orbiting running timer,
  * CJK inline-pill boundary hygiene, long code block folding & sticky headers, and custom DOM flags.
  */
+import { createEosLeakQuarantine } from './eos-leak-quarantine.mjs';
+
 export function createStepStreamModule(rt) {
   const { FEAT, L, frame, state: rtState, setLeafText, syncAttrTargetSet } = rt;
 
@@ -33,6 +35,24 @@ export function createStepStreamModule(rt) {
     }
     return true;
   }
+
+  function isQuarantineEosLeaksEnabled() {
+    const docRoot = typeof document !== 'undefined' ? document.documentElement : null;
+    if (docRoot && docRoot.getAttribute && docRoot.getAttribute('data-agy-quarantine-eos-leaks') === '0') {
+      return false;
+    }
+    if (typeof window !== 'undefined' && window.__agyStudioPrefs && typeof window.__agyStudioPrefs.get === 'function') {
+      try {
+        if (window.__agyStudioPrefs.get()?.quarantineEosLeaks === false) return false;
+      } catch {}
+    }
+    return true;
+  }
+
+  const eosLeakQuarantine = createEosLeakQuarantine({
+    isEnabled: isQuarantineEosLeaksEnabled,
+    L,
+  });
 
   function findToolGroupFiberSteps(btn) {
     if (!btn) return null;
@@ -1270,9 +1290,13 @@ export function createStepStreamModule(rt) {
     syncRunningToolIndicators(panes);
     syncInlinePillBoundaries();
     syncCodeBlocks();
+    eosLeakQuarantine.sync();
   }
 
   function dispose() {
+    try {
+      eosLeakQuarantine.dispose();
+    } catch {}
     try {
       teardownCodeBlocks();
     } catch {}

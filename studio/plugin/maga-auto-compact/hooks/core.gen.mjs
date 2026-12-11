@@ -1,7 +1,155 @@
-// @generated from core/shared@01f8812256b9c3deb39aa2502f52e66e9b3e0bb5 DO NOT EDIT
+// @generated from core/shared@c7ed43f5f8e560fb93178f37af46d47863cf12fa DO NOT EDIT
 // core/shared/auto-compact-core.mjs
 import os from "node:os";
 import path from "node:path";
+
+// studio/shared/eos-leak-guard.mjs
+var FAST_NEEDLES = ["<SYSTEM_MESSAGE>", "not actually sent by the user"];
+var HALLUCINATED_TAIL_PATTERNS = [
+  // 1. Bare role-switch line followed by Antigravity's exact system-message disclaimer
+  /(?:^|\r?\n)[ \t]*(?:user|system|model|assistant)[ \t]*(?:\r?\n)+[ \t]*The following is a <SYSTEM_MESSAGE> not actually sent by the user\./i,
+  // 2. Full two-sentence Antigravity disclaimer directly followed by a <SYSTEM_MESSAGE> tag
+  /(?:^|\r?\n)[ \t]*The following is a <SYSTEM_MESSAGE> not actually sent by the user\.\s+It is provided by the system as important information to pay attention to\.[\s\r\n]*<SYSTEM_MESSAGE>/i,
+  // 3. Bare role-switch line directly followed by <SYSTEM_MESSAGE> [Message|board] envelope
+  /(?:^|\r?\n)[ \t]*(?:user|system)[ \t]*(?:\r?\n)+[ \t]*<SYSTEM_MESSAGE>[\s\r\n]*\[(?:Message|board)\b/i,
+  // 4. Bare unquoted <SYSTEM_MESSAGE> [Message] timestamp=ISO... envelope on a fresh line
+  /(?:^|\r?\n)[ \t]*<SYSTEM_MESSAGE>[\s\r\n]*\[Message\]\s+timestamp=\d{4}-\d{2}-\d{2}T/i
+];
+function hasAnyFastNeedle(text) {
+  for (const needle of FAST_NEEDLES) {
+    if (text.includes(needle)) return true;
+  }
+  return false;
+}
+function maskMarkdownCodeSpans(text) {
+  const n = text.length;
+  const out = new Array(n);
+  let i = 0;
+  let atLineStart = true;
+  let inFenceChar = "";
+  let inFenceLen = 0;
+  while (i < n) {
+    const ch = text[i];
+    if (atLineStart) {
+      let j = i;
+      let spaces = 0;
+      while (j < n && text[j] === " " && spaces < 3) {
+        j += 1;
+        spaces += 1;
+      }
+      const marker = text[j];
+      if (marker === "`" || marker === "~") {
+        let k = j;
+        while (k < n && text[k] === marker) k += 1;
+        const runLen = k - j;
+        if (runLen >= 3) {
+          let lineEnd = k;
+          while (lineEnd < n && text[lineEnd] !== "\n") lineEnd += 1;
+          const restOfLine = text.slice(k, lineEnd);
+          if (!inFenceChar) {
+            if (marker === "~" || !restOfLine.includes("`")) {
+              inFenceChar = marker;
+              inFenceLen = runLen;
+              for (let p = i; p < lineEnd; p += 1) out[p] = text[p] === "\r" ? "\r" : " ";
+              if (lineEnd < n) {
+                out[lineEnd] = "\n";
+                i = lineEnd + 1;
+                atLineStart = true;
+                continue;
+              }
+              i = lineEnd;
+              break;
+            }
+          } else if (marker === inFenceChar && runLen >= inFenceLen && /^[ \t\r]*$/.test(restOfLine)) {
+            inFenceChar = "";
+            inFenceLen = 0;
+            for (let p = i; p < lineEnd; p += 1) out[p] = text[p] === "\r" ? "\r" : " ";
+            if (lineEnd < n) {
+              out[lineEnd] = "\n";
+              i = lineEnd + 1;
+              atLineStart = true;
+              continue;
+            }
+            i = lineEnd;
+            break;
+          }
+        }
+      }
+    }
+    if (inFenceChar) {
+      out[i] = ch === "\n" || ch === "\r" ? ch : " ";
+      atLineStart = ch === "\n";
+      i += 1;
+      continue;
+    }
+    if (ch === "`") {
+      let k = i;
+      while (k < n && text[k] === "`") k += 1;
+      const tickLen = k - i;
+      let closeIdx = -1;
+      let scan = k;
+      while (scan < n) {
+        if (text[scan] === "\n" && scan + 1 < n && (text[scan + 1] === "\n" || text[scan + 1] === "\r" && scan + 2 < n && text[scan + 2] === "\n") || text[scan] === "\r" && scan + 3 < n && text[scan + 1] === "\n" && text[scan + 2] === "\r" && text[scan + 3] === "\n") {
+          break;
+        }
+        if (text[scan] === "`") {
+          let cEnd = scan;
+          while (cEnd < n && text[cEnd] === "`") cEnd += 1;
+          if (cEnd - scan === tickLen) {
+            closeIdx = cEnd;
+            break;
+          }
+          scan = cEnd;
+          continue;
+        }
+        scan += 1;
+      }
+      if (closeIdx !== -1) {
+        for (let p = i; p < closeIdx; p += 1) {
+          out[p] = text[p] === "\n" || text[p] === "\r" ? text[p] : " ";
+        }
+        atLineStart = text[closeIdx - 1] === "\n";
+        i = closeIdx;
+        continue;
+      }
+      for (let p = i; p < k; p += 1) out[p] = "`";
+      atLineStart = false;
+      i = k;
+      continue;
+    }
+    out[i] = ch;
+    atLineStart = ch === "\n";
+    i += 1;
+  }
+  return out.join("");
+}
+function findHallucinatedSystemTailIndex(text) {
+  if (typeof text !== "string" || text.length < 24 || !hasAnyFastNeedle(text)) {
+    return { matched: false, index: -1, leakedChars: 0, leakedLines: 0 };
+  }
+  const masked = maskMarkdownCodeSpans(text);
+  if (!hasAnyFastNeedle(masked)) {
+    return { matched: false, index: -1, leakedChars: 0, leakedLines: 0 };
+  }
+  let bestIdx = -1;
+  for (const re of HALLUCINATED_TAIL_PATTERNS) {
+    const m = re.exec(masked);
+    if (m && (bestIdx === -1 || m.index < bestIdx)) {
+      bestIdx = m.index;
+    }
+  }
+  if (bestIdx === -1) {
+    return { matched: false, index: -1, leakedChars: 0, leakedLines: 0 };
+  }
+  const leakedText = text.slice(bestIdx).replace(/^(?:\r?\n)+/, "");
+  const leakedLines = leakedText ? leakedText.split(/\r?\n/).length : 0;
+  return {
+    matched: true,
+    index: bestIdx,
+    leakedChars: leakedText.length,
+    leakedLines
+  };
+}
 
 // core/shared/cid.mjs
 import { createHash } from "node:crypto";
@@ -434,6 +582,20 @@ function parseGenMetadataContextRow(data) {
     return { inTok: 0, cacheRead: 0, ctx: 0, maxCtx: 0 };
   }
 }
+function extractPlannerResponseTextFromStepPayload(stepPayloadBuf) {
+  if (!(stepPayloadBuf instanceof Uint8Array) || stepPayloadBuf.length === 0) return "";
+  try {
+    const top = parseProtoFieldsLast(stepPayloadBuf);
+    const prRaw = top.get(20);
+    if (!(prRaw instanceof Uint8Array) || prRaw.length === 0) return "";
+    const pr = parseProtoFieldsLast(prRaw);
+    const modified = readUtf8(pr.get(8));
+    if (modified) return modified;
+    return readUtf8(pr.get(1));
+  } catch {
+    return "";
+  }
+}
 function parseArgsJson(rawStr) {
   const s = String(rawStr || "").trim();
   if (!s) return null;
@@ -826,7 +988,9 @@ export {
   computeMinEffectiveWaitSec,
   estimateCronIntervalSec,
   estimateNextCronRemainingSec,
+  extractPlannerResponseTextFromStepPayload,
   extractToolCallFromStep,
+  findHallucinatedSystemTailIndex,
   getSafeCid,
   normalizeScheduleArgs,
   parseGenMetadataContextRow,

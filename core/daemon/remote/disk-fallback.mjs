@@ -12,6 +12,7 @@ import {
   ensureRemoteDir as ensureSharedRemoteDir,
   getRemotePaths as getSharedRemotePaths,
 } from '../../../remote/shared/fs-paths.mjs';
+import { splitHallucinatedSystemTail } from '../../../studio/shared/eos-leak-guard.mjs';
 
 export const DEFAULT_REMOTE_CONFIG = Object.freeze({
   enabled: false,
@@ -481,12 +482,25 @@ export function applySnapshotByteBudget(snapshot, maxBytes = MAX_SNAPSHOT_BYTES)
   return out;
 }
 
+function splitPlannerEosLeak(rawText) {
+  if (!rawText) return { text: '', eosLeak: null };
+  const split = splitHallucinatedSystemTail(rawText);
+  if (!split.hasLeak) return { text: rawText, eosLeak: null };
+  return {
+    text: split.cleanText,
+    eosLeak: {
+      lines: Math.max(1, Number(split.leakedLines || 1)),
+      preview: truncateText(split.leakedText, 2048)
+    }
+  };
+}
+
 function isVisibleChatStep(step) {
   if (!step) return false;
   const t = String(step.type || '');
   if (t === 'USER_INPUT' || t === '14') return true;
   if (t === 'PLANNER_RESPONSE' || t === '15') {
-    return Boolean(String(step.text || '').trim());
+    return Boolean(String(step.text || '').trim() || step.eosLeak);
   }
   return false;
 }
@@ -580,7 +594,9 @@ export function readConversationSnapshotFromDisk(
           }
           // Avoid duplicating TOOL_CALL output from transcript.jsonl into step.text when toolCalls already carry it.
           const allowTxText = finalType !== 'TOOL_CALL' || toolCalls.length === 0;
-          const text = pb.text || (allowTxText ? txContent : '');
+          const rawText = pb.text || (allowTxText ? txContent : '');
+          const { text, eosLeak } =
+            finalType === 'PLANNER_RESPONSE' ? splitPlannerEosLeak(rawText) : { text: rawText, eosLeak: null };
           const thinking = pb.thinking || txThinking;
           return {
             idx: Number(row.idx),
@@ -590,6 +606,7 @@ export function readConversationSnapshotFromDisk(
             text: truncateText(text),
             thinking: truncateText(thinking),
             toolCalls,
+            ...(eosLeak ? { eosLeak } : {}),
             error: pb.error
           };
         };
@@ -675,14 +692,21 @@ export function readConversationSnapshotFromDisk(
       steps = slice.map((tx) => {
         const stepType = String(tx.type || 'GENERIC');
         const rawContent = String(tx.content || '');
+        const resolved =
+          stepType === 'USER_INPUT'
+            ? { text: unwrapTranscriptUserText(rawContent), eosLeak: null }
+            : stepType === 'PLANNER_RESPONSE' || stepType === '15'
+              ? splitPlannerEosLeak(rawContent)
+              : { text: rawContent, eosLeak: null };
         return {
           idx: Number(tx.step_index),
           type: stepType,
           status: String(tx.status || 'DONE'),
           createdAt: String(tx.created_at || ''),
-          text: truncateText(stepType === 'USER_INPUT' ? unwrapTranscriptUserText(rawContent) : rawContent),
+          text: truncateText(resolved.text),
           thinking: truncateText(tx.thinking || ''),
           toolCalls: normalizeTranscriptToolCalls(tx.tool_calls),
+          ...(resolved.eosLeak ? { eosLeak: resolved.eosLeak } : {}),
           error: null
         };
       });

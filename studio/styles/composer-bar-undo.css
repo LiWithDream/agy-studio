@@ -98,6 +98,36 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #antigravity\.agentSidePan
   background-color: color-mix(in srgb, currentColor 5%, transparent) !important;
 }
 
+/* --- EOS Leak Tail Quarantine (quarantineEosLeaks) --- */
+[data-ag-leak-collapsed="true"] [data-ag-leak-tail="true"] {
+  display: none;
+}
+
+.ag-leak-fold-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  margin: 6px 0 2px;
+  padding: 4px 10px;
+  border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+  border-radius: 8px;
+  background-color: color-mix(in srgb, currentColor 4%, transparent);
+  color: inherit;
+  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif);
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  opacity: 0.72;
+  transition: opacity 120ms ease, background-color 120ms ease, border-color 120ms ease;
+}
+
+.ag-leak-fold-bar:hover {
+  opacity: 1;
+  background-color: color-mix(in srgb, currentColor 8%, transparent);
+  border-color: color-mix(in srgb, currentColor 26%, transparent);
+}
+
 #antigravity\.agentSidePanelInputBox #ag-claude-ctx-ring {
   display: inline-flex !important;
   align-items: center !important;

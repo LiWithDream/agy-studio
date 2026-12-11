@@ -46,6 +46,10 @@ export function renderAutonomyProfileSection(p, { state, L, doc } = {}) {
   const modeLbl = (m) => (m === 'auto' ? L('自动', 'Auto') : m === 'off' ? L('关', 'Off') : L('半自动', 'Semi'));
   const modelLbl = p.opusGateModel === 'codex' ? 'Codex' : 'Opus High';
   const acMin = Math.max(1, Math.round((p.autoCompactMinWaitSec ?? 300) / 60));
+  const acTokenCap =
+    Number(p.autoCompactHighWaterTokens) > 0
+      ? ` · ≤${Math.round(Number(p.autoCompactHighWaterTokens) / 1000)}k`
+      : '';
   const advSummary = `${L('审查', 'Review')}: ${modeLbl(p.opusGateMode)} · ${L('压缩', 'Compact')}: ${modeLbl(p.autoCompactMode)} · ${L('锁与换窗', 'Locks')}: ${p.anchorsMode === 'off' ? L('关', 'Off') : L('开', 'On')}`;
 
   const advBodyEl = advOpen
@@ -81,7 +85,7 @@ export function renderAutonomyProfileSection(p, { state, L, doc } = {}) {
           'stream-auto-compact',
           L('压缩阈值与触发条件', 'Compaction Thresholds & Triggers'),
           L('配置长等待阈值、定时器时长、高水位保护与原生插件同步', 'Fine-tune context %, timer wait, high-water guard & plugin sync'),
-          `≥${p.autoCompactThresholdPct ?? 50}% / ${acMin}m`,
+          `≥${p.autoCompactThresholdPct ?? 50}% / ${acMin}m${acTokenCap}`,
           doc
         ),
         renderSegRowL(
@@ -524,7 +528,28 @@ export function renderL3AutoCompact(p, { L, doc }) {
           ['modelRequest', '允许模型主动请求压缩', 'Agent-Requested Compaction', '允许模型在复杂阶段收尾时调用 auto-compact 技能排队压缩', 'Allows the agent to queue end-of-turn compaction via the auto-compact skill', tr.modelRequest !== false],
           ['highWater', '纯高水位线自动保护', 'Pure High-Water Guard', '无定时器时，只要上下文超过下方高水位阈值也在回合结束后触发', 'Also triggers after any turn exceeding the high-water % below', tr.highWater === true],
         ], doc),
-        renderSegRowL(L, 'autoCompactHighWaterPct', '高水位保护阈值', 'High-Water Threshold', '仅在开启「纯高水位线自动保护」时生效', 'Active only when Pure High-Water Guard is enabled', [['0', '关闭', 'Off'], ...percentOptions(['75', '80', '85'])], String(p.autoCompactHighWaterPct ?? 0), 'studio-num', false, doc),
+        renderSegRowL(L, 'autoCompactHighWaterPct', '高水位保护阈值', 'High-Water Threshold', '仅在开启「纯高水位线自动保护」时生效', 'Active only when Pure High-Water Guard is enabled', [['0', '关闭', 'Off'], ...percentOptions(['65', '70', '75', '80', '85'])], String(p.autoCompactHighWaterPct ?? 0), 'studio-num', true, doc),
+        renderSegRowL(
+          L,
+          'autoCompactHighWaterTokens',
+          '高水位绝对 Token 上限',
+          'High-Water Token Cap',
+          '仅在开启「纯高水位线自动保护」时生效；超过此绝对 Token 数即触发压缩，避免 1M 长窗上下文无限膨胀',
+          'Active only when Pure High-Water Guard is enabled; triggers compaction once context exceeds this token cap regardless of window size',
+          [['0', '关闭', 'Off'], ['200000', '200k'], ['250000', '250k'], ['300000', '300k'], ['350000', '350k'], ['400000', '400k']],
+          String(p.autoCompactHighWaterTokens ?? 0),
+          'studio-num',
+          true,
+          doc
+        ),
+        renderSwitchRow(
+          'autoCompactEosLeakGuard',
+          'studio',
+          L('越界续写熔断保护', 'EOS Leak Circuit Breaker'),
+          L('检测到模型在回复末尾越界伪造系统消息时，自动触发或建议立即 /compact 清理退化上下文', 'Automatically triggers or suggests /compact when the model hallucinates trailing system-message envelopes'),
+          p.autoCompactEosLeakGuard !== false,
+          doc
+        ),
       ],
       '', doc
     ),

@@ -163,17 +163,19 @@ test('Autonomy Profile presets: solo/guarded/fleet map cleanly, preserve user op
   assert.equal('opusGateModel' in soloPatch, false, 'switching profile never clobbers chosen reviewer model');
   assert.equal('autoCompactHighWaterPct' in soloPatch, false);
 
-  // Fleet patch: non-blocking semi review + auto compact + auto verify signal + highWater true, seeds highWaterPct=80 only when currently 0
-  const fleetFromZero = buildAutonomyProfilePatch('fleet', { ...defSanitized, autoCompactHighWaterPct: 0 });
+  // Fleet patch: non-blocking semi review + auto compact + auto verify signal + highWater true, seeds highWaterPct=80 & highWaterTokens=300000 only from 0
+  const fleetFromZero = buildAutonomyProfilePatch('fleet', { ...defSanitized, autoCompactHighWaterPct: 0, autoCompactHighWaterTokens: 0 });
   assert.equal(fleetFromZero.autonomyProfile, 'fleet');
   assert.equal(fleetFromZero.opusGateMode, 'semi');
   assert.equal(fleetFromZero.autoCompactMode, 'auto');
   assert.equal(fleetFromZero.fleetVerifyMode, 'auto');
   assert.deepEqual(fleetFromZero.autoCompactTriggers, { longTimer: true, modelRequest: true, highWater: true });
   assert.equal(fleetFromZero.autoCompactHighWaterPct, 80);
+  assert.equal(fleetFromZero.autoCompactHighWaterTokens, 300000);
 
-  const fleetFromCustom75 = buildAutonomyProfilePatch('fleet', { ...defSanitized, autoCompactHighWaterPct: 75 });
+  const fleetFromCustom75 = buildAutonomyProfilePatch('fleet', { ...defSanitized, autoCompactHighWaterPct: 75, autoCompactHighWaterTokens: 250000 });
   assert.equal('autoCompactHighWaterPct' in fleetFromCustom75, false, 'preserves user-chosen non-zero highWaterPct');
+  assert.equal('autoCompactHighWaterTokens' in fleetFromCustom75, false, 'preserves user-chosen non-zero highWaterTokens');
 });
 
 test('Lossless migration of legacy studio-prefs.json & custom override tracking across daemon and runtime', () => {

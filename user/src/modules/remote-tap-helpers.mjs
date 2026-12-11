@@ -12,6 +12,7 @@ import {
   isTurboPreset,
   validateMediaItems,
 } from '../../../remote/shared/protocol.mjs';
+import { splitHallucinatedSystemTail } from '../../../studio/shared/eos-leak-guard.mjs';
 
 export {
   ALLOWED_MEDIA_MIMES,
@@ -481,6 +482,7 @@ export function extractStepRecord(s, idx) {
   const toolCalls = [];
   let mediaCount = 0;
   let mediaNames = null;
+  let eosLeak = null;
 
   if (stepCase === 'userInput' || type === 'USER_INPUT') {
     if (typeof val.userResponse === 'string' && val.userResponse) {
@@ -498,7 +500,15 @@ export function extractStepRecord(s, idx) {
         .map((m) => String(m?.description || m?.displayName || 'image').slice(0, 80));
     }
   } else if (stepCase === 'plannerResponse' || type === 'PLANNER_RESPONSE') {
-    text = String(val.modifiedResponse || val.response || '');
+    const rawResponseText = String(val.modifiedResponse || val.response || '');
+    const split = splitHallucinatedSystemTail(rawResponseText);
+    text = split.cleanText;
+    if (split.hasLeak) {
+      eosLeak = {
+        lines: Math.max(1, Number(split.leakedLines || 1)),
+        preview: truncateStr(split.leakedText, 2048),
+      };
+    }
     thinking = String(val.thinking || val.rawThinking || '');
     if (Array.isArray(val.toolCalls)) {
       for (const tc of val.toolCalls) {
@@ -610,6 +620,7 @@ export function extractStepRecord(s, idx) {
     thinking: truncateStr(thinking),
     toolCalls,
     ...(mediaCount > 0 ? { mediaCount, mediaNames } : {}),
+    ...(eosLeak ? { eosLeak } : {}),
     error,
   };
 }

@@ -15,6 +15,8 @@ import {
   DatabaseSync,
   clampInt,
   computeMinEffectiveWaitSec,
+  extractPlannerResponseTextFromStepPayload,
+  findHallucinatedSystemTailIndex,
   getSafeCid,
   parseGenMetadataContextRow,
   parseProtoFieldsLast as parseProto,
@@ -96,6 +98,8 @@ export const DEFAULT_PREFS = {
   autoCompactThresholdPct: 50,
   autoCompactMinWaitSec: 300,
   autoCompactHighWaterPct: 0,
+  autoCompactHighWaterTokens: 0,
+  autoCompactEosLeakGuard: true,
   autoCompactTriggers: { longTimer: true, modelRequest: true, highWater: false },
 };
 
@@ -106,6 +110,15 @@ function sanitizeHighWaterPct(val, fallback) {
   const rounded = Math.round(n);
   if (rounded <= 0) return 0;
   return Math.max(65, Math.min(95, rounded));
+}
+
+function sanitizeHighWaterTokens(val, fallback) {
+  if (val === null || val === undefined || val === '') return fallback;
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  const rounded = Math.round(n);
+  if (rounded <= 0) return 0;
+  return Math.max(120000, Math.min(800000, rounded));
 }
 
 function pruneDirFiles(dir, { maxFiles = MAX_DIR_FILES, maxAgeMs = MAX_DIR_AGE_MS, pruneNow = Date.now() } = {}) {
@@ -169,6 +182,14 @@ function loadPrefs(prefsFile) {
     ),
     autoCompactMinWaitSec: clampInt(raw.autoCompactMinWaitSec, 60, 3600, DEFAULT_PREFS.autoCompactMinWaitSec),
     autoCompactHighWaterPct: sanitizeHighWaterPct(raw.autoCompactHighWaterPct, DEFAULT_PREFS.autoCompactHighWaterPct),
+    autoCompactHighWaterTokens: sanitizeHighWaterTokens(
+      raw.autoCompactHighWaterTokens,
+      DEFAULT_PREFS.autoCompactHighWaterTokens
+    ),
+    autoCompactEosLeakGuard:
+      typeof raw.autoCompactEosLeakGuard === 'boolean'
+        ? raw.autoCompactEosLeakGuard
+        : DEFAULT_PREFS.autoCompactEosLeakGuard,
     autoCompactTriggers: {
       longTimer: typeof trRaw.longTimer === 'boolean' ? trRaw.longTimer : true,
       modelRequest: typeof trRaw.modelRequest === 'boolean' ? trRaw.modelRequest : true,
@@ -183,6 +204,7 @@ function defaultConvState() {
     lastRequestedAt: 0,
     autoCount: 0,
     pendingModelRequest: null,
+    eosLeakPoisonedCpCount: -1,
   };
 }
 
@@ -313,6 +335,23 @@ export function readConversationContextSnapshot(cid, opts = {}) {
       const limit = override > 0 ? override : matchedGen.maxCtx > 0 ? matchedGen.maxCtx : fallback;
       const ctxPct = limit > 0 ? Math.round((matchedGen.ctx / limit) * 100) : 0;
 
+      // 5. EOS role-crossover leak check on latest PLANNER_RESPONSE (fail-soft if step_payload column missing)
+      let eosLeakDetected = false;
+      let eosLeakLines = 0;
+      if (Number(lastPlannerIdx) >= 0) {
+        try {
+          const plannerRow = db
+            .prepare('SELECT step_payload FROM steps WHERE idx = ? LIMIT 1')
+            .get(Number(lastPlannerIdx));
+          const plannerText = extractPlannerResponseTextFromStepPayload(plannerRow?.step_payload);
+          if (plannerText) {
+            const leak = findHallucinatedSystemTailIndex(plannerText);
+            eosLeakDetected = Boolean(leak?.matched);
+            eosLeakLines = Number(leak?.leakedLines || 0);
+          }
+        } catch {}
+      }
+
       return {
         isChild: false,
         alreadyCompacted: false,
@@ -323,6 +362,8 @@ export function readConversationContextSnapshot(cid, opts = {}) {
         checkpointCount,
         lastStepIdx,
         activeTimer,
+        eosLeakDetected,
+        eosLeakLines,
         ...(Number.isFinite(minScheduleRemainingSec) ? { minScheduleRemainingSec } : {}),
       };
     }, { timeoutMs: 30 });
@@ -350,8 +391,16 @@ export function evaluateCompactHookEvent(payload = {}, opts = {}) {
   const ctxSnap = opts.ctxSnapshot !== undefined ? opts.ctxSnapshot : readConversationContextSnapshot(cid, { ...opts, now });
 
   if (!ctxSnap || ctxSnap.isChild || ctxSnap.alreadyCompacted) {
+    let convDirty = false;
     if (conv.pendingModelRequest) {
       conv.pendingModelRequest = null;
+      convDirty = true;
+    }
+    if (ctxSnap?.alreadyCompacted && Number(conv.eosLeakPoisonedCpCount ?? -1) >= 0) {
+      conv.eosLeakPoisonedCpCount = -1;
+      convDirty = true;
+    }
+    if (convDirty) {
       persistConvState(convFile, conv, pluginDataDir, now);
     }
     return {};
@@ -361,6 +410,31 @@ export function evaluateCompactHookEvent(payload = {}, opts = {}) {
   return withRequestLock(
     reqFile,
     () => {
+      const curCpCount = Number(ctxSnap.checkpointCount || 0);
+      let poisonedCp =
+        typeof conv.eosLeakPoisonedCpCount === 'number' && Number.isFinite(conv.eosLeakPoisonedCpCount)
+          ? Math.trunc(conv.eosLeakPoisonedCpCount)
+          : -1;
+      let convDirty = false;
+      if (poisonedCp >= 0 && curCpCount > poisonedCp) {
+        poisonedCp = -1;
+        conv.eosLeakPoisonedCpCount = -1;
+        convDirty = true;
+      }
+      if (ctxSnap.eosLeakDetected === true && poisonedCp !== curCpCount) {
+        poisonedCp = curCpCount;
+        conv.eosLeakPoisonedCpCount = curCpCount;
+        convDirty = true;
+      }
+      if (convDirty) {
+        persistConvState(convFile, conv, pluginDataDir, now);
+      }
+
+      const isEosLeakActive = Boolean(
+        prefs.autoCompactEosLeakGuard !== false &&
+          (ctxSnap.eosLeakDetected === true || (poisonedCp >= 0 && poisonedCp === curCpCount))
+      );
+
       const existingReq = readJsonSafe(reqFile, null);
       const hasActiveLease = Boolean(
         existingReq &&
@@ -401,14 +475,27 @@ export function evaluateCompactHookEvent(payload = {}, opts = {}) {
           now - Number(existingReq.ts) < REQUEST_TTL_MS
       );
 
+      const canUpgradeActiveForModel = Boolean(
+        prefs.autoCompactTriggers.modelRequest && pendingReq && existingReq?.kind !== 'model_request'
+      );
+      const canUpgradeActiveForEos = Boolean(
+        isEosLeakActive && existingReq?.kind !== 'model_request' && existingReq?.kind !== 'eos_leak'
+      );
+
       if (
         hasActiveExisting &&
         lastGenIdx > 0 &&
         lastGenIdx === Number(existingReq.genIdx || 0) &&
-        !(prefs.autoCompactTriggers.modelRequest && pendingReq && existingReq.kind !== 'model_request')
+        !canUpgradeActiveForModel &&
+        !canUpgradeActiveForEos
       ) {
         return {};
       }
+
+      const canOverrideDismissForModel = Boolean(prefs.autoCompactTriggers.modelRequest && pendingReq);
+      const canOverrideDismissForEos = Boolean(
+        isEosLeakActive && ctxSnap.eosLeakDetected === true && existingReq?.kind !== 'eos_leak'
+      );
 
       if (
         existingReq?.dismissed === true &&
@@ -416,13 +503,15 @@ export function evaluateCompactHookEvent(payload = {}, opts = {}) {
         lastGenIdx === Number(existingReq.genIdx || 0) &&
         Number(existingReq.dismissedAt || 0) > 0 &&
         now - Number(existingReq.dismissedAt) < REQUEST_TTL_MS &&
-        !(prefs.autoCompactTriggers.modelRequest && pendingReq)
+        !canOverrideDismissForModel &&
+        !canOverrideDismissForEos
       ) {
         return {};
       }
 
       const isRefreshingActiveReq = Boolean(
-        hasActiveExisting && lastGenIdx > Number(existingReq.genIdx || 0)
+        hasActiveExisting &&
+          (lastGenIdx > Number(existingReq.genIdx || 0) || canUpgradeActiveForModel || canUpgradeActiveForEos)
       );
 
       if (!isRefreshingActiveReq && ledgerAutoCount >= MAX_AUTO_PER_SESSION) {
@@ -439,6 +528,14 @@ export function evaluateCompactHookEvent(payload = {}, opts = {}) {
       if (prefs.autoCompactTriggers.modelRequest && pendingReq) {
         kind = 'model_request';
         reason = sanitizeInlineText(pendingReq.reason || 'Agent requested end-of-turn compaction', 180);
+      } else if (isEosLeakActive) {
+        kind = 'eos_leak';
+        const leakLines = Number(ctxSnap.eosLeakLines || 0);
+        reason = ctxSnap.eosLeakDetected
+          ? leakLines > 0
+            ? `Detected hallucinated system-message tail (${leakLines} lines) at ${ctxSnap.ctxPct}% context`
+            : `Detected hallucinated system-message tail at ${ctxSnap.ctxPct}% context`
+          : `Uncompacted context epoch after prior hallucinated system-message leak (${ctxSnap.ctxPct}% context)`;
       } else if (
         prefs.autoCompactTriggers.longTimer &&
         ctxSnap.activeTimer &&
@@ -463,14 +560,18 @@ export function evaluateCompactHookEvent(payload = {}, opts = {}) {
           reason = `Active ${waitMin}m timer (${ctxSnap.activeTimer.kind}) at ${ctxSnap.ctxPct}% context`;
         }
       }
-      if (
-        !kind &&
-        prefs.autoCompactTriggers.highWater &&
-        prefs.autoCompactHighWaterPct >= 65 &&
-        ctxSnap.ctxPct >= prefs.autoCompactHighWaterPct
-      ) {
-        kind = 'high_water';
-        reason = `Context reached ${ctxSnap.ctxPct}% (>= ${prefs.autoCompactHighWaterPct}%)`;
+      if (!kind && prefs.autoCompactTriggers.highWater) {
+        const hitPct =
+          prefs.autoCompactHighWaterPct >= 65 && ctxSnap.ctxPct >= prefs.autoCompactHighWaterPct;
+        const hitTokens =
+          prefs.autoCompactHighWaterTokens >= 120000 &&
+          Number(ctxSnap.ctx || 0) >= prefs.autoCompactHighWaterTokens;
+        if (hitTokens || hitPct) {
+          kind = 'high_water';
+          reason = hitTokens
+            ? `Context reached ${Math.round(Number(ctxSnap.ctx || 0) / 1000)}k tokens (>= ${Math.round(prefs.autoCompactHighWaterTokens / 1000)}k cap, ${ctxSnap.ctxPct}%)`
+            : `Context reached ${ctxSnap.ctxPct}% (>= ${prefs.autoCompactHighWaterPct}%)`;
+        }
       }
 
       if (!kind) {

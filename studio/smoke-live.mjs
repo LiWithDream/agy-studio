@@ -11,6 +11,23 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { evaluateOnAntigravityPage } from './cdp-probe.mjs';
 import { runDoctor } from './cli.mjs';
+import {
+  ALWAYS_ACTIVE_HOOK_PLUGINS,
+  CONDITIONAL_HOOK_PLUGINS,
+  DEFAULT_PULSE_MAX_SKEW_MS,
+  discoverPluginPulseSpecs,
+  inspectPluginPulses,
+  scanPluginDataDir,
+} from './plugin-pulse.mjs';
+
+export {
+  ALWAYS_ACTIVE_HOOK_PLUGINS,
+  CONDITIONAL_HOOK_PLUGINS,
+  DEFAULT_PULSE_MAX_SKEW_MS,
+  discoverPluginPulseSpecs,
+  inspectPluginPulses,
+  scanPluginDataDir,
+};
 
 const __filename = fileURLToPath(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(__filename), '..');
@@ -75,6 +92,7 @@ export function resolveSmokeContext(platform = process.platform) {
 export function evaluateLiveSmokeResult({
   doctorReport = null,
   cdpResult = null,
+  pluginPulses = null,
   platform = process.platform,
   targetSha = '',
   allowShaMismatch = false,
@@ -93,6 +111,7 @@ export function evaluateLiveSmokeResult({
   const winTopBarCssPx = Number(val?.winTopBarCssPx || 0);
   const winTopBarAligned =
     platform !== 'win32' || detectedTopBarPx <= 0 || winTopBarCssPx === detectedTopBarPx;
+  const pluginPulsesHealthy = pluginPulses === null || pluginPulses === undefined ? true : Boolean(pluginPulses.ok);
 
   const checks = {
     doctorOk: Boolean(doctorReport?.ok),
@@ -104,6 +123,7 @@ export function evaluateLiveSmokeResult({
     isUsingKernel: val?.isUsingKernel === true,
     ownHasCount: val?.ownHasCount === 0,
     winTopBarAligned,
+    pluginPulsesHealthy,
   };
 
   const failures = [];
@@ -127,6 +147,11 @@ export function evaluateLiveSmokeResult({
     if (!checks.winTopBarAligned) {
       failures.push(`win_top_bar_mismatch(css=${winTopBarCssPx}px,detected=${detectedTopBarPx}px)`);
     }
+  }
+  if (pluginPulses !== null && pluginPulses !== undefined) {
+    const pulseFailures = Array.isArray(pluginPulses.failures) ? pluginPulses.failures : [];
+    if (pulseFailures.length > 0) failures.push(...pulseFailures);
+    else if (!checks.pluginPulsesHealthy) failures.push('plugin_pulses_unhealthy');
   }
 
   const ok = failures.length === 0;
@@ -198,9 +223,15 @@ export async function runLiveSmoke({
   dryRun = false,
   reportFailure = false,
   allowShaMismatch = false,
+  skipPulse = false,
+  pulseSkewHours = 24,
+  requireFreshSinceDeploy = false,
   timeoutMs = 5000,
   doctorFn = runDoctor,
   evaluateCdpFn = evaluateOnAntigravityPage,
+  inspectPluginPulsesFn = inspectPluginPulses,
+  pluginsDir,
+  pluginDataDir,
   execFile = execFileSync,
 } = {}) {
   const targetSha = String(sha || readGitOutput(cwd, ['rev-parse', 'HEAD'], execFile)).trim();
@@ -211,9 +242,20 @@ export async function runLiveSmoke({
 
   const doctorReport = await doctorFn();
   const cdpResult = await evaluateCdpFn(SMOKE_CDP_EXPRESSION, { timeoutMs });
+  const deployedAt = Number(doctorReport?.deployedFrom?.deployedAt || 0);
+  const pluginPulses = skipPulse
+    ? null
+    : await inspectPluginPulsesFn({
+        pluginsDir,
+        pluginDataDir,
+        deployedAt,
+        requireFreshSinceDeploy,
+        maxSkewMs: Math.max(1, Number(pulseSkewHours) || 24) * 3600 * 1000,
+      });
   const evaluated = evaluateLiveSmokeResult({
     doctorReport,
     cdpResult,
+    pluginPulses,
     platform,
     targetSha,
     allowShaMismatch,
@@ -259,6 +301,7 @@ export async function runLiveSmoke({
     ...(reportError ? { reportError } : {}),
     reportPayload,
     cdp: cdpResult,
+    pluginPulses,
     doctorSummary: {
       ok: Boolean(doctorReport?.ok),
       cdpStatus: doctorReport?.cdpStatus || null,
@@ -270,7 +313,7 @@ export async function runLiveSmoke({
   };
 }
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const opts = {
     sha: '',
     remote: 'origin',
@@ -278,6 +321,9 @@ function parseArgs(argv) {
     dryRun: false,
     reportFailure: false,
     allowShaMismatch: false,
+    skipPulse: false,
+    pulseSkewHours: 24,
+    requireFreshSinceDeploy: false,
     timeoutMs: 5000,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -286,7 +332,11 @@ function parseArgs(argv) {
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--report-failure') opts.reportFailure = true;
     else if (a === '--allow-sha-mismatch') opts.allowShaMismatch = true;
-    else if (a === '--sha' && argv[i + 1]) opts.sha = String(argv[++i]).trim();
+    else if (a === '--skip-pulse') opts.skipPulse = true;
+    else if (a === '--require-fresh-since-deploy') opts.requireFreshSinceDeploy = true;
+    else if (a === '--pulse-skew-hours' && argv[i + 1]) {
+      opts.pulseSkewHours = Math.max(1, Number(argv[++i]) || 24);
+    } else if (a === '--sha' && argv[i + 1]) opts.sha = String(argv[++i]).trim();
     else if (a === '--remote' && argv[i + 1]) opts.remote = String(argv[++i]).trim();
     else if (a === '--timeout' && argv[i + 1]) opts.timeoutMs = Math.max(1000, parseInt(argv[++i], 10) || 5000);
   }

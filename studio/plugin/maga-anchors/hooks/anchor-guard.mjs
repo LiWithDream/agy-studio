@@ -45,6 +45,7 @@ import {
   isAnchorRecordToolCall,
   recordAnchorToolPostUse,
 } from './lib/reanchor.mjs';
+import { recordAnchorAdoptionCall, recordSessionPulseAndHeartbeat } from './lib/pulse-adoption.mjs';
 
 export {
   CHARTER_ID_PREFIXES,
@@ -923,6 +924,7 @@ export function evaluateActionLoopPostToolUse(payload, opts = {}) {
       }
     } else if (isAnchorRecordToolCall(payload?.toolCall)) {
       if (recordAnchorToolPostUse(cid, payload, paths, state, opts)) dirty = true;
+      if (!isChildConversation(cid, payload, opts)) recordAnchorAdoptionCall(paths, cid, { ...opts, now });
     }
     // 30-min deduplicated consent: if user approved a lockedFile edit and it succeeded,
     // cache consent for this `(cid, lockedFile)` so rapid follow-up edits do not re-prompt.
@@ -1315,6 +1317,7 @@ export function evaluatePreInvocationCharterSync(payload, opts = {}) {
 
   const cid = getSafeCid(payload?.conversationId);
   if (!cid || isChildConversation(cid, payload, opts)) return {};
+  recordSessionPulseAndHeartbeat(paths, cid, opts);
 
   const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid, paths.anchorsDataDir);
   const injectSteps = [];

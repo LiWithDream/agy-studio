@@ -63,6 +63,7 @@ const PLUGIN_FILES = [
   'mcp/anchors-mcp-server.mjs',
   'hooks/anchor-guard.mjs',
   'hooks/lib/anchor-paths.mjs',
+  'hooks/lib/pulse-adoption.mjs',
   'hooks/lib/reanchor.mjs',
   'hooks/lib/core.gen.mjs',
 ];
@@ -74,6 +75,7 @@ const REQUIRED_PLUGIN_FILES = [
   'mcp/anchors-mcp-server.mjs',
   'hooks/anchor-guard.mjs',
   'hooks/lib/anchor-paths.mjs',
+  'hooks/lib/pulse-adoption.mjs',
   'hooks/lib/reanchor.mjs',
   'hooks/lib/core.gen.mjs',
 ];

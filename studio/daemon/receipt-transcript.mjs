@@ -48,6 +48,14 @@ const TEST_RUNNER_PATTERNS = [
   /^zig\s+build\s+test(?:\s|$)/i,
 ];
 
+const OBSERVATION_PROBE_PATTERNS = [
+  /^(?:npm|pnpm|yarn|bun)\s+run\s+(?:probe|smoke|shadow)(?:[:._-][^\s]*)?(?:\s|$)/i,
+  /^(?:npm|pnpm|yarn|bun)\s+run\s+doctor(?:[:._-][^\s]*)?(?:\s|$)/i,
+  /^(?:npm|pnpm|yarn|bun)\s+doctor(?:\s|$)/i,
+  /^(?:node|bun|deno\s+run|tsx|python(?:3(?:\.\d+)?)?|bash|sh)\s+(?:[^\n]*\s)?(?:[^\s]*\/)?(?:probe|smoke|shadow)[._-][^\s]+\.(?:[cm]?[jt]s|py|sh)(?:\s|$)/i,
+  /^(?:\.\/)?(?:[^\s]*\/)?(?:probe|smoke|shadow)[._-][^\s]+\.(?:[cm]?[jt]s|py|sh)(?:\s|$)/i,
+];
+
 const SHELL_MUTATION_RE =
   /(?:^|[;&|]\s*)(?:git\s+(?:apply|cherry-pick|rebase|reset|checkout\s+--|restore|revert)|patch\s|sed\s+-i|perl\s+-i|rm\s|mv\s|cp\s|tee\s)/i;
 
@@ -275,15 +283,49 @@ function isSegmentTestRunner(seg) {
   return Boolean(clean && TEST_RUNNER_PATTERNS.some((re) => re.test(clean)));
 }
 
+function normalizeExtraProbePatterns(extraProbePatterns) {
+  if (!Array.isArray(extraProbePatterns) || extraProbePatterns.length === 0) return [];
+  const out = [];
+  for (const item of extraProbePatterns.slice(0, 24)) {
+    if (item instanceof RegExp) {
+      out.push(item);
+    } else if (typeof item === 'string') {
+      const trimmed = item.trim();
+      if (trimmed && trimmed.length <= 200) {
+        try {
+          out.push(new RegExp(trimmed, 'i'));
+        } catch {}
+      }
+    }
+  }
+  return out;
+}
+
+function isSegmentObservationProbe(seg, extraPatterns = []) {
+  const clean = stripLeadingEnvAndWrappers(seg);
+  if (!clean) return false;
+  if (OBSERVATION_PROBE_PATTERNS.some((re) => re.test(clean))) return true;
+  for (const re of extraPatterns) {
+    try {
+      re.lastIndex = 0;
+      if (re.test(clean)) return true;
+    } catch {}
+  }
+  return false;
+}
+
 export function analyzeShellCommand(
   rawCommand,
-  { worktreePath = '', repoRoot = '', commandCwd = '', homeDir = HOME, platform = process.platform } = {}
+  { worktreePath = '', repoRoot = '', commandCwd = '', homeDir = HOME, platform = process.platform, extraProbePatterns = [] } = {}
 ) {
   const segments = splitShellTokens(rawCommand);
+  const compiledExtraProbes = normalizeExtraProbePatterns(extraProbePatterns);
   let pipefailOn = false;
   let curCwd = String(commandCwd || '').trim();
   let isTestCommand = false;
+  let isObservationCommand = false;
   let testScopedToWorktree = false;
+  let obsScopedToWorktreeOrRepo = false;
   let hasUnscopedTest = false;
   let maskedExitCode = false;
   let maskedReason = '';
@@ -296,6 +338,14 @@ export function analyzeShellCommand(
     const isAbs = path.isAbsolute(expanded) || /^[A-Za-z]:[\\/]/.test(expanded);
     if (!isAbs) return true;
     return isPathInsideNormalized(targetRoot, expanded, platform);
+  };
+  const checkObservationInScope = (dir) => {
+    if (checkInScope(dir)) return true;
+    if (!repoRoot || !dir) return false;
+    const expanded = expandTilde(dir, homeDir);
+    const isAbs = path.isAbsolute(expanded) || /^[A-Za-z]:[\\/]/.test(expanded);
+    if (!isAbs) return true;
+    return isPathInsideNormalized(repoRoot, expanded, platform);
   };
 
   for (let i = 0; i < segments.length; i += 1) {
@@ -322,11 +372,20 @@ export function analyzeShellCommand(
       hasShellMutation = true;
     }
 
-    if (isSegmentTestRunner(text)) {
+    const segIsTest = isSegmentTestRunner(text);
+    const segIsObs = isSegmentObservationProbe(text, compiledExtraProbes);
+
+    if (segIsTest) {
       isTestCommand = true;
       if (checkInScope(curCwd)) testScopedToWorktree = true;
       else hasUnscopedTest = true;
+    }
+    if (segIsObs) {
+      isObservationCommand = true;
+      if (checkObservationInScope(curCwd)) obsScopedToWorktreeOrRepo = true;
+    }
 
+    if (segIsTest || segIsObs) {
       if (seg.op === '||') {
         maskedExitCode = true;
         maskedReason = maskedReason || 'or_fallback';
@@ -359,7 +418,13 @@ export function analyzeShellCommand(
 
   return {
     isTestCommand,
-    scopedToWorktree: isTestCommand ? testScopedToWorktree : checkInScope(curCwd),
+    isObservationCommand,
+    scopedToWorktree: isTestCommand
+      ? testScopedToWorktree
+      : isObservationCommand
+        ? obsScopedToWorktreeOrRepo
+        : checkInScope(curCwd),
+    observationScoped: isObservationCommand ? obsScopedToWorktreeOrRepo : false,
     hasUnscopedTest,
     maskedExitCode,
     maskedReason,
@@ -443,6 +508,7 @@ export function parseTranscriptEvidence(
     repoRoot = '',
     homeDir = HOME,
     platform = process.platform,
+    extraProbePatterns = [],
   } = {}
 ) {
   const empty = {
@@ -586,7 +652,14 @@ export function parseTranscriptEvidence(
         const rawCmd = String(tc.args?.CommandLine || tc.args?.command || '').trim();
         if (!rawCmd) continue;
         const commandCwd = String(tc.args?.Cwd || tc.args?.cwd || '').trim();
-        const analysis = analyzeShellCommand(rawCmd, { worktreePath, repoRoot, commandCwd, homeDir, platform });
+        const analysis = analyzeShellCommand(rawCmd, {
+          worktreePath,
+          repoRoot,
+          commandCwd,
+          homeDir,
+          platform,
+          extraProbePatterns,
+        });
 
         let exitCode = null;
         let status = 'unknown';
@@ -604,7 +677,7 @@ export function parseTranscriptEvidence(
           } else if (matched.exitCode !== null) {
             exitCode = matched.exitCode;
             if (exitCode !== 0) status = 'failed';
-            else if (analysis.isTestCommand && analysis.maskedExitCode) status = 'unverified';
+            else if ((analysis.isTestCommand || analysis.isObservationCommand) && analysis.maskedExitCode) status = 'unverified';
             else status = 'passed';
           } else if (matched.status === 'ERROR') {
             status = 'failed';
@@ -636,7 +709,9 @@ export function parseTranscriptEvidence(
           exitCode,
           status,
           isTestCommand: analysis.isTestCommand,
+          isObservationCommand: analysis.isObservationCommand,
           scopedToWorktree: analysis.scopedToWorktree,
+          ...(analysis.isObservationCommand ? { observationScoped: analysis.observationScoped } : {}),
           ...(analysis.maskedExitCode ? { maskedExitCode: true, maskedReason: analysis.maskedReason } : {}),
           ...(pairingWarning ? { pairingWarning } : {}),
           startedAt,
@@ -678,6 +753,13 @@ export function evaluateVerificationState(transcript, { worktreePath = '', dirty
   const shellMutations = Array.isArray(transcript?.shellMutations) ? transcript.shellMutations : [];
 
   const inScopeTests = allCmds.filter((c) => c.isTestCommand && c.scopedToWorktree !== false);
+  const inScopeProbes = allCmds.filter(
+    (c) =>
+      c.isObservationCommand &&
+      (c.observationScoped !== undefined ? c.observationScoped !== false : c.scopedToWorktree !== false)
+  );
+  const passedProbes = inScopeProbes.filter((c) => c.status === 'passed');
+  const lastPassedProbe = passedProbes.length > 0 ? passedProbes[passedProbes.length - 1] : null;
   const warnings = [];
   const verificationReasons = [];
 
@@ -776,7 +858,7 @@ export function evaluateVerificationState(transcript, { worktreePath = '', dirty
     const keepSet = new Set();
     for (let i = Math.max(0, allCmds.length - 15); i < allCmds.length; i += 1) keepSet.add(i);
     for (let i = allCmds.length - 1; i >= 0 && keepSet.size < MAX_RECEIPT_COMMANDS; i -= 1) {
-      if (allCmds[i].isTestCommand) keepSet.add(i);
+      if (allCmds[i].isTestCommand || allCmds[i].isObservationCommand) keepSet.add(i);
     }
     cappedCommands = Array.from(keepSet)
       .sort((a, b) => a - b)
@@ -803,6 +885,10 @@ export function evaluateVerificationState(transcript, { worktreePath = '', dirty
       lastEditStepIndex: lastEdit ? lastEdit.stepIndex : null,
       lastEditAt: lastEdit ? lastEdit.ts || null : null,
       lastEditPath: lastEdit ? lastEdit.path : '',
+      probeRuns: inScopeProbes.length,
+      passedProbeRuns: passedProbes.length,
+      lastObservationAt: lastPassedProbe ? lastPassedProbe.completedAt || lastPassedProbe.startedAt || null : null,
+      lastObservationCommand: lastPassedProbe ? lastPassedProbe.command : '',
     },
   };
 }

@@ -682,11 +682,14 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
     } catch {}
   }
 
+  const falsificationBullet =
+    `- Prioritize: (a) what real-environment observation would falsify the riskiest boundary assumption, (b) silent outside-diff host/data omissions, and (c) inspecting live probe/screenshot/pulse evidence when present rather than relying only on diff and unit-test counts.`;
   const swarmPrompt =
     spec.key === 'codex'
       ? [
           `[MAGA Review Gate · ${sanitizeInlineText(kind, 32)}] Please invoke the read-only \`codex_review\` MCP tool from \`maga-codex\` (NOT \`swarm\`) to perform a ${spec.label} checkpoint review.`,
           `- Pass concise goal/diff context, keep the review strictly read-only, and verify findings directly against raw diff & test output.`,
+          falsificationBullet,
           `- Summarize the returned Verdict (\`APPROVE\` / \`REVISE\` / \`HOLD\`) and P0/P1/P2 findings (\`file:line\`).`,
           '',
           '### Gate Context',
@@ -699,6 +702,7 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
           `[MAGA Review Gate · ${sanitizeInlineText(kind, 32)}] Please load the \`opus-gate\` skill and delegate a compact, read-only ${spec.label} checkpoint review via \`swarm\` using worker \`${spec.workerName}\` with \`model: "${spec.modelId}"\`.`,
           `- Only use \`fork: "coordinator"\` if \`${sanitizeInlineText(kind, 32)}\` is \`debug\` escalation; otherwise omit \`fork\` to keep context compact.`,
           `- Instruct \`${spec.workerName}\` to inspect read-only using batched parallel reads/checks within **<= 3 turns**, keep output under **500 words**, verify directly against raw diff & test output (Escape Valve: read at most <= 2 extra files ONLY if claims contradict raw diff), and post \`@coordinator [done]\` with Verdict (\`APPROVE\` / \`REVISE\` / \`HOLD\`) and P0/P1/P2 findings (\`file:line\`).`,
+          falsificationBullet,
           '',
           '### Gate Context',
           scopeBlock,

@@ -1,6 +1,6 @@
 /**
  * Shared cross-platform CDP probe utilities for live Antigravity Desktop inspection
- * (used by `studio/capture-chrome-fixture.mjs` and `studio/smoke-live.mjs`).
+ * (used by `studio/capture-chrome-fixture.mjs`, `studio/smoke-live.mjs`, and `studio/probe-live.mjs`).
  */
 import { existsSync } from 'node:fs';
 import { discoverEndpoints, readPort } from '../core/daemon/env.mjs';
@@ -38,8 +38,9 @@ export function selectWorkspacePage(pages) {
   return localAppPage || candidates[0];
 }
 
-export async function evaluateOnAntigravityPage(
-  expression,
+export async function runCdpMethodOnAntigravityPage(
+  method,
+  params = {},
   {
     port = 0,
     timeoutMs = 5000,
@@ -48,6 +49,15 @@ export async function evaluateOnAntigravityPage(
     resolvePort = resolveLiveCdpPort,
   } = {}
 ) {
+  const cdpMethod = String(method || '').trim();
+  if (!cdpMethod) {
+    return {
+      ok: false,
+      port: 0,
+      error: 'CDP method name is required',
+    };
+  }
+
   const resolved = port > 0 ? { port, channel: null, portFile: null } : resolvePort();
   const targetPort = Number(resolved?.port || 0);
   if (!(targetPort > 0)) {
@@ -107,7 +117,7 @@ export async function evaluateOnAntigravityPage(
       finish({
         ok: false,
         port: targetPort,
-        error: `CDP Runtime.evaluate timed out after ${timeoutMs}ms`,
+        error: `CDP ${cdpMethod} timed out after ${timeoutMs}ms`,
       });
     }, timeoutMs);
 
@@ -127,19 +137,15 @@ export async function evaluateOnAntigravityPage(
         ws.send(
           JSON.stringify({
             id: 1,
-            method: 'Runtime.evaluate',
-            params: {
-              expression,
-              returnByValue: true,
-              awaitPromise: true,
-            },
+            method: cdpMethod,
+            params: params && typeof params === 'object' ? params : {},
           })
         );
       } catch (err) {
         finish({
           ok: false,
           port: targetPort,
-          error: `Failed to send CDP Runtime.evaluate: ${err?.message || err}`,
+          error: `Failed to send CDP ${cdpMethod}: ${err?.message || err}`,
         });
       }
     };
@@ -161,19 +167,29 @@ export async function evaluateOnAntigravityPage(
         });
         return;
       }
-      const evalRes = payload.result;
-      if (evalRes?.exceptionDetails) {
+      if (cdpMethod === 'Page.captureScreenshot') {
+        const dataBase64 = typeof payload.result?.data === 'string' ? payload.result.data.trim() : '';
+        if (!dataBase64) {
+          finish({
+            ok: false,
+            port: targetPort,
+            error: 'CDP Page.captureScreenshot returned empty image data',
+          });
+          return;
+        }
         finish({
-          ok: false,
+          ok: true,
           port: targetPort,
-          error: evalRes.exceptionDetails.text || 'CDP evaluation threw an exception',
+          result: payload.result,
+          dataBase64,
+          bytes: Buffer.byteLength(dataBase64, 'base64'),
         });
         return;
       }
       finish({
         ok: true,
         port: targetPort,
-        value: evalRes?.result?.value ?? null,
+        result: payload.result ?? null,
       });
     };
 
@@ -189,7 +205,7 @@ export async function evaluateOnAntigravityPage(
       finish({
         ok: false,
         port: targetPort,
-        error: 'CDP WebSocket closed before Runtime.evaluate completed',
+        error: `CDP WebSocket closed before ${cdpMethod} completed`,
       });
     };
 
@@ -205,4 +221,60 @@ export async function evaluateOnAntigravityPage(
       ws.onclose = onClose;
     }
   });
+}
+
+export async function evaluateOnAntigravityPage(expression, opts = {}) {
+  const res = await runCdpMethodOnAntigravityPage(
+    'Runtime.evaluate',
+    {
+      expression,
+      returnByValue: true,
+      awaitPromise: true,
+    },
+    opts
+  );
+  if (!res.ok) return res;
+  const evalRes = res.result;
+  if (evalRes?.exceptionDetails) {
+    return {
+      ok: false,
+      port: res.port,
+      error: evalRes.exceptionDetails.text || 'CDP evaluation threw an exception',
+    };
+  }
+  return {
+    ok: true,
+    port: res.port,
+    value: evalRes?.result?.value ?? null,
+  };
+}
+
+export async function captureAntigravityScreenshot({ clip = null, format = 'png', ...opts } = {}) {
+  const normalizedFormat = format === 'jpeg' || format === 'webp' ? format : 'png';
+  const params = { format: normalizedFormat };
+  if (clip && typeof clip === 'object') {
+    const x = Number(clip.x);
+    const y = Number(clip.y);
+    const width = Number(clip.width);
+    const height = Number(clip.height);
+    const scale = Number.isFinite(Number(clip.scale)) && Number(clip.scale) > 0 ? Number(clip.scale) : 1;
+    if (
+      Number.isFinite(x) &&
+      Number.isFinite(y) &&
+      Number.isFinite(width) &&
+      Number.isFinite(height) &&
+      width > 0 &&
+      height > 0
+    ) {
+      params.clip = { x, y, width, height, scale };
+    }
+  }
+  const res = await runCdpMethodOnAntigravityPage('Page.captureScreenshot', params, opts);
+  if (!res.ok) return res;
+  return {
+    ok: true,
+    port: res.port,
+    dataBase64: res.dataBase64,
+    bytes: res.bytes,
+  };
 }

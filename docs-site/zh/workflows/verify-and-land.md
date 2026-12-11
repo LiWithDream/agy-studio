@@ -1,6 +1,6 @@
 # 顶栏核验合入、碰撞雷达与测试回执
 
-从 Wave 2 起，AGY Studio 将多 Worktree 分支的核验、碰撞预警与安全合入统一收拢到会话顶栏的 Worktree 菜单（`#agy-wt-menu`），并在回合停稳时通过底部单一自治胶囊槽位给出提醒（受 `fleetVerifyMode` 控制）。
+AGY Studio 将多 Worktree 分支的核验、碰撞预警与安全合入统一收拢到会话顶栏的 Worktree 菜单（`#agy-wt-menu`），并在回合停稳时通过底部单一自治胶囊槽位给出提醒（受 `fleetVerifyMode` 控制）。
 
 > 原桌面端全屏 `⌘J` 决策收件箱与独立 `Receipt Drawer` 浮层已精简下线；移动端 / 浏览器 Remote PWA 仍保留只读待办与回执视图。
 

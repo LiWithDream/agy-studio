@@ -45,10 +45,10 @@ Confirm `ok: true`, `daemonPointsToStudio: true`, and `studioBundle.jsInjected: 
 
 ## 2. First 10-Minute Workflow
 
-1. **Check context & dual-pool burn pace**: Open the right Overview pane to see cache hit rate, context used, and whether your 5h/weekly bar is ahead or behind the elapsed time-window tick.
+1. **Check context, quotas & appearance**: Open the right Overview pane to see cache hit rate, context used, and whether your **Gemini**, **Claude**, and optional **Codex** 5h/weekly bars are ahead or behind the elapsed time-window tick. Customize wallpapers, blur, radius scale, and accent palettes anytime under **Settings → Language & Appearance → Appearance Studio**.
 2. **Isolate tasks by Worktree**: Open the persistent project/branch bar at the top of a conversation and switch or spawn a linked Git worktree before editing code.
 3. **Verify & Land cleanly**: Once subagents or edits settle, open the topbar worktree menu (`#agy-wt-menu`) to review the real executed test status, check cross-worktree collisions, and merge to `main`.
-4. **Relay long threads**: When compaction reaches `G >= 2`, click the composer-top **Autonomy** capsule to start a fresh window backed by the `Lineage Charter v2` (`<= 5–6K` tokens) while keeping an ancestor jump strip in both windows.
+4. **Preserve anchors across compactions & handoffs**: `maga-anchors` records trajectory-verified user vetoes, falsified dead-ends, and locked metrics via `anchor_record`, automatically re-anchoring them after compaction and carrying verified working memory into continuation windows via the composer-top **Autonomy** capsule.
 
 ---
 

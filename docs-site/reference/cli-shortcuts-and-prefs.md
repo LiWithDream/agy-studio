@@ -52,6 +52,9 @@ All tables below are automatically synced from `package.json`, CLI entrypoints, 
 | `npm run probe:host` | `node studio/probe-host.mjs` |
 | `npm run learn` | `node studio/cli.mjs learn` |
 | `npm run smoke:live` | `node studio/smoke-live.mjs` |
+| `npm run probe:live` | `node studio/probe-live.mjs` |
+| `npm run probe:shadow` | `node studio/shadow-e2e.mjs` |
+| `npm run probe:organic` | `node studio/probe-organic-trigger.mjs` |
 | `npm run studio:off` | `node studio/cli.mjs off` |
 | `npm run studio:on` | `node studio/cli.mjs on` |
 | `npm run rollback` | `node studio/cli.mjs rollback` |
@@ -102,6 +105,7 @@ All tables below are automatically synced from `package.json`, CLI entrypoints, 
 | `hideThinkingProse` | `true` | `boolean` |
 | `collapseToolDetails` | `true` | `boolean` |
 | `stepPlanDockEnabled` | `true` | `boolean` |
+| `quarantineEosLeaks` | `true` | `boolean` |
 | `resumeBannerEnabled` | `true` | `boolean` |
 | `overviewUsageEnabled` | `true` | `boolean` |
 | `overviewUsageDefaultPeriod` | `day` | `day` · `week` · `month` |
@@ -113,8 +117,7 @@ All tables below are automatically synced from `package.json`, CLI entrypoints, 
 | `sidebarProjectSortMode` | `recent` | `recent` · `fixed` · `name` · `usage` |
 | `sidebarProjectSortCooldownSec` | `300` | `number` |
 | `opusGateMode` | `semi` | `off` · `semi` · `auto` |
-| `opusGateModel` | `opus` | `carbon` · `opus` · `codex` |
-| `opusGateCarbonFallback` | `false` | `boolean` |
+| `opusGateModel` | `opus` | `opus` · `codex` |
 | `opusGateMinQuota5hPct` | `20` | `number` |
 | `opusGateMinQuotaWeeklyPct` | `15` | `number` |
 | `opusGateMaxAutoPerSession` | `2` | `number` |
@@ -126,13 +129,15 @@ All tables below are automatically synced from `package.json`, CLI entrypoints, 
 | `autoCompactThresholdPct` | `50` | `number` |
 | `autoCompactMinWaitSec` | `300` | `number` |
 | `autoCompactHighWaterPct` | `0` | `number` |
+| `autoCompactHighWaterTokens` | `0` | `number` |
+| `autoCompactEosLeakGuard` | `true` | `boolean` |
 | `autoCompactTriggers` | `{"longTimer":true,"modelRequest":true,"highWater":false}` | `object` |
 | `anchorsMode` | `semi` | `off` · `semi` |
 | `fleetVerifyMode` | `semi` | `off` · `semi` · `auto` |
 | `maintenanceDigestEnabled` | `true` | `boolean` |
 | `motionLevel` | `full` | `full` · `reduced` · `off` |
 | `uiModules` | `{"i18n":false,"claudeUxStepUnfold":true,"claudeUxCodeFold":true,"claudeUxHideSidebarProjects":false,"claudeUxContextRing":true,"claudeUxProjects":true,"claudeUxCustomizations":true}` | `object` |
-| `cjkFontScale` | `null` | `object` |
+| `cjkFontScale` | `null` | `string` · `null` |
 | `uiState` | `{}` | `object` |
 <!-- END GENERATED:PREFS -->
 
@@ -143,7 +148,7 @@ All tables below are automatically synced from `package.json`, CLI entrypoints, 
 - **Composer In-Bubble Edit**: click any prior user message in the conversation stream to edit inline without discarding downstream replies until you confirm **Resend**.
 - **Remote Shortcut (`Ctrl/Cmd + Enter`)**: sends the prompt in Remote PWA composer.
 - **Internal Architecture Terms**:
-  - *Desktop Cockpit*: `studio/modules/*`, `user/src/*`, `MagaKernel` single root observer.
+  - *Desktop Cockpit & Appearance Studio*: `studio/modules/*`, `user/src/*`, `MagaKernel` single root observer, `~/.gemini/antigravity/anti-claude/wallpapers/`.
   - *Verify & Land / Collision Radar*: `verify-land-service.mjs`, `receipt-service.mjs`, `test-anticheat.mjs`, `inbox-git-scan.mjs`.
-  - *Long-Session Relay*: `Lineage Charter v2` (`lineage-charter.mjs`, `charter-distill.mjs`).
-  - *Rule Distillation*: `Learn Evidence Pack` (`learn-harvest.mjs`, `learn-pack-service.mjs`).
+  - *Lineage Working Memory v4*: `lineage-anchors-v4.mjs`, `lineage-charter.mjs`, `maga-anchors` `anchor_record` MCP (`lineage-v4/`).
+  - *Workspace Hygiene v2 & Rule Distillation*: `maintenance-service.mjs`, `maintenance-hygiene.mjs`, `learn-harvest.mjs`, `learn-pack-service.mjs`.

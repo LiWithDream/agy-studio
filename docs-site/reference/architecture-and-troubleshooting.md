@@ -3,7 +3,7 @@
 ## Runtime Boundaries (What Changes vs. What Never Changes)
 
 - **Managed strictly by AGY Studio**:
-  - `~/.gemini/antigravity/anti-claude/` (compiled bundles, preferences, local telemetry caches, lineage charters, repository policies)
+  - `~/.gemini/antigravity/anti-claude/` (compiled bundles, preferences, local telemetry caches, working memory under `lineage-v4/`, custom wallpapers under `wallpapers/`, repository policies)
   - User-level daemon (`com.antigravity.anti-claude.daemon.plist` on macOS, `AGYStudioDaemon` Scheduled Task on Windows)
   - 7 managed plugins under `~/.gemini/config/plugins/` (5 default, plus optional `maga-fast-io` and `maga-codex`)
 - **Strictly Untouched (0 bytes modified)**:

@@ -53,23 +53,25 @@ Antigravity 写代码本身已经很快了，但真正在多仓库并发推进�
 
 ---
 
-### 2. 将调研、实现和核验分派给独立子代理
+### 2. 并行子代理分派、实证核验与跨模型审查
 
-默认插件 `maga-fleet` 提供只读调研、分工明确的实现、反复运行修复与独立复核。遇到重复失败时，Studio 可提示分派排查，并在原生 `/boost` 可用时准备一份可编辑的交接说明。
+- **并行子代理（`maga-fleet`）**：只读 `scout` 运行在 `flash`，`worker`、`runner` 与 AC 驱动核验员 `verifier`（`PASS | PARTIAL | FAIL`）统一继承当前旗舰模型，并配备 `300k`/`420k` 两级上下文接力门禁与父级防重复唤醒护栏。
+- **双审查员跨模型门禁（`Opus High | Codex`）**：在 **`Claude Opus 5.5 (High)`** 与可选本地 **`Codex CLI`**（支持只读 `code_review` 与 `analysis` 分析模式、`session_id` 续审、OAuth / API-Key 双槽通道配置及官方 5h/7d 第三额度池）之间按需切换；Opus 配额触底时透明暂停提示，绝不静默替补降级。
+- **实证观测（Observed-Done）探针**：支持在本地直接运行 `npm run probe:live`（实机 DOM/几何/截图）与 `npm run probe:shadow`（只读真实语料影子 E2E 审计）。
 
-[查看并行子代理与升级流程 →](https://liwithdream.github.io/agy-studio/zh/workflows/parallel-subagents)
+[查看并行子代理与核验协议 →](https://liwithdream.github.io/agy-studio/zh/workflows/parallel-subagents) · [查看自治、压缩与审查门禁 →](https://liwithdream.github.io/agy-studio/zh/workflows/autonomy-and-gates)
 
 ---
 
-### 3. 人离开工位，Agent 不会卡在审批框前干等。
+### 3. 人离开工位，长会话依然不卡死、不跑偏、不堆积噪音
 
-后台断线自动续跑，长等待前趁提示缓存仍热时自动压缩，多轮压缩后通过交互式接力卡把原始目标与文件锁钉在现场，防止越跑越偏。
-
-遇到阻塞的命令审批或锁定文件确认时，通过 **本地回环 PWA 或原生 Android 客户端** 在手机上一键放行 —— 原始思考链全程剥离，且分支合入严格限定在桌面端确认执行。
+- **趁热自动压缩、绝对 Token 上限与 EOS 泄漏熔断**：断线静默续跑，长等待前趁提示缓存仍热时自动压缩，针对 `512k`/`1M` 窗口支持绝对 Token 上限（`fleet` 预设默认初始化 `300k`），并用可逆隔离条拦截模型越界伪造的 `<SYSTEM_MESSAGE>` 尾串、自动触发压缩阻断上下文传染。
+- **长会话工作记忆 v4 与工作区整理 v2**：通过 `anchor_record` MCP 沉淀经轨迹校验的否决、死胡同与量化锚点，压缩后自动限额重锚并支持可选 72 小时仓库踩坑雷达；桌面 Overview 按仓库收敛展示待清理旧会话、squash-merge 孤立工作树与实时规则失效缓存，提供 24 小时可逆归档撤销（`node studio/cli.mjs maintain --undo`）。
+- **手机远程审批**：遇到阻塞的命令审批或锁定文件确认时，通过 **本地回环 PWA 或原生 Android 客户端** 在手机上一键放行 —— 原始思考链全程剥离，且分支合入严格限定在桌面端确认执行。
 
 <img src="./docs/images/zh/demo-remote-phone-v2.png" alt="AGY Studio 手机远程 PWA 审批收件箱与实时会话确认界面及本地回环安全边界" width="100%" />
 
-[查看长会话接力与经验提炼 →](https://liwithdream.github.io/agy-studio/zh/workflows/lineage-and-learn) · [查看手机远程控制 →](https://liwithdream.github.io/agy-studio/zh/remote/remote-control)
+[查看工作记忆与工作区整理 →](https://liwithdream.github.io/agy-studio/zh/workflows/lineage-and-learn) · [查看手机远程控制 →](https://liwithdream.github.io/agy-studio/zh/remote/remote-control)
 
 ---
 
@@ -81,6 +83,8 @@ Antigravity 写代码本身已经很快了，但真正在多仓库并发推进�
 | 解析真实退出码（识破 `\|\| true` 掩码） | — | — | ✓ |
 | 测试防作弊检查（拦截删测 / 新增 skip） | — | — | ✓ |
 | 合入前跨 Worktree 合并冲突雷达 | — | — | ✓ |
+| 轨迹校验工作记忆与按仓工作区整理 | — | — | ✓ |
+| 双审查员门禁（`Opus High \| Codex`）与三池额度 | — | — | ✓ |
 
 <sub>¹ 基于 Google Antigravity Desktop 2.38.0。</sub>
 
@@ -91,9 +95,10 @@ Antigravity 写代码本身已经很快了，但真正在多仓库并发推进�
 
 除了并行工作树工程链路，AGY Studio 也把多仓库总览与桌面聊天区的高频交互打磨顺手：
 
-- **多仓库工作区中心**：在一页内总览各仓库活跃 Worktree 分支、运行中子代理、后台命令与待确认审批锁。
+- **桌面外观工坊（Appearance Studio）**：10 款精选内置壁纸 + 本地自定义 PNG/JPEG/WebP 上传（上限 8 MB），纯背景图层柔焦（前景正文与代码 100% 锐利，Windows 零 `backdrop-filter`），自适应对比度遮罩、三档圆角比例、7 套主题强调色与一键重置。
+- **多仓库工作区中心与 Overview 整理**：总览各仓库活跃 Worktree、子代理、后台命令与审批锁，并支持按仓库清理旧会话/孤立工作树及 24 小时可逆归档撤销。
 - **置顶步骤条与运行中工具折叠**：把当前执行计划固定在输入框上方，运行中的工具卡片默认紧凑折叠为单行（始终保留待审批展开与手动点击展开）。
-- **精简两行底栏与原气泡编辑**：顶置 Orchestrator 开关、按模型家族记住思考档位默认值、右侧展示缓存命中率 / `tok/s` / 5h 与周用量刻度，以及不丢失旧回复的原气泡修改重发。
+- **精简两行底栏与三池额度**：顶置 Orchestrator 开关、按模型家族记住思考档位默认值、右侧展示缓存命中率 / `tok/s` / **Gemini、Claude 及可选 Codex** 5h 与周用量刻度，以及不丢失旧回复的原气泡修改重发。
 
 <img src="./docs/images/zh/projects-hub-v2.png" alt="AGY Studio 多仓库工作区中心：总览活跃 Git Worktree 分支、运行中子代理与审批锁" width="100%" />
 

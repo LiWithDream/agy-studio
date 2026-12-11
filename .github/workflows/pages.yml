@@ -6,11 +6,21 @@ on:
     paths:
       - 'docs-site/**'
       - 'docs/images/**'
+      - 'package.json'
+      - 'studio/shared/prefs-schema.mjs'
+      - 'studio/cli.mjs'
+      - 'studio/install-manifest.mjs'
+      - 'studio/plugin/*/plugin.json'
       - '.github/workflows/pages.yml'
   pull_request:
     paths:
       - 'docs-site/**'
       - 'docs/images/**'
+      - 'package.json'
+      - 'studio/shared/prefs-schema.mjs'
+      - 'studio/cli.mjs'
+      - 'studio/install-manifest.mjs'
+      - 'studio/plugin/*/plugin.json'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 

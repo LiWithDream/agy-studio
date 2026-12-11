@@ -20,7 +20,7 @@ node studio/cli.mjs remote devices
 node studio/cli.mjs remote revoke <device-id>
 ```
 
-The built-in PWA ships 6 light/dark themes, a categorized settings drawer with configurable footer metrics (`context` / `tok/s` / `quota`), live desktop project order sync, bounded backward step-plan recovery, **remote host directory browsing & project creation** (`fs.listDirs` / `project.create`), and **sandboxed ticket-authenticated file upload/download** (`Camera` / `Image` / `File`).
+The built-in Pure-DOM PWA ships 6 light/dark themes, native MathML LaTeX formula rendering, reversible EOS leak quarantine bars, 3-pool quota display (Gemini, Claude & optional Codex), a categorized settings drawer with configurable footer metrics (`context` / `tok/s` / `quota`), live desktop project order sync, bounded backward step-plan recovery, **remote host directory browsing & project creation** (`fs.listDirs` / `project.create`), and **sandboxed ticket-authenticated file upload/download** (`Camera` / `Image` / `File`).
 
 ---
 
@@ -44,7 +44,7 @@ Key Android features:
 Never expose `127.0.0.1:18791` directly without edge authentication. Supported access modes:
 
 - **Tailscale Serve**: bind via tailnet HTTPS (`tailscale serve --bg 18791`) restricted to your authenticated tailnet devices.
-- **Cloudflare Tunnel + Access**: route your domain to `http://127.0.0.1:18791` with a Cloudflare Access policy (email OTP / IdP) in front; native Android OAuth flows inside the app WebView stay isolated from third-party schemes.
+- **Cloudflare Tunnel + Access**: route your domain to `http://127.0.0.1:18791` with a Cloudflare Access policy (email OTP / IdP) in front; a bounded `cloudflared` auto-healing watchdog recovers automatically from sleep/wake or network drops, while native Android OAuth flows inside the app WebView stay isolated from third-party schemes.
 - **Trusted Reverse Proxy (`trusted-proxy` for Lucky / Nginx)**: forward TLS traffic to `127.0.0.1:18791`, pass WebSocket upgrade headers, and require gateway token / proxy auth headers:
 
 ```nginx

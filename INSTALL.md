@@ -161,9 +161,9 @@ Confirm `ok: true`, `daemonPointsToStudio: true`, and `studioBundle.jsInjected: 
 Preview every managed path and untouched host file with zero disk changes via `node studio/cli.mjs plan` (or `install.sh --plan` / `install.ps1 -Plan`).
 
 - **Manages only**:
-  - `~/.gemini/antigravity/anti-claude/` runtime bundles, prefs, and local state.
+  - `~/.gemini/antigravity/anti-claude/` runtime bundles, prefs, `lineage-v4/` working memory, `wallpapers/` custom appearance uploads, and local state.
   - User-level background daemon: macOS `~/Library/LaunchAgents/com.antigravity.anti-claude.daemon.plist` / Windows Scheduled Task `AGYStudioDaemon` (running headlessly via `conhost.exe --headless`, with Startup `.vbs` fallback on restricted GPOs).
-  - 5 default managed plugins under `~/.gemini/config/plugins/`: `maga-opus-gate`, `maga-auto-compact`, `maga-git-workflow`, `maga-anchors`, `maga-fleet` (plus optional opt-in `maga-fast-io` via `--with-rules` and `maga-codex` via Settings `codexPluginEnabled`, never copying `~/.codex/auth.json`).
+  - 5 default managed plugins under `~/.gemini/config/plugins/`: `maga-opus-gate`, `maga-auto-compact`, `maga-git-workflow`, `maga-anchors` (with local `anchor_record` MCP), `maga-fleet` (plus optional opt-in `maga-fast-io` via `--with-rules` and `maga-codex` via Settings **Models & Agents** `codexPluginEnabled`, supporting dual-slot OAuth/API-Key config and never copying `~/.codex/auth.json`).
   - Optional Windows Start Menu launcher `Antigravity (AGY Studio)` (`--remote-debugging-port=0`, skip via `-NoShortcut`).
 - **Never modifies**:
   - Official binaries (`/Applications/Antigravity.app`, `Antigravity.exe`, `app.asar` — `0 bytes` changed).
@@ -180,4 +180,6 @@ Preview every managed path and untouched host file with zero disk changes via `n
 | `-NoShortcut` | Skip creating the Windows Start Menu shortcut |
 | `--channel edge` / `-Channel edge` | Track bleeding-edge `main` instead of the latest stable Release tag |
 | `node studio/cli.mjs doctor` | Verify daemon health, client attachment, plugin sync, and proxy environment |
+| `node studio/cli.mjs maintain --dir .` / `--undo` | Inspect repo-scoped Workspace Hygiene or undo a recent 24h batch archive (dry-run unless `--apply`) |
+| `npm run probe:live` / `npm run probe:shadow` | Run live CDP DOM/screenshot probes or read-only real-corpus shadow E2E verification |
 | `bash ./uninstall.sh` / `.\uninstall.ps1` | Cleanly remove the runtime layer, managed plugins, and daemon while preserving all chats & personal settings |

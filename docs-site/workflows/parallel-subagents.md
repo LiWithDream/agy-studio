@@ -54,9 +54,22 @@ npm run probe:shadow
 # Single-shot organic trigger-surface & prompt-hygiene probe (dry-run by default; --live reversible)
 npm run probe:organic
 
+# Zero-dependency 84-scenario parallel real-Chrome UI E2E suite across all 3 surfaces
+npm run test:ui:chrome -- --surface all
+
 # Post-deploy live smoke + plugin pulse freshness & peer-skew verification
 npm run smoke:live -- --require-fresh-since-deploy
 ```
+
+### Parallel Real-Chrome UI E2E Suite (`test:ui:chrome`)
+
+For full visual and interaction verification before landing UI work, `npm run test:ui:chrome -- --surface all` launches an isolated, zero-dependency headless Google Chrome CDP worker pool running **84 parallel scenarios across all three surfaces**:
+
+- **Desktop Injected UI (`40` scenarios)**: macOS and Windows Lite (`data-agy-perf="lite"`), light/dark themes, True Glass Appearance Studio, narrow-split layouts, Settings views, Quota Popover, Anchors, Autonomy, and Verify & Land.
+- **Remote Control PWA (`32` scenarios)**: real WebCrypto pairing and WebSocket mock gateway across mobile-to-desktop viewports, file upload/download and Range media, modal focus traps, and `>= 32px` mobile touch targets.
+- **VitePress Docs Site (`12` scenarios)**: English and Simplified Chinese pages, local search, code highlighting, and internal anchor integrity.
+
+Every scenario automatically enforces DOM/layout, horizontal overflow, severe truncation, z-index occlusion, WCAG 2.1 AA contrast, accessibility, Win32 zero-blur Lite mode, and True Glass single-layer translucency audits (filter with `--surface desktop|pwa|docs`).
 
 ---
 

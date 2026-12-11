@@ -54,9 +54,22 @@ npm run probe:shadow
 # 单发有机触发面与提示词卫生探针（默认 dry-run；--live 支持可逆归档）
 npm run probe:organic
 
+# 零外部依赖的 84 场景并行真 Chrome UI 端到端套件（覆盖全部 3 个界面）
+npm run test:ui:chrome -- --surface all
+
 # 部署后实机冒烟 + 插件心跳新鲜度与同类偏移校验
 npm run smoke:live -- --require-fresh-since-deploy
 ```
+
+### 并行真 Chrome UI 端到端套件（`test:ui:chrome`）
+
+在合入界面变更前，运行 `npm run test:ui:chrome -- --surface all` 会拉起零外部依赖的隔离式无头 Google Chrome CDP 并行工作池，跨 3 个界面并发执行 **84 个真实浏览器场景**：
+
+- **桌面端注入界面（`40` 场景）**：覆盖 macOS 与 Windows 流畅模式（`data-agy-perf="lite"`）、深浅主题、True Glass 外观工坊、窄分屏布局、设置抽屉、额度浮窗、锚点护航条、自治胶囊与顶栏核验合入。
+- **移动端 Remote PWA（`32` 场景）**：通过真实 WebCrypto 配对与本地 WebSocket 模拟网关覆盖手机到桌面多视口、文件上传/下载与 Range 媒体流、弹窗焦点陷阱以及 `>= 32px` 触控热区。
+- **VitePress 文档站（`12` 场景）**：覆盖中英文页面、本地全文搜索、代码高亮与站内锚点完整性。
+
+每个场景都会自动执行 DOM/布局、横向溢出、严重截断、层级遮挡、WCAG 2.1 AA 对比度、无障碍语义、Windows 零模糊流畅模式以及 True Glass 单层通透审计（也可用 `--surface desktop|pwa|docs` 按面筛选运行）。
 
 ---
 

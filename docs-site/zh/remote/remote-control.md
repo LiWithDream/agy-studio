@@ -20,7 +20,7 @@ node studio/cli.mjs remote devices
 node studio/cli.mjs remote revoke <device-id>
 ```
 
-PWA 端内置 6 套明暗主题、纯 DOM 原生 MathML 数学公式渲染、可逆 EOS 泄漏隔离条、三池额度显示（Gemini / Claude 及可选 Codex）、多级分类设置弹窗（支持定制底部 `context / tok/s / quota` 指标）、实时同步桌面端项目与排序模式、向后 4 页回溯恢复步骤计划条，以及 **远程浏览目录创建项目**（`fs.listDirs` / `project.create`）与带票据鉴权的 **沙箱文件上传/下载**（支持拍照、相册与文件三合一入口）。
+PWA 端内置 6 套按 **WCAG 2.1 AA** 对比度（`>= 4.5:1`）校准的明暗主题、纯 DOM 原生 MathML 数学公式渲染、可逆 EOS 泄漏隔离条、三池额度显示（Gemini / Claude 及可选 Codex）、多级分类设置弹窗（支持定制底部 `context / tok/s / quota` 指标）、实时同步桌面端项目与排序模式、向后 4 页回溯恢复步骤计划条，以及 **远程浏览目录创建项目**（`fs.listDirs` / `project.create`）与经路径和传输边界加固的 **票据鉴权沙箱文件上传/下载**（支持拍照、相册、文件三合一入口及稳定释放的 HTTP `Range` 媒体票据流）。移动端与桌面端交互统一保障 **`>= 32px` 触控热区**，弹窗与底部抽屉均启用键盘 **`Tab` 焦点陷阱**，关闭时自动将焦点归还触发控件。
 
 ---
 
@@ -36,6 +36,7 @@ npm run build:android
 - **原生后台长连接保活（`NativeWsWatcher` + `KeepAliveService`）**：不依赖谷歌推送通道即可保持加密连接，并在任务停稳 4.5 秒防抖后推送可直接点批的系统通知。
 - **构建期参数化**：支持在打包时指定 `AGY_SERVER_URL` 与可选 `AGY_REMOTE_UA_TAG`，方便对接自有 HTTPS 反代。
 - **B2 几何自适应图标**：适配深浅两套桌面图标与 Android 13+ 单色主题图标。
+- **APK 构建校验与传输加固**：通过零报错 Android Lint 与本地调试包构建验证，内置文件名路径穿越防护与稳健的后台服务状态管理。
 
 ---
 

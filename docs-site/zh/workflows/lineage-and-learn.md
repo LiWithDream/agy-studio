@@ -12,7 +12,7 @@
   - `user_veto`：用户明确提出的方向否决或边界变更；
   - `verified_dead_end`：经实证跑崩或否决的死胡同（含尝试路径、实测报错/指标与可选重开条件，支持 `scope: "repo"`）；
   - `quant_anchor`：锁定的量化目标、阈值或关键指标锚点。
-  每次写入都会对照本机主对话 SQLite 数据库做 fail-closed 校验、对照当前工作树规则文档去重，并结合已完成的压缩检查点（`step_type = 23, status = 3`）做遗漏比对，杜绝命令拼写误操作或无依据推断污染工作记忆。
+  每次写入都会对照本机主对话 SQLite 数据库做 fail-closed 校验、对照当前工作树规则文档去重，并结合已完成的压缩检查点（`step_type = 23, status = 3`）做遗漏比对，杜绝命令拼写误操作或无依据推断污染工作记忆。采用统计在 MCP 处理层、`PostToolUse` Hook 与脉冲采集三层联动去重，确保每条已校验锚点不会被重复计数。
 - **有界压缩后重锚（Post-Compaction Re-Anchor）**：压缩完成后，`maga-anchors` 通过一次性 `PreInvocation` 注入严格限额的记忆摘要（`<= 4` 条、`<= 500` tokens），在普通回合零扰动 Prompt Cache；并在上下文接近高水位（`>= 65%` 或达到 `autoCompactHighWaterTokens` 的 `85%`）时触发记录提醒，确保关键事实在压缩前落盘。
 - **可选 72 小时仓库踩坑雷达（Repo Pitfall Radar）**：标记为 `repo` 范围的已证伪死胡同，可在同一 `git-common-dir` 下的同源 Worktree 之间共享 72 小时（通过 `escort_repo_pitfalls` 按需开启，支持逐条关闭不再提示）。
 - **无内容零占位护航条与安全交接**：输入框上方的护航条（`#agy-handoff-lineage-bar`）在空会话时保持 `0px` 隐藏，仅在存在已校验锚点或交接谱系时出现，展示真实工作区状态标识、逐条解决/忽略操作以及父子窗口双向跳转条。新接力窗口自动继承父窗口的模型、思考强度与关联 Worktree，并在首次人工确认前执行 `DISCUSS_PENDING` 写入拦截、自动归档父窗口并守护已退役的父定时任务。

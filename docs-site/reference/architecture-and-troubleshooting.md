@@ -9,14 +9,22 @@
 - **Strictly Untouched (0 bytes modified)**:
   - Official client binaries (`/Applications/Antigravity.app`, `Antigravity.exe`, `app.asar`)
   - `~/.gemini/config/config.json`, `~/.gemini/antigravity/antigravity_state.pbtxt`, and `~/.gemini/AGENTS.md`
-  - Conversation databases (`~/.gemini/antigravity/conversations/*.db` — opened read-only with `-wal`/`-shm`/`-journal` awareness and `?immutable=1` on idle DBs)
+  - Conversation databases (`~/.gemini/antigravity/conversations/*.db` — opened strictly read-only with `PRAGMA query_only = ON`, `-wal`/`-shm`/`-journal` sidecar awareness, isolated temp-copy fallback for live WAL databases, and `?immutable=1` on idle DBs)
+
+---
+
+## Pure-DOM & Bundle Guardrails
+
+- **100% Pure-DOM Desktop & PWA Rendering**: `studio/modules/`, `user/src/`, and `remote/pwa/` construct UI strictly through DOM APIs (`0` `innerHTML` usage), preventing unsafe HTML interpolation and keeping streaming updates React-safe.
+- **Automated CSS/JS Bundle-Size & `!important` Ratchets**: Static architecture invariants enforce minified size budgets for desktop JS/CSS and Remote PWA bundles alongside CSS `!important` ceilings so updates stay lean over time.
+- **Read-Only SQLite `-wal`/`-shm` Temp-Copy Hardening**: Shared daemon and hook readers enforce `PRAGMA query_only = ON` with `-wal`/`-shm` sidecar pre-checks and isolated temp-copy fallback on active databases so Studio never contends with Antigravity Desktop writes.
 
 ---
 
 ## Known Limitations
 
 1. **No Linux support yet**: Tested and packaged for macOS (Apple Silicon / Intel) and Windows 10/11 (x64 / ARM64) on Node.js `>= 22`.
-2. **Coupled to desktop internals**: UI attachment relies on Antigravity Desktop DOM, React Fiber, and local SQLite contracts (verified baseline `2.36.x`).
+2. **Coupled to desktop internals**: UI attachment relies on Antigravity Desktop DOM, React Fiber, and local SQLite contracts (`2.33–2.39` baseline; live-verified on macOS `2.39.0`).
 3. **Desktop-only write landings**: Confirm Git branch merges in the desktop client.
 4. **Cold-start AI project suggestions**: Requires your own Gemini API key (only sends compact scrubbed summaries; core quota, receipt, and distillation features use zero LLM calls).
 

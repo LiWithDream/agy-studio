@@ -1,6 +1,6 @@
 # 安装、10 分钟上手与卸载
 
-环境要求：**macOS**（Apple Silicon / Intel）或 **Windows 10/11**（x64 / ARM64）、**Node.js ≥ 22**、**Google Antigravity Desktop 2.0**（当前实测基线 `2.36.x`）。暂不支持 Linux。
+环境要求：**macOS**（Apple Silicon / Intel）或 **Windows 10/11**（x64 / ARM64）、**Node.js ≥ 22**、**Google Antigravity Desktop 2.0**（`2.33–2.39` 基线；macOS `2.39.0` 实测通过）。暂不支持 Linux。
 
 ## 1. 安装与更新
 

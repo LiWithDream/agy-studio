@@ -57,7 +57,7 @@ Antigravity 写代码本身已经很快了，但真正在多仓库并发推进�
 
 - **并行子代理（`maga-fleet`）**：只读 `scout` 运行在 `flash`，`worker`、`runner` 与 AC 驱动核验员 `verifier`（`PASS | PARTIAL | FAIL`）统一继承当前旗舰模型，并配备 `300k`/`420k` 两级上下文接力门禁与父级防重复唤醒护栏。
 - **双审查员跨模型门禁（`Opus High | Codex`）**：在 **`Claude Opus 5.5 (High)`** 与可选本地 **`Codex CLI`**（支持只读 `code_review` 与 `analysis` 分析模式、`session_id` 续审、OAuth / API-Key 双槽通道配置及官方 5h/7d 第三额度池）之间按需切换；Opus 配额触底时透明暂停提示，绝不静默替补降级。
-- **实证观测（Observed-Done）探针**：支持在本地直接运行 `npm run probe:live`（实机 DOM/几何/截图）与 `npm run probe:shadow`（只读真实语料影子 E2E 审计）。
+- **实证观测（Observed-Done）探针与真实 Chrome UI 自动化**：支持在本地直接运行实机 DOM/截图探针（`npm run probe:live`）、只读真实语料影子审计（`npm run probe:shadow`）、自然触发自检（`npm run probe:organic`）以及覆盖桌面端、远程 PWA 与文档站的 84 场景并行真实 Chrome UI 套件（`npm run test:ui:chrome`）。
 
 [查看并行子代理与核验协议 →](https://liwithdream.github.io/agy-studio/zh/workflows/parallel-subagents) · [查看自治、压缩与审查门禁 →](https://liwithdream.github.io/agy-studio/zh/workflows/autonomy-and-gates)
 
@@ -86,7 +86,7 @@ Antigravity 写代码本身已经很快了，但真正在多仓库并发推进�
 | 轨迹校验工作记忆与按仓工作区整理 | — | — | ✓ |
 | 双审查员门禁（`Opus High \| Codex`）与三池额度 | — | — | ✓ |
 
-<sub>¹ 基于 Google Antigravity Desktop 2.38.0。</sub>
+<sub>¹ 基于 Google Antigravity Desktop 2.39.0。</sub>
 
 <details>
 <summary><strong>展开查看：多仓库工作区中心、原生 vs Studio 对比与日常驾驶舱体验</strong></summary>
@@ -95,7 +95,7 @@ Antigravity 写代码本身已经很快了，但真正在多仓库并发推进�
 
 除了并行工作树工程链路，AGY Studio 也把多仓库总览与桌面聊天区的高频交互打磨顺手：
 
-- **桌面外观工坊（Appearance Studio）**：10 款精选内置壁纸 + 本地自定义 PNG/JPEG/WebP 上传（上限 8 MB），纯背景图层柔焦（前景正文与代码 100% 锐利，Windows 零 `backdrop-filter`），自适应对比度遮罩、三档圆角比例、7 套主题强调色与一键重置。
+- **桌面外观工坊（Appearance Studio）**：10 款精选内置壁纸 + 拖拽、剪贴板粘贴或本地选择自定义 PNG/JPEG/WebP 上传（上限 8 MB），True Glass 单层半透明与纯背景图层柔焦（前景正文、代码及输入框 `@`/`/` 浮层保持锐利，Windows 零 `backdrop-filter`），深/浅色预设自适应对比度遮罩、三档圆角比例、统一贯穿侧边栏与输入框的 7 套 WCAG 2.1 AA 校准主题强调色、完整键盘单选组导航与一键重置。
 - **多仓库工作区中心与 Overview 整理**：总览各仓库活跃 Worktree、子代理、后台命令与审批锁，并支持按仓库清理旧会话/孤立工作树及 24 小时可逆归档撤销。
 - **置顶步骤条与运行中工具折叠**：把当前执行计划固定在输入框上方，运行中的工具卡片默认紧凑折叠为单行（始终保留待审批展开与手动点击展开）。
 - **精简两行底栏与三池额度**：顶置 Orchestrator 开关、按模型家族记住思考档位默认值、右侧展示缓存命中率 / `tok/s` / **Gemini、Claude 及可选 Codex** 5h 与周用量刻度，以及不丢失旧回复的原气泡修改重发。
@@ -118,7 +118,7 @@ Antigravity 写代码本身已经很快了，但真正在多仓库并发推进�
 
 ## 快速安装
 
-环境要求：**macOS**（Apple Silicon / Intel）或 **Windows 10/11**（x64 / ARM64）、**Node.js `>= 22`**、**Google Antigravity Desktop 2.0**（契约基线 `2.36.x`，macOS `2.38.0` 实测通过）。
+环境要求：**macOS**（Apple Silicon / Intel）或 **Windows 10/11**（x64 / ARM64）、**Node.js `>= 22`**、**Google Antigravity Desktop 2.0**（契约基线 `2.33–2.39`，macOS `2.39.0` 实测通过）。
 
 ### 把下面这句话发给 Antigravity 或 Claude Code
 

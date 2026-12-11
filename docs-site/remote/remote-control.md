@@ -20,7 +20,7 @@ node studio/cli.mjs remote devices
 node studio/cli.mjs remote revoke <device-id>
 ```
 
-The built-in Pure-DOM PWA ships 6 light/dark themes, native MathML LaTeX formula rendering, reversible EOS leak quarantine bars, 3-pool quota display (Gemini, Claude & optional Codex), a categorized settings drawer with configurable footer metrics (`context` / `tok/s` / `quota`), live desktop project order sync, bounded backward step-plan recovery, **remote host directory browsing & project creation** (`fs.listDirs` / `project.create`), and **sandboxed ticket-authenticated file upload/download** (`Camera` / `Image` / `File`).
+The built-in Pure-DOM PWA ships 6 light/dark themes calibrated to **WCAG 2.1 AA** contrast (`>= 4.5:1`), native MathML LaTeX formula rendering, reversible EOS leak quarantine bars, 3-pool quota display (Gemini, Claude & optional Codex), a categorized settings drawer with configurable footer metrics (`context` / `tok/s` / `quota`), live desktop project order sync, bounded backward step-plan recovery, **remote host directory browsing & project creation** (`fs.listDirs` / `project.create`), and **sandboxed ticket-authenticated file upload/download** (`Camera` / `Image` / `File`) with hardened HTTP `Range` media-ticket streaming and file-transfer guards. Mobile and desktop interactions enforce **`>= 32px` touch targets** and keyboard **`Tab` focus traps** inside modals and sheets that automatically restore focus to the triggering control on close.
 
 ---
 
@@ -36,6 +36,7 @@ Key Android features:
 - **Background WebSocket watcher (`NativeWsWatcher` + `KeepAliveService`)**: maintains a native encrypted connection without relying on Firebase/GCM, surfacing compact actionable notifications after a 4.5s completion debounce.
 - **Per-build server & UA flags**: parameterize `AGY_SERVER_URL` and optional `AGY_REMOTE_UA_TAG` at build time for custom proxy setups.
 - **6 adaptive dark/light B2 launcher icons** with Android 13+ monochrome support.
+- **Verified APK build & transfer hardening**: verified clean Gradle debug assembly and Android lint checks with filename path-traversal guards and resilient service lifecycle handling.
 
 ---
 

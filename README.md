@@ -57,7 +57,7 @@ Every conversation binds to its own Git worktree while your primary `main` check
 
 - **Parallel subagents (`maga-fleet`)**: read-only `scout` runs on `flash`, while `worker`, `runner`, and the AC-driven `verifier` (`PASS | PARTIAL | FAIL`) inherit your active model—protected by two-stage `300k`/`420k` relay handoff gates and parent reuse guards.
 - **2-reviewer cross-family Review Gate (`Opus High | Codex`)**: choose **`Claude Opus 5.5 (High)`** or optional local **`Codex CLI`** (read-only `code_review` & `analysis` modes, `session_id` resume, dual-slot OAuth/API-Key config, and official 5h/7d Codex quota as a 3rd pool alongside Gemini and Claude)—pausing transparently on Opus quota floors with zero silent auto-substitution.
-- **Observed-Done probes**: verify real desktop DOM/screenshots and real-corpus integrity locally via `npm run probe:live` and `npm run probe:shadow`.
+- **Observed-Done probes & real-Chrome UI E2E**: verify live desktop DOM/screenshots (`npm run probe:live`), read-only real-corpus integrity (`npm run probe:shadow`), organic trigger hygiene (`npm run probe:organic`), and an 84-scenario parallel real-Chrome UI suite across Desktop, Remote PWA, and Docs (`npm run test:ui:chrome`).
 
 [Parallel subagents & verifier protocol →](https://liwithdream.github.io/agy-studio/workflows/parallel-subagents) · [Autonomy, Auto-Compact & Review Gates →](https://liwithdream.github.io/agy-studio/workflows/autonomy-and-gates)
 
@@ -87,7 +87,7 @@ Long sessions stay accurate and clean even when you leave your desk:
 | Trajectory-verified working memory & repo hygiene | — | — | ✓ |
 | 2-reviewer cross-family gate (`Opus High \| Codex`) & 3-pool quotas | — | — | ✓ |
 
-<sub>¹ As of Google Antigravity Desktop 2.38.0.</sub>
+<sub>¹ As of Google Antigravity Desktop 2.39.0.</sub>
 
 <details>
 <summary><strong>See Multi-Repo Hub, Before vs. After &amp; Everyday Cockpit Polish</strong></summary>
@@ -96,7 +96,7 @@ Long sessions stay accurate and clean even when you leave your desk:
 
 AGY Studio also brings every active repository into one calm hub and trims daily friction inside the chat pane:
 
-- **Desktop Appearance Studio**: 10 curated built-in wallpapers plus custom local PNG/JPEG/WebP uploads (up to 8 MB), background-only blur (text & code stay 100% sharp; zero `backdrop-filter` on Windows), adaptive contrast scrim, corner radius scale (`compact` / `default` / `rounded`), 7 accent color palettes, and 1-click reset.
+- **Desktop Appearance Studio**: 10 curated built-in wallpapers plus drag-and-drop, clipboard-paste, or picker PNG/JPEG/WebP uploads (up to 8 MB), True Glass single-layer translucency with background-only blur (keeping text, code, and composer `@`/`/` popups sharp with zero `backdrop-filter` on Windows), adaptive dark/light preset contrast scrim, corner radius scale (`compact` / `default` / `rounded`), WCAG 2.1 AA calibrated 7 accent palettes unified across sidebar and composer controls, full keyboard radiogroup navigation, and 1-click reset.
 - **Multi-Repo Workspace Hub & Overview Hygiene**: track active Git worktrees, running subagents, background commands, pending locks, and repo-scoped stale/orphan cleanup with 24h reversible undo.
 - **Pinned step checklist & quiet tool rows**: keep active step plans anchored above the composer while leaving running tool drawers collapsed into compact single-line rows (always honoring manual opens and approvals).
 - **Streamlined two-row dock & 3-pool quotas**: unified Orchestrator toggle, per-family thinking-effort defaults, live `tok/s`, cache hit rate, **Gemini / Claude / optional Codex** 5h & weekly pace markers, and non-destructive in-place prompt editing.
@@ -119,7 +119,7 @@ AGY Studio also brings every active repository into one calm hub and trims daily
 
 ## Install
 
-Requires **macOS** (Apple Silicon / Intel) or **Windows 10/11** (x64 / ARM64), **Node.js `>= 22`**, and **Google Antigravity Desktop 2.0** (contract baseline `2.36.x`; live-verified on macOS `2.38.0`).
+Requires **macOS** (Apple Silicon / Intel) or **Windows 10/11** (x64 / ARM64), **Node.js `>= 22`**, and **Google Antigravity Desktop 2.0** (contract baseline `2.33–2.39`; live-verified on macOS `2.39.0`).
 
 ### Paste This into Antigravity or Claude Code
 

@@ -3,9 +3,16 @@
  * Live Speed Pill, Auto-Growing Composer & Client-Side Image Attachment Compression).
  * Strict invariant: NEVER use unsafe HTML injection APIs; build DOM with createElement / createElementNS + textContent only.
  */
-import { appendNodes, clearNode, createSvgIcon, el } from './ui-helpers.mjs';
+import { appendNodes, clearNode, createSvgIcon, el, svgEl } from './ui-helpers.mjs';
+import {
+  UPDATE_STEPS_TOOL_RE,
+  buildStepPlanSummary,
+  getChecklistStatusIcon,
+  isNonEmptyToolArgs,
+  parseChecklistSteps,
+  unwrapNestedString,
+} from '../../shared/step-normalize.mjs';
 
-const SVG_NS = 'http://www.w3.org/2000/svg';
 const RING_RADIUS = 7;
 const RING_CIRC = 2 * Math.PI * RING_RADIUS;
 const MAX_IMAGE_DIM = 1600;
@@ -40,6 +47,17 @@ function encodeCanvasDataUrl(canvas, mime, quality) {
   }
 }
 
+function makeImageRecord(name, parts) {
+  return {
+    id: `img-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
+    name,
+    mimeType: parts.mimeType,
+    dataBase64: parts.dataBase64,
+    previewUrl: `data:${parts.mimeType};base64,${parts.dataBase64}`,
+    sizeBytes: Math.floor((parts.dataBase64.length * 3) / 4),
+  };
+}
+
 export async function compressImageFile(file) {
   if (!file || typeof file !== 'object') {
     throw new Error('invalid_image_file');
@@ -61,14 +79,7 @@ export async function compressImageFile(file) {
     if (parsed.dataBase64.length > MAX_B64_CHARS) {
       throw new Error('image_too_large');
     }
-    return {
-      id: `img-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
-      name: safeName,
-      mimeType: parsed.mimeType,
-      dataBase64: parsed.dataBase64,
-      previewUrl: `data:${parsed.mimeType};base64,${parsed.dataBase64}`,
-      sizeBytes: Math.floor((parsed.dataBase64.length * 3) / 4),
-    };
+    return makeImageRecord(safeName, parsed);
   }
 
   const bitmap = await createImageBitmap(file);
@@ -106,14 +117,7 @@ export async function compressImageFile(file) {
     if (!finalParts || finalParts.dataBase64.length > MAX_B64_CHARS) {
       throw new Error('image_too_large');
     }
-    return {
-      id: `img-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
-      name: safeName,
-      mimeType: finalParts.mimeType,
-      dataBase64: finalParts.dataBase64,
-      previewUrl: `data:${finalParts.mimeType};base64,${finalParts.dataBase64}`,
-      sizeBytes: Math.floor((finalParts.dataBase64.length * 3) / 4),
-    };
+    return makeImageRecord(safeName, finalParts);
   } finally {
     bitmap.close?.();
   }
@@ -134,19 +138,28 @@ export function autoResizeTextarea(textarea) {
   }
 }
 
-function mkSvg(tag, attrs = {}) {
-  const node = document.createElementNS(SVG_NS, tag);
-  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
-  return node;
-}
-
 export function createSvgContextRing(pct, tone = 'ok') {
   const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
   const offset = RING_CIRC * (1 - clamped / 100);
-  const svg = mkSvg('svg', { class: 'rc-ctx-ring', 'data-tone': tone, width: 16, height: 16, viewBox: '0 0 20 20', 'aria-hidden': 'true' });
-  const base = { cx: 10, cy: 10, r: RING_RADIUS, fill: 'none', stroke: 'currentColor', 'stroke-width': 2.5 };
-  svg.appendChild(mkSvg('circle', { ...base, 'stroke-opacity': 0.2 }));
-  svg.appendChild(mkSvg('circle', { ...base, 'stroke-linecap': 'round', 'stroke-dasharray': RING_CIRC.toFixed(2), 'stroke-dashoffset': offset.toFixed(2), transform: 'rotate(-90 10 10)' }));
+  const ringBase = { cx: 10, cy: 10, r: RING_RADIUS, fill: 'none', stroke: 'currentColor', 'stroke-width': 2.5 };
+  const svg = svgEl('svg', {
+    class: 'rc-ctx-ring',
+    'data-tone': tone,
+    width: 16,
+    height: 16,
+    viewBox: '0 0 20 20',
+    'aria-hidden': 'true',
+  });
+  svg.appendChild(svgEl('circle', { ...ringBase, 'stroke-opacity': 0.2 }));
+  svg.appendChild(
+    svgEl('circle', {
+      ...ringBase,
+      'stroke-linecap': 'round',
+      'stroke-dasharray': RING_CIRC.toFixed(2),
+      'stroke-dashoffset': offset.toFixed(2),
+      transform: 'rotate(-90 10 10)',
+    })
+  );
   return svg;
 }
 
@@ -303,17 +316,12 @@ function isFamilyHiddenByPrefs(fam, studioPrefs) {
   return false;
 }
 
-function createOrchestratorPrismSvg() {
-  const svg = mkSvg('svg', { class: 'rc-model-orch-icon', width: 13, height: 13, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' });
-  svg.appendChild(mkSvg('polygon', { points: '8,1.5 14,8 8,14.5 2,8', stroke: 'currentColor', 'stroke-width': 1.4, 'stroke-linejoin': 'round', fill: 'currentColor', 'fill-opacity': 0.16 }));
-  svg.appendChild(mkSvg('circle', { cx: 8, cy: 8, r: 2.1, fill: 'currentColor' }));
-  return svg;
-}
+const createOrchestratorPrismSvg = () => createSvgIcon('orchPrism', { size: 13, className: 'rc-model-orch-icon' });
+const createChevronDownSvg = () => createSvgIcon('chevronDown', { size: 12, className: 'rc-model-caret-svg' });
 
-function createChevronDownSvg() {
-  const svg = mkSvg('svg', { class: 'rc-model-caret-svg', width: 12, height: 12, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' });
-  svg.appendChild(mkSvg('path', { d: 'M4.2 6.2L8 10l3.8-3.8', stroke: 'currentColor', 'stroke-width': 1.6, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
-  return svg;
+function formatCodexLabel(quota) {
+  const plan = typeof quota?.codexPlanType === 'string' ? quota.codexPlanType.trim() : '';
+  return plan ? `GPT (${plan.charAt(0).toUpperCase()}${plan.slice(1).toLowerCase()})` : 'GPT (Codex)';
 }
 
 function findCurrentFamilyInCatalog(catalog, selected) {
@@ -612,19 +620,13 @@ function renderContextPopoverPanel(
     }
   }
 
-  const rawCodexPlan = typeof quota?.codexPlanType === 'string' ? quota.codexPlanType.trim() : '';
-  const codexLabel = rawCodexPlan
-    ? `GPT (${rawCodexPlan.charAt(0).toUpperCase()}${rawCodexPlan.slice(1).toLowerCase()})`
-    : 'GPT (Codex)';
   for (const [label, pool] of [
     ['Gemini', formatQuotaShort(quota?.gemini)],
     ['Claude', formatQuotaShort(quota?.claude)],
-    [codexLabel, formatQuotaShort(quota?.codex)],
+    [formatCodexLabel(quota), formatQuotaShort(quota?.codex)],
   ]) {
     if (!pool) continue;
-    const parts = [];
-    if (pool.h5Pct !== null) parts.push(`5h ${pool.h5Pct}%`);
-    if (pool.wkPct !== null) parts.push(`周 ${pool.wkPct}%`);
+    const parts = [pool.h5Pct !== null ? `5h ${pool.h5Pct}%` : '', pool.wkPct !== null ? `周 ${pool.wkPct}%` : ''].filter(Boolean);
     pushKv(`${label} 剩余限额`, parts.join(' · '));
   }
 
@@ -1023,10 +1025,7 @@ export function renderComposerFooterBar(
     : preferClaude
       ? claudeQuota || geminiQuota || codexQuota
       : geminiQuota || claudeQuota || codexQuota;
-  const rawCodexPlan = typeof quota?.codexPlanType === 'string' ? quota.codexPlanType.trim() : '';
-  const codexName = rawCodexPlan
-    ? `GPT (${rawCodexPlan.charAt(0).toUpperCase()}${rawCodexPlan.slice(1).toLowerCase()})`
-    : 'GPT (Codex)';
+  const codexName = formatCodexLabel(quota);
   const activePoolTag = activeQuota
     ? activeQuota === codexQuota
       ? 'GPT'
@@ -1074,60 +1073,6 @@ export function renderComposerFooterBar(
   appendNodes(footer, leftCluster, rightCluster);
 }
 
-function unwrapStepStr(val) {
-  if (typeof val !== 'string') return '';
-  let s = val.trim();
-  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
-    try {
-      const unq = JSON.parse(s);
-      if (typeof unq === 'string') s = unq.trim();
-    } catch {}
-  }
-  return s;
-}
-
-function parseArgsObj(raw) {
-  if (!raw) return null;
-  if (typeof raw === 'object' && !Array.isArray(raw)) return raw;
-  if (typeof raw !== 'string') return null;
-  const s = raw.trim();
-  if (!s) return null;
-  try {
-    const obj = JSON.parse(s);
-    return obj && typeof obj === 'object' ? obj : null;
-  } catch {
-    return null;
-  }
-}
-
-function hasNonEmptyArgs(raw) {
-  if (!raw) return false;
-  if (typeof raw === 'object') return Object.keys(raw).length > 0;
-  const s = String(raw).trim();
-  return Boolean(s && s !== '{}' && s !== 'null' && s !== '[]');
-}
-
-function buildStepPlanSummary(items) {
-  if (!Array.isArray(items) || items.length === 0) return null;
-  const done = items.filter((x) => x.status === 'done').length;
-  const inProgress = items.filter((x) => x.status === 'in_progress').length;
-  const failed = items.filter((x) => x.status === 'failed').length;
-  const skipped = items.filter((x) => x.status === 'skipped').length;
-  const activeItem = items.find((x) => x.status === 'in_progress') || items.find((x) => x.status === 'pending') || null;
-  const allDone = done + skipped === items.length && failed === 0;
-  return {
-    items,
-    done,
-    inProgress,
-    failed,
-    skipped,
-    total: items.length,
-    activeTitle: activeItem ? activeItem.title : '',
-    allDone,
-    signature: items.map((x) => `${x.status}:${x.title}`).join('|'),
-  };
-}
-
 export function extractLatestStepPlan(steps, fallbackPlan = null) {
   const list = Array.isArray(steps) ? steps : [];
   const planArgsById = new Map();
@@ -1136,7 +1081,7 @@ export function extractLatestStepPlan(steps, fallbackPlan = null) {
     const t = String(step.type || '');
     if (t !== 'PLANNER_RESPONSE' && t !== '15') continue;
     for (const tc of Array.isArray(step.toolCalls) ? step.toolCalls : []) {
-      if (tc?.id && hasNonEmptyArgs(tc.args)) planArgsById.set(String(tc.id), tc.args);
+      if (tc?.id && isNonEmptyToolArgs(tc.args)) planArgsById.set(String(tc.id), tc.args);
     }
   }
   let latest = null;
@@ -1153,27 +1098,9 @@ export function extractLatestStepPlan(steps, fallbackPlan = null) {
     }
     for (const tc of Array.isArray(step.toolCalls) ? step.toolCalls : []) {
       const name = String(tc?.name || tc?.toolName || '').trim();
-      if (!/^(?:.*:)?update_?steps$/i.test(name)) continue;
-      const rawArgs = hasNonEmptyArgs(tc?.args) ? tc.args : (tc?.id && planArgsById.get(String(tc.id))) || '';
-      const parsed = parseArgsObj(rawArgs);
-      if (!parsed) continue;
-      const rawSteps = parsed.steps ?? parsed.Steps;
-      let arr = Array.isArray(rawSteps) ? rawSteps : null;
-      if (!arr && typeof rawSteps === 'string') {
-        try {
-          const dec = JSON.parse(rawSteps);
-          if (Array.isArray(dec)) arr = dec;
-        } catch {}
-      }
-      if (!arr || arr.length === 0) continue;
-      const items = [];
-      for (const s of arr) {
-        if (!s || typeof s !== 'object') continue;
-        const title = unwrapStepStr(String(s.title || s.Title || s.description || s.text || '')).trim();
-        const status = unwrapStepStr(String(s.status || s.Status || 'pending')).toLowerCase();
-        if (title) items.push({ title, status });
-      }
-      const summary = buildStepPlanSummary(items);
+      if (!UPDATE_STEPS_TOOL_RE.test(name)) continue;
+      const rawArgs = isNonEmptyToolArgs(tc?.args) ? tc.args : (tc?.id && planArgsById.get(String(tc.id))) || '';
+      const summary = parseChecklistSteps(rawArgs);
       if (!summary) continue;
       latestPlanPos = si;
       latest = summary;
@@ -1181,9 +1108,7 @@ export function extractLatestStepPlan(steps, fallbackPlan = null) {
   }
   if (latest) {
     // Once a completed plan is superseded by a new user turn that has no new plan, hide the stale finished plan
-    if (latest.allDone && lastUserPos > latestPlanPos) {
-      return null;
-    }
+    if (latest.allDone && lastUserPos > latestPlanPos) return null;
     return latest;
   }
 
@@ -1192,18 +1117,15 @@ export function extractLatestStepPlan(steps, fallbackPlan = null) {
     const cleanItems = [];
     for (const s of fallbackPlan.items) {
       if (!s || typeof s !== 'object') continue;
-      const title = unwrapStepStr(String(s.title || '')).trim();
-      const status = unwrapStepStr(String(s.status || 'pending')).toLowerCase();
+      const title = unwrapNestedString(String(s.title || '')).trim();
+      const status = unwrapNestedString(String(s.status || 'pending')).toLowerCase();
       if (title) cleanItems.push({ title, status });
     }
     const summary = buildStepPlanSummary(cleanItems);
     if (!summary) return null;
     const planIdx = Number.isInteger(fallbackPlan.stepIdx) ? fallbackPlan.stepIdx : -1;
     const supersededByUser = Boolean(fallbackPlan.hasLaterUserTurn) || (planIdx >= 0 && maxUserIdx > planIdx);
-    if (summary.allDone && supersededByUser) {
-      return null;
-    }
-    return summary;
+    return summary.allDone && supersededByUser ? null : summary;
   }
   return null;
 }
@@ -1302,28 +1224,18 @@ export function renderStepPlanBar(container, { plan = null, expanded = false, on
   container.appendChild(headEl);
 
   if (expanded) {
-    const listEl = el('div', { className: 'rc-step-plan-body' });
-    for (let i = 0; i < plan.items.length; i += 1) {
-      const item = plan.items[i];
-      const icon =
-        item.status === 'done'
-          ? '✓'
-          : item.status === 'in_progress'
-            ? '●'
-            : item.status === 'failed'
-              ? '✕'
-              : item.status === 'skipped'
-                ? '–'
-                : '○';
-      listEl.appendChild(
+    const listEl = el(
+      'div',
+      { className: 'rc-step-plan-body' },
+      ...plan.items.map((item) =>
         el(
           'div',
           { className: 'rc-step-plan-item', 'data-status': item.status },
-          el('span', { className: 'rc-step-plan-icon', text: icon }),
+          el('span', { className: 'rc-step-plan-icon', text: getChecklistStatusIcon(item.status) }),
           el('span', { className: 'rc-step-plan-text', text: item.title })
         )
-      );
-    }
+      )
+    );
     container.appendChild(listEl);
   }
 }

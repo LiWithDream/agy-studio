@@ -21,7 +21,7 @@ export * from './shell-parser.mjs';`,
 export { getSafeCid, sha1Short } from './cid.mjs';
 export { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 export { parseProtoFieldsLast, readUtf8 } from './proto-wire.mjs';
-export { DatabaseSync, withReadOnlyDb } from './sqlite.mjs';`,
+export { getDatabaseSync, withReadOnlyDb } from './sqlite.mjs';`,
   }],
   'maga-opus-gate': [{
     output: 'hooks/lib/core.gen.mjs',

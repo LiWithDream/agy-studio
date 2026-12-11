@@ -5374,16 +5374,38 @@ test('extracted projects detail-view and sidebar submodule factories load hermet
         openProjectScheduledModal: () => {},
         fetchProjectWorkspaceStatus: () => {},
         bindProjectWorkspaceEvents: () => {},
-        formatInstructionsPreview: (text) => ({ html: `<div>${text}</div>`, lineCount: 1 }),
-        buildTopbarHtml: () => '<div class="ag-pd-topbar"><button type="button" data-ag-pd-back="true">Back</button></div>',
-        buildProjectHeroHtml: () => '<div class="ag-pd-title-row">Demo</div>',
-        buildWorkspacePulseSectionHtml: () => '',
-        buildQuickActionsStripHtml: () => '',
-        buildRecentsHeaderHtml: () => '<div>Chats</div>',
-        buildDetailChatsHtml: () => '',
-        buildDetailFilesHtml: () => '',
-        buildDetailScheduledHtml: () => '',
-        buildFolderMenuHtml: () => '',
+        formatInstructionsPreview: (text) => {
+          const el = d.createElement('div');
+          el.textContent = text;
+          return { node: el, lineCount: 1 };
+        },
+        buildTopbar: () => {
+          const bar = d.createElement('div');
+          bar.className = 'ag-pd-topbar';
+          const btn = d.createElement('button');
+          btn.type = 'button';
+          btn.setAttribute('data-ag-pd-back', 'true');
+          btn.textContent = 'Back';
+          bar.appendChild(btn);
+          return bar;
+        },
+        buildProjectHero: () => {
+          const el = d.createElement('div');
+          el.className = 'ag-pd-title-row';
+          el.textContent = 'Demo';
+          return el;
+        },
+        buildWorkspacePulseSection: () => null,
+        buildQuickActionsStrip: () => null,
+        buildRecentsHeader: () => {
+          const el = d.createElement('div');
+          el.textContent = 'Chats';
+          return el;
+        },
+        buildDetailChats: () => null,
+        buildDetailFiles: () => null,
+        buildDetailScheduled: () => null,
+        buildFolderMenu: () => null,
         suggestionsUi: { applySuggestion: () => {}, loadProjectSuggestions: () => {} },
         renderProjectsView: () => {
           renderCalls += 1;

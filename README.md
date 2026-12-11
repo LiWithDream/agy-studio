@@ -53,23 +53,26 @@ Every conversation binds to its own Git worktree while your primary `main` check
 
 ---
 
-### 2. Delegate research, implementation, and verification
+### 2. Delegate research, implementation, verification & cross-model review
 
-The default `maga-fleet` plugin provides read-only scouts, workers with disjoint file scopes, runners for iterative fixes, and independent verifiers. Repeated failures can prompt a fresh investigation or an editable handoff to Antigravity’s native `/boost` command when available.
+- **Parallel subagents (`maga-fleet`)**: read-only `scout` runs on `flash`, while `worker`, `runner`, and the AC-driven `verifier` (`PASS | PARTIAL | FAIL`) inherit your active model—protected by two-stage `300k`/`420k` relay handoff gates and parent reuse guards.
+- **2-reviewer cross-family Review Gate (`Opus High | Codex`)**: choose **`Claude Opus 5.5 (High)`** or optional local **`Codex CLI`** (read-only `code_review` & `analysis` modes, `session_id` resume, dual-slot OAuth/API-Key config, and official 5h/7d Codex quota as a 3rd pool alongside Gemini and Claude)—pausing transparently on Opus quota floors with zero silent auto-substitution.
+- **Observed-Done probes**: verify real desktop DOM/screenshots and real-corpus integrity locally via `npm run probe:live` and `npm run probe:shadow`.
 
-[Parallel subagents & escalation →](https://liwithdream.github.io/agy-studio/workflows/parallel-subagents)
+[Parallel subagents & verifier protocol →](https://liwithdream.github.io/agy-studio/workflows/parallel-subagents) · [Autonomy, Auto-Compact & Review Gates →](https://liwithdream.github.io/agy-studio/workflows/autonomy-and-gates)
 
 ---
 
-### 3. Step away without coming back to a frozen prompt.
+### 3. Step away without coming back to a frozen prompt or drifted context
 
-Long sessions keep moving even when you leave your desk: dropped streams resume cleanly, context compacts while your prompt cache is still warm, and multi-compaction threads pin your original goals and file locks into a live handoff card so constraints don't drift.
-
-When an agent hits a blocking shell prompt or locked file, approve it from your phone over a **local-loopback PWA or native Android client** — with raw chain-of-thought stripped and branch merges strictly locked to desktop.
+Long sessions stay accurate and clean even when you leave your desk:
+- **Warm-cache Auto-Compact, Token Cap & EOS Leak Guard**: resumes dropped runs silently, compacts on warm cache with an explicit absolute token cap (`300k` seeded under `fleet`) for `512k`/`1M` windows, and isolates hallucinated `<SYSTEM_MESSAGE>` turn-boundary tails behind reversible quarantine bars while breaking context contagion automatically.
+- **Lineage Working Memory v4 & Workspace Hygiene v2**: records trajectory-verified vetoes, dead-ends, and locked metrics via the `anchor_record` MCP with bounded post-compaction re-anchoring and an opt-in 72h Repo Pitfall Radar; keeps active repos clean via a repo-scoped Overview Hygiene card, squash-merge orphan worktree cleanup, and 24h reversible archive undo (`node studio/cli.mjs maintain --undo`).
+- **Mobile approvals**: when an agent hits a blocking shell prompt or locked file, approve it from your phone over a **local-loopback PWA or native Android client** — with raw chain-of-thought stripped and branch merges strictly locked to desktop.
 
 <img src="./docs/images/demo-remote-phone-v2.png" alt="AGY Studio Remote PWA side-by-side mobile approval inbox and live thread confirmation with local loopback security boundaries" width="100%" />
 
-[Long-thread continuity & handoffs →](https://liwithdream.github.io/agy-studio/workflows/lineage-and-learn) · [Mobile remote access →](https://liwithdream.github.io/agy-studio/remote/remote-control)
+[Working memory & workspace hygiene →](https://liwithdream.github.io/agy-studio/workflows/lineage-and-learn) · [Mobile remote access →](https://liwithdream.github.io/agy-studio/remote/remote-control)
 
 ---
 
@@ -81,6 +84,8 @@ When an agent hits a blocking shell prompt or locked file, approve it from your 
 | Real exit-code verification (unmasks `\|\| true`) | — | — | ✓ |
 | Test-integrity check (deleted / skipped tests) | — | — | ✓ |
 | Cross-worktree merge-conflict radar before landing | — | — | ✓ |
+| Trajectory-verified working memory & repo hygiene | — | — | ✓ |
+| 2-reviewer cross-family gate (`Opus High \| Codex`) & 3-pool quotas | — | — | ✓ |
 
 <sub>¹ As of Google Antigravity Desktop 2.38.0.</sub>
 
@@ -91,9 +96,10 @@ When an agent hits a blocking shell prompt or locked file, approve it from your 
 
 AGY Studio also brings every active repository into one calm hub and trims daily friction inside the chat pane:
 
-- **Multi-Repo Workspace Hub**: track active Git worktrees, running subagents, background commands, and pending locks across repositories at a glance.
+- **Desktop Appearance Studio**: 10 curated built-in wallpapers plus custom local PNG/JPEG/WebP uploads (up to 8 MB), background-only blur (text & code stay 100% sharp; zero `backdrop-filter` on Windows), adaptive contrast scrim, corner radius scale (`compact` / `default` / `rounded`), 7 accent color palettes, and 1-click reset.
+- **Multi-Repo Workspace Hub & Overview Hygiene**: track active Git worktrees, running subagents, background commands, pending locks, and repo-scoped stale/orphan cleanup with 24h reversible undo.
 - **Pinned step checklist & quiet tool rows**: keep active step plans anchored above the composer while leaving running tool drawers collapsed into compact single-line rows (always honoring manual opens and approvals).
-- **Streamlined two-row dock & inline edits**: unified Orchestrator toggle, per-family thinking-effort defaults, live `tok/s`, cache hit rate, 5h/weekly pace markers, and non-destructive in-place prompt editing.
+- **Streamlined two-row dock & 3-pool quotas**: unified Orchestrator toggle, per-family thinking-effort defaults, live `tok/s`, cache hit rate, **Gemini / Claude / optional Codex** 5h & weekly pace markers, and non-destructive in-place prompt editing.
 
 <img src="./docs/images/projects-hub-v2.png" alt="AGY Studio multi-repo workspace hub showing active worktrees, subagents, background commands, and locks" width="100%" />
 

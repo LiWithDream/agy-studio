@@ -3,22 +3,22 @@
  * and Cached Per-Conversation Branch Badges (Zero per-row RPCs).
  */
 import { desktopRpc } from '../../../../studio/shared/rpc-client.mjs';
+import { h, setChildren, strokeSvg } from '../../core/dom-svg.mjs';
 
 const WT_MENU_ID = 'agy-wt-menu';
 const CONV_MAP_TTL_MS = 8000;
 const REPO_WT_TTL_MS = 10000;
 const VERIFY_LAND_UI_TTL_MS = 15000;
 
-const SVG_WT_BRANCH =
-  '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="4.2" r="1.7"/><circle cx="5" cy="11.8" r="1.7"/><circle cx="11.5" cy="6.2" r="1.7"/><path d="M5 5.9v4.2M11.5 7.9c0 2-1.5 2.4-3.8 2.4H6.7"/></svg>';
-const SVG_WT_CHECK =
-  '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 8.4l3.1 3.1 6.5-6.8"/></svg>';
-const SVG_WT_COPY =
-  '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6"/><path d="M10.5 5.5V3.9A1.4 1.4 0 0 0 9.1 2.5H3.9A1.4 1.4 0 0 0 2.5 3.9v5.2a1.4 1.4 0 0 0 1.4 1.4h1.6"/></svg>';
-const SVG_WT_FINDER =
-  '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4.3a1.1 1.1 0 0 1 1.1-1.1h3.2l1.2 1.3h5.4A1.1 1.1 0 0 1 14 5.6v6.1a1.1 1.1 0 0 1-1.1 1.1H3.1A1.1 1.1 0 0 1 2 11.7V4.3z"/></svg>';
-const SVG_WT_REFRESH =
-  '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 7.2a5.2 5.2 0 1 0-1.1 4.1"/><path d="M13.5 3.8v3.6H9.9"/></svg>';
+const iconWtBranch = (doc) =>
+  strokeSvg(12, [['circle', { cx: 5, cy: 4.2, r: 1.7 }], ['circle', { cx: 5, cy: 11.8, r: 1.7 }], ['circle', { cx: 11.5, cy: 6.2, r: 1.7 }], 'M5 5.9v4.2M11.5 7.9c0 2-1.5 2.4-3.8 2.4H6.7'], { 'stroke-width': '1.5' }, '0 0 16 16', doc);
+const iconWtCheck = (doc) => strokeSvg(12, ['M3.2 8.4l3.1 3.1 6.5-6.8'], { 'stroke-width': '1.8' }, '0 0 16 16', doc);
+const iconWtCopy = (doc) =>
+  strokeSvg(12, [['rect', { x: 5.5, y: 5.5, width: 8, height: 8, rx: 1.6 }], 'M10.5 5.5V3.9A1.4 1.4 0 0 0 9.1 2.5H3.9A1.4 1.4 0 0 0 2.5 3.9v5.2a1.4 1.4 0 0 0 1.4 1.4h1.6'], { 'stroke-width': '1.35' }, '0 0 16 16', doc);
+const iconWtFinder = (doc) =>
+  strokeSvg(12, ['M2 4.3a1.1 1.1 0 0 1 1.1-1.1h3.2l1.2 1.3h5.4A1.1 1.1 0 0 1 14 5.6v6.1a1.1 1.1 0 0 1-1.1 1.1H3.1A1.1 1.1 0 0 1 2 11.7V4.3z'], { 'stroke-width': '1.4' }, '0 0 16 16', doc);
+const iconWtRefresh = (doc) =>
+  strokeSvg(11, ['M13.2 7.2a5.2 5.2 0 1 0-1.1 4.1', 'M13.5 3.8v3.6H9.9'], { 'stroke-width': '1.5' }, '0 0 16 16', doc);
 
 function normPathKey(p) {
   return String(p || '').replace(/[\\/]+$/, '').toLowerCase();
@@ -401,7 +401,7 @@ export function createWorktreeUiController(ctx) {
   }
 
   function renderTopbarWorktreeMenu(anchorEl, opts) {
-    const { project, curCid } = opts;
+    const { project, curCid, onAfterChange } = opts;
     if (!project?.dirPath || !document.body) {
       closeWorktreeMenu();
       return;
@@ -600,44 +600,44 @@ export function createWorktreeUiController(ctx) {
       document.body.appendChild(menu);
     }
 
-    const autoBtnHtml =
+    const doc = menu.ownerDocument || document;
+    const autoBtnNode =
       curCid && display.source === 'manual'
-        ? `<button type="button" class="ag-wt-auto-btn" data-ag-wt-auto="true" title="${escapeHtml(L('恢复按工具调用自动追踪', 'Restore automatic hook tracking'))}">${escapeHtml(L('自动追踪', 'Auto'))}</button>`
-        : '';
+        ? h('button', { doc, type: 'button', className: 'ag-wt-auto-btn', 'data-ag-wt-auto': 'true', title: L('恢复按工具调用自动追踪', 'Restore automatic hook tracking') }, L('自动追踪', 'Auto'))
+        : null;
 
-    const rowsHtml = worktrees.length
-      ? worktrees
-          .map((wt) => {
-            const wtPath = wt.realPath || wt.path;
-            const isCur = normPathKey(wtPath) === activeNorm;
-            const branchLabel = wt.branch || (wt.detached ? 'HEAD' : 'detached');
-            const dirtyCount = Number(wt.git?.changedFiles || 0);
-            const boundCount = Array.isArray(wt.boundCids) ? wt.boundCids.length : 0;
-            const metaParts = [formatShortHomePath(wtPath)];
-            if (wt.isProtected) metaParts.push(L('受保护主干', 'protected'));
-            if (dirtyCount > 0) metaParts.push(L(`${dirtyCount} 修改`, `${dirtyCount} dirty`));
-            if (wt.ahead > 0) metaParts.push(`↑${wt.ahead}`);
-            if (boundCount > 0) metaParts.push(L(`${boundCount} 对话`, `${boundCount} chat${boundCount > 1 ? 's' : ''}`));
+    const rowNodes = worktrees.length
+      ? worktrees.map((wt) => {
+          const wtPath = wt.realPath || wt.path;
+          const isCur = normPathKey(wtPath) === activeNorm;
+          const branchLabel = wt.branch || (wt.detached ? 'HEAD' : 'detached');
+          const dirtyCount = Number(wt.git?.changedFiles || 0);
+          const boundCount = Array.isArray(wt.boundCids) ? wt.boundCids.length : 0;
+          const metaParts = [formatShortHomePath(wtPath)];
+          if (wt.isProtected) metaParts.push(L('受保护主干', 'protected'));
+          if (dirtyCount > 0) metaParts.push(L(`${dirtyCount} 修改`, `${dirtyCount} dirty`));
+          if (wt.ahead > 0) metaParts.push(`↑${wt.ahead}`);
+          if (boundCount > 0) metaParts.push(L(`${boundCount} 对话`, `${boundCount} chat${boundCount > 1 ? 's' : ''}`));
+          const revealLbl = L(`在${FILE_MANAGER_ZH}中打开`, `Reveal in ${FILE_MANAGER_EN}`);
+          return h(
+            'div',
+            { doc, className: 'ag-wt-row', 'data-current': isCur ? 'true' : 'false', 'data-protected': wt.isProtected ? 'true' : 'false' },
+            h(
+              'button',
+              { doc, type: 'button', className: 'ag-wt-main', 'data-ag-wt-bind': wtPath, role: 'menuitem', disabled: !curCid },
+              h('span', { doc, className: 'ag-wt-ico' }, iconWtBranch(doc)),
+              h('span', { doc, className: 'ag-wt-info' }, h('span', { doc, className: 'ag-wt-branch' }, branchLabel), h('span', { doc, className: 'ag-wt-meta' }, metaParts.join(' · '))),
+              isCur && h('span', { doc, className: 'ag-wt-check' }, iconWtCheck(doc))
+            ),
+            h('button', { doc, type: 'button', className: 'ag-wt-act', 'data-ag-wt-finder': wtPath, title: revealLbl, 'aria-label': revealLbl }, iconWtFinder(doc)),
+            h('button', { doc, type: 'button', className: 'ag-wt-act', 'data-ag-wt-copy': wtPath, title: L('复制路径', 'Copy path'), 'aria-label': L('复制路径', 'Copy path') }, iconWtCopy(doc))
+          );
+        })
+      : [h('div', { doc, className: 'ag-wt-empty' }, L('正在读取 Git Worktrees…', 'Loading Git worktrees…'))];
 
-            return `<div class="ag-wt-row" data-current="${isCur ? 'true' : 'false'}" data-protected="${wt.isProtected ? 'true' : 'false'}">
-              <button type="button" class="ag-wt-main" data-ag-wt-bind="${escapeHtml(wtPath)}" role="menuitem"${!curCid ? ' disabled' : ''}>
-                <span class="ag-wt-ico">${SVG_WT_BRANCH}</span>
-                <span class="ag-wt-info">
-                  <span class="ag-wt-branch">${escapeHtml(branchLabel)}</span>
-                  <span class="ag-wt-meta">${escapeHtml(metaParts.join(' · '))}</span>
-                </span>
-                ${isCur ? `<span class="ag-wt-check">${SVG_WT_CHECK}</span>` : ''}
-              </button>
-              <button type="button" class="ag-wt-act" data-ag-wt-finder="${escapeHtml(wtPath)}" title="${escapeHtml(L(`在${FILE_MANAGER_ZH}中打开`, `Reveal in ${FILE_MANAGER_EN}`))}" aria-label="${escapeHtml(L(`在${FILE_MANAGER_ZH}中打开`, `Reveal in ${FILE_MANAGER_EN}`))}">${SVG_WT_FINDER}</button>
-              <button type="button" class="ag-wt-act" data-ag-wt-copy="${escapeHtml(wtPath)}" title="${escapeHtml(L('复制路径', 'Copy path'))}" aria-label="${escapeHtml(L('复制路径', 'Copy path'))}">${SVG_WT_COPY}</button>
-            </div>`;
-          })
-          .join('')
-      : `<div class="ag-wt-empty">${escapeHtml(L('正在读取 Git Worktrees…', 'Loading Git worktrees…'))}</div>`;
-
-    const collisionBanner = display.collisionCids.length
-      ? `<div class="ag-wt-warn">${escapeHtml(L('提示：另一场近期对话也在操作同一 worktree', 'Advisory: another active conversation shares this worktree'))}</div>`
-      : '';
+    const collisionBannerNode = display.collisionCids.length
+      ? h('div', { doc, className: 'ag-wt-warn' }, L('提示：另一场近期对话也在操作同一 worktree', 'Advisory: another active conversation shares this worktree'))
+      : null;
 
     const formatVerifyReason = (code) => {
       const map = {
@@ -662,7 +662,7 @@ export function createWorktreeUiController(ctx) {
       return map[code] || code;
     };
 
-    let verifyLandHtml = '';
+    const verifyLandNodes = [];
     if (display.isWorktree) {
       const st = display.verifyStatus;
       const baseName = st?.baseBranch || 'main';
@@ -686,8 +686,10 @@ export function createWorktreeUiController(ctx) {
         }
       }
 
-      let bodyHtml = `<div class="ag-wt-v-loading">${escapeHtml(L('正在读取验证回执与碰撞雷达…', 'Loading verification receipt & collision radar…'))}</div>`;
-      if (st?.ok) {
+      const bodyNodes = [];
+      if (!st?.ok) {
+        bodyNodes.push(h('div', { doc, className: 'ag-wt-v-loading' }, L('正在读取验证回执与碰撞雷达…', 'Loading verification receipt & collision radar…')));
+      } else {
         const diffMeta = `+${st.added}/-${st.deleted} (${st.filesChanged}${L(' 文件', 'f')})`;
         const dirtyMeta = st.dirtyCount > 0 ? L(`${st.dirtyCount} 未提交`, `${st.dirtyCount} dirty`) : L('工作区干净', 'Clean');
         const aheadMeta = st.ahead > 0 ? `↑${st.ahead}` : '';
@@ -700,6 +702,7 @@ export function createWorktreeUiController(ctx) {
           no_tests: L('无测试记录', 'No tests'),
         };
         const testLabel = testLabels[st.verificationState] || st.verificationState;
+        const testKind = st.verificationState === 'passed' ? 'ok' : st.verificationState === 'failed' || st.verificationState === 'stale' || st.verificationState === 'unverified_after_edit' ? 'warn' : 'muted';
         const antiLabel = !st.antiCheatAvailable
           ? ''
           : st.antiCheatPassed
@@ -707,37 +710,23 @@ export function createWorktreeUiController(ctx) {
             : L(`反作弊告警 (${st.antiCheatViolations?.length || 1})`, `Integrity flagged (${st.antiCheatViolations?.length || 1})`);
 
         const checkChips = [
-          `<span class="ag-wt-v-chip" data-kind="${st.verificationState === 'passed' ? 'ok' : st.verificationState === 'failed' || st.verificationState === 'stale' || st.verificationState === 'unverified_after_edit' ? 'warn' : 'muted'}">${escapeHtml(testLabel)}</span>`,
+          h('span', { doc, className: 'ag-wt-v-chip', 'data-kind': testKind }, testLabel),
+          antiLabel && h('span', { doc, className: 'ag-wt-v-chip', 'data-kind': st.antiCheatPassed ? 'ok' : 'warn' }, antiLabel),
+          h('span', { doc, className: 'ag-wt-v-chip', 'data-kind': st.dirtyCount > 0 ? 'warn' : 'ok' }, dirtyMeta),
         ];
-        if (antiLabel) {
-          checkChips.push(
-            `<span class="ag-wt-v-chip" data-kind="${st.antiCheatPassed ? 'ok' : 'warn'}">${escapeHtml(antiLabel)}</span>`
-          );
-        }
-        checkChips.push(
-          `<span class="ag-wt-v-chip" data-kind="${st.dirtyCount > 0 ? 'warn' : 'ok'}">${escapeHtml(dirtyMeta)}</span>`
-        );
 
-        const radarHtml = cols.length
-          ? `<div class="ag-wt-radar" data-conflict="${hasConflict ? 'true' : 'false'}">
-              <div class="ag-wt-radar-title">${escapeHtml(L('跨 Worktree 碰撞雷达', 'Cross-Worktree Collision Radar'))}</div>
-              ${cols
-                .slice(0, 3)
-                .map((c) => {
-                  const tag = c.hasMergeConflict
-                    ? L('合并冲突', 'conflict')
-                    : L(`${c.files?.length || 0} 重叠`, `${c.files?.length || 0} shared`);
-                  const filesPreview = Array.isArray(c.files) && c.files.length ? `: ${c.files.slice(0, 3).join(', ')}${c.files.length > 3 ? '…' : ''}` : '';
-                  return `<div class="ag-wt-radar-item">${escapeHtml(`${c.otherBranch} (${tag})${filesPreview}`)}</div>`;
-                })
-                .join('')}
-            </div>`
-          : `<div class="ag-wt-radar-clear">${escapeHtml(L('碰撞雷达：无其他 worktree 重叠改动', 'Collision Radar: clear'))}</div>`;
-
-        const reasonsHtml =
-          !st.canLand && Array.isArray(st.blockReasons) && st.blockReasons.length
-            ? `<div class="ag-wt-v-reasons">${escapeHtml(st.blockReasons.map(formatVerifyReason).join(' · '))}</div>`
-            : '';
+        const radarNode = cols.length
+          ? h(
+              'div',
+              { doc, className: 'ag-wt-radar', 'data-conflict': hasConflict ? 'true' : 'false' },
+              h('div', { doc, className: 'ag-wt-radar-title' }, L('跨 Worktree 碰撞雷达', 'Cross-Worktree Collision Radar')),
+              cols.slice(0, 3).map((c) => {
+                const tag = c.hasMergeConflict ? L('合并冲突', 'conflict') : L(`${c.files?.length || 0} 重叠`, `${c.files?.length || 0} shared`);
+                const filesPreview = Array.isArray(c.files) && c.files.length ? `: ${c.files.slice(0, 3).join(', ')}${c.files.length > 3 ? '…' : ''}` : '';
+                return h('div', { doc, className: 'ag-wt-radar-item' }, `${c.otherBranch} (${tag})${filesPreview}`);
+              })
+            )
+          : h('div', { doc, className: 'ag-wt-radar-clear' }, L('碰撞雷达：无其他 worktree 重叠改动', 'Collision Radar: clear'));
 
         const landLabel = landBusy
           ? L('合入中…', 'Landing…')
@@ -745,36 +734,52 @@ export function createWorktreeUiController(ctx) {
             ? L(`合入 ${baseName} + push 并清理`, `Land → ${baseName} + Push`)
             : L(`合入 ${baseName} 并清理`, `Land → ${baseName}`);
 
-        bodyHtml =
-          `<div class="ag-wt-v-meta">${escapeHtml([diffMeta, aheadMeta, behindMeta].filter(Boolean).join(' · '))}</div>` +
-          `<div class="ag-wt-v-checks">${checkChips.join('')}</div>` +
-          radarHtml +
-          reasonsHtml +
-          `<label class="ag-wt-push-row"><input type="checkbox" data-ag-wt-push-toggle="true"${pushOriginPref ? ' checked' : ''}><span>${escapeHtml(L('合入后同步 push origin', 'Also push origin after landing'))}</span></label>` +
-          `<div class="ag-wt-land-actions">` +
-          `<button type="button" class="ag-wt-land-btn" data-ag-wt-land="true"${!st.canLand || landBusy ? ' disabled' : ''}>${escapeHtml(landLabel)}</button>` +
-          `<button type="button" class="ag-wt-pr-btn" data-ag-wt-pr-summary="true" title="${escapeHtml(L('复制 Markdown PR 摘要', 'Copy Markdown PR summary'))}">${escapeHtml(L('复制 PR 摘要', 'Copy PR Summary'))}</button>` +
-          `</div>`;
+        bodyNodes.push(
+          h('div', { doc, className: 'ag-wt-v-meta' }, [diffMeta, aheadMeta, behindMeta].filter(Boolean).join(' · ')),
+          h('div', { doc, className: 'ag-wt-v-checks' }, checkChips),
+          radarNode,
+          !st.canLand && Array.isArray(st.blockReasons) && st.blockReasons.length && h('div', { doc, className: 'ag-wt-v-reasons' }, st.blockReasons.map(formatVerifyReason).join(' · ')),
+          h('label', { doc, className: 'ag-wt-push-row' }, h('input', { doc, type: 'checkbox', 'data-ag-wt-push-toggle': 'true', checked: pushOriginPref }), h('span', { doc }, L('合入后同步 push origin', 'Also push origin after landing'))),
+          h(
+            'div',
+            { doc, className: 'ag-wt-land-actions' },
+            h('button', { doc, type: 'button', className: 'ag-wt-land-btn', 'data-ag-wt-land': 'true', disabled: !st.canLand || landBusy }, landLabel),
+            h('button', { doc, type: 'button', className: 'ag-wt-pr-btn', 'data-ag-wt-pr-summary': 'true', title: L('复制 Markdown PR 摘要', 'Copy Markdown PR summary') }, L('复制 PR 摘要', 'Copy PR Summary'))
+          )
+        );
       }
 
-      verifyLandHtml =
-        `<div class="ag-wt-verify" data-state="${badgeState}">` +
-        `<div class="ag-wt-v-hdr">` +
-        `<span class="ag-wt-v-title">${escapeHtml(L(`验收与合入 · ${display.branch || 'wt'} → ${baseName}`, `Verify & Land · ${display.branch || 'wt'} → ${baseName}`))}</span>` +
-        `<span class="ag-wt-v-hdr-right"><span class="ag-wt-v-badge" data-state="${badgeState}">${escapeHtml(badgeLabel)}</span><button type="button" class="ag-wt-v-ref" data-ag-wt-verify-refresh="true" title="${escapeHtml(L('刷新验收状态', 'Refresh verification status'))}" aria-label="${escapeHtml(L('刷新验收状态', 'Refresh verification status'))}">${SVG_WT_REFRESH}</button></span>` +
-        `</div>` +
-        bodyHtml +
-        `</div>` +
-        `<div class="ag-cpb-menu-sep"></div>`;
+      const refLbl = L('刷新验收状态', 'Refresh verification status');
+      verifyLandNodes.push(
+        h(
+          'div',
+          { doc, className: 'ag-wt-verify', 'data-state': badgeState },
+          h(
+            'div',
+            { doc, className: 'ag-wt-v-hdr' },
+            h('span', { doc, className: 'ag-wt-v-title' }, L(`验收与合入 · ${display.branch || 'wt'} → ${baseName}`, `Verify & Land · ${display.branch || 'wt'} → ${baseName}`)),
+            h(
+              'span',
+              { doc, className: 'ag-wt-v-hdr-right' },
+              h('span', { doc, className: 'ag-wt-v-badge', 'data-state': badgeState }, badgeLabel),
+              h('button', { doc, type: 'button', className: 'ag-wt-v-ref', 'data-ag-wt-verify-refresh': 'true', title: refLbl, 'aria-label': refLbl }, iconWtRefresh(doc))
+            )
+          ),
+          bodyNodes
+        ),
+        h('div', { doc, className: 'ag-cpb-menu-sep' })
+      );
     }
 
-    menu.innerHTML =
-      `<div class="ag-wt-hdr"><span>${escapeHtml(L('切换工作树 (Worktree)', 'Worktrees'))}</span>${autoBtnHtml}</div>` +
-      collisionBanner +
-      verifyLandHtml +
-      `<div class="ag-wt-list">${rowsHtml}</div>` +
-      `<div class="ag-cpb-menu-sep"></div>` +
-      `<button type="button" class="ag-cpb-menu-footer" data-ag-wt-cockpit="true">${escapeHtml(L('在项目驾驶舱管理 Worktrees…', 'Manage in Project Cockpit…'))}</button>`;
+    setChildren(
+      menu,
+      h('div', { doc, className: 'ag-wt-hdr' }, h('span', { doc }, L('切换工作树 (Worktree)', 'Worktrees')), autoBtnNode),
+      collisionBannerNode,
+      verifyLandNodes,
+      h('div', { doc, className: 'ag-wt-list' }, rowNodes),
+      h('div', { doc, className: 'ag-cpb-menu-sep' }),
+      h('button', { doc, type: 'button', className: 'ag-cpb-menu-footer', 'data-ag-wt-cockpit': 'true' }, L('在项目驾驶舱管理 Worktrees…', 'Manage in Project Cockpit…'))
+    );
 
     const r = liveAnchor?.getBoundingClientRect?.() || null;
     const hasValidRect = Boolean(r && (r.width > 0 || r.height > 0 || r.left > 0 || r.top > 0));
@@ -813,42 +818,39 @@ export function createWorktreeUiController(ctx) {
     }
   }
 
-  function buildCockpitPolicyBarHtml({ project, wsStatus }) {
-    if (!project?.dirPath) return '';
+  function buildCockpitPolicyBar({ project, wsStatus }) {
+    if (!project?.dirPath) return null;
     const busy = Boolean(pState.pdWtBusyKey === project.dirPath);
-    const wfPolicy =
-      pState.pdWorkflowPolicyByProj?.[project.dirPath] ||
-      wsStatus?.workflowPolicy ||
-      null;
+    const wfPolicy = pState.pdWorkflowPolicyByProj?.[project.dirPath] || wsStatus?.workflowPolicy || null;
     const curMode = wfPolicy?.mode || 'observe';
     const localGuard = Boolean(wfPolicy?.localGuardrailActive);
-
-    return `<div class="ag-pd-wt-policy-row" data-ag-pd-wf-policy="true">
-      <span class="ag-pd-wt-policy-lbl">${escapeHtml(L('护栏策略', 'Guard'))}</span>
-      <div class="ag-pd-wt-policy-acts">
-        ${
-          localGuard
-            ? `<span class="ag-pd-wt-policy-lock" title="${escapeHtml(L('由仓库 .agents/hooks.json 接管强制保护', 'Enforced by repository .agents/hooks.json'))}">${escapeHtml(L('工作树 · 仓库护栏', 'Worktree · Repo Guard'))}</span>`
-            : `<div class="ag-pd-wt-policy-seg" role="radiogroup" aria-label="${escapeHtml(L('Git 工作流保护级别', 'Git Workflow tier'))}">
-            ${[
-              ['observe', L('观察', 'Observe')],
-              ['protect-main', L('护主干', 'Protect Main')],
-              ['worktree-only', L('工作树', 'Worktree')],
-            ]
-              .map(
-                ([m, lbl]) =>
-                  `<button type="button" class="ag-pd-wt-policy-btn" role="radio" data-ag-pd-wf-mode="${m}" aria-checked="${curMode === m ? 'true' : 'false'}"${busy ? ' disabled' : ''}>${escapeHtml(lbl)}</button>`
+    return h(
+      'div',
+      { className: 'ag-pd-wt-policy-row', 'data-ag-pd-wf-policy': 'true' },
+      h('span', { className: 'ag-pd-wt-policy-lbl' }, L('护栏策略', 'Guard')),
+      h(
+        'div',
+        { className: 'ag-pd-wt-policy-acts' },
+        localGuard
+          ? h('span', { className: 'ag-pd-wt-policy-lock', title: L('由仓库 .agents/hooks.json 接管强制保护', 'Enforced by repository .agents/hooks.json') }, L('工作树 · 仓库护栏', 'Worktree · Repo Guard'))
+          : h(
+              'div',
+              { className: 'ag-pd-wt-policy-seg', role: 'radiogroup', 'aria-label': L('Git 工作流保护级别', 'Git Workflow tier') },
+              [
+                ['observe', L('观察', 'Observe')],
+                ['protect-main', L('护主干', 'Protect Main')],
+                ['worktree-only', L('工作树', 'Worktree')],
+              ].map(([m, lbl]) =>
+                h('button', { type: 'button', className: 'ag-pd-wt-policy-btn', role: 'radio', 'data-ag-pd-wf-mode': m, 'aria-checked': curMode === m ? 'true' : 'false', disabled: busy }, lbl)
               )
-              .join('')}
-          </div>`
-        }
-        <button type="button" class="ag-pd-wt-policy-custom" data-ag-pd-gov-customize="true" title="${escapeHtml(L('通过对话定制本项目协作与保护规则', 'Customize project governance via chat'))}">${escapeHtml(L('对话定制', 'Customize'))}</button>
-      </div>
-    </div>`;
+            ),
+        h('button', { type: 'button', className: 'ag-pd-wt-policy-custom', 'data-ag-pd-gov-customize': 'true', title: L('通过对话定制本项目协作与保护规则', 'Customize project governance via chat') }, L('对话定制', 'Customize'))
+      )
+    );
   }
 
-  function buildCockpitWorktreeStripHtml({ project, wsStatus }) {
-    if (!project?.dirPath) return '';
+  function buildCockpitWorktreeStrip({ project, wsStatus }) {
+    if (!project?.dirPath) return null;
     const repoCached = pState.repoWorktreesMap[project.dirPath]?.data;
     const worktrees = (
       Array.isArray(wsStatus?.worktrees) && wsStatus.worktrees.length
@@ -857,106 +859,101 @@ export function createWorktreeUiController(ctx) {
           ? repoCached.worktrees
           : []
     ).filter((w) => !w.prunable);
-    if (!worktrees.length) return '';
+    if (!worktrees.length) return null;
 
-    const activePath =
-      pState.pdActiveWorktreeByProj[project.dirPath] ||
-      wsStatus?.activeWorktreePath ||
-      project.dirPath;
+    const activePath = pState.pdActiveWorktreeByProj[project.dirPath] || wsStatus?.activeWorktreePath || project.dirPath;
     const activeNorm = normPathKey(activePath);
     const createOpen = Boolean(pState.pdWtCreateOpenByProj[project.dirPath]);
     const busy = Boolean(pState.pdWtBusyKey === project.dirPath);
 
-    const chipsHtml = worktrees
-      .map((wt) => {
-        const wtPath = wt.realPath || wt.path;
-        const isSel = normPathKey(wtPath) === activeNorm;
-        const label = wt.branch || (wt.detached ? 'HEAD' : 'detached');
-        const dirty = Number(wt.git?.changedFiles || 0);
-        const ahead = Number(wt.ahead || 0);
-        const boundCnt = Array.isArray(wt.boundCids) ? wt.boundCids.length : 0;
-        const now = Date.now();
-        const hasRecentBound = Array.isArray(wt.boundCids) && wt.boundCids.some((b) => b.updatedAt > 0 && now - b.updatedAt <= 600000);
-        const canRemove = !wt.isMain && !wt.locked && !hasRecentBound;
-        const isConfirming = pState.pdWtConfirmRemovePath && normPathKey(pState.pdWtConfirmRemovePath) === normPathKey(wtPath);
+    const chipNodes = worktrees.map((wt) => {
+      const wtPath = wt.realPath || wt.path;
+      const isSel = normPathKey(wtPath) === activeNorm;
+      const label = wt.branch || (wt.detached ? 'HEAD' : 'detached');
+      const dirty = Number(wt.git?.changedFiles || 0);
+      const ahead = Number(wt.ahead || 0);
+      const boundCnt = Array.isArray(wt.boundCids) ? wt.boundCids.length : 0;
+      const now = Date.now();
+      const hasRecentBound = Array.isArray(wt.boundCids) && wt.boundCids.some((b) => b.updatedAt > 0 && now - b.updatedAt <= 600000);
+      const canRemove = !wt.isMain && !wt.locked && !hasRecentBound;
+      const isConfirming = pState.pdWtConfirmRemovePath && normPathKey(pState.pdWtConfirmRemovePath) === normPathKey(wtPath);
 
-        const badges = [];
-        if (dirty > 0) badges.push(`<span class="ag-pd-wt-dirty">${dirty}</span>`);
-        if (ahead > 0) badges.push(`<span class="ag-pd-wt-ahead">↑${ahead}</span>`);
-        if (boundCnt > 0) badges.push(`<span class="ag-pd-wt-bound">${boundCnt}c</span>`);
+      const removeNodes = !canRemove
+        ? []
+        : isConfirming
+          ? [
+              h('button', { type: 'button', className: 'ag-pd-wt-del-confirm', 'data-ag-pd-wt-del-confirm': wtPath, title: L('确认删除此干净 worktree', 'Confirm remove clean worktree'), disabled: busy }, L('确认删', 'Confirm')),
+              h('button', { type: 'button', className: 'ag-pd-wt-del-cancel', 'data-ag-pd-wt-del-cancel': 'true', title: L('取消', 'Cancel') }, '×'),
+            ]
+          : [h('button', { type: 'button', className: 'ag-pd-wt-del', 'data-ag-pd-wt-del': wtPath, title: L('清理此 worktree', 'Remove worktree'), 'aria-label': L('清理 worktree', 'Remove worktree') }, '×')];
 
-        const removeHtml = canRemove
-          ? isConfirming
-            ? `<button type="button" class="ag-pd-wt-del-confirm" data-ag-pd-wt-del-confirm="${escapeHtml(wtPath)}" title="${escapeHtml(L('确认删除此干净 worktree', 'Confirm remove clean worktree'))}"${busy ? ' disabled' : ''}>${escapeHtml(L('确认删', 'Confirm'))}</button>` +
-              `<button type="button" class="ag-pd-wt-del-cancel" data-ag-pd-wt-del-cancel="true" title="${escapeHtml(L('取消', 'Cancel'))}">×</button>`
-            : `<button type="button" class="ag-pd-wt-del" data-ag-pd-wt-del="${escapeHtml(wtPath)}" title="${escapeHtml(L('清理此 worktree', 'Remove worktree'))}" aria-label="${escapeHtml(L('清理 worktree', 'Remove worktree'))}">×</button>`
-          : '';
+      return h(
+        'div',
+        { className: 'ag-pd-wt-chip-wrap', 'data-active': isSel ? 'true' : 'false' },
+        h(
+          'button',
+          { type: 'button', className: 'ag-pd-wt-chip', 'data-ag-pd-wt-select': wtPath, 'data-active': isSel ? 'true' : 'false', title: wtPath },
+          iconWtBranch(),
+          h('span', null, label),
+          dirty > 0 && h('span', { className: 'ag-pd-wt-dirty' }, String(dirty)),
+          ahead > 0 && h('span', { className: 'ag-pd-wt-ahead' }, `↑${ahead}`),
+          boundCnt > 0 && h('span', { className: 'ag-pd-wt-bound' }, `${boundCnt}c`)
+        ),
+        removeNodes
+      );
+    });
 
-        return `<div class="ag-pd-wt-chip-wrap" data-active="${isSel ? 'true' : 'false'}">
-          <button type="button" class="ag-pd-wt-chip" data-ag-pd-wt-select="${escapeHtml(wtPath)}" data-active="${isSel ? 'true' : 'false'}" title="${escapeHtml(wtPath)}">
-            ${SVG_WT_BRANCH}
-            <span>${escapeHtml(label)}</span>
-            ${badges.join('')}
-          </button>
-          ${removeHtml}
-        </div>`;
-      })
-      .join('');
+    const createFormNode = createOpen
+      ? h(
+          'form',
+          { className: 'ag-pd-wt-create', 'data-ag-pd-wt-form': 'true' },
+          h(
+            'select',
+            { className: 'ag-pd-wt-type', 'data-ag-pd-wt-type': 'true', 'aria-label': 'Worktree branch type' },
+            ['feat', 'fix', 'perf', 'refactor', 'docs', 'chore'].map((t) => h('option', { value: t }, `${t}/`))
+          ),
+          h('input', { type: 'text', className: 'ag-pd-wt-slug', 'data-ag-pd-wt-slug': 'true', placeholder: L('输入分支 slug（如 auth-fix）', 'branch-slug'), maxlength: '48' }),
+          h('button', { type: 'submit', className: 'ag-pd-git-act-btn is-primary', disabled: busy }, busy ? L('创建中…', 'Creating…') : L('创建', 'Create')),
+          h('button', { type: 'button', className: 'ag-pd-git-act-btn', 'data-ag-pd-wt-create-cancel': 'true' }, L('取消', 'Cancel'))
+        )
+      : null;
 
-    const createFormHtml = createOpen
-      ? `<form class="ag-pd-wt-create" data-ag-pd-wt-form="true">
-          <select class="ag-pd-wt-type" data-ag-pd-wt-type="true" aria-label="Worktree branch type">
-            <option value="feat">feat/</option>
-            <option value="fix">fix/</option>
-            <option value="perf">perf/</option>
-            <option value="refactor">refactor/</option>
-            <option value="docs">docs/</option>
-            <option value="chore">chore/</option>
-          </select>
-          <input type="text" class="ag-pd-wt-slug" data-ag-pd-wt-slug="true" placeholder="${escapeHtml(L('输入分支 slug（如 auth-fix）', 'branch-slug'))}" maxlength="48" />
-          <button type="submit" class="ag-pd-git-act-btn is-primary"${busy ? ' disabled' : ''}>${escapeHtml(busy ? L('创建中…', 'Creating…') : L('创建', 'Create'))}</button>
-          <button type="button" class="ag-pd-git-act-btn" data-ag-pd-wt-create-cancel="true">${escapeHtml(L('取消', 'Cancel'))}</button>
-        </form>`
-      : '';
-
-    const wfPolicy =
-      pState.pdWorkflowPolicyByProj?.[project.dirPath] ||
-      wsStatus?.workflowPolicy ||
-      null;
+    const wfPolicy = pState.pdWorkflowPolicyByProj?.[project.dirPath] || wsStatus?.workflowPolicy || null;
     const curMode = wfPolicy?.mode || 'observe';
     const localGuard = Boolean(wfPolicy?.localGuardrailActive);
-    const policyBarHtml = buildCockpitPolicyBarHtml({ project, wsStatus });
-
     const hasPendingGovCard = Boolean(
       (wfPolicy?.gitState === 'none' && wfPolicy?.recommendation && !pState.pdGovDismissedFpByProj?.[project.dirPath]) ||
-      (wfPolicy?.gitState === 'ready' && wfPolicy?.source === 'project' && wfPolicy?.evolution && !pState.pdGovDismissedFpByProj?.[project.dirPath])
+        (wfPolicy?.gitState === 'ready' && wfPolicy?.source === 'project' && wfPolicy?.evolution && !pState.pdGovDismissedFpByProj?.[project.dirPath])
     );
-    const showNudge =
-      !hasPendingGovCard &&
-      !localGuard &&
-      curMode === 'observe' &&
-      worktrees.length >= 2 &&
-      !pState.pdWtNudgeDismissedByProj?.[project.dirPath];
-    const nudgeHtml = showNudge
-      ? `<div class="ag-pd-wt-nudge" data-ag-pd-wf-nudge="true">
-          <span class="ag-pd-wt-nudge-txt">${escapeHtml(L('检测到多个并行 Worktree，建议开启护主干防误改', 'Multiple worktrees detected — protect main from accidental edits?'))}</span>
-          <div class="ag-pd-wt-nudge-acts">
-            <button type="button" class="ag-pd-wt-nudge-btn" data-ag-pd-wf-mode="protect-main">${escapeHtml(L('护主干', 'Protect Main'))}</button>
-            <button type="button" class="ag-pd-wt-nudge-btn is-strong" data-ag-pd-wf-mode="worktree-only">${escapeHtml(L('工作树隔离', 'Worktree-Only'))}</button>
-            <button type="button" class="ag-pd-wt-nudge-close" data-ag-pd-wf-nudge-dismiss="true" aria-label="${escapeHtml(L('忽略提示', 'Dismiss'))}">×</button>
-          </div>
-        </div>`
-      : '';
+    const showNudge = !hasPendingGovCard && !localGuard && curMode === 'observe' && worktrees.length >= 2 && !pState.pdWtNudgeDismissedByProj?.[project.dirPath];
+    const nudgeNode = showNudge
+      ? h(
+          'div',
+          { className: 'ag-pd-wt-nudge', 'data-ag-pd-wf-nudge': 'true' },
+          h('span', { className: 'ag-pd-wt-nudge-txt' }, L('检测到多个并行 Worktree，建议开启护主干防误改', 'Multiple worktrees detected — protect main from accidental edits?')),
+          h(
+            'div',
+            { className: 'ag-pd-wt-nudge-acts' },
+            h('button', { type: 'button', className: 'ag-pd-wt-nudge-btn', 'data-ag-pd-wf-mode': 'protect-main' }, L('护主干', 'Protect Main')),
+            h('button', { type: 'button', className: 'ag-pd-wt-nudge-btn is-strong', 'data-ag-pd-wf-mode': 'worktree-only' }, L('工作树隔离', 'Worktree-Only')),
+            h('button', { type: 'button', className: 'ag-pd-wt-nudge-close', 'data-ag-pd-wf-nudge-dismiss': 'true', 'aria-label': L('忽略提示', 'Dismiss') }, '×')
+          )
+        )
+      : null;
 
-    return `<div class="ag-pd-wt-wrap" data-ag-pd-wt-wrap="true">
-      <div class="ag-pd-wt-bar">
-        ${chipsHtml}
-        <button type="button" class="ag-pd-wt-add" data-ag-pd-wt-create-toggle="true" title="${escapeHtml(L('新建隔离 worktree', 'New isolated worktree'))}">+ Worktree</button>
-      </div>
-      ${policyBarHtml}
-      ${nudgeHtml}
-      ${createFormHtml}
-    </div>`;
+    return h(
+      'div',
+      { className: 'ag-pd-wt-wrap', 'data-ag-pd-wt-wrap': 'true' },
+      h(
+        'div',
+        { className: 'ag-pd-wt-bar' },
+        chipNodes,
+        h('button', { type: 'button', className: 'ag-pd-wt-add', 'data-ag-pd-wt-create-toggle': 'true', title: L('新建隔离 worktree', 'New isolated worktree') }, '+ Worktree')
+      ),
+      buildCockpitPolicyBar({ project, wsStatus }),
+      nudgeNode,
+      createFormNode
+    );
   }
 
   function bindCockpitWorktreeEvents({ el, project, onRefreshStatus }) {
@@ -1166,8 +1163,8 @@ export function createWorktreeUiController(ctx) {
     resolveConvWorktreeDisplay,
     openTopbarWorktreeMenu,
     closeWorktreeMenu,
-    buildCockpitPolicyBarHtml,
-    buildCockpitWorktreeStripHtml,
+    buildCockpitPolicyBar,
+    buildCockpitWorktreeStrip,
     bindCockpitWorktreeEvents,
     teardown,
   };

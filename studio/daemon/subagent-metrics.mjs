@@ -2,11 +2,10 @@
  * Lean, fileStamp-cached SQLite metrics reader for side-panel subagent conversations.
  * Extracts model/effort, context ratio, generation tok/s, TTFT/Hold, and liveness-verified 4-state telemetry.
  */
-import { DatabaseSync } from 'node:sqlite';
-import { copyFileSync, existsSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { withReadOnlyDb } from '../../core/shared/sqlite.mjs';
 import { fileStamp } from '../../vendor/agy-capsule/sqlite_cache.mjs';
 import { inspectConversationBgState } from './bg-task-status.mjs';
 import { parsePbMap } from './lib/proto-wire.mjs';
@@ -33,67 +32,12 @@ export function resetSubagentMetricsCache() {
   cache.clear();
 }
 
-let uncTmpSeq = 0;
-
-function isUncPath(p) {
-  return typeof p === 'string' && p.startsWith('\\\\');
-}
-
-function openReadOnlyDb(dbPath, hasActiveWal) {
-  let location = dbPath;
-  if (!hasActiveWal) {
-    location = pathToFileURL(dbPath);
-    location.searchParams.set('immutable', '1');
-  }
-  const db = new DatabaseSync(location, { readOnly: true, timeout: 150 });
-  if (hasActiveWal) db.exec('PRAGMA busy_timeout = 150');
-  return db;
-}
-
-function withReadOnlySqlite(dbPath, fn) {
-  if (isUncPath(dbPath)) {
-    uncTmpSeq = (uncTmpSeq + 1) % 100000;
-    const tmpBase = path.join(os.tmpdir(), `ac-sub-unc-${process.pid}-${Date.now()}-${uncTmpSeq}.db`);
-    let tmpDb = null;
-    try {
-      copyFileSync(dbPath, tmpBase);
-      if (existsSync(`${dbPath}-wal`)) {
-        try { copyFileSync(`${dbPath}-wal`, `${tmpBase}-wal`); } catch {}
-      }
-      tmpDb = new DatabaseSync(tmpBase, { readOnly: true, timeout: 150 });
-      return fn(tmpDb);
-    } finally {
-      try { tmpDb?.close(); } catch {}
-      for (const sfx of ['', '-wal', '-shm']) {
-        try { rmSync(`${tmpBase}${sfx}`, { force: true }); } catch {}
-      }
-    }
-  }
-  const walSt = statSync(`${dbPath}-wal`, { throwIfNoEntry: false });
-  const shmSt = statSync(`${dbPath}-shm`, { throwIfNoEntry: false });
-  const hasActiveWal = Boolean((walSt && walSt.size > 0) || (shmSt && shmSt.size > 0));
-  const run = (activeWal) => {
-    const db = openReadOnlyDb(dbPath, activeWal);
-    try {
-      return fn(db);
-    } finally {
-      db.close();
-    }
-  };
-  if (hasActiveWal) return run(true);
-  try {
-    return run(false);
-  } catch {
-    return run(true);
-  }
-}
-
 export function readConversationSummaryLiveness(cascadeId, summariesDbPath = SUMMARIES_DB_PATH) {
   if (!cascadeId || !summariesDbPath || !UUID_RE.test(cascadeId)) return null;
   const st = statSync(summariesDbPath, { throwIfNoEntry: false });
   if (!st || !st.isFile()) return null;
   try {
-    return withReadOnlySqlite(summariesDbPath, (db) => {
+    return withReadOnlyDb(summariesDbPath, (db) => {
       const hasTable = Boolean(
         db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversation_summaries'").get()
       );
@@ -117,7 +61,7 @@ export function readConversationSummaryLiveness(cascadeId, summariesDbPath = SUM
       const statusStr = String(row.status || '');
       const isRunningStatus = !killed && /RUNNING|BUSY|CANCELING/i.test(statusStr);
       return { killed, notFullyIdle, isRunningStatus };
-    });
+    }, { tempCopyFallback: 'unc' });
   } catch {
     return null;
   }
@@ -208,7 +152,7 @@ function inferDefaultLimit(modelName) {
 }
 
 function readDbSnapshot(dbPath) {
-  return withReadOnlySqlite(dbPath, (db) => {
+  return withReadOnlyDb(dbPath, (db) => {
     const hasGen = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gen_metadata'").get());
     const hasSteps = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='steps'").get());
 
@@ -296,7 +240,7 @@ function readDbSnapshot(dbPath) {
       calls,
       running,
     };
-  });
+  }, { tempCopyFallback: 'unc' });
 }
 
 export function collectSubagentMetrics(payload = {}, opts = {}) {

@@ -5,6 +5,7 @@
  *   Row-1 `<div>` capsule (`OWN_ROW1_PILL_IDS`) that never steals `:scope > button:first-of-type`.
  * - Priority hierarchy: `reviewing` > `resume` > `review` > `verify_land` > `compact` > `handoff` > `idle` (profile).
  */
+import { getMainComposerBox, makeOwnEl } from '../core/composer-dom.mjs';
 import { markOwn, setAttr, setLeafText } from '../core/dom.mjs';
 import { getActiveRouteCid, isComposerRunning, isConversationBusy, isHandoffBusy, isZhUi, L } from '../core/env.mjs';
 import { renderAutonomyIconInto } from '../shared/autonomy-icons.mjs';
@@ -45,13 +46,6 @@ export function createAutonomyPillRuntime({
   let disposed = false;
   let prevCid = '';
   let lastViewModel = null;
-
-  function getMainBox() {
-    return (
-      document.getElementById('antigravity.agentSidePanelInputBox') ||
-      document.querySelector('[data-testid="conversation-view"] [data-testid="agent-input-box"]')
-    );
-  }
 
   function collectSignals(
     cid = getActiveRouteCid(),
@@ -134,7 +128,7 @@ export function createAutonomyPillRuntime({
     collectSignals,
     getBoostUiState: actions.getBoostUiState,
     onDelegatedClick: actions.handleMenuDelegatedClick,
-    getMainBox,
+    getMainBox: getMainComposerBox,
     isDisposed: () => disposed,
   });
 
@@ -153,31 +147,18 @@ export function createAutonomyPillRuntime({
       pill.setAttribute('data-no-drag', '');
       pill.setAttribute('data-ag-i18n-ignore', '1');
 
-      const canvas = document.createElement('canvas');
-      canvas.className = 'agy-auto-fx';
-      canvas.setAttribute('aria-hidden', 'true');
-
-      const mainBtn = document.createElement('button');
-      mainBtn.type = 'button';
-      mainBtn.className = 'agy-auto-main';
-      const ico = document.createElement('span');
-      ico.className = 'agy-auto-ico';
-      ico.setAttribute('aria-hidden', 'true');
-      const lbl = document.createElement('span');
-      lbl.className = 'agy-auto-label';
-      const tight = document.createElement('span');
-      tight.className = 'agy-auto-tight';
-      const badge = document.createElement('span');
-      badge.className = 'agy-auto-badge';
-      badge.hidden = true;
-      mainBtn.append(ico, lbl, tight, badge);
-
-      const dismissBtn = document.createElement('button');
-      dismissBtn.type = 'button';
-      dismissBtn.className = 'agy-auto-dismiss';
-      dismissBtn.hidden = true;
-      dismissBtn.setAttribute('aria-label', L('关闭提示', 'Dismiss'));
-      setLeafText(dismissBtn, '×');
+      const canvas = makeOwnEl('canvas', 'agy-auto-fx', null, { 'aria-hidden': 'true' });
+      const mainBtn = makeOwnEl('button', 'agy-auto-main');
+      mainBtn.append(
+        makeOwnEl('span', 'agy-auto-ico', null, { 'aria-hidden': 'true' }),
+        makeOwnEl('span', 'agy-auto-label'),
+        makeOwnEl('span', 'agy-auto-tight'),
+        makeOwnEl('span', 'agy-auto-badge', null, { hidden: true })
+      );
+      const dismissBtn = makeOwnEl('button', 'agy-auto-dismiss', '×', {
+        hidden: true,
+        'aria-label': L('关闭提示', 'Dismiss'),
+      });
 
       pill.append(canvas, mainBtn, dismissBtn);
 
@@ -209,7 +190,7 @@ export function createAutonomyPillRuntime({
     cleanupLegacyRow1Pills(document);
 
     const cid = plan ? plan.cid : getActiveRouteCid();
-    const box = plan ? plan.box : getMainBox();
+    const box = plan ? plan.box : getMainComposerBox();
     const footer = plan ? plan.footer : box?.querySelector?.('.agy-composer-footer') || null;
     const leftGroup = plan ? plan.leftGroup : footer?.children?.[0] || null;
 
@@ -352,7 +333,7 @@ export function createAutonomyPillRuntime({
   function read(snapshot = null) {
     if (disposed) return null;
     const cid = snapshot ? snapshot.cid : getActiveRouteCid();
-    const box = snapshot ? snapshot.mainBox : getMainBox();
+    const box = snapshot ? snapshot.mainBox : getMainComposerBox();
     const footer = box?.querySelector?.('.agy-composer-footer') || null;
     const leftGroup = footer?.children?.[0] || null;
     const isRunning = snapshot ? snapshot.isRunning : isComposerRunning();

@@ -2,8 +2,20 @@
  * Sidebar Conversation Row Context Menu & Inline Rename (`#ag-recent-row-menu`).
  * Extracted verbatim from sidebar-recents.mjs to keep modules well under the 2,000-line ceiling.
  */
+import {
+  h,
+  setChildren,
+  renderIcon,
+  iconRecentPin,
+  iconRecentFolder,
+  iconRecentRename,
+  iconRecentArchive,
+  iconRecentTrash,
+  iconRecentCopy,
+} from '../../core/dom-svg.mjs';
+
 export function createSidebarRecentRowMenu(rt, deps = {}) {
-  const { FEAT, L, state: rtState, frame, escapeHtml, hooks } = rt;
+  const { FEAT, L, state: rtState, frame, hooks } = rt;
   const {
     icons = {},
     findSidebarBindings,
@@ -14,12 +26,12 @@ export function createSidebarRecentRowMenu(rt, deps = {}) {
     syncSidebarEnhancements,
   } = deps;
   const {
-    RECENT_PIN_SVG = '',
-    RECENT_FOLDER_SVG = '',
-    RECENT_RENAME_SVG = '',
-    RECENT_ARCHIVE_SVG = '',
-    RECENT_TRASH_SVG = '',
-    RECENT_COPY_SVG = '',
+    RECENT_PIN_SVG = iconRecentPin,
+    RECENT_FOLDER_SVG = iconRecentFolder,
+    RECENT_RENAME_SVG = iconRecentRename,
+    RECENT_ARCHIVE_SVG = iconRecentArchive,
+    RECENT_TRASH_SVG = iconRecentTrash,
+    RECENT_COPY_SVG = iconRecentCopy,
   } = icons;
 
   let recentRenamingId = '';
@@ -182,21 +194,49 @@ export function createSidebarRecentRowMenu(rt, deps = {}) {
     }
 
     const canMutate = Boolean(getSidebarActionsCtx(findSidebarBindings()));
-    const projPart =
+    const doc = menu.ownerDocument || document;
+    const mkItem = (act, icon, label, extra = {}) =>
+      h(
+        'button',
+        { doc, type: 'button', className: 'ag-rm-item', 'data-ag-rm-act': act, ...extra },
+        renderIcon(icon, doc),
+        h('span', { doc, className: 'ag-rm-label' }, label)
+      );
+    const projNodes =
       st.projectName && st.projectId && FEAT.projects
-        ? `<button type="button" class="ag-rm-item ag-rm-project" data-ag-rm-act="open-project" title="${escapeHtml(L('打开所属项目', 'Open project'))}">${RECENT_FOLDER_SVG}<span class="ag-rm-label">${escapeHtml(st.projectName)}</span></button><div class="ag-rm-sep"></div>`
+        ? [
+            mkItem('open-project', RECENT_FOLDER_SVG, st.projectName, {
+              className: 'ag-rm-item ag-rm-project',
+              title: L('打开所属项目', 'Open project'),
+            }),
+            h('div', { doc, className: 'ag-rm-sep' }),
+          ]
         : st.projectName
-          ? `<div class="ag-rm-meta">${RECENT_FOLDER_SVG}<span class="ag-rm-label">${escapeHtml(st.projectName)}</span></div><div class="ag-rm-sep"></div>`
-          : '';
+          ? [
+              h(
+                'div',
+                { doc, className: 'ag-rm-meta' },
+                renderIcon(RECENT_FOLDER_SVG, doc),
+                h('span', { doc, className: 'ag-rm-label' }, st.projectName)
+              ),
+              h('div', { doc, className: 'ag-rm-sep' }),
+            ]
+          : [];
     const delLabel = st.confirmDelete ? L('确认删除？', 'Confirm delete?') : L('删除', 'Delete');
-    menu.innerHTML =
-      projPart +
-      `<button type="button" class="ag-rm-item" data-ag-rm-act="pin"${canMutate ? '' : ' disabled'}>${RECENT_PIN_SVG}<span class="ag-rm-label">${escapeHtml(L('置顶对话', 'Pin'))}</span></button>` +
-      `<button type="button" class="ag-rm-item" data-ag-rm-act="rename"${canMutate ? '' : ' disabled'}>${RECENT_RENAME_SVG}<span class="ag-rm-label">${escapeHtml(L('重命名', 'Rename'))}</span></button>` +
-      `<button type="button" class="ag-rm-item" data-ag-rm-act="copy-id" title="${escapeHtml(st.id)}">${RECENT_COPY_SVG}<span class="ag-rm-label">${escapeHtml(L('复制对话 ID', 'Copy Conversation ID'))}</span></button>` +
-      `<button type="button" class="ag-rm-item" data-ag-rm-act="archive"${canMutate ? '' : ' disabled'}>${RECENT_ARCHIVE_SVG}<span class="ag-rm-label">${escapeHtml(L('归档', 'Archive'))}</span></button>` +
-      `<div class="ag-rm-sep"></div>` +
-      `<button type="button" class="ag-rm-item ag-rm-danger" data-ag-rm-act="delete" data-confirm="${st.confirmDelete ? '1' : '0'}"${canMutate ? '' : ' disabled'}>${RECENT_TRASH_SVG}<span class="ag-rm-label">${escapeHtml(delLabel)}</span></button>`;
+    setChildren(
+      menu,
+      ...projNodes,
+      mkItem('pin', RECENT_PIN_SVG, L('置顶对话', 'Pin'), { disabled: !canMutate }),
+      mkItem('rename', RECENT_RENAME_SVG, L('重命名', 'Rename'), { disabled: !canMutate }),
+      mkItem('copy-id', RECENT_COPY_SVG, L('复制对话 ID', 'Copy Conversation ID'), { title: st.id }),
+      mkItem('archive', RECENT_ARCHIVE_SVG, L('归档', 'Archive'), { disabled: !canMutate }),
+      h('div', { doc, className: 'ag-rm-sep' }),
+      mkItem('delete', RECENT_TRASH_SVG, delLabel, {
+        className: 'ag-rm-item ag-rm-danger',
+        'data-confirm': st.confirmDelete ? '1' : '0',
+        disabled: !canMutate,
+      })
+    );
 
     const menuW = 196;
     const menuH = Math.max(180, menu.offsetHeight || 208);

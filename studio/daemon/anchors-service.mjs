@@ -44,6 +44,7 @@ import {
   redistillLineageCharter,
   runSerializedCharterOp,
   syncAndBuildLineageCharter,
+  syncAndBuildLineageCharterSerialized,
   updateLineageCharterSerialized,
 } from './lineage-charter.mjs';
 import {
@@ -54,19 +55,6 @@ import {
 } from './lineage-anchors-v4.mjs';
 
 const PLUGIN_NAME = 'maga-anchors';
-const PLUGIN_FILES = [
-  'plugin.json',
-  'hooks.json',
-  'mcp_config.json',
-  'rules/AGENTS.md',
-  'skills/anchors/SKILL.md',
-  'mcp/anchors-mcp-server.mjs',
-  'hooks/anchor-guard.mjs',
-  'hooks/lib/anchor-paths.mjs',
-  'hooks/lib/pulse-adoption.mjs',
-  'hooks/lib/reanchor.mjs',
-  'hooks/lib/core.gen.mjs',
-];
 const REQUIRED_PLUGIN_FILES = [
   'plugin.json',
   'hooks.json',
@@ -79,20 +67,11 @@ const REQUIRED_PLUGIN_FILES = [
   'hooks/lib/reanchor.mjs',
   'hooks/lib/core.gen.mjs',
 ];
+const PLUGIN_FILES = [...REQUIRED_PLUGIN_FILES, 'skills/anchors/SKILL.md'];
 const EXECUTABLE_PLUGIN_FILES = new Set(['hooks/anchor-guard.mjs', 'mcp/anchors-mcp-server.mjs']);
 const SAFE_CID_RE = /^[A-Za-z0-9_-]{4,128}$/;
 const LEGACY_ANCHORS_MARKER = '<!-- BEGIN maga-anchors-local -->';
 const realpathNative = fs.realpathSync.native || fs.realpathSync;
-
-export const ANCHORS_ACTIONS = new Set([
-  'getAnchorsStatus',
-  'createMilestoneHandoff',
-  'recordHandoffLineage',
-  'generateHandoffTitle',
-  'syncAnchorsPlugin',
-  'getLineageCharter',
-  'updateLineageCharter',
-]);
 
 const RETIRED_PROPOSAL_ACTIONS = new Set([
   'acceptAnchorProposal',
@@ -433,7 +412,7 @@ export function getAnchorsStatus(payload = {}, opts = {}) {
         opts,
       });
     } else {
-      const cached = readCachedLineageCharterPreview(cid, paths, { gitRoots });
+      const cached = readCachedLineageCharterPreview(cid, paths, { gitRoots, worktreePath: opts.worktreePath || '' });
       if (cached.hit && cached.preview) {
         charterPreview = cached.preview;
         if (!cached.fresh && opts.persist !== false) {
@@ -747,7 +726,7 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
     resolveRepoGitRoots(typeof payload.repoRoot === 'string' ? payload.repoRoot.trim() : '') ||
     resolveRepoGitRoots(status.repoRoot);
 
-  const charter = syncAndBuildLineageCharter(cid, paths, {
+  const charter = await syncAndBuildLineageCharterSerialized(cid, paths, {
     gitRoots: validatedRoots,
     cleanNextStep,
     waitForInput: payload.waitForInput === true,

@@ -13,19 +13,32 @@ import {
   validateMediaItems,
 } from '../../../remote/shared/protocol.mjs';
 import { splitHallucinatedSystemTail } from '../../../studio/shared/eos-leak-guard.mjs';
+import {
+  MAX_FIELD_CHARS,
+  buildWaitingStepCanonicalKey,
+  isNonEmptyToolArgs,
+  normalizeGlobalPreset,
+  normalizeStepStatus,
+  normalizeStepType,
+  truncateText as truncateStr,
+} from '../../../remote/shared/step-normalize.mjs';
 
 export {
   ALLOWED_MEDIA_MIMES,
+  MAX_FIELD_CHARS,
   MAX_MEDIA_B64_ITEM,
   MAX_MEDIA_B64_TOTAL,
   MAX_MEDIA_ITEMS,
   REMOTE_WRITE_ACTIONS,
   isSafeNonTurboPreset,
   isTurboPreset,
+  normalizeGlobalPreset,
+  normalizeStepStatus,
+  normalizeStepType,
+  truncateStr,
   validateMediaItems,
 };
 
-export const MAX_FIELD_CHARS = 16384;
 export const MAX_SLASH_COMMANDS = 64;
 
 export const CANONICAL_COMPACT_SLASH_INFO = Object.freeze({
@@ -50,14 +63,6 @@ export const DEFAULT_SLASH_COMMANDS = Object.freeze([
 ]);
 
 const NO_TRAILING_SPACE_CMDS = new Set(['compact', 'clear', 'help']);
-
-export function truncateStr(val, max = MAX_FIELD_CHARS) {
-  const s = String(val ?? '');
-  if (s.length <= max) return s;
-  const prefix = '…(truncated)\n';
-  const keep = Math.max(256, max - prefix.length);
-  return `${prefix}${s.slice(-keep)}`;
-}
 
 export function toJsonSafe(val, depth = 0) {
   if (val === null || val === undefined) return val === undefined ? null : val;
@@ -104,18 +109,6 @@ export function toIsoTime(ts) {
   return '';
 }
 
-export function normalizeGlobalPreset(raw) {
-  if (raw === null || raw === undefined || raw === '') return null;
-  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
-  const s = String(raw).trim();
-  if (/^\d+$/.test(s)) return Number(s);
-  if (/TURBO/i.test(s)) return 3;
-  if (/REQUEST_REVIEW|REVIEW/i.test(s)) return 2;
-  if (/AUTO|SAFE|DEFAULT/i.test(s)) return 1;
-  if (/OFF|READ_ONLY|NONE/i.test(s)) return 0;
-  return null;
-}
-
 export function isSummaryTurnActive(sum) {
   if (!sum || sum.killed) return false;
   if (Array.isArray(sum.waitingSteps) && sum.waitingSteps.length > 0) return true;
@@ -153,46 +146,6 @@ export function normalizeSummaryStatus(sum) {
   if (s === 5) return 'CANCELED';
   if (s === 6 || s === 7 || sum.error || sum.lastError || sum.errorMessage) return 'ERROR';
   return 'IDLE';
-}
-
-export function normalizeStepType(rawType, stepCase) {
-  if (stepCase) {
-    if (stepCase === 'userInput') return 'USER_INPUT';
-    if (stepCase === 'plannerResponse') return 'PLANNER_RESPONSE';
-    if (stepCase === 'errorMessage') return 'ERROR_MESSAGE';
-    if (stepCase === 'systemMessage') return 'SYSTEM_MESSAGE';
-    if (stepCase === 'checkpoint') return 'CHECKPOINT';
-    if (stepCase === 'runCommand' || stepCase === 'generic') return 'TOOL_CALL';
-  }
-  if (rawType === 14) return 'USER_INPUT';
-  if (rawType === 15) return 'PLANNER_RESPONSE';
-  if (rawType === 17) return 'ERROR_MESSAGE';
-  if (rawType === 23) return 'CHECKPOINT';
-  if (rawType === 101) return 'SYSTEM_MESSAGE';
-  if (rawType === 132) return 'TOOL_CALL';
-  return typeof rawType === 'string' ? rawType : 'GENERIC';
-}
-
-export function normalizeStepStatus(rawStatus) {
-  if (typeof rawStatus === 'string') return rawStatus.toUpperCase();
-  switch (rawStatus) {
-    case 1:
-      return 'PENDING';
-    case 2:
-    case 8:
-      return 'RUNNING';
-    case 3:
-      return 'DONE';
-    case 4:
-    case 7:
-      return 'ERROR';
-    case 5:
-      return 'CLEARED';
-    case 6:
-      return 'CANCELED';
-    default:
-      return 'IDLE';
-  }
 }
 
 export function normalizeAskQuestionList(rawQuestions) {
@@ -566,11 +519,7 @@ export function extractStepRecord(s, idx) {
       outText = lines.join('\n\n');
     }
     if (name || tc.id || outText) {
-      const hasRealJson = (s) => {
-        if (typeof s !== 'string') return false;
-        const t = s.trim();
-        return Boolean(t && t !== '{}' && t !== 'null' && t !== '[]');
-      };
+      const hasRealJson = (str) => typeof str === 'string' && isNonEmptyToolArgs(str);
       let fallbackArgs = '';
       if (!hasRealJson(tc.argumentsJson)) {
         const safeValArgs = val?.args && typeof val.args === 'object' ? toJsonSafe(val.args) : null;
@@ -626,13 +575,7 @@ export function extractStepRecord(s, idx) {
 }
 
 export async function computeWaitingStepHashAsync(cascadeId, step) {
-  const stepIndex = Number(step?.stepIndex ?? 0);
-  const trajectoryId = String(step?.trajectoryId || '');
-  const interactionCase = String(step?.interactionCase || '');
-  const toolName = String(step?.toolName || '');
-  const action = String(step?.action || '');
-  const commandLine = String(step?.commandLine || '');
-  const raw = `${cascadeId}|${trajectoryId}|${stepIndex}|${interactionCase}|${toolName}|${action}|${commandLine}`;
+  const raw = buildWaitingStepCanonicalKey(cascadeId, step);
   const subtle =
     (typeof globalThis !== 'undefined' && globalThis.crypto?.subtle) ||
     (typeof window !== 'undefined' && window.crypto?.subtle) ||

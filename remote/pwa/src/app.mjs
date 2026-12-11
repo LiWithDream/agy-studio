@@ -98,18 +98,19 @@ let inboxReqSeq = 0;
 let modelReqSeq = 0;
 let actionNoticeTimer = null;
 let swReloading = false;
+let activeProjectModal = null;
 let workspaceRefs = null;
 let globalListenersBound = false;
 let lastResolvedLayoutMode = '';
 const rootEl = document.getElementById('app');
 
-function setActionNotice(msg) {
+function setActionNotice(msg, { persist = false } = {}) {
   state.actionNotice = String(msg || '');
   if (actionNoticeTimer) {
     clearTimeout(actionNoticeTimer);
     actionNoticeTimer = null;
   }
-  if (state.actionNotice) {
+  if (state.actionNotice && !persist) {
     actionNoticeTimer = setTimeout(() => {
       actionNoticeTimer = null;
       if (state.actionNotice && state.identity && workspaceRefs) {
@@ -246,12 +247,19 @@ function canSteer() {
 const handleDownloadFile = (cid, filePath) =>
   downloadRemoteFile({ wsClient: tapSession.getWsClient(), cascadeId: cid || state.selectedId || '', filePath, setActionNotice, setActionError: (msg) => { state.actionError = msg; syncComposerControls(); } });
 
-const openProjectCreator = () =>
-  openNewProjectModal({
+const openProjectCreator = () => {
+  activeProjectModal = openNewProjectModal({
     wsClient: tapSession.getWsClient(),
     canWrite: canSteer(),
+    onEnterModal: () => mobileHistory.enterModal(),
+    onLeaveModal: () => {
+      activeProjectModal = null;
+      mobileHistory.leaveModal({ alreadyClosed: true });
+    },
     onCreated: (proj) => { setActionNotice(proj?.name ? `已创建项目「${proj.name}」` : '项目已创建'); tapSession.refreshAllData(); },
   });
+  return activeProjectModal;
+};
 
 const viewerCtrl = createViewerController({
   state,
@@ -259,7 +267,7 @@ const viewerCtrl = createViewerController({
   getWsClient: () => tapSession.getWsClient(),
   canSteer,
   onEnterModal: () => mobileHistory.enterModal(),
-  onLeaveModal: () => mobileHistory.leaveModal(),
+  onLeaveModal: () => mobileHistory.leaveModal({ alreadyClosed: true }),
   onDownloadFile: handleDownloadFile,
   onInsertQuickReply: (text) => {
     if (!state.selectedId || !text) return;
@@ -314,7 +322,7 @@ const convoActionSheet = createConvoActionSheetController({
   handleCopyConvoId,
   handleCopyConvoTranscript,
   onEnterModal: () => mobileHistory.enterModal(),
-  onLeaveModal: () => mobileHistory.leaveModal(),
+  onLeaveModal: () => mobileHistory.leaveModal({ alreadyClosed: true }),
 });
 
 const newChatCtrl = createNewChatController({
@@ -333,12 +341,13 @@ const newChatCtrl = createNewChatController({
     state.turboConfirmedCids.add(cid);
     saveTurboConfirmedCid(state.identity, cid, true);
   },
-  onRequestClose: () => mobileHistory.leaveModal(),
+  onRequestClose: (opts) => mobileHistory.leaveModal(opts),
 });
 const renderNewChatOverlay = () => newChatCtrl.render();
 const mobileHistory = createMobileHistoryController({
   state,
   getLayoutMode: getResolvedLayoutMode,
+  hasOpenModal: () => Boolean(activeProjectModal || convoActionSheet.isOpen() || state.viewer.open || state.newChatOpen),
   onNavigateToList: () => {
     state.mobileView = 'list';
     state.moreMenuOpen = state.modelPopoverOpen = state.contextPopoverOpen = false;
@@ -350,11 +359,20 @@ const mobileHistory = createMobileHistoryController({
     if (cid && UUID_RE.test(cid)) tapSession.selectConversation(cid, { skipHistoryPush: true });
   },
   onCloseOverlays: () => {
-    state.moreMenuOpen = state.modelPopoverOpen = state.contextPopoverOpen = false;
+    const hadInbox = state.inboxOpen;
+    state.moreMenuOpen = state.modelPopoverOpen = state.contextPopoverOpen = state.inboxOpen = false;
     renderMoreMenu();
+    if (hadInbox) renderDecisionInbox();
     syncComposerControls();
   },
   onCloseModal: () => {
+    if (activeProjectModal) {
+      if (activeProjectModal.isBusy?.()) return;
+      const modal = activeProjectModal;
+      activeProjectModal = null;
+      modal.close({ fromHistory: true });
+      return;
+    }
     if (convoActionSheet.isOpen()) {
       convoActionSheet.close({ fromHistory: true });
       return;
@@ -364,7 +382,7 @@ const mobileHistory = createMobileHistoryController({
       viewerCtrl.render();
       return;
     }
-    if (state.newChatBusy) return;
+    if (!state.newChatOpen || state.newChatBusy) return;
     state.newChatOpen = false;
     state.newChatError = '';
     renderNewChatOverlay();
@@ -834,7 +852,7 @@ function renderDecisionInbox() {
           state.inboxFilter = f;
           renderDecisionInbox();
         },
-        onRefresh: () => refreshDecisionInbox({ force: true }),
+        onRefresh: () => refreshDecisionInbox(),
         onJumpToConversation: jumpHandler,
         onOpenReceipt: receiptHandler,
         onDismissItem: handleDismissInboxItem,
@@ -851,7 +869,7 @@ function renderDecisionInbox() {
   }
 }
 
-function refreshDecisionInbox({ force = false } = {}) {
+function refreshDecisionInbox() {
   const ws = tapSession.getWsClient();
   if (!ws || !state.identity) return;
   const seq = ++inboxReqSeq;
@@ -859,7 +877,7 @@ function refreshDecisionInbox({ force = false } = {}) {
   state.inboxError = '';
   renderDecisionInbox();
   ws
-    .fetchDecisionInbox({ force: Boolean(force), projectId: state.selectedProjectId || '' })
+    .fetchDecisionInbox({ projectId: state.selectedProjectId || '' })
     .then((res) => {
       if (!tapSession.getWsClient() || seq !== inboxReqSeq) return;
       state.inboxLoading = false;
@@ -906,7 +924,7 @@ function renderSidebarList() {
         state.inboxFilter = f;
         renderSidebarList();
       },
-      onRefresh: () => refreshDecisionInbox({ force: true }),
+      onRefresh: () => refreshDecisionInbox(),
       onJumpToConversation: (cid, parentCid) => {
         const target = cid && UUID_RE.test(cid) ? cid : parentCid && UUID_RE.test(parentCid) ? parentCid : '';
         if (target) tapSession.selectConversation(target);
@@ -1047,9 +1065,10 @@ async function boot() {
     onFocusTarget: (target) => tapSession.focusConversationTarget(target),
     syncComposerControls,
     setActionNotice,
+    isConvoActionOpen: () => convoActionSheet.isOpen(),
     onCloseOverlays: mobileHistory.closeOverlays,
-    onCloseModal: mobileHistory.closeModal,
-    onNavigateToList: mobileHistory.navigateToList,
+    onCloseModal: mobileHistory.leaveModal,
+    onNavigateToList: mobileHistory.leaveDetail,
     onNativeResume: () => {
       tapSession.getWsClient()?.handleNativeResume?.();
       if (state.selectedId && (getResolvedLayoutMode() === 'desktop' || state.mobileView === 'detail')) {
@@ -1086,7 +1105,11 @@ async function boot() {
           return;
         }
         swReloading = true;
-        setActionNotice('服务已更新，点右上角刷新即可应用最新版');
+        state.swUpdateAvailable = true;
+        setActionNotice('服务已更新，点击立即刷新即可应用最新版', { persist: true });
+        if (state.identity && workspaceRefs) {
+          renderTopStatus();
+        }
       });
     }
     navigator.serviceWorker

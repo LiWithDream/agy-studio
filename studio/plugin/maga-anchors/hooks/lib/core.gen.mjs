@@ -1,8 +1,8 @@
-// @generated from core/shared@4cc70ba9784b93562819c2638249b33c2fffb23d DO NOT EDIT
+// @generated from core/shared@4d26dc378b9a320bacf43f2b87253f0c5ae97eda DO NOT EDIT
 // core/shared/anchor-paths.mjs
 import fs3 from "node:fs";
-import os2 from "node:os";
-import path3 from "node:path";
+import os3 from "node:os";
+import path4 from "node:path";
 
 // core/shared/cid.mjs
 import { createHash } from "node:crypto";
@@ -326,13 +326,70 @@ function redactSensitiveText(raw) {
 }
 
 // core/shared/sqlite.mjs
-import { statSync } from "node:fs";
+import { copyFileSync, existsSync, rmSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
+import os2 from "node:os";
+import path3 from "node:path";
 import { pathToFileURL } from "node:url";
-var DatabaseSync;
-try {
-  ({ DatabaseSync } = createRequire(import.meta.url)("node:sqlite"));
-} catch {
+var cachedDatabaseSync;
+var databaseSyncLoaded = false;
+function getDatabaseSync() {
+  if (databaseSyncLoaded) return cachedDatabaseSync;
+  databaseSyncLoaded = true;
+  try {
+    ({ DatabaseSync: cachedDatabaseSync } = createRequire(import.meta.url)("node:sqlite"));
+  } catch {
+    cachedDatabaseSync = void 0;
+  }
+  return cachedDatabaseSync;
+}
+var tempCopySeq = 0;
+var SQLITE_RETRYABLE_RE = /malformed|corrupt|busy|locked|disk i\/o|not a database/i;
+function isUncOrWslSqlitePath(p) {
+  const s = String(p || "");
+  return s.startsWith("\\\\") || s.startsWith("//") || s.startsWith("/mnt/");
+}
+function needsTempCopyForSqlite(dbPath, { platform = process.platform, forceTempCopy = false } = {}) {
+  if (forceTempCopy === true) return true;
+  const s = String(dbPath || "");
+  if (!s) return false;
+  if (isUncOrWslSqlitePath(s)) return true;
+  return platform === "win32" && /[^\x00-\x7f]/.test(s);
+}
+function withTempCopyDb(dbPath, fn, DbCtor, timeout, tmpDir = os2.tmpdir()) {
+  tempCopySeq = (tempCopySeq + 1) % 1e5;
+  const tmpBase = path3.join(tmpDir, `agy-sqlite-${process.pid}-${Date.now()}-${tempCopySeq}.db`);
+  let tmpDb = null;
+  try {
+    copyFileSync(dbPath, tmpBase);
+    for (const suffix of ["-wal", "-journal"]) {
+      if (existsSync(`${dbPath}${suffix}`)) {
+        try {
+          copyFileSync(`${dbPath}${suffix}`, `${tmpBase}${suffix}`);
+        } catch {
+        }
+      }
+    }
+    tmpDb = new DbCtor(tmpBase, { readOnly: false, timeout });
+    if (timeout > 0) {
+      try {
+        tmpDb.exec(`PRAGMA busy_timeout = ${timeout}`);
+      } catch {
+      }
+    }
+    return fn(tmpDb);
+  } finally {
+    try {
+      tmpDb?.close();
+    } catch {
+    }
+    for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+      try {
+        rmSync(`${tmpBase}${suffix}`, { force: true });
+      } catch {
+      }
+    }
+  }
 }
 function inspectSqliteFiles(dbPath) {
   let stat;
@@ -356,32 +413,78 @@ function inspectSqliteFiles(dbPath) {
   }
   return { hasSidecars, stamp: stamp.join("|") };
 }
-function withReadOnlyDb(dbPath, fn, { timeoutMs = 150, walTolerant = true } = {}) {
-  if (!DatabaseSync) throw new Error("sqlite_unavailable");
-  const requestedTimeout = Number(timeoutMs);
+function withReadOnlyDb(dbPath, fn, {
+  timeoutMs,
+  busyTimeoutMs,
+  walTolerant = true,
+  immutable = true,
+  tempCopyFallback = "unc",
+  platform = process.platform,
+  forceTempCopy = false,
+  tmpDir = os2.tmpdir(),
+  meta,
+  DatabaseSyncImpl
+} = {}) {
+  const DbCtor = DatabaseSyncImpl === void 0 ? getDatabaseSync() : DatabaseSyncImpl;
+  if (!DbCtor) throw new Error("sqlite_unavailable");
+  const requestedTimeout = Number(busyTimeoutMs ?? timeoutMs ?? 150);
   const timeout = Number.isFinite(requestedTimeout) ? Math.max(0, Math.trunc(requestedTimeout)) : 150;
+  if (forceTempCopy === true || tempCopyFallback && needsTempCopyForSqlite(dbPath, { platform })) {
+    return withTempCopyDb(dbPath, fn, DbCtor, timeout, tmpDir);
+  }
   const options = { readOnly: true, timeout };
-  const meta = inspectSqliteFiles(dbPath);
-  let db;
-  if (meta && !meta.hasSidecars) {
+  const fileMeta = meta !== void 0 ? meta : inspectSqliteFiles(dbPath);
+  let db = null;
+  let usedImmutable = false;
+  if (immutable && fileMeta && !fileMeta.hasSidecars) {
     const location = pathToFileURL(dbPath);
     location.searchParams.set("immutable", "1");
     try {
-      db = new DatabaseSync(location, options);
+      db = new DbCtor(location, options);
+      usedImmutable = true;
     } catch (error) {
       if (!walTolerant) throw error;
     }
-  } else if (!walTolerant && meta?.hasSidecars) {
+  } else if (!walTolerant && fileMeta?.hasSidecars) {
     throw new Error("sqlite_sidecars_present");
   }
   try {
+    if (usedImmutable) {
+      try {
+        return fn(db);
+      } catch (error) {
+        if (!walTolerant || !SQLITE_RETRYABLE_RE.test(String(error?.message || ""))) throw error;
+        try {
+          db.close();
+        } catch {
+        }
+        db = null;
+      }
+    }
     if (!db) {
-      db = new DatabaseSync(dbPath, options);
-      db.exec(`PRAGMA busy_timeout = ${timeout}`);
+      try {
+        db = new DbCtor(dbPath, options);
+        db.exec(`PRAGMA busy_timeout = ${timeout}`);
+      } catch (error) {
+        if (tempCopyFallback === true && fileMeta) {
+          try {
+            db?.close();
+          } catch {
+          }
+          db = null;
+          return withTempCopyDb(dbPath, fn, DbCtor, timeout, tmpDir);
+        }
+        throw error;
+      }
     }
     return fn(db);
   } finally {
-    if (db) db.close();
+    if (db) {
+      try {
+        db.close();
+      } catch {
+      }
+    }
   }
 }
 
@@ -406,25 +509,25 @@ function sha1Short2(text) {
 }
 function resolveAnchorPaths(opts = {}) {
   const hasExplicitAntigravityDir = typeof opts.antigravityDir === "string" && opts.antigravityDir.trim().length > 0;
-  const defaultRoot = hasExplicitAntigravityDir ? opts.antigravityDir : process.env.ANTI_CLAUDE_ANTIGRAVITY_DIR || path3.join(os2.homedir(), ".gemini", "antigravity");
-  const stateDir = opts.stateDir || (hasExplicitAntigravityDir ? "" : process.env.ANTI_CLAUDE_STATE_DIR) || path3.join(defaultRoot, "anti-claude");
-  const conversationsDir = opts.conversationsDir || (hasExplicitAntigravityDir ? "" : process.env.ANTI_CLAUDE_CONVERSATIONS_DIR) || path3.join(defaultRoot, "conversations");
-  const brainDir = opts.brainDir || (hasExplicitAntigravityDir ? "" : process.env.ANTI_CLAUDE_BRAIN_DIR) || path3.join(defaultRoot, "brain");
-  const inferredRoot = hasExplicitAntigravityDir ? opts.antigravityDir : process.env.ANTI_CLAUDE_ANTIGRAVITY_DIR || (opts.brainDir ? path3.dirname(opts.brainDir) : opts.conversationsDir ? path3.dirname(opts.conversationsDir) : opts.stateDir ? path3.dirname(opts.stateDir) : process.env.ANTI_CLAUDE_STATE_DIR ? path3.dirname(process.env.ANTI_CLAUDE_STATE_DIR) : defaultRoot);
-  const annotationsDir = opts.annotationsDir || (hasExplicitAntigravityDir ? "" : process.env.ANTI_CLAUDE_ANNOTATIONS_DIR) || path3.join(inferredRoot, "annotations");
+  const defaultRoot = hasExplicitAntigravityDir ? opts.antigravityDir : process.env.ANTI_CLAUDE_ANTIGRAVITY_DIR || path4.join(os3.homedir(), ".gemini", "antigravity");
+  const stateDir = opts.stateDir || (hasExplicitAntigravityDir ? "" : process.env.ANTI_CLAUDE_STATE_DIR) || path4.join(defaultRoot, "anti-claude");
+  const conversationsDir = opts.conversationsDir || (hasExplicitAntigravityDir ? "" : process.env.ANTI_CLAUDE_CONVERSATIONS_DIR) || path4.join(defaultRoot, "conversations");
+  const brainDir = opts.brainDir || (hasExplicitAntigravityDir ? "" : process.env.ANTI_CLAUDE_BRAIN_DIR) || path4.join(defaultRoot, "brain");
+  const inferredRoot = hasExplicitAntigravityDir ? opts.antigravityDir : process.env.ANTI_CLAUDE_ANTIGRAVITY_DIR || (opts.brainDir ? path4.dirname(opts.brainDir) : opts.conversationsDir ? path4.dirname(opts.conversationsDir) : opts.stateDir ? path4.dirname(opts.stateDir) : process.env.ANTI_CLAUDE_STATE_DIR ? path4.dirname(process.env.ANTI_CLAUDE_STATE_DIR) : defaultRoot);
+  const annotationsDir = opts.annotationsDir || (hasExplicitAntigravityDir ? "" : process.env.ANTI_CLAUDE_ANNOTATIONS_DIR) || path4.join(inferredRoot, "annotations");
   return {
     antigravityDir: inferredRoot,
     stateDir,
     conversationsDir,
     brainDir,
     annotationsDir,
-    prefsFile: opts.studioPrefsFile || path3.join(stateDir, "studio-prefs.json"),
-    userConfigFile: opts.userConfigFile || path3.join(stateDir, "user", "config.json"),
-    proposalsDir: opts.proposalsDir || path3.join(stateDir, "anchor-proposals"),
-    pendingWritesDir: opts.pendingWritesDir || path3.join(stateDir, "anchor-pending-writes"),
-    anchorsDataDir: opts.anchorsDataDir || (opts.pluginDataDir && !opts.stateDir ? opts.pluginDataDir : path3.join(stateDir, "anchors-data")),
-    pluginDataDir: opts.pluginDataDir || (hasExplicitAntigravityDir ? "" : process.env.PLUGIN_DATA) || path3.join(stateDir, "anchors-data"),
-    opusProposalsDir: opts.opusProposalsDir || path3.join(stateDir, "opus-gate-proposals")
+    prefsFile: opts.studioPrefsFile || path4.join(stateDir, "studio-prefs.json"),
+    userConfigFile: opts.userConfigFile || path4.join(stateDir, "user", "config.json"),
+    proposalsDir: opts.proposalsDir || path4.join(stateDir, "anchor-proposals"),
+    pendingWritesDir: opts.pendingWritesDir || path4.join(stateDir, "anchor-pending-writes"),
+    anchorsDataDir: opts.anchorsDataDir || (opts.pluginDataDir && !opts.stateDir ? opts.pluginDataDir : path4.join(stateDir, "anchors-data")),
+    pluginDataDir: opts.pluginDataDir || (hasExplicitAntigravityDir ? "" : process.env.PLUGIN_DATA) || path4.join(stateDir, "anchors-data"),
+    opusProposalsDir: opts.opusProposalsDir || path4.join(stateDir, "opus-gate-proposals")
   };
 }
 function isZhUiConfigured(paths, opts = {}) {
@@ -444,16 +547,16 @@ function isSafeBoundedRegex(pattern) {
 }
 function findFastUpwardLocks(startDir) {
   if (!startDir || typeof startDir !== "string") return null;
-  let cur = path3.resolve(startDir);
+  let cur = path4.resolve(startDir);
   for (let depth = 0; depth < 16; depth += 1) {
-    const locksCandidate = path3.join(cur, ".agents", "locks.json");
+    const locksCandidate = path4.join(cur, ".agents", "locks.json");
     if (fs3.existsSync(locksCandidate)) {
       const parsed = readJsonSafe(locksCandidate, null);
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         return { locks: parsed, locksRoot: cur };
       }
     }
-    const gitEntry = path3.join(cur, ".git");
+    const gitEntry = path4.join(cur, ".git");
     if (fs3.existsSync(gitEntry)) {
       try {
         const st = fs3.statSync(gitEntry);
@@ -461,11 +564,11 @@ function findFastUpwardLocks(startDir) {
           const gitPtr = fs3.readFileSync(gitEntry, "utf8").trim();
           const m = gitPtr.match(/^gitdir:\s*(.+)$/i);
           if (m) {
-            const wtGitDir = path3.resolve(cur, m[1].trim());
-            const commonCandidate = path3.resolve(wtGitDir, "..", "..");
-            if (path3.basename(commonCandidate) === ".git") {
-              const mainRoot = path3.dirname(commonCandidate);
-              const mainLocks = path3.join(mainRoot, ".agents", "locks.json");
+            const wtGitDir = path4.resolve(cur, m[1].trim());
+            const commonCandidate = path4.resolve(wtGitDir, "..", "..");
+            if (path4.basename(commonCandidate) === ".git") {
+              const mainRoot = path4.dirname(commonCandidate);
+              const mainLocks = path4.join(mainRoot, ".agents", "locks.json");
               if (fs3.existsSync(mainLocks)) {
                 const parsed = readJsonSafe(mainLocks, null);
                 if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
@@ -479,7 +582,7 @@ function findFastUpwardLocks(startDir) {
       }
       break;
     }
-    const parent = path3.dirname(cur);
+    const parent = path4.dirname(cur);
     if (parent === cur) break;
     cur = parent;
   }
@@ -525,12 +628,12 @@ function normalizeLocksSchema(locks) {
   return { lockedFiles, paramLocks, bannedPatterns };
 }
 function resolveExistingPrefixRealpath(targetPath) {
-  let cur = path3.resolve(targetPath);
+  let cur = path4.resolve(targetPath);
   const tail = [];
   while (!fs3.existsSync(cur)) {
-    const parent = path3.dirname(cur);
+    const parent = path4.dirname(cur);
     if (parent === cur) break;
-    tail.unshift(path3.basename(cur));
+    tail.unshift(path4.basename(cur));
     cur = parent;
   }
   let realBase = cur;
@@ -538,12 +641,12 @@ function resolveExistingPrefixRealpath(targetPath) {
     realBase = realpathNative2(cur);
   } catch {
   }
-  return tail.length > 0 ? path3.join(realBase, ...tail) : realBase;
+  return tail.length > 0 ? path4.join(realBase, ...tail) : realBase;
 }
 function normalizeRelCompare(absTarget, rootDir) {
   const realT = resolveExistingPrefixRealpath(absTarget);
   const realR = resolveExistingPrefixRealpath(rootDir);
-  const rel = path3.relative(realR, realT).replace(/\\/g, "/");
+  const rel = path4.relative(realR, realT).replace(/\\/g, "/");
   return CASE_INSENSITIVE_FS ? rel.toLowerCase() : rel;
 }
 function isInsideDirPath(absTarget, baseDir) {
@@ -552,17 +655,17 @@ function isInsideDirPath(absTarget, baseDir) {
   const realB = resolveExistingPrefixRealpath(baseDir);
   const a = CASE_INSENSITIVE_FS ? realT.toLowerCase() : realT;
   const b = CASE_INSENSITIVE_FS ? realB.toLowerCase() : realB;
-  const rel = path3.relative(b, a);
-  return rel === "" || !rel.startsWith("..") && !path3.isAbsolute(rel);
+  const rel = path4.relative(b, a);
+  return rel === "" || !rel.startsWith("..") && !path4.isAbsolute(rel);
 }
 function resolveProjectShellLocksMode(startDir, stateDir) {
   if (!startDir || !stateDir) return "hook";
-  const policy = readJsonSafe(path3.join(stateDir, "git-workflow-policy.json"));
+  const policy = readJsonSafe(path4.join(stateDir, "git-workflow-policy.json"));
   if (!policy?.projects || typeof policy.projects !== "object") return "hook";
   const roots = findGitRootsNoSpawn(startDir);
   if (!roots) return "hook";
   const { entry } = findMatchingProjectEntry(policy.projects, roots);
-  if (!entry && isInsideDirPath(roots.mainRoot, path3.join(os2.homedir(), "Research"))) return "launcher";
+  if (!entry && isInsideDirPath(roots.mainRoot, path4.join(os3.homedir(), "Research"))) return "launcher";
   return resolveProjectGates(entry).shellLocks;
 }
 function matchesShellScope(scope, cmd) {
@@ -605,7 +708,7 @@ function isReadOnlyShellInspection(rawCmd) {
   for (const seg of parts) {
     const tokens = seg.split(/\s+/).filter(Boolean);
     if (tokens.length === 0) continue;
-    const bin = path3.basename(tokens[0]).toLowerCase();
+    const bin = path4.basename(tokens[0]).toLowerCase();
     if (bin === "git") {
       const sub = tokens.find((t, idx) => idx > 0 && !t.startsWith("-")) || "";
       if (!/^(?:status|diff|log|show|ls-files|rev-parse|branch|worktree)$/.test(sub)) return false;
@@ -627,11 +730,11 @@ function loadConvAnchorState(pluginDataDir, cid, fallbackAnchorsDataDir = "") {
     escalatedLoopSigs: []
   };
   if (!cid) return { stateFile: "", state: defaultState };
-  const stateFile = path3.join(pluginDataDir, `${cid}.json`);
+  const stateFile = path4.join(pluginDataDir, `${cid}.json`);
   const existing = readJsonSafe(stateFile, null);
   const merged = existing && typeof existing === "object" ? { ...defaultState, ...existing } : { ...defaultState };
-  if (fallbackAnchorsDataDir && path3.resolve(fallbackAnchorsDataDir) !== path3.resolve(pluginDataDir)) {
-    const daemonData = readJsonSafe(path3.join(fallbackAnchorsDataDir, `${cid}.json`), null);
+  if (fallbackAnchorsDataDir && path4.resolve(fallbackAnchorsDataDir) !== path4.resolve(pluginDataDir)) {
+    const daemonData = readJsonSafe(path4.join(fallbackAnchorsDataDir, `${cid}.json`), null);
     if (daemonData && typeof daemonData === "object") {
       if (!merged.retiredParentSchedules?.toCid && daemonData.retiredParentSchedules?.toCid) {
         merged.retiredParentSchedules = daemonData.retiredParentSchedules;
@@ -645,10 +748,10 @@ function loadConvAnchorState(pluginDataDir, cid, fallbackAnchorsDataDir = "") {
 }
 function readCompactionGenerationCount(cid, opts = {}) {
   const safeCid = getSafeCid(cid);
-  if (!safeCid || !DatabaseSync) return 0;
+  if (!safeCid) return 0;
   const { conversationsDir } = resolveAnchorPaths(opts);
-  const dbPath = path3.join(conversationsDir, `${safeCid}.db`);
-  if (!fs3.existsSync(dbPath)) return 0;
+  const dbPath = path4.join(conversationsDir, `${safeCid}.db`);
+  if (!fs3.existsSync(dbPath) || !getDatabaseSync()) return 0;
   try {
     return withReadOnlyDb(dbPath, (db) => {
       try {

@@ -9,6 +9,7 @@ import {
   formatRunningPillText,
   formatRunningStatusTooltip,
   pickDominantRunningSubkind,
+  renderRunningGlyphEl,
   renderRunningGlyphHtml,
 } from './sidebar-status.mjs';
 import {
@@ -22,9 +23,22 @@ import {
 import { createSidebarRecentRowMenu } from './sidebar/recent-row-menu.mjs';
 import { createSidebarHideNativeProjects } from './sidebar/hide-native-projects.mjs';
 import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
+import { createDomKit } from '../../../studio/shared/dom-kit.mjs';
+import {
+  setChildren,
+  iconPlus16,
+  iconRecentPin,
+  iconRecentMore,
+  iconRecentFolder,
+  iconRecentRename,
+  iconRecentArchive,
+  iconRecentTrash,
+  iconRecentCopy,
+  iconPendingGlyph,
+} from '../core/dom-svg.mjs';
 
 export function createSidebarRecentsModule(rt) {
-  const { FEAT, L, CFG_UI_STATE, trustLocalOverrides, docRoot, state: rtState, frame, later, escapeHtml, persistUiPrefsToDaemon, hooks } = rt;
+  const { FEAT, L, CFG_UI_STATE, trustLocalOverrides, docRoot, state: rtState, frame, later, persistUiPrefsToDaemon, hooks } = rt;
   const activeReactFiber = (...args) => hooks.activeReactFiber?.(...args);
   const getActiveCascadeId = (...args) => hooks.getActiveCascadeId?.(...args) || '';
   const appendDroppedMentionsToPdComposer = (...args) => hooks.appendDroppedMentionsToPdComposer?.(...args);
@@ -38,28 +52,13 @@ export function createSidebarRecentsModule(rt) {
    *    - Top `最近对话` sorts `pending > running > recent` with 0ms router switch.
    * ========================================================================== */
   const SIDEBAR_IGNORED_TYPES = new Set([21, 22, 23]);
-  const PENDING_TERM_SVG =
-    '<svg class="ag-pend-svg ag-pend-svg-term" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="ag-pend-term-prompt" d="M3.5 5l3 3-3 3"/><path class="ag-pend-term-cursor" d="M8 11h4.5"/></svg>';
-  const PENDING_LOCK_SVG =
-    '<svg class="ag-pend-svg ag-pend-svg-lock" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="ag-pend-lock-shackle" d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/><rect class="ag-pend-lock-body" x="3.5" y="7" width="9" height="6" rx="1.5"/></svg>';
-  const PENDING_BELL_SVG =
-    '<svg class="ag-pend-svg ag-pend-svg-bell" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g class="ag-pend-bell-body"><path d="M11.5 6.5a3.5 3.5 0 1 0-7 0c0 3.2-1.3 4.3-1.3 4.3h9.6s-1.3-1.1-1.3-4.3"/><path d="M6.8 13a1.3 1.3 0 0 0 2.4 0"/></g></svg>';
-  const RECENT_PLUS_SVG =
-    '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>';
-  const RECENT_PIN_SVG =
-    '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.7 2.8l3.5 3.5-1.4 1.4-.9-.3-2.6 2.6.4 1.6-1.1 1.1-2.5-2.5-2.6 2.6-.7-.7 2.6-2.6-2.5-2.5 1.1-1.1 1.6.4 2.6-2.6-.3-.9z"/></svg>';
-  const RECENT_MORE_SVG =
-    '<svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg>';
-  const RECENT_FOLDER_SVG =
-    '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 4.4A1.2 1.2 0 0 1 3.4 3.2h3.1l1.2 1.3h4.9a1.2 1.2 0 0 1 1.2 1.2v6.1a1.2 1.2 0 0 1-1.2 1.2H3.4a1.2 1.2 0 0 1-1.2-1.2V4.4z"/></svg>';
-  const RECENT_RENAME_SVG =
-    '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.3 2.7l2 2-7.8 7.8-2.6.6.6-2.6 7.8-7.8z"/></svg>';
-  const RECENT_ARCHIVE_SVG =
-    '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.2" y="3" width="11.6" height="2.8" rx="0.8"/><path d="M3.2 5.8v6.4a1 1 0 0 0 1 1h7.6a1 1 0 0 0 1-1V5.8"/><path d="M6.4 8.8h3.2"/></svg>';
-  const RECENT_TRASH_SVG =
-    '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5h10M6 4.5V3.3a.8.8 0 0 1 .8-.8h2.4a.8.8 0 0 1 .8.8v1.2"/><path d="M4.2 4.5l.7 8.1a1 1 0 0 0 1 .9h4.2a1 1 0 0 0 1-.9l.7-8.1"/></svg>';
-  const RECENT_COPY_SVG =
-    '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.2" y="5.2" width="8" height="8" rx="1.4"/><path d="M10.8 5.2V3.6a1.4 1.4 0 0 0-1.4-1.4H3.6a1.4 1.4 0 0 0-1.4 1.4v5.8a1.4 1.4 0 0 0 1.4 1.4h1.6"/></svg>';
+  const RECENT_PIN_SVG = iconRecentPin;
+  const RECENT_MORE_SVG = iconRecentMore;
+  const RECENT_FOLDER_SVG = iconRecentFolder;
+  const RECENT_RENAME_SVG = iconRecentRename;
+  const RECENT_ARCHIVE_SVG = iconRecentArchive;
+  const RECENT_TRASH_SVG = iconRecentTrash;
+  const RECENT_COPY_SVG = iconRecentCopy;
 
   rtState.sidebarStoreRef = null;
   let sidebarStoreUnsub = null;
@@ -178,7 +177,13 @@ export function createSidebarRecentsModule(rt) {
       ghost.className = 'ag-pinned-drag-ghost';
       ghost.setAttribute('aria-hidden', 'true');
       ghost.setAttribute('data-ag-i18n-ignore', '1');
-      ghost.innerHTML = `<span class="ag-pinned-drag-ghost-title">${escapeHtml(st.title)}</span><span class="ag-pinned-drag-ghost-pin">${RECENT_PIN_SVG}</span>`;
+      const doc = ghost.ownerDocument || document;
+      const { h: kh } = createDomKit(doc);
+      setChildren(
+        ghost,
+        kh('span', { className: 'ag-pinned-drag-ghost-title' }, st.title),
+        kh('span', { className: 'ag-pinned-drag-ghost-pin' }, iconRecentPin(doc))
+      );
       document.body.appendChild(ghost);
       pinnedDragGhostEl = ghost;
     }
@@ -589,11 +594,7 @@ export function createSidebarRecentsModule(rt) {
     return null;
   }
 
-  function pendingGlyphSvg(subkind) {
-    if (subkind === 'terminal') return PENDING_TERM_SVG;
-    if (subkind === 'lock') return PENDING_LOCK_SVG;
-    return PENDING_BELL_SVG;
-  }
+  const pendingGlyphSvg = iconPendingGlyph;
 
   function findSidebarBindings() {
     const sidebar = document.querySelector('[data-testid="conversation-list-sidebar"]');
@@ -798,20 +799,6 @@ export function createSidebarRecentsModule(rt) {
       }
       if (btn.getAttribute('title') !== tip) btn.setAttribute('title', tip);
 
-      const html = active
-        .slice(0, 2)
-        .map((b) => {
-          const ico =
-            b.kind === 'pending'
-              ? pendingGlyphSvg(b.subkind)
-              : b.kind === 'running'
-                ? renderRunningGlyphHtml(b.subkind)
-                : '<span class="ag-claude-unread-dot"></span>';
-          const subAttr = b.kind === 'running' ? ` data-subkind="${escapeHtml(b.subkind || 'orbit')}"` : '';
-          return `<span class="ag-claude-folder-badge" data-kind="${b.kind}"${subAttr}>${ico}<span>${b.count}</span></span>`;
-        })
-        .join('');
-
       if (!badgeWrap) {
         badgeWrap = document.createElement('div');
         badgeWrap.className = 'ag-claude-folder-badges';
@@ -821,7 +808,23 @@ export function createSidebarRecentsModule(rt) {
       const sig = `${active.map((b) => `${b.kind}:${b.subkind}:${b.count}`).join('|')}`;
       if (badgeWrap.getAttribute('data-ag-sig') !== sig) {
         badgeWrap.setAttribute('data-ag-sig', sig);
-        badgeWrap.innerHTML = html;
+        const doc = badgeWrap.ownerDocument || document;
+        const { h: kh } = createDomKit(doc);
+        const badgeNodes = active.slice(0, 2).map((b) => {
+          const ico =
+            b.kind === 'pending'
+              ? iconPendingGlyph(b.subkind, doc)
+              : b.kind === 'running'
+                ? renderRunningGlyphEl(b.subkind, doc)
+                : kh('span', { className: 'ag-claude-unread-dot' });
+          return kh(
+            'span',
+            { className: 'ag-claude-folder-badge', 'data-kind': b.kind, ...(b.kind === 'running' ? { 'data-subkind': b.subkind || 'orbit' } : {}) },
+            ico,
+            kh('span', null, String(b.count))
+          );
+        });
+        setChildren(badgeWrap, ...badgeNodes);
       }
     }
   }
@@ -1230,56 +1233,86 @@ export function createSidebarRecentsModule(rt) {
     lastRecentActiveId = activeId;
     sec.setAttribute('aria-label', L('最近对话', 'Recents'));
 
-    const headerHtml = isUnified
-      ? `<div class="ag-recent-hdr-bar"><button type="button" class="ag-recent-hdr" data-ag-recent-toggle aria-expanded="${!isCollapsed}"><span>${L('最近对话', 'Recents')}</span><span class="ag-recent-chevron">▾</span></button><button type="button" class="ag-recent-new-btn" data-ag-recent-new title="${escapeHtml(L('新建对话', 'New conversation'))}" aria-label="${escapeHtml(L('新建对话', 'New conversation'))}">${RECENT_PLUS_SVG}</button></div>`
-      : `<button type="button" class="ag-recent-hdr" data-ag-recent-toggle aria-expanded="${!isCollapsed}"><span>${L('最近对话', 'Recents')}</span><span class="ag-recent-chevron">▾</span></button>`;
+    const doc = sec.ownerDocument || document;
+    const { h: kh } = createDomKit(doc);
+    const hdrBtn = kh('button', { type: 'button', className: 'ag-recent-hdr', 'data-ag-recent-toggle': '', 'aria-expanded': !isCollapsed }, kh('span', null, L('最近对话', 'Recents')), kh('span', { className: 'ag-recent-chevron' }, '▾'));
+    const headerEl = isUnified
+      ? kh(
+          'div',
+          { className: 'ag-recent-hdr-bar' },
+          hdrBtn,
+          kh('button', { type: 'button', className: 'ag-recent-new-btn', 'data-ag-recent-new': '', title: L('新建对话', 'New conversation'), 'aria-label': L('新建对话', 'New conversation') }, iconPlus16(13, '1.55', {}, doc))
+        )
+      : hdrBtn;
 
-    const moreHtml = isUnified
+    const moreEl = isUnified
       ? total > items.length
-        ? `<button type="button" class="ag-recent-more" data-ag-recent-more>${escapeHtml(
-            FEAT.i18n ? `显示更多（还有 ${total - items.length} 条）` : `Show more (${total - items.length} left)`
-          )}</button>`
-        : ''
+        ? kh('button', { type: 'button', className: 'ag-recent-more', 'data-ag-recent-more': '' }, FEAT.i18n ? `显示更多（还有 ${total - items.length} 条）` : `Show more (${total - items.length} left)`)
+        : null
       : total > 4
-        ? `<button type="button" class="ag-recent-more" data-ag-recent-more>${recentExpanded ? L('收起', 'Show less') : L('展开更多', 'Show more')}</button>`
-        : '';
+        ? kh('button', { type: 'button', className: 'ag-recent-more', 'data-ag-recent-more': '' }, recentExpanded ? L('收起', 'Show less') : L('展开更多', 'Show more'))
+        : null;
 
-    const rowsHtml = isCollapsed
-      ? ''
+    const bodyNodes = isCollapsed
+      ? []
       : items.length
-        ? `<div class="ag-recent-list">${items
-            .map((it) => {
-              const isAct = it.id === activeId;
-              const isRenaming = isUnified && curRenamingId === it.id;
-              const age = formatRelativeAge(it.updatedAt, nowSec);
-              let sideHtml = `<span>${escapeHtml(age)}</span>`;
-              if (it.status && it.status.kind === 'pending') {
-                sideHtml = `<span class="ag-claude-folder-badge" data-kind="pending">${pendingGlyphSvg(it.status.subkind)}</span>`;
-              } else if (it.status && it.status.kind === 'running') {
-                sideHtml = renderRunningGlyphHtml(it.status.subkind);
-              } else if (it.status && it.status.kind === 'unread') {
-                sideHtml = `<span class="ag-claude-unread-dot"></span>${age ? `<span>${escapeHtml(age)}</span>` : ''}`;
-              }
-              const wtBranch = hooks.getConversationBranchBadge?.(it.id) || '';
-              const tipParts = [it.title];
-              if (it.status && it.status.kind === 'running') tipParts.push(formatRunningStatusTooltip(it.status, L));
-              if (it.project) tipParts.push(`${L('所属项目：', 'Project: ')}${it.project}`);
-              if (wtBranch) tipParts.push(`Worktree: ${wtBranch}`);
-              const tip = tipParts.join('\n');
-              const actionsHtml =
-                isUnified && !isRenaming
-                  ? `<div class="ag-recent-actions"><button type="button" class="ag-recent-act-btn" data-ag-recent-pin="${escapeHtml(it.id)}" title="${escapeHtml(L('置顶对话', 'Pin'))}" aria-label="${escapeHtml(L('置顶对话', 'Pin'))}">${RECENT_PIN_SVG}</button><button type="button" class="ag-recent-act-btn" data-ag-recent-menu="${escapeHtml(it.id)}" title="${escapeHtml(L('更多选项', 'More options'))}" aria-label="${escapeHtml(L('更多选项', 'More options'))}">${RECENT_MORE_SVG}</button></div>`
-                  : '';
-              const branchPillHtml = '';
-              const mainInner = isRenaming
-                ? `<input type="text" class="ag-recent-rename-input" data-ag-recent-rename-input="${escapeHtml(it.id)}" data-orig-title="${escapeHtml(it.title)}" value="${escapeHtml(it.title)}" />`
-                : `<div class="ag-recent-title">${escapeHtml(it.title)}</div>`;
-              return `<div class="ag-recent-row" role="button" tabindex="0"${isRenaming ? '' : ' draggable="true"'} data-ag-recent-id="${escapeHtml(it.id)}" data-ag-recent-title="${escapeHtml(it.title)}" data-active="${isAct ? 'true' : 'false'}"${it.project ? ` data-has-project="true"` : ''}${isRenaming ? ' data-renaming="true"' : ''} title="${escapeHtml(tip)}"><div class="ag-recent-main">${mainInner}</div>${isRenaming ? '' : `<div class="ag-recent-side">${sideHtml}</div>${actionsHtml}`}</div>`;
-            })
-            .join('')}</div>` + moreHtml
-        : `<div class="ag-recent-empty">${escapeHtml(L('暂无最近对话', 'No recent conversations'))}</div>`;
+        ? [
+            kh(
+              'div',
+              { className: 'ag-recent-list' },
+              items.map((it) => {
+                const isAct = it.id === activeId;
+                const isRenaming = isUnified && curRenamingId === it.id;
+                const age = formatRelativeAge(it.updatedAt, nowSec);
+                let sideNodes = [kh('span', null, age)];
+                if (it.status && it.status.kind === 'pending') {
+                  sideNodes = [kh('span', { className: 'ag-claude-folder-badge', 'data-kind': 'pending' }, iconPendingGlyph(it.status.subkind, doc))];
+                } else if (it.status && it.status.kind === 'running') {
+                  sideNodes = [renderRunningGlyphEl(it.status.subkind, doc)];
+                } else if (it.status && it.status.kind === 'unread') {
+                  sideNodes = [kh('span', { className: 'ag-claude-unread-dot' }), age && kh('span', null, age)];
+                }
+                const wtBranch = hooks.getConversationBranchBadge?.(it.id) || '';
+                const tipParts = [it.title];
+                if (it.status && it.status.kind === 'running') tipParts.push(formatRunningStatusTooltip(it.status, L));
+                if (it.project) tipParts.push(`${L('所属项目：', 'Project: ')}${it.project}`);
+                if (wtBranch) tipParts.push(`Worktree: ${wtBranch}`);
+                const actionsEl =
+                  isUnified && !isRenaming
+                    ? kh(
+                        'div',
+                        { className: 'ag-recent-actions' },
+                        kh('button', { type: 'button', className: 'ag-recent-act-btn', 'data-ag-recent-pin': it.id, title: L('置顶对话', 'Pin'), 'aria-label': L('置顶对话', 'Pin') }, iconRecentPin(doc)),
+                        kh('button', { type: 'button', className: 'ag-recent-act-btn', 'data-ag-recent-menu': it.id, title: L('更多选项', 'More options'), 'aria-label': L('更多选项', 'More options') }, iconRecentMore(doc))
+                      )
+                    : null;
+                const mainInner = isRenaming
+                  ? kh('input', { type: 'text', className: 'ag-recent-rename-input', 'data-ag-recent-rename-input': it.id, 'data-orig-title': it.title, value: it.title })
+                  : kh('div', { className: 'ag-recent-title' }, it.title);
+                return kh(
+                  'div',
+                  {
+                    className: 'ag-recent-row',
+                    role: 'button',
+                    tabindex: '0',
+                    ...(isRenaming ? { 'data-renaming': 'true' } : { draggable: 'true' }),
+                    'data-ag-recent-id': it.id,
+                    'data-ag-recent-title': it.title,
+                    'data-active': isAct ? 'true' : 'false',
+                    ...(it.project ? { 'data-has-project': 'true' } : {}),
+                    title: tipParts.join('\n'),
+                  },
+                  kh('div', { className: 'ag-recent-main' }, mainInner),
+                  !isRenaming && kh('div', { className: 'ag-recent-side' }, sideNodes),
+                  actionsEl
+                );
+              })
+            ),
+            moreEl,
+          ]
+        : [kh('div', { className: 'ag-recent-empty' }, L('暂无最近对话', 'No recent conversations'))];
 
-    sec.innerHTML = `${headerHtml}${rowsHtml}`;
+    setChildren(sec, headerEl, ...bodyNodes);
   }
 
   function scheduleSidebarSync() {

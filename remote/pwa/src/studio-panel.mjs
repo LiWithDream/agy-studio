@@ -3,7 +3,7 @@
  * Interrupted-Task Silent Resume Banner, and Opus Gate Proposal Card.
  * Strict invariant: NEVER use unsafe HTML injection APIs; build DOM with createElement + textContent only.
  */
-import { appendNodes, clearNode, el } from './ui-helpers.mjs';
+import { appendNodes, clearNode, createSvgIcon, el } from './ui-helpers.mjs';
 import {
   GLASS_LEVELS,
   buildAppearanceTuningBlocks,
@@ -25,25 +25,20 @@ export function formatCompactTokens(n) {
   return String(Math.round(v));
 }
 
+const RESUME_REASON_LABELS = {
+  aborted: '上次任务在运行中意外中断',
+  mid_tool: '上次工具执行后未继续完成',
+  canceled: '上次执行被暂停或取消',
+  interrupted: '上次执行被中断',
+  error: '上次执行遇到错误而停止',
+  max_steps: '上次任务达到步数或预算上限',
+  unanswered: '上一条指令尚未得到回复',
+};
+
 export function formatResumeReason(reason) {
-  switch (reason) {
-    case 'aborted':
-      return '上次任务在运行中意外中断';
-    case 'mid_tool':
-      return '上次工具执行后未继续完成';
-    case 'canceled':
-      return '上次执行被暂停或取消';
-    case 'interrupted':
-      return '上次执行被中断';
-    case 'error':
-      return '上次执行遇到错误而停止';
-    case 'max_steps':
-      return '上次任务达到步数或预算上限';
-    case 'unanswered':
-      return '上一条指令尚未得到回复';
-    default:
-      return '检测到未完成任务，支持一键静默续跑';
-  }
+  return Object.hasOwn(RESUME_REASON_LABELS, reason)
+    ? RESUME_REASON_LABELS[reason]
+    : '检测到未完成任务，支持一键静默续跑';
 }
 
 export function renderResumeBanner(
@@ -88,19 +83,16 @@ export function renderResumeBanner(
   );
 }
 
+const OPUS_KIND_LABELS = {
+  debug: '连续报错排障',
+  risk: '高风险变更',
+  stop: '收尾终审',
+  plan: '方案定型',
+};
+
 export function formatOpusKindLabel(kind) {
-  switch (String(kind || '').trim().toLowerCase()) {
-    case 'debug':
-      return '连续报错排障';
-    case 'risk':
-      return '高风险变更';
-    case 'stop':
-      return '收尾终审';
-    case 'plan':
-      return '方案定型';
-    default:
-      return '审查建议';
-  }
+  const k = String(kind || '').trim().toLowerCase();
+  return Object.hasOwn(OPUS_KIND_LABELS, k) ? OPUS_KIND_LABELS[k] : '审查建议';
 }
 
 export function formatOpusReason(rawReason) {
@@ -228,34 +220,8 @@ export function renderOpusGateBanner(
   );
 }
 
-const SETTINGS_SVG_NS = 'http://www.w3.org/2000/svg';
-const SETTINGS_ICONS = {
-  appearance: ['M4 6h16M4 12h16M4 18h16', [9, 6, 2], [15, 12, 2], [11, 18, 2]],
-  notifications: ['M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0'],
-  session: ['M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10zM9 12l2 2 4-4'],
-  native: ['M8.5 2h7A2.5 2.5 0 0 1 18 4.5v15a2.5 2.5 0 0 1-2.5 2.5h-7A2.5 2.5 0 0 1 6 19.5v-15A2.5 2.5 0 0 1 8.5 2zM12 18h.01'],
-  composerFooter: ['M5.5 4h13A2.5 2.5 0 0 1 21 6.5v11a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5v-11A2.5 2.5 0 0 1 5.5 4zM3 15h18M7 17.5h3M13 17.5h4'],
-  refresh: ['M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6'],
-  reconnect: ['M5 12.55a11 11 0 0 1 14.08 0M8.53 16.11a6 6 0 0 1 6.95 0', [12, 19.5, 1]],
-  overview: ['M4.5 3h4A1.5 1.5 0 0 1 10 4.5v6A1.5 1.5 0 0 1 8.5 12h-4A1.5 1.5 0 0 1 3 10.5v-6A1.5 1.5 0 0 1 4.5 3zM15.5 3h4A1.5 1.5 0 0 1 21 4.5v2A1.5 1.5 0 0 1 19.5 8h-4A1.5 1.5 0 0 1 14 6.5v-2A1.5 1.5 0 0 1 15.5 3zM15.5 12h4a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5h-4a1.5 1.5 0 0 1-1.5-1.5v-6a1.5 1.5 0 0 1 1.5-1.5zM4.5 16h4a1.5 1.5 0 0 1 1.5 1.5v2A1.5 1.5 0 0 1 8.5 21h-4A1.5 1.5 0 0 1 3 19.5v-2A1.5 1.5 0 0 1 4.5 16z'],
-  update: ['M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM8.5 11.5L12 8l3.5 3.5M12 16V8'],
-  unpair: ['M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9'],
-  back: ['M15 18l-6-6 6-6'],
-  next: ['M9 18l6-6-6-6'],
-};
-
-function createSettingsSvg(name, size = 16) {
-  const mk = (t, a) => {
-    const n = document.createElementNS(SETTINGS_SVG_NS, t);
-    for (const [k, v] of Object.entries(a)) n.setAttribute(k, String(v));
-    return n;
-  };
-  const svg = mk('svg', { viewBox: '0 0 24 24', width: size, height: size, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.85, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' });
-  const [d, ...dots] = SETTINGS_ICONS[name] || SETTINGS_ICONS.next;
-  svg.appendChild(mk('path', { d }));
-  for (const [cx, cy, r] of dots) svg.appendChild(mk('circle', { cx, cy, r, fill: 'currentColor' }));
-  return svg;
-}
+const createSettingsSvg = (name, size = 16) =>
+  createSvgIcon(name, { size, className: '', variant: 'settings' });
 
 function splitLabelValue(raw, fallbackLabel = '') {
   const clean = String(raw || '').trim();
@@ -446,6 +412,27 @@ export function renderMobileMoreMenu(container, opts = {}) {
   const mkIconBadge = (iconName, tone = 'neutral') =>
     el('span', { className: 'rc-more-ico-badge', 'data-tone': tone }, createSettingsSvg(iconName, 16));
 
+  const onStop = (handler) => (ev) => {
+    ev?.stopPropagation?.();
+    handler?.();
+  };
+
+  const mkRowMain = (title, desc) =>
+    el(
+      'span',
+      { className: 'rc-more-row-main' },
+      el('span', { className: 'rc-more-row-title', text: title }),
+      desc ? el('span', { className: 'rc-more-row-desc', text: desc }) : null
+    );
+
+  const mkRowTrail = (val) =>
+    el(
+      'span',
+      { className: 'rc-more-row-trail' },
+      val ? el('span', { className: 'rc-more-val', text: val }) : null,
+      el('span', { className: 'rc-more-chev' }, createSettingsSvg('chevron', 14))
+    );
+
   const mkSwitchRow = (title, checked, handler, { desc = '' } = {}) =>
     el(
       'button',
@@ -454,17 +441,9 @@ export function renderMobileMoreMenu(container, opts = {}) {
         role: 'switch',
         'aria-checked': checked ? 'true' : 'false',
         className: 'rc-more-item rc-more-row',
-        onClick: (ev) => {
-          ev?.stopPropagation?.();
-          handler?.();
-        },
+        onClick: onStop(handler),
       },
-      el(
-        'span',
-        { className: 'rc-more-row-main' },
-        el('span', { className: 'rc-more-row-title', text: title }),
-        desc ? el('span', { className: 'rc-more-row-desc', text: desc }) : null
-      ),
+      mkRowMain(title, desc),
       el(
         'span',
         { className: 'rc-switch', 'data-checked': checked ? 'true' : 'false', 'aria-hidden': 'true' },
@@ -473,29 +452,7 @@ export function renderMobileMoreMenu(container, opts = {}) {
     );
 
   const mkSelectRow = (label, value, handler, { desc = '' } = {}) =>
-    el(
-      'button',
-      {
-        type: 'button',
-        className: 'rc-more-item rc-more-row',
-        onClick: (ev) => {
-          ev?.stopPropagation?.();
-          handler?.();
-        },
-      },
-      el(
-        'span',
-        { className: 'rc-more-row-main' },
-        el('span', { className: 'rc-more-row-title', text: label }),
-        desc ? el('span', { className: 'rc-more-row-desc', text: desc }) : null
-      ),
-      el(
-        'span',
-        { className: 'rc-more-row-trail' },
-        value ? el('span', { className: 'rc-more-val', text: value }) : null,
-        el('span', { className: 'rc-more-chev' }, createSettingsSvg('chevron', 14))
-      )
-    );
+    el('button', { type: 'button', className: 'rc-more-item rc-more-row', onClick: onStop(handler) }, mkRowMain(label, desc), mkRowTrail(value));
 
   const mkActionRow = (title, handler, { icon = '', tone = 'neutral', badge = '', danger = false, desc = '' } = {}) =>
     el(
@@ -503,24 +460,11 @@ export function renderMobileMoreMenu(container, opts = {}) {
       {
         type: 'button',
         className: danger ? 'rc-more-item rc-more-row is-danger' : 'rc-more-item rc-more-row',
-        onClick: (ev) => {
-          ev?.stopPropagation?.();
-          handler?.();
-        },
+        onClick: onStop(handler),
       },
       icon ? mkIconBadge(icon, danger ? 'danger' : tone) : null,
-      el(
-        'span',
-        { className: 'rc-more-row-main' },
-        el('span', { className: 'rc-more-row-title', text: title }),
-        desc ? el('span', { className: 'rc-more-row-desc', text: desc }) : null
-      ),
-      el(
-        'span',
-        { className: 'rc-more-row-trail' },
-        badge ? el('span', { className: 'rc-more-val', text: badge }) : null,
-        el('span', { className: 'rc-more-chev' }, createSettingsSvg('chevron', 14))
-      )
+      mkRowMain(title, desc),
+      mkRowTrail(badge)
     );
 
   const mkDirRow = ({ id, icon, tone, title, sub }) =>
@@ -1216,19 +1160,20 @@ export function renderConvoActionSheet(
   };
 
   const mutateHint = !canWrite ? '仅协作 (steer) 角色可操作' : !online ? '桌面宿主离线' : '';
-  const mkSheetItem = (act, ico, label, onClick, { mutate = false, danger = false } = {}) =>
+  const mkSheetItem = (act, ico, label, handler, { mut = false, danger = false } = {}) =>
     el(
       'button',
       {
         type: 'button',
         className: `rc-convo-sheet-item${danger ? ' is-danger' : ''}`,
         'data-act': act,
-        ...(mutate ? { disabled: !canMutate, ...(mutateHint ? { title: mutateHint } : {}) } : {}),
-        onClick: () => onClick?.(),
+        ...(mut ? { disabled: !canMutate, ...(mutateHint ? { title: mutateHint } : {}) } : {}),
+        onClick: () => handler?.(),
       },
       el('span', { className: 'rc-convo-sheet-ico', text: ico }),
       el('span', { className: 'rc-convo-sheet-label', text: label })
     );
+
   const sheet = el(
     'div',
     {
@@ -1258,13 +1203,13 @@ export function renderConvoActionSheet(
     el(
       'div',
       { className: 'rc-convo-sheet-list' },
-      mkSheetItem('pin', '📌', convo.pinned ? '取消置顶' : '置顶对话', onTogglePin, { mutate: true }),
-      mkSheetItem('rename', '✎', '重命名', onStartRename, { mutate: true }),
+      mkSheetItem('pin', '📌', convo.pinned ? '取消置顶' : '置顶对话', onTogglePin, { mut: true }),
+      mkSheetItem('rename', '✎', '重命名', onStartRename, { mut: true }),
       mkSheetItem('copy-id', '⧉', '复制对话 ID', onCopyId),
       mkSheetItem('copy-transcript', '📄', '复制对话内容 (Markdown)', onCopyTranscript),
       el('div', { className: 'rc-more-divider' }),
       mkSheetItem('archive', '🗄', confirmArchive ? '再次点击确认归档' : '归档对话', onArchive, {
-        mutate: true,
+        mut: true,
         danger: confirmArchive,
       })
     ),

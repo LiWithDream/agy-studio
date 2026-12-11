@@ -2,6 +2,7 @@
  * Pure-DOM Action Popover (`#agy-autonomy-menu`) builder, context-card reconciler, and lifecycle controller.
  * Maintains a persistent interactive skeleton so profile/model/action buttons never tear down mid-click.
  */
+import { getMainComposerBox, makeOwnEl } from '../../core/composer-dom.mjs';
 import { markOwn, setAttr, setLeafText, setStyle } from '../../core/dom.mjs';
 import { getActiveRouteCid, L } from '../../core/env.mjs';
 import { renderAutonomyIconInto } from '../../shared/autonomy-icons.mjs';
@@ -10,11 +11,28 @@ import { appendBoostEscalateCardToFragment, computeBoostCardSig } from '../boost
 import { REVIEWER_META, normalizeReviewerModel } from '../opus-gate-pill.mjs';
 import { AUTONOMY_MENU_ID, AUTONOMY_PILL_ID, getProfileDisplayLabel } from './viewmodel.mjs';
 
-function makeEl(tag, className, text = null) {
-  const el = document.createElement(tag);
-  if (className) el.className = className;
-  if (text !== null) setLeafText(el, text);
-  return el;
+function appendActionCard(frag, { cls, title, titleTag = 'div', badge = '', desc = '', warnNote = '', buttons = [] }) {
+  const card = makeOwnEl('div', `agy-am-card ${cls}`);
+  if (badge) {
+    const hdr = makeOwnEl('div', 'agy-am-card-hdr');
+    hdr.append(makeOwnEl(titleTag, 'agy-am-card-title', title), makeOwnEl('span', 'agy-am-card-badge', badge));
+    card.appendChild(hdr);
+  } else {
+    card.appendChild(makeOwnEl('div', 'agy-am-card-title', title));
+  }
+  card.appendChild(makeOwnEl('div', 'agy-am-card-desc', desc));
+  if (warnNote) card.appendChild(makeOwnEl('div', 'agy-am-warn-note', warnNote));
+  const row = makeOwnEl('div', 'agy-am-btn-row');
+  for (const [btnCls, label, action, disabled] of buttons) {
+    row.appendChild(
+      makeOwnEl('button', `agy-am-btn ${btnCls}`, label, {
+        disabled: Boolean(disabled),
+        'data-agy-auto-action': action,
+      })
+    );
+  }
+  card.appendChild(row);
+  frag.appendChild(card);
 }
 
 function readWinTopBarPx() {
@@ -35,7 +53,7 @@ export function createAutonomyMenuController({
   collectSignals,
   getBoostUiState,
   onDelegatedClick,
-  getMainBox,
+  getMainBox = getMainComposerBox,
   isDisposed,
 } = {}) {
   let menuOpen = false;
@@ -144,47 +162,41 @@ export function createAutonomyMenuController({
     lastCardsSig = '';
 
     // 1. Header
-    const hdr = makeEl('div', 'agy-am-hdr');
-    const titleWrap = makeEl('div', 'agy-am-title-wrap');
-    const titleEl = makeEl('span', 'agy-am-title', '');
-    const statusChipEl = makeEl('span', 'agy-am-status-chip');
-    const statusChipIcoEl = makeEl('span', 'agy-am-chip-ico');
-    statusChipIcoEl.setAttribute('aria-hidden', 'true');
-    const statusChipLblEl = makeEl('span', 'agy-am-chip-lbl', '');
+    const hdr = makeOwnEl('div', 'agy-am-hdr');
+    const titleWrap = makeOwnEl('div', 'agy-am-title-wrap');
+    const titleEl = makeOwnEl('span', 'agy-am-title', '');
+    const statusChipEl = makeOwnEl('span', 'agy-am-status-chip');
+    const statusChipIcoEl = makeOwnEl('span', 'agy-am-chip-ico', null, { 'aria-hidden': 'true' });
+    const statusChipLblEl = makeOwnEl('span', 'agy-am-chip-lbl', '');
     statusChipEl.append(statusChipIcoEl, statusChipLblEl);
     titleWrap.append(titleEl, statusChipEl);
-    const closeBtn = makeEl('button', 'agy-am-close', '×');
-    closeBtn.type = 'button';
-    closeBtn.setAttribute('data-agy-auto-action', 'close');
+    const closeBtn = makeOwnEl('button', 'agy-am-close', '×', { 'data-agy-auto-action': 'close' });
     hdr.append(titleWrap, closeBtn);
 
     // 2. Dynamic Contextual Action Cards container
-    const actionsWrap = makeEl('div', 'agy-am-context-stack');
-    actionsWrap.hidden = true;
+    const actionsWrap = makeOwnEl('div', 'agy-am-context-stack', null, { hidden: true });
 
     // 3. Autonomy Profile 3-Way Switcher
-    const profSection = makeEl('div', 'agy-am-sec');
-    const profHdr = makeEl('div', 'agy-am-sec-hdr');
-    const profLblEl = makeEl('span', 'agy-am-sec-lbl', '');
-    const resetBtn = makeEl('button', 'agy-am-link', '');
-    resetBtn.type = 'button';
-    resetBtn.setAttribute('data-agy-auto-action', 'reset-profile');
-    resetBtn.hidden = true;
+    const profSection = makeOwnEl('div', 'agy-am-sec');
+    const profHdr = makeOwnEl('div', 'agy-am-sec-hdr');
+    const profLblEl = makeOwnEl('span', 'agy-am-sec-lbl', '');
+    const resetBtn = makeOwnEl('button', 'agy-am-link', '', {
+      'data-agy-auto-action': 'reset-profile',
+      hidden: true,
+    });
     profHdr.append(profLblEl, resetBtn);
-    const profGrid = makeEl('div', 'agy-am-seg is-3');
-    profGrid.setAttribute('role', 'radiogroup');
+    const profGrid = makeOwnEl('div', 'agy-am-seg is-3', null, { role: 'radiogroup' });
     const profileBtns = {};
     const profileBtnLbls = {};
     for (const key of ['solo', 'guarded', 'fleet']) {
-      const btn = makeEl('button', 'agy-am-seg-btn');
-      btn.type = 'button';
-      btn.setAttribute('role', 'radio');
-      btn.setAttribute('data-agy-auto-profile', key);
-      btn.setAttribute('aria-checked', 'false');
-      const icoSpan = makeEl('span', 'agy-am-seg-ico');
-      icoSpan.setAttribute('aria-hidden', 'true');
+      const btn = makeOwnEl('button', 'agy-am-seg-btn', null, {
+        role: 'radio',
+        'data-agy-auto-profile': key,
+        'aria-checked': 'false',
+      });
+      const icoSpan = makeOwnEl('span', 'agy-am-seg-ico', null, { 'aria-hidden': 'true' });
       renderAutonomyIconInto(icoSpan, key, { size: 12.5, className: 'agy-am-seg-svg' });
-      const lblSpan = makeEl('span', 'agy-am-seg-lbl', '');
+      const lblSpan = makeOwnEl('span', 'agy-am-seg-lbl', '');
       btn.append(icoSpan, lblSpan);
       profGrid.appendChild(btn);
       profileBtns[key] = btn;
@@ -193,50 +205,41 @@ export function createAutonomyMenuController({
     profSection.append(profHdr, profGrid);
 
     // 4. Reviewer Model Switch + Live Pool Quota
-    const revSection = makeEl('div', 'agy-am-sec');
-    const revHdr = makeEl('div', 'agy-am-sec-hdr');
-    const revLblEl = makeEl('span', 'agy-am-sec-lbl', '');
-    const quotaChipEl = makeEl('span', 'agy-am-quota', '');
-    quotaChipEl.hidden = true;
+    const revSection = makeOwnEl('div', 'agy-am-sec');
+    const revHdr = makeOwnEl('div', 'agy-am-sec-hdr');
+    const revLblEl = makeOwnEl('span', 'agy-am-sec-lbl', '');
+    const quotaChipEl = makeOwnEl('span', 'agy-am-quota', '', { hidden: true });
     revHdr.append(revLblEl, quotaChipEl);
-    const revGrid = makeEl('div', 'agy-am-seg is-2');
-    revGrid.setAttribute('role', 'group');
+    const revGrid = makeOwnEl('div', 'agy-am-seg is-2', null, { role: 'group' });
     const modelBtns = {};
     for (const key of ['opus', 'codex']) {
-      const btn = makeEl('button', 'agy-am-seg-btn', REVIEWER_META[key].shortLabel);
-      btn.type = 'button';
-      btn.setAttribute('data-agy-auto-model', key);
-      btn.setAttribute('aria-pressed', 'false');
+      const btn = makeOwnEl('button', 'agy-am-seg-btn', REVIEWER_META[key].shortLabel, {
+        'data-agy-auto-model': key,
+        'aria-pressed': 'false',
+      });
       revGrid.appendChild(btn);
       modelBtns[key] = btn;
     }
     revSection.append(revHdr, revGrid);
 
     // 5. Quick Actions Footer
-    const footRow = makeEl('div', 'agy-am-foot-actions');
-    const manualRevBtn = makeEl('button', 'agy-am-foot-btn');
-    manualRevBtn.type = 'button';
-    manualRevBtn.setAttribute('data-agy-auto-action', 'manual-review');
-    manualRevBtn.hidden = true;
-    const manualRevIcoEl = makeEl('span', 'agy-am-foot-ico');
-    manualRevIcoEl.setAttribute('aria-hidden', 'true');
-    renderAutonomyIconInto(manualRevIcoEl, 'review', { size: 11.5, className: 'agy-am-foot-svg' });
-    const manualRevLblEl = makeEl('span', 'agy-am-foot-lbl', '');
-    manualRevBtn.append(manualRevIcoEl, manualRevLblEl);
-
-    const manualAcBtn = makeEl('button', 'agy-am-foot-btn');
-    manualAcBtn.type = 'button';
-    manualAcBtn.setAttribute('data-agy-auto-action', 'manual-compact');
-    manualAcBtn.hidden = true;
-    const manualAcIcoEl = makeEl('span', 'agy-am-foot-ico');
-    manualAcIcoEl.setAttribute('aria-hidden', 'true');
-    renderAutonomyIconInto(manualAcIcoEl, 'compact', { size: 11.5, className: 'agy-am-foot-svg' });
-    const manualAcLblEl = makeEl('span', 'agy-am-foot-lbl', '');
-    manualAcBtn.append(manualAcIcoEl, manualAcLblEl);
-
-    const settingsBtn = makeEl('button', 'agy-am-foot-btn is-muted', '');
-    settingsBtn.type = 'button';
-    settingsBtn.setAttribute('data-agy-auto-action', 'open-settings');
+    const mkFootActionBtn = (action, iconKind) => {
+      const btn = makeOwnEl('button', 'agy-am-foot-btn', null, {
+        'data-agy-auto-action': action,
+        hidden: true,
+      });
+      const icoEl = makeOwnEl('span', 'agy-am-foot-ico', null, { 'aria-hidden': 'true' });
+      renderAutonomyIconInto(icoEl, iconKind, { size: 11.5, className: 'agy-am-foot-svg' });
+      const lblEl = makeOwnEl('span', 'agy-am-foot-lbl', '');
+      btn.append(icoEl, lblEl);
+      return [btn, lblEl];
+    };
+    const [manualRevBtn, manualRevLblEl] = mkFootActionBtn('manual-review', 'review');
+    const [manualAcBtn, manualAcLblEl] = mkFootActionBtn('manual-compact', 'compact');
+    const settingsBtn = makeOwnEl('button', 'agy-am-foot-btn is-muted', '', {
+      'data-agy-auto-action': 'open-settings',
+    });
+    const footRow = makeOwnEl('div', 'agy-am-foot-actions');
     footRow.append(manualRevBtn, manualAcBtn, settingsBtn);
 
     menuEl.append(hdr, actionsWrap, profSection, revSection, footRow);
@@ -340,46 +343,34 @@ export function createAutonomyMenuController({
     ].join('||');
   }
 
-  function rebuildContextCards(actionsWrap, snap, livePool, selectedModel) {
+  function rebuildContextCards(actionsWrap, snap, livePool) {
     const { cid, resume, review, compact, handoff, verifyLand, isZh, isRunning, isBusy, isHandoffBusy: handoffBusy } = snap;
     const tr = (zh, en) => (isZh ? zh : en);
+    const dismissLbl = tr('忽略', 'Dismiss');
     const frag = document.createDocumentFragment();
 
     // 2a. Active Review Subagent
     if (review?.activeReview) {
-      const card = makeEl('div', 'agy-am-card is-reviewing');
       const activeMeta = REVIEWER_META[normalizeReviewerModel(review.activeReview.model, 'opus')];
-      const revTitle = tr(`✦ ${activeMeta.shortLabel} 审查进行中`, `✦ ${activeMeta.shortLabel} Reviewing`);
-      card.append(
-        makeEl('div', 'agy-am-card-title', revTitle),
-        makeEl('div', 'agy-am-card-desc', review.activeReview.tip || '')
-      );
-      const row = makeEl('div', 'agy-am-btn-row');
-      const openBtn = makeEl('button', 'agy-am-btn is-primary', tr('查看审查侧栏', 'Open Reviewer Panel'));
-      openBtn.type = 'button';
-      openBtn.setAttribute('data-agy-auto-action', 'open-review');
-      row.appendChild(openBtn);
-      card.appendChild(row);
-      frag.appendChild(card);
+      appendActionCard(frag, {
+        cls: 'is-reviewing',
+        title: tr(`✦ ${activeMeta.shortLabel} 审查进行中`, `✦ ${activeMeta.shortLabel} Reviewing`),
+        desc: review.activeReview.tip || '',
+        buttons: [['is-primary', tr('查看审查侧栏', 'Open Reviewer Panel'), 'open-review']],
+      });
     }
 
     // 2b. Interrupted Resume (only when model waits for user input)
     if (!isBusy && resume?.available) {
-      const card = makeEl('div', 'agy-am-card is-warn');
-      card.append(
-        makeEl('div', 'agy-am-card-title', tr('▶ 检测到任务意外中断', '▶ Interrupted Task Ready')),
-        makeEl('div', 'agy-am-card-desc', resume.reasonText || '')
-      );
-      const row = makeEl('div', 'agy-am-btn-row');
-      const goBtn = makeEl('button', 'agy-am-btn is-primary', tr('继续任务', 'Resume Task'));
-      goBtn.type = 'button';
-      goBtn.setAttribute('data-agy-auto-action', 'resume');
-      const disBtn = makeEl('button', 'agy-am-btn is-ghost', tr('忽略', 'Dismiss'));
-      disBtn.type = 'button';
-      disBtn.setAttribute('data-agy-auto-action', 'dismiss-resume');
-      row.append(goBtn, disBtn);
-      card.appendChild(row);
-      frag.appendChild(card);
+      appendActionCard(frag, {
+        cls: 'is-warn',
+        title: tr('▶ 检测到任务意外中断', '▶ Interrupted Task Ready'),
+        desc: resume.reasonText || '',
+        buttons: [
+          ['is-primary', tr('继续任务', 'Resume Task'), 'resume'],
+          ['is-ghost', dismissLbl, 'dismiss-resume'],
+        ],
+      });
     }
 
     // 2c. Pending Review / Hard-Problem Boost Escalation Proposal (only when model waits for user input)
@@ -404,82 +395,53 @@ export function createAutonomyMenuController({
           },
         });
       } else {
-        const card = makeEl('div', `agy-am-card is-review${livePool.quotaBlocked ? ' is-danger' : ''}`);
-        const cardHdr = makeEl('div', 'agy-am-card-hdr');
-        cardHdr.append(
-          makeEl('span', 'agy-am-card-title', `✦ ${prop.kindLabel || tr('审查建议', 'Review Checkpoint')}`),
-          makeEl('span', 'agy-am-card-badge', livePool.spec.shortLabel)
-        );
-        card.append(cardHdr, makeEl('div', 'agy-am-card-desc', prop.formattedReason || prop.reason || ''));
-        if (livePool.quotaBlocked) {
-          card.appendChild(
-            makeEl(
-              'div',
-              'agy-am-warn-note',
-              tr(
+        appendActionCard(frag, {
+          cls: `is-review${livePool.quotaBlocked ? ' is-danger' : ''}`,
+          titleTag: 'span',
+          title: `✦ ${prop.kindLabel || tr('审查建议', 'Review Checkpoint')}`,
+          badge: livePool.spec.shortLabel,
+          desc: prop.formattedReason || prop.reason || '',
+          warnNote: livePool.quotaBlocked
+            ? tr(
                 `${livePool.spec.poolLabel} 配额低于熔断水位，已暂停自动拉起（仍可手动发起）`,
                 `${livePool.spec.poolLabel} quota below breaker floor; manual confirmation required`
               )
-            )
-          );
-        }
-        const row = makeEl('div', 'agy-am-btn-row');
-        const goBtn = makeEl(
-          'button',
-          'agy-am-btn is-primary',
-          tr(`发起 ${livePool.spec.shortLabel} 审查`, `Review with ${livePool.spec.shortLabel}`)
-        );
-        goBtn.type = 'button';
-        goBtn.setAttribute('data-agy-auto-action', 'review');
-        const disBtn = makeEl('button', 'agy-am-btn is-ghost', tr('忽略', 'Dismiss'));
-        disBtn.type = 'button';
-        disBtn.setAttribute('data-agy-auto-action', 'dismiss-review');
-        row.append(goBtn, disBtn);
-        card.appendChild(row);
-        frag.appendChild(card);
+            : '',
+          buttons: [
+            ['is-primary', tr(`发起 ${livePool.spec.shortLabel} 审查`, `Review with ${livePool.spec.shortLabel}`), 'review'],
+            ['is-ghost', dismissLbl, 'dismiss-review'],
+          ],
+        });
       }
     }
 
     // 2c-bis. Worktree Verify & Land Signal (only when settled on user input)
     if (!isBusy && verifyLand?.active) {
       const cardTone = verifyLand.statusKind === 'ready' ? 'is-ready' : verifyLand.hasConflict ? 'is-danger' : 'is-warn';
-      const card = makeEl('div', `agy-am-card ${cardTone}`);
-      const hdr = makeEl('div', 'agy-am-card-hdr');
-      hdr.append(
-        makeEl('div', 'agy-am-card-title', verifyLand.headline || tr('工作树验收就绪', 'Verify & Land Ready')),
-        makeEl('span', 'agy-am-card-badge', verifyLand.badgeText || tr('合入', 'Land'))
-      );
-      card.append(hdr, makeEl('div', 'agy-am-card-desc', verifyLand.summary || ''));
-      const row = makeEl('div', 'agy-am-btn-row');
-      const openBtn = makeEl('button', 'agy-am-btn is-primary', tr('打开验收并合入', 'Open Verify & Land'));
-      openBtn.type = 'button';
-      openBtn.setAttribute('data-agy-auto-action', 'open-verify-land');
-      const disBtn = makeEl('button', 'agy-am-btn is-ghost', tr('忽略', 'Dismiss'));
-      disBtn.type = 'button';
-      disBtn.setAttribute('data-agy-auto-action', 'dismiss-verify-land');
-      row.append(openBtn, disBtn);
-      card.appendChild(row);
-      frag.appendChild(card);
+      appendActionCard(frag, {
+        cls: cardTone,
+        titleTag: 'div',
+        title: verifyLand.headline || tr('工作树验收就绪', 'Verify & Land Ready'),
+        badge: verifyLand.badgeText || tr('合入', 'Land'),
+        desc: verifyLand.summary || '',
+        buttons: [
+          ['is-primary', tr('打开验收并合入', 'Open Verify & Land'), 'open-verify-land'],
+          ['is-ghost', dismissLbl, 'dismiss-verify-land'],
+        ],
+      });
     }
 
     // 2d. Pending Auto-Compact (allowed during timer waits, blocked only when generating/subagent/waiting)
     if (!handoffBusy && compact?.available && compact.request) {
-      const card = makeEl('div', 'agy-am-card is-compact');
-      card.append(
-        makeEl('div', 'agy-am-card-title', `⚡ ${compact.label || tr('建议压缩上下文', 'Compact Ready')}`),
-        makeEl('div', 'agy-am-card-desc', compact.tip || '')
-      );
-      const row = makeEl('div', 'agy-am-btn-row');
-      const goBtn = makeEl('button', 'agy-am-btn is-primary', tr('趁热执行 /compact', 'Run /compact'));
-      goBtn.type = 'button';
-      goBtn.disabled = Boolean(compact.inFlight);
-      goBtn.setAttribute('data-agy-auto-action', 'compact');
-      const disBtn = makeEl('button', 'agy-am-btn is-ghost', tr('忽略', 'Dismiss'));
-      disBtn.type = 'button';
-      disBtn.setAttribute('data-agy-auto-action', 'dismiss-compact');
-      row.append(goBtn, disBtn);
-      card.appendChild(row);
-      frag.appendChild(card);
+      appendActionCard(frag, {
+        cls: 'is-compact',
+        title: `⚡ ${compact.label || tr('建议压缩上下文', 'Compact Ready')}`,
+        desc: compact.tip || '',
+        buttons: [
+          ['is-primary', tr('趁热执行 /compact', 'Run /compact'), 'compact', compact.inFlight],
+          ['is-ghost', dismissLbl, 'dismiss-compact'],
+        ],
+      });
     }
 
     // 2e. Compaction & Lineage Charter Handoff Card (extracted leaf renderer)
@@ -516,7 +478,7 @@ export function createAutonomyMenuController({
       const existingFb = handoffCard.querySelector('.agy-am-feedback');
       const fbText = snap.handoff?.feedback?.text || '';
       if (fbText) {
-        const fbEl = existingFb || makeEl('div', 'agy-am-feedback');
+        const fbEl = existingFb || makeOwnEl('div', 'agy-am-feedback');
         setLeafText(fbEl, fbText);
         setAttr(fbEl, 'data-tone', snap.handoff?.feedback?.tone || 'ok');
         if (!existingFb) handoffCard.appendChild(fbEl);
@@ -599,7 +561,7 @@ export function createAutonomyMenuController({
         pendingMenuRefresh = true;
       } else {
         const prevScroll = pop.scrollTop || 0;
-        rebuildContextCards(parts.actionsWrap, snap, livePool, selectedModel);
+        rebuildContextCards(parts.actionsWrap, snap, livePool);
         lastCardsSig = cardsSig;
         cardsRebuilt = true;
         if (prevScroll > 0 && pop.scrollTop !== prevScroll) {

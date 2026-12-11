@@ -12,7 +12,6 @@ import path from 'node:path';
 import {
   AUTO_COMPACT_REQUESTS_DIR,
   DB_FILE_RE,
-  DatabaseSync,
   STUDIO_PREFS_FILE,
   readJsonOrFallback,
   writeAtomicUtf8,
@@ -24,8 +23,8 @@ import {
   readCompletedCheckpointWatermark,
   readValidCheckpointCount,
 } from '../../core/shared/auto-compact-core.mjs';
+import { getDatabaseSync, withReadOnlySqlite } from '../../core/shared/sqlite.mjs';
 import {
-  buildPinnedHooksJsonForPlugin,
   extractPluginHookNodeBin,
   getPluginTargetDir as resolveManagedPluginTargetDir,
   isPluginInstalled,
@@ -40,7 +39,6 @@ export const AUTO_COMPACT_REQUEST_TTL_MS = 5 * 60 * 1000;
 export const AUTO_COMPACT_LEASE_TTL_MS = 30 * 1000;
 export const AUTO_COMPACT_SETTLE_GRACE_MS = 3500;
 export const AUTO_COMPACT_VERIFY_TIMEOUT_MS = 60 * 1000;
-export const AUTO_COMPACT_COOLDOWN_MS = 120 * 1000;
 export const AUTO_COMPACT_MAX_AUTO_PER_SESSION = 12;
 export const AUTO_COMPACT_UNCONFIRMED_BACKOFF_MS = 120 * 1000;
 const LOCK_STALE_MS = 5000;
@@ -58,15 +56,6 @@ const PLUGIN_FILES = [
 ];
 const REQUIRED_PLUGIN_FILES = ['plugin.json', 'hooks.json', 'hooks/compact-check.mjs', 'hooks/core.gen.mjs'];
 const EXECUTABLE_PLUGIN_FILES = new Set(['hooks/compact-check.mjs']);
-
-export const AUTO_COMPACT_ACTIONS = new Set([
-  'getAutoCompactStatus',
-  'claimAutoCompactRequest',
-  'commitAutoCompactRequest',
-  'releaseAutoCompactRequest',
-  'dismissAutoCompactRequest',
-  'syncAutoCompactPlugin',
-]);
 
 export function withRequestLock(reqFile, fn, { now = Date.now(), maxWaitMs = 200 } = {}) {
   if (!reqFile) return fn();
@@ -179,10 +168,6 @@ function getPluginTargetDir(opts = {}) {
 
 export function isAutoCompactPluginInstalled(opts = {}) {
   return isPluginInstalled(PLUGIN_NAME, REQUIRED_PLUGIN_FILES, opts);
-}
-
-export function buildPinnedHooksJson(rawText, nodeBin = process.execPath) {
-  return buildPinnedHooksJsonForPlugin(PLUGIN_NAME, rawText, nodeBin);
 }
 
 export function extractHookNodeBin(hooksObj) {
@@ -591,7 +576,7 @@ function decodeToolNameFromStepPayload(buf) {
 export function verifyLiveScheduleStepDecoder(
   conversationsDir = path.join(os.homedir(), '.gemini', 'antigravity', 'conversations')
 ) {
-  if (!DatabaseSync || !conversationsDir || !fs.existsSync(conversationsDir)) {
+  if (!getDatabaseSync() || !conversationsDir || !fs.existsSync(conversationsDir)) {
     return { status: 'no_samples', checkedRows: 0, decodedOk: 0, scheduleRows: 0 };
   }
   let candidates = [];
@@ -616,12 +601,15 @@ export function verifyLiveScheduleStepDecoder(
   let scheduleRows = 0;
   for (const item of candidates) {
     if (checkedRows >= 10) break;
-    let db = null;
     try {
-      db = new DatabaseSync(item.full, { readOnly: true, timeout: 30 });
-      const rows = db
-        .prepare('SELECT step_payload FROM steps WHERE step_type = 132 AND step_payload IS NOT NULL ORDER BY idx DESC LIMIT 5')
-        .all();
+      const rows = withReadOnlySqlite(
+        item.full,
+        (db) =>
+          db
+            .prepare('SELECT step_payload FROM steps WHERE step_type = 132 AND step_payload IS NOT NULL ORDER BY idx DESC LIMIT 5')
+            .all(),
+        { timeoutMs: 30 }
+      );
       for (const r of rows) {
         if (checkedRows >= 10) break;
         checkedRows += 1;
@@ -631,12 +619,7 @@ export function verifyLiveScheduleStepDecoder(
           if (name === 'schedule') scheduleRows += 1;
         }
       }
-    } catch {
-    } finally {
-      try {
-        db?.close();
-      } catch {}
-    }
+    } catch {}
   }
 
   const status = checkedRows === 0 ? 'no_samples' : decodedOk > 0 ? 'verified' : 'unverified';

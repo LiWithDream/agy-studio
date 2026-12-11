@@ -385,8 +385,11 @@ test('buildBoostHandoffBrief distills Lineage Charter goal, guardrails & sanitiz
       JSON.stringify({
         schema: 4,
         rootCid,
-        rootGoal: 'Eliminate async race in worker pool shutdown',
-        guardrails: [{ text: 'Never mutate main checkout' }, { text: 'Keep tests hermetic under mkdtemp' }],
+        rootUserGoal: 'Eliminate async race in worker pool shutdown',
+        v4Items: [
+          { id: 'v1', kind: 'user_veto', statement: 'Never mutate main checkout' },
+          { id: 'v2', kind: 'user_veto', statement: 'Keep tests hermetic under mkdtemp' },
+        ],
       }),
       'utf8'
     );

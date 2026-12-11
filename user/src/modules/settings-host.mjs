@@ -4,8 +4,10 @@
  * that studio/modules/studio-settings.mjs renders the unified MAGA settings UI into.
  * (Legacy standalone .ag-cux-settings-wrap / .ag-claude-switch toggle form has been retired.)
  */
+import { h, setChildren, iconChevronDown16 } from '../core/dom-svg.mjs';
+
 export function createSettingsHostModule(rt) {
-  const { escapeHtml, FEAT, L, state: rtState, syncAttrTargetSet, setLeafText } = rt;
+  const { FEAT, L, state: rtState, syncAttrTargetSet, setLeafText } = rt;
 
   let settingsSidebarRef = null;
   let settingsRightRef = null;
@@ -16,9 +18,6 @@ export function createSettingsHostModule(rt) {
   let settingsStatsProjOpen = false;
   let settingsStatsUnlinkedOpen = false;
   let settingsStatsBtnWrap = null;
-
-  const SVG_SETTINGS_CHEVRON =
-    '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.2L8 9.8l3.5-3.6"/></svg>';
 
   function syncSettingsDomFlags(sb) {
     const hosts = new Set();
@@ -135,15 +134,25 @@ export function createSettingsHostModule(rt) {
       wrap.id = 'ag-settings-stats-wrap';
       wrap.setAttribute('data-ag-i18n-ignore', '1');
       wrap.className = navWrapCls;
-      wrap.innerHTML = `<button type="button" id="ag-settings-stats-toggle" data-testid="settings-nav-item-Stats" class="${escapeHtml(navBtnCls)} ag-settings-stats-toggle" aria-expanded="${
-        settingsStatsOpen ? 'true' : 'false'
-      }"><span class="transition-colors select-none truncate flex-1 ag-settings-stats-lbl">${L('统计', 'Stats')}</span><span class="ag-settings-stats-chev" aria-hidden="true">${SVG_SETTINGS_CHEVRON}</span></button>`;
-      wrap.querySelector('#ag-settings-stats-toggle').addEventListener('click', (e) => {
+      const toggleBtn = h(
+        'button',
+        {
+          type: 'button',
+          id: 'ag-settings-stats-toggle',
+          'data-testid': 'settings-nav-item-Stats',
+          className: `${navBtnCls} ag-settings-stats-toggle`,
+          'aria-expanded': settingsStatsOpen ? 'true' : 'false',
+        },
+        h('span', { className: 'transition-colors select-none truncate flex-1 ag-settings-stats-lbl' }, L('统计', 'Stats')),
+        h('span', { className: 'ag-settings-stats-chev', 'aria-hidden': 'true' }, iconChevronDown16(13, '1.5'))
+      );
+      toggleBtn.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
         settingsStatsOpen = !settingsStatsOpen;
         syncSettingsStatsGroup(sidebar);
       });
+      setChildren(wrap, toggleBtn);
       firstAnchor.insertAdjacentElement('beforebegin', wrap);
       settingsStatsBtnWrap = wrap;
     }
@@ -170,11 +179,11 @@ export function createSettingsHostModule(rt) {
       hdrEl.setAttribute('tabindex', '0');
       hdrEl.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
       if (!hdrEl.querySelector('.ag-settings-subhdr-chev')) {
-        const chev = document.createElement('span');
-        chev.className = 'ag-settings-subhdr-chev';
-        chev.setAttribute('data-ag-i18n-ignore', '1');
-        chev.setAttribute('aria-hidden', 'true');
-        chev.innerHTML = SVG_SETTINGS_CHEVRON;
+        const chev = h(
+          'span',
+          { className: 'ag-settings-subhdr-chev', 'data-ag-i18n-ignore': '1', 'aria-hidden': 'true' },
+          iconChevronDown16(13, '1.5')
+        );
         hdrEl.appendChild(chev);
       }
       if (settingsStatsOpen) hdrEl.removeAttribute('data-ag-stats-hidden');
@@ -275,7 +284,7 @@ export function createSettingsHostModule(rt) {
     if (settingsNavBtn) {
       const span = settingsNavBtn.querySelector('span');
       if (span) setLeafText(span, L('界面增强', 'UI Enhancements'));
-      else settingsNavBtn.innerHTML = `<span class="truncate">${L('界面增强', 'UI Enhancements')}</span>`;
+      else setChildren(settingsNavBtn, h('span', { className: 'truncate' }, L('界面增强', 'UI Enhancements')));
     }
     if (settingsPanelEl) {
       settingsPanelEl.setAttribute('aria-label', L('界面增强设置', 'UI Enhancements Settings'));
@@ -357,7 +366,7 @@ export function createSettingsHostModule(rt) {
     btn.type = 'button';
     btn.setAttribute('data-testid', 'settings-nav-item-ClaudeUX');
     btn.className = (anchorBtn.className || '').replace(/\bbg-sidebar-secondary\b/g, 'hover:bg-sidebar-muted');
-    btn.innerHTML = `<span class="truncate">${L('界面增强', 'UI Enhancements')}</span>`;
+    setChildren(btn, h('span', { className: 'truncate' }, L('界面增强', 'UI Enhancements')));
     btn.addEventListener('click', () => openClaudeUxSettingsPane());
     navWrap.appendChild(btn);
 

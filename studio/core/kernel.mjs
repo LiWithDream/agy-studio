@@ -7,7 +7,7 @@
  * 3. Single shared FrameSnapshot read-once per frame.
  * 4. Strict Two-Phase Read -> Write execution per frame + finally docObs.takeRecords().
  */
-import { OWN_ATTR, OWN_HOST_IDS, isOwnNode } from './dom.mjs';
+import { OWN_ATTR, OWN_HOST_IDS, disposeRowFlexCache, isOwnNode } from './dom.mjs';
 import { captureFrameSnapshot } from './snapshot.mjs';
 
 const CLASS_WATCH_SEL =
@@ -473,6 +473,7 @@ export function createMagaKernel({ ownFallbackSel = '', minStreamSyncGapMs = 120
     features.length = 0;
     immediateMutationHandlers.length = 0;
     dirtyTopics.clear();
+    disposeRowFlexCache();
   }
 
   const api = {

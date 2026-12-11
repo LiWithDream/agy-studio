@@ -1,0 +1,888 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { JSDOM } from 'jsdom';
+
+import { dispatchRpc } from '../core/daemon/rpc/dispatch.mjs';
+import { resolveRpc } from '../core/daemon/rpc/registry.mjs';
+import { STYLE_FILES } from '../studio/build.mjs';
+import { OWN_HOST_IDS } from '../studio/core/dom.mjs';
+import {
+  BUILTIN_WALLPAPER_PRESETS,
+  DEFAULT_WALLPAPERS_DIR,
+  MAX_WALLPAPER_BYTES,
+  clearAppearanceCache,
+  clearCustomWallpaper,
+  detectImageMagic,
+  getAppearanceWallpaper,
+  handleAppearanceRpc,
+  uploadCustomWallpaper,
+} from '../studio/daemon/appearance-service.mjs';
+import { STATE_REGISTRY } from '../studio/daemon/state-gc.mjs';
+import {
+  APPEARANCE_BG_ID,
+  APPEARANCE_BG_IMG_ID,
+  APPEARANCE_BG_SCRIM_ID,
+  applyAppearanceRootTokens,
+  createAppearanceRuntime,
+} from '../studio/modules/appearance.mjs';
+import { APPEARANCE_RESET_PATCH } from '../studio/modules/settings/constants.mjs';
+import { bindSettingsRootEvents, loadAppearancePresetsIfNeeded } from '../studio/modules/settings/events.mjs';
+import {
+  getAccentLabel,
+  getAppearanceEntrySummary,
+  getWallpaperLabel,
+  renderL3AppearanceStudio,
+} from '../studio/modules/settings/views-appearance.mjs';
+import { getViewMeta, renderL2Appearance, renderSettingsViewBody } from '../studio/modules/settings/views.mjs';
+import {
+  APPEARANCE_ACCENT_IDS,
+  APPEARANCE_RADIUS_SCALES,
+  APPEARANCE_WALLPAPER_IDS,
+  DEFAULT_STUDIO_PREFS,
+  STUDIO_PREFS_ENUMS,
+  migratePrefsToV3,
+  sanitizeStudioPrefs,
+} from '../studio/shared/prefs-schema.mjs';
+import { createRpcClient } from '../studio/shared/rpc-client.mjs';
+import { RPC_CONTRACT } from '../studio/shared/rpc-contract.mjs';
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+function makePngBuffer(size = 32) {
+  const buf = Buffer.alloc(Math.max(12, size), 0x11);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
+  return buf;
+}
+
+function makeJpegBuffer(size = 32) {
+  const buf = Buffer.alloc(Math.max(12, size), 0x22);
+  Buffer.from([0xff, 0xd8, 0xff, 0xe0]).copy(buf, 0);
+  buf[buf.length - 2] = 0xff;
+  buf[buf.length - 1] = 0xd9;
+  return buf;
+}
+
+function makeWebpBuffer(size = 32) {
+  const buf = Buffer.alloc(Math.max(12, size), 0x33);
+  buf.write('RIFF', 0, 'ascii');
+  buf.writeUInt32LE(buf.length - 8, 4);
+  buf.write('WEBP', 8, 'ascii');
+  return buf;
+}
+
+function makeMockStudioPrefs(initial = {}) {
+  let current = sanitizeStudioPrefs(initial);
+  const listeners = new Set();
+  const patches = [];
+  return {
+    get: () => current,
+    patch: (delta, opts) => {
+      patches.push({ delta, opts });
+      current = sanitizeStudioPrefs({ ...current, ...delta });
+      for (const fn of listeners) fn(current);
+      return current;
+    },
+    subscribe: (fn) => {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    getPatches: () => patches,
+  };
+}
+
+function withDomGlobals(dom, fn) {
+  const keys = ['window', 'document', 'HTMLElement', 'Node', 'Event', 'CustomEvent', 'FileReader'];
+  const saved = new Map(keys.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  for (const k of keys) {
+    if (dom.window[k] !== undefined) {
+      Object.defineProperty(globalThis, k, { value: dom.window[k], configurable: true, writable: true });
+    }
+  }
+  return Promise.resolve()
+    .then(fn)
+    .finally(() => {
+      for (const [k, desc] of saved) {
+        if (desc) Object.defineProperty(globalThis, k, desc);
+        else delete globalThis[k];
+      }
+      dom.window.close();
+    });
+}
+
+test('prefs-schema: appearance defaults, clamping (opacity/blur/dim), enum validation, and v3 migration', () => {
+  assert.equal(DEFAULT_STUDIO_PREFS.appearanceWallpaper, 'none');
+  assert.equal(DEFAULT_STUDIO_PREFS.appearanceWallpaperOpacity, 35);
+  assert.equal(DEFAULT_STUDIO_PREFS.appearanceWallpaperBlur, 8);
+  assert.equal(DEFAULT_STUDIO_PREFS.appearanceWallpaperDim, 35);
+  assert.equal(DEFAULT_STUDIO_PREFS.appearanceRadiusScale, 'default');
+  assert.equal(DEFAULT_STUDIO_PREFS.appearanceAccent, 'default');
+
+  assert.equal(APPEARANCE_WALLPAPER_IDS.length, 12);
+  assert.deepEqual([...APPEARANCE_RADIUS_SCALES], ['compact', 'default', 'rounded']);
+  assert.deepEqual([...APPEARANCE_ACCENT_IDS], ['default', 'terracotta', 'indigo', 'emerald', 'rose', 'amber', 'mono']);
+  assert.equal(STUDIO_PREFS_ENUMS.appearanceWallpaper.size, 12);
+  assert.equal(STUDIO_PREFS_ENUMS.appearanceRadiusScale.size, 3);
+  assert.equal(STUDIO_PREFS_ENUMS.appearanceAccent.size, 7);
+
+  // Exact boundaries and rounding
+  const lowBound = sanitizeStudioPrefs({
+    appearanceWallpaper: 'wp-01',
+    appearanceWallpaperOpacity: 0,
+    appearanceWallpaperBlur: 0,
+    appearanceWallpaperDim: 0,
+    appearanceRadiusScale: 'compact',
+    appearanceAccent: 'terracotta',
+  });
+  assert.equal(lowBound.appearanceWallpaper, 'wp-01');
+  assert.equal(lowBound.appearanceWallpaperOpacity, 0);
+  assert.equal(lowBound.appearanceWallpaperBlur, 0);
+  assert.equal(lowBound.appearanceWallpaperDim, 0);
+  assert.equal(lowBound.appearanceRadiusScale, 'compact');
+  assert.equal(lowBound.appearanceAccent, 'terracotta');
+
+  const highClamp = sanitizeStudioPrefs({
+    appearanceWallpaper: 'custom',
+    appearanceWallpaperOpacity: 250,
+    appearanceWallpaperBlur: 99,
+    appearanceWallpaperDim: 100,
+    appearanceRadiusScale: 'rounded',
+    appearanceAccent: 'mono',
+  });
+  assert.equal(highClamp.appearanceWallpaper, 'custom');
+  assert.equal(highClamp.appearanceWallpaperOpacity, 100);
+  assert.equal(highClamp.appearanceWallpaperBlur, 32);
+  assert.equal(highClamp.appearanceWallpaperDim, 85);
+  assert.equal(highClamp.appearanceRadiusScale, 'rounded');
+  assert.equal(highClamp.appearanceAccent, 'mono');
+
+  const negAndFloat = sanitizeStudioPrefs({
+    appearanceWallpaperOpacity: -12,
+    appearanceWallpaperBlur: 12.6,
+    appearanceWallpaperDim: -1,
+  });
+  assert.equal(negAndFloat.appearanceWallpaperOpacity, 0);
+  assert.equal(negAndFloat.appearanceWallpaperBlur, 13);
+  assert.equal(negAndFloat.appearanceWallpaperDim, 0);
+
+  // Null, empty string, booleans, NaN, and invalid enums fall back cleanly to defaults
+  for (const badVal of [null, undefined, '', true, false, 'not-a-num', Number.NaN, Number.POSITIVE_INFINITY]) {
+    const res = sanitizeStudioPrefs({
+      appearanceWallpaper: '../etc/passwd',
+      appearanceWallpaperOpacity: badVal,
+      appearanceWallpaperBlur: badVal,
+      appearanceWallpaperDim: badVal,
+      appearanceRadiusScale: 'giant',
+      appearanceAccent: 'neon-pink',
+    });
+    assert.equal(res.appearanceWallpaper, 'none');
+    assert.equal(res.appearanceWallpaperOpacity, 35);
+    assert.equal(res.appearanceWallpaperBlur, 8);
+    assert.equal(res.appearanceWallpaperDim, 35);
+    assert.equal(res.appearanceRadiusScale, 'default');
+    assert.equal(res.appearanceAccent, 'default');
+  }
+
+  // Legacy v2 -> v3 migration preserves valid appearance fields and defaults missing ones
+  const migrated = migratePrefsToV3({
+    studioPrefs: { schemaVersion: 2, appearanceWallpaper: 'wp-10', appearanceAccent: 'indigo', appearanceWallpaperBlur: 20 },
+  });
+  assert.equal(migrated.prefs.appearanceWallpaper, 'wp-10');
+  assert.equal(migrated.prefs.appearanceAccent, 'indigo');
+  assert.equal(migrated.prefs.appearanceWallpaperBlur, 20);
+  assert.equal(migrated.prefs.appearanceWallpaperOpacity, 35);
+  assert.equal(migrated.prefs.appearanceRadiusScale, 'default');
+});
+
+test('appearance-service: curated presets wp-01..wp-10, magic-byte validation, atomic upload/replace, rejection & clear', async (t) => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-appearance-svc-'));
+  const emptyBuiltinDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-appearance-empty-'));
+  clearAppearanceCache();
+  t.after(() => {
+    clearAppearanceCache();
+    fs.rmSync(stateDir, { recursive: true, force: true });
+    fs.rmSync(emptyBuiltinDir, { recursive: true, force: true });
+  });
+
+  // 1. All 10 curated built-in wallpapers exist and load cleanly from DEFAULT_WALLPAPERS_DIR
+  assert.equal(BUILTIN_WALLPAPER_PRESETS.length, 10);
+  const allRes = getAppearanceWallpaper({ includeAllPresets: true }, { stateDir });
+  assert.equal(allRes.ok, true);
+  assert.equal(allRes.hasCustom, false);
+  assert.equal(allRes.customDataUrl, '');
+  assert.equal(allRes.presets.length, 10);
+  for (let i = 1; i <= 10; i += 1) {
+    const id = `wp-${String(i).padStart(2, '0')}`;
+    const item = allRes.presets[i - 1];
+    assert.equal(item.id, id);
+    assert.equal(item.available, true, `${id}.jpg must exist in ${DEFAULT_WALLPAPERS_DIR}`);
+    assert.ok(item.bytes > 1000, `${id}.jpg must be non-empty`);
+    assert.ok(item.dataUrl.startsWith('data:image/jpeg;base64,'), `${id} must return JPEG dataUrl`);
+  }
+
+  const singleWp = getAppearanceWallpaper({ id: 'wp-04' }, { stateDir });
+  assert.equal(singleWp.ok, true);
+  assert.equal(singleWp.id, 'wp-04');
+  assert.equal(singleWp.mime, 'image/jpeg');
+  assert.ok(singleWp.dataUrl.startsWith('data:image/jpeg;base64,'));
+
+  const noneRes = getAppearanceWallpaper({ id: 'none' }, { stateDir });
+  assert.equal(noneRes.ok, true);
+  assert.equal(noneRes.id, 'none');
+  assert.equal(noneRes.dataUrl, '');
+  assert.equal(noneRes.hasCustom, false);
+
+  const missingPreset = getAppearanceWallpaper({ id: 'wp-01' }, { stateDir, wallpapersDir: emptyBuiltinDir });
+  assert.deepEqual(missingPreset, { ok: false, error: 'wallpaper_not_found', id: 'wp-01', found: false, hasCustom: false });
+
+  for (const badId of ['wp-00', 'wp-11', '../package.json', 'wp-01.jpg', 'custom.png']) {
+    assert.deepEqual(getAppearanceWallpaper({ id: badId }, { stateDir }), {
+      ok: false,
+      error: 'invalid_wallpaper_id',
+    });
+  }
+
+  // 2. detectImageMagic accepts PNG, JPEG, WebP and rejects HTML/SVG/GIF/short buffers
+  const pngBuf = makePngBuffer(64);
+  const jpgBuf = makeJpegBuffer(64);
+  const webpBuf = makeWebpBuffer(64);
+  assert.deepEqual(detectImageMagic(pngBuf), { ext: 'png', mime: 'image/png' });
+  assert.deepEqual(detectImageMagic(jpgBuf), { ext: 'jpg', mime: 'image/jpeg' });
+  assert.deepEqual(detectImageMagic(webpBuf), { ext: 'webp', mime: 'image/webp' });
+  assert.equal(detectImageMagic(Buffer.from('<html><body>xss</body></html>')), null);
+  assert.equal(detectImageMagic(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>')), null);
+  assert.equal(detectImageMagic(Buffer.from('GIF89a0123456789')), null);
+  assert.equal(detectImageMagic(Buffer.from([0x89, 0x50, 0x4e, 0x47])), null);
+
+  // 3. Upload PNG -> saves custom.png atomically and returns compact metadata (no multi-MB dataUrl echo)
+  const largePngBuf = makePngBuffer(256 * 1024);
+  const upPng = await uploadCustomWallpaper(
+    { dataUrl: `data:image/png;base64,${largePngBuf.toString('base64')}` },
+    { stateDir }
+  );
+  assert.equal(upPng.ok, true);
+  assert.equal(upPng.ext, 'png');
+  assert.equal(upPng.mime, 'image/png');
+  assert.equal(upPng.bytes, largePngBuf.byteLength);
+  assert.equal(upPng.hasCustom, true);
+  assert.equal(typeof upPng.updatedAt, 'number');
+  assert.equal('dataUrl' in upPng, false, 'upload response must not echo multi-MB dataUrl back over CDP');
+  assert.ok(JSON.stringify(upPng).length < 512, 'upload response JSON must stay compact');
+  const wpDir = path.join(stateDir, 'wallpapers');
+  assert.deepEqual(fs.readdirSync(wpDir), ['custom.png']);
+  assert.deepEqual(fs.readFileSync(path.join(wpDir, 'custom.png')), largePngBuf);
+
+  // 4. Upload JPEG via raw dataBase64 -> saves custom.jpg and cleans stale custom.png
+  const upJpg = await uploadCustomWallpaper({ dataBase64: jpgBuf.toString('base64') }, { stateDir });
+  assert.equal(upJpg.ok, true);
+  assert.equal(upJpg.ext, 'jpg');
+  assert.equal(upJpg.mime, 'image/jpeg');
+  assert.deepEqual(fs.readdirSync(wpDir), ['custom.jpg']);
+
+  // 5. Upload WebP -> saves custom.webp and cleans stale custom.jpg
+  const upWebp = await uploadCustomWallpaper(
+    { dataUrl: `data:image/webp;base64,${webpBuf.toString('base64')}` },
+    { stateDir }
+  );
+  assert.equal(upWebp.ok, true);
+  assert.equal(upWebp.ext, 'webp');
+  assert.equal(upWebp.mime, 'image/webp');
+  assert.deepEqual(fs.readdirSync(wpDir), ['custom.webp']);
+
+  const fetchedCustom = getAppearanceWallpaper({ id: 'custom' }, { stateDir });
+  assert.equal(fetchedCustom.ok, true);
+  assert.equal(fetchedCustom.hasCustom, true);
+  assert.equal(fetchedCustom.mime, 'image/webp');
+  assert.equal(fetchedCustom.dataUrl, `data:image/webp;base64,${webpBuf.toString('base64')}`);
+
+  // 6. Reject HTML, SVG (both raw & spoofed PNG data URL), invalid base64, empty, and >8MB oversized payloads
+  const htmlB64 = Buffer.from('<!doctype html><script>alert(1)</script>').toString('base64');
+  const svgB64 = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script/></svg>').toString('base64');
+  const gifB64 = Buffer.from('GIF89a0123456789abcdef').toString('base64');
+
+  assert.deepEqual(
+    await uploadCustomWallpaper({ dataUrl: `data:text/html;base64,${htmlB64}` }, { stateDir }),
+    { ok: false, error: 'invalid_data_url' }
+  );
+  assert.deepEqual(
+    await uploadCustomWallpaper({ dataUrl: `data:image/svg+xml;base64,${svgB64}` }, { stateDir }),
+    { ok: false, error: 'invalid_data_url' }
+  );
+  assert.deepEqual(
+    await uploadCustomWallpaper({ dataUrl: `data:image/png;base64,${htmlB64}` }, { stateDir }),
+    { ok: false, error: 'unsupported_image_format' }
+  );
+  assert.deepEqual(
+    await uploadCustomWallpaper({ dataUrl: `data:image/webp;base64,${svgB64}` }, { stateDir }),
+    { ok: false, error: 'unsupported_image_format' }
+  );
+  assert.deepEqual(
+    await uploadCustomWallpaper({ dataBase64: gifB64 }, { stateDir }),
+    { ok: false, error: 'unsupported_image_format' }
+  );
+  assert.deepEqual(await uploadCustomWallpaper({}, { stateDir }), { ok: false, error: 'empty_image' });
+  assert.deepEqual(
+    await uploadCustomWallpaper({ dataBase64: 'not*valid*base64!' }, { stateDir }),
+    { ok: false, error: 'invalid_base64' }
+  );
+
+  const oversizedBuf = makePngBuffer(MAX_WALLPAPER_BYTES + 1);
+  const oversizedRes = await uploadCustomWallpaper(
+    { dataBase64: oversizedBuf.toString('base64') },
+    { stateDir }
+  );
+  assert.deepEqual(oversizedRes, { ok: false, error: 'image_too_large', maxBytes: MAX_WALLPAPER_BYTES });
+
+  // Rejected uploads must never clobber the valid persisted custom.webp
+  assert.deepEqual(fs.readdirSync(wpDir), ['custom.webp']);
+  assert.deepEqual(fs.readFileSync(path.join(wpDir, 'custom.webp')), webpBuf);
+
+  // 7. Clear custom wallpaper removes file & cache; second clear is idempotent
+  const cleared1 = await clearCustomWallpaper({ stateDir });
+  assert.deepEqual(cleared1, { ok: true, cleared: true, hasCustom: false });
+  assert.deepEqual(fs.readdirSync(wpDir), []);
+  const cleared2 = await clearCustomWallpaper({ stateDir });
+  assert.deepEqual(cleared2, { ok: true, cleared: false, hasCustom: false });
+
+  const afterClear = getAppearanceWallpaper({ id: 'custom' }, { stateDir });
+  assert.equal(afterClear.ok, true);
+  assert.equal(afterClear.found, false);
+  assert.equal(afterClear.hasCustom, false);
+  assert.equal(afterClear.dataUrl, '');
+
+  // 8. handleAppearanceRpc routes all 3 actions and rejects unknown action
+  const rpcGet = await handleAppearanceRpc('studio.appearance.get', { id: 'wp-01' }, { stateDir });
+  assert.equal(rpcGet.ok, true);
+  assert.equal(rpcGet.id, 'wp-01');
+  const rpcUp = await handleAppearanceRpc('studio.appearance.upload', { dataBase64: pngBuf.toString('base64') }, { stateDir });
+  assert.equal(rpcUp.ok, true);
+  assert.equal(rpcUp.ext, 'png');
+  const rpcClr = await handleAppearanceRpc('studio.appearance.clear', {}, { stateDir });
+  assert.deepEqual(rpcClr, { ok: true, cleared: true, hasCustom: false });
+  const rpcBad = await handleAppearanceRpc('studio.appearance.bogus', {}, { stateDir });
+  assert.deepEqual(rpcBad, { ok: false, error: 'unknown_action', action: 'studio.appearance.bogus' });
+});
+
+test('appearance runtime: Pure-DOM mount/update/race-guard/preview/upload/clear/reset/dispose + CSS win32 & token guards', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="root">app</div></body></html>');
+  const doc = dom.window.document;
+  const rootEl = doc.documentElement;
+  const studioPrefs = makeMockStudioPrefs();
+
+  const pngUrl = `data:image/png;base64,${makePngBuffer(24).toString('base64')}`;
+  const wp2Url = `data:image/jpeg;base64,${makeJpegBuffer(24).toString('base64')}`;
+  const wp3Url = `data:image/jpeg;base64,${makeJpegBuffer(28).toString('base64')}`;
+  const wp4Url = `data:image/jpeg;base64,${makeJpegBuffer(32).toString('base64')}`;
+
+  let resolveWp3;
+  const wp3Promise = new Promise((resolve) => {
+    resolveWp3 = resolve;
+  });
+
+  const rpcCalls = [];
+  const rpc = createRpcClient({
+    call: async (action, payload) => {
+      rpcCalls.push({ action, payload });
+      if (action === 'studio.appearance.get') {
+        if (payload.includeAllPresets) {
+          return { ok: true, hasCustom: false, customDataUrl: '', presets: [{ id: 'wp-02', dataUrl: wp2Url }] };
+        }
+        if (payload.id === 'wp-02') return { ok: true, id: 'wp-02', dataUrl: wp2Url, hasCustom: false };
+        if (payload.id === 'wp-03') return wp3Promise;
+        if (payload.id === 'wp-04') return { ok: true, id: 'wp-04', dataUrl: wp4Url, hasCustom: false };
+        return { ok: true, id: payload.id, dataUrl: '', hasCustom: false };
+      }
+      if (action === 'studio.appearance.upload') {
+        // Real daemon returns compact metadata only (no multi-MB dataUrl echo)
+        return { ok: true, id: 'custom', ext: 'png', mime: 'image/png', bytes: 24, updatedAt: Date.now(), hasCustom: true };
+      }
+      if (action === 'studio.appearance.clear') {
+        return { ok: true, cleared: true, hasCustom: false };
+      }
+      return { ok: false, error: 'unknown_action' };
+    },
+  });
+
+  try {
+    // Direct helper check
+    applyAppearanceRootTokens(doc, {
+      appearanceRadiusScale: 'compact',
+      appearanceAccent: 'rose',
+      appearanceWallpaperOpacity: 60,
+      appearanceWallpaperBlur: 14,
+      appearanceWallpaperDim: 50,
+    });
+    assert.equal(rootEl.getAttribute('data-agy-radius'), 'compact');
+    assert.equal(rootEl.getAttribute('data-agy-accent'), 'rose');
+    assert.equal(rootEl.style.getPropertyValue('--agy-wp-opacity'), '0.60');
+    assert.equal(rootEl.style.getPropertyValue('--agy-wp-blur'), '14px');
+    assert.equal(rootEl.style.getPropertyValue('--agy-wp-dim'), '0.50');
+
+    const rt = createAppearanceRuntime({ studioPrefs, rpc, doc });
+
+    // Initial default state: solid canvas, no wallpaper host mounted yet
+    assert.equal(rootEl.getAttribute('data-agy-wallpaper'), null);
+    assert.equal(rootEl.getAttribute('data-agy-radius'), 'default');
+    assert.equal(rootEl.getAttribute('data-agy-accent'), 'default');
+    assert.equal(doc.getElementById(APPEARANCE_BG_ID), null);
+
+    // Select wp-02 -> mounts behind #root as firstChild with own-host marker
+    studioPrefs.patch({
+      appearanceWallpaper: 'wp-02',
+      appearanceRadiusScale: 'rounded',
+      appearanceAccent: 'emerald',
+    });
+    await new Promise((r) => setTimeout(r, 10));
+
+    const host = doc.getElementById(APPEARANCE_BG_ID);
+    const img = doc.getElementById(APPEARANCE_BG_IMG_ID);
+    const scrim = doc.getElementById(APPEARANCE_BG_SCRIM_ID);
+    assert.ok(host && img && scrim, 'wallpaper host, img, and scrim must mount');
+    assert.equal(doc.body.firstChild, host, '#agy-appearance-bg must be body.firstChild');
+    assert.equal(doc.body.firstElementChild, host, '#agy-appearance-bg must be body.firstElementChild');
+    assert.equal(host.nextElementSibling, doc.getElementById('root'), '#agy-appearance-bg must mount strictly before #root');
+    assert.equal(host.getAttribute('data-maga-own'), '1');
+
+    // Regression: if host DOM re-appends #agy-appearance-bg after #root, apply() prepends it back before #root
+    doc.body.appendChild(host);
+    assert.notEqual(doc.body.firstElementChild, host);
+    rt.apply();
+    assert.equal(doc.body.firstElementChild, host, 'apply() must prepend #agy-appearance-bg back before #root');
+    assert.equal(host.nextElementSibling, doc.getElementById('root'));
+    assert.equal(img.getAttribute('src'), wp2Url);
+    assert.equal(rootEl.getAttribute('data-agy-wallpaper'), 'on');
+    assert.equal(rootEl.getAttribute('data-agy-radius'), 'rounded');
+    assert.equal(rootEl.getAttribute('data-agy-accent'), 'emerald');
+
+    // Light / Dark attributes coexist cleanly with appearance attributes
+    rootEl.setAttribute('data-ag-theme-mode', 'dark');
+    studioPrefs.patch({ appearanceAccent: 'amber' });
+    assert.equal(rootEl.getAttribute('data-ag-theme-mode'), 'dark');
+    assert.equal(rootEl.getAttribute('data-agy-accent'), 'amber');
+    assert.equal(rootEl.getAttribute('data-agy-wallpaper'), 'on');
+
+    // Stale async response guard: wp-03 starts first, wp-04 wins; late wp-03 resolution must not overwrite
+    studioPrefs.patch({ appearanceWallpaper: 'wp-03' });
+    studioPrefs.patch({ appearanceWallpaper: 'wp-04' });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(img.getAttribute('src'), wp4Url);
+    resolveWp3({ ok: true, id: 'wp-03', dataUrl: wp3Url, hasCustom: false });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(img.getAttribute('src'), wp4Url, 'stale wp-03 response must not clobber active wp-04');
+
+    // Live slider preview updates root CSS vars without mutating studioPrefs
+    rt.previewRange('appearanceWallpaperOpacity', 80);
+    rt.previewRange('appearanceWallpaperBlur', 20);
+    rt.previewRange('appearanceWallpaperDim', 999);
+    assert.equal(rootEl.style.getPropertyValue('--agy-wp-opacity'), '0.80');
+    assert.equal(rootEl.style.getPropertyValue('--agy-wp-blur'), '20px');
+    assert.equal(rootEl.style.getPropertyValue('--agy-wp-dim'), '0.85');
+    assert.equal(studioPrefs.get().appearanceWallpaperOpacity, 35);
+
+    // Missing custom wallpaper caches negative miss and stops polling across repeated kernel ticks
+    studioPrefs.patch({ appearanceWallpaper: 'custom' });
+    await new Promise((r) => setTimeout(r, 10));
+    const customGetCountBefore = rpcCalls.filter((c) => c.action === 'studio.appearance.get' && c.payload?.id === 'custom').length;
+    assert.equal(customGetCountBefore, 1, 'missing custom wallpaper must query daemon once');
+    assert.equal(rootEl.getAttribute('data-agy-wallpaper'), null);
+    for (let tick = 0; tick < 5; tick += 1) {
+      rt.write();
+      rt.sync();
+      rt.apply();
+    }
+    await new Promise((r) => setTimeout(r, 10));
+    const customGetCountAfter = rpcCalls.filter((c) => c.action === 'studio.appearance.get' && c.payload?.id === 'custom').length;
+    assert.equal(customGetCountAfter, 1, 'subsequent 15s kernel ticks must NOT re-poll missing custom wallpaper');
+
+    // uploadCustom -> mounts local dataUrl immediately even when daemon omits dataUrl echo (zero extra get RPC)
+    const upRes = await rt.uploadCustom(pngUrl, 'my.png');
+    assert.equal(upRes.ok, true);
+    assert.equal(studioPrefs.get().appearanceWallpaper, 'custom');
+    assert.equal(rt.getCacheState().hasCustom, true);
+    assert.equal(img.getAttribute('src'), pngUrl);
+    assert.equal(
+      rpcCalls.filter((c) => c.action === 'studio.appearance.get' && c.payload?.id === 'custom').length,
+      1,
+      'uploadCustom must cache local dataUrl without an extra get RPC'
+    );
+
+    // clearCustom -> removes custom wallpaper & switches pref back to 'none'
+    const clrRes = await rt.clearCustom();
+    assert.equal(clrRes.ok, true);
+    assert.equal(studioPrefs.get().appearanceWallpaper, 'none');
+    assert.equal(rt.getCacheState().hasCustom, false);
+    assert.equal(rootEl.getAttribute('data-agy-wallpaper'), null);
+    assert.equal(img.hasAttribute('src'), false);
+
+    // resetAppearance restores all 6 prefs and root tokens
+    studioPrefs.patch({
+      appearanceWallpaper: 'wp-02',
+      appearanceWallpaperOpacity: 75,
+      appearanceWallpaperBlur: 24,
+      appearanceWallpaperDim: 60,
+      appearanceRadiusScale: 'compact',
+      appearanceAccent: 'indigo',
+    });
+    rt.resetAppearance();
+    for (const [k, v] of Object.entries(APPEARANCE_RESET_PATCH)) {
+      assert.equal(studioPrefs.get()[k], v, `resetAppearance must restore ${k}`);
+    }
+    assert.equal(rootEl.getAttribute('data-agy-wallpaper'), null);
+    assert.equal(rootEl.getAttribute('data-agy-radius'), 'default');
+    assert.equal(rootEl.getAttribute('data-agy-accent'), 'default');
+
+    // dispose removes DOM node & cleans attributes/vars
+    rt.dispose();
+    assert.equal(doc.getElementById(APPEARANCE_BG_ID), null);
+    assert.equal(rootEl.getAttribute('data-agy-radius'), null);
+    assert.equal(rootEl.getAttribute('data-agy-accent'), null);
+    assert.equal(rootEl.style.getPropertyValue('--agy-wp-blur'), '');
+  } finally {
+    dom.window.close();
+  }
+
+  // Verify OWN_HOST_IDS, CSS invariants (zero :has(), specificity, contrast, win32 zero backdrop-filter blur, tokens), and zero innerHTML
+  assert.equal(OWN_HOST_IDS.has(APPEARANCE_BG_ID), true);
+  assert.equal(OWN_HOST_IDS.has(APPEARANCE_BG_IMG_ID), true);
+  assert.equal(OWN_HOST_IDS.has(APPEARANCE_BG_SCRIM_ID), true);
+  assert.equal(STYLE_FILES.includes('appearance.css'), true);
+
+  const appearanceCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'appearance.css'), 'utf8');
+  const tokensCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', '00-tokens.css'), 'utf8');
+  assert.equal(appearanceCss.includes(':has('), false, 'appearance.css must contain zero :has()');
+  assert.equal(tokensCss.includes(':has('), false, '00-tokens.css must contain zero :has()');
+
+  // Regression: no reliance on unset [data-ag-preset]; beat body[data-agy-theme] & .dark in Light & Dark
+  assert.equal(appearanceCss.includes('[data-ag-preset]'), false, 'appearance.css must not rely on unset [data-ag-preset]');
+  assert.ok(appearanceCss.includes('html[data-agy-wallpaper="on"] body[data-agy-theme],'));
+  assert.ok(appearanceCss.includes('html[data-agy-wallpaper="on"] body[data-agy-theme].dark'));
+  assert.ok(appearanceCss.includes('html[data-agy-wallpaper="on"]:not([data-ag-theme-mode="dark"]) body:not(.dark)'));
+
+  // Regression: narrow host stacking rule to #root/#app only (never broad body > div) with explicit z-index: 1 above bg (z-index: 0)
+  assert.equal(appearanceCss.includes('body > div:not('), false, 'must not apply position:relative to arbitrary body > div portals');
+  assert.match(
+    appearanceCss,
+    /html\[data-agy-wallpaper="on"\]\s+body\s*>\s*#root,\s*\nhtml\[data-agy-wallpaper="on"\]\s+body\s*>\s*#app\s*\{[^}]*position\s*:\s*relative\s*;[^}]*z-index\s*:\s*1\s*;/,
+    'appearance.css must give body > #root and body > #app position: relative and explicit z-index: 1 above #agy-appearance-bg'
+  );
+
+  // Regression: composer (#antigravity.agentSidePanelInputBox), Overview panel & Autonomy Pill selectors win cleanly
+  assert.ok(appearanceCss.includes('html[data-agy-wallpaper="on"] :is(#antigravity\\.agentSidePanelInputBox'));
+  assert.ok(appearanceCss.includes('html[data-agy-radius="compact"] :is(#antigravity\\.agentSidePanelInputBox'));
+  assert.ok(appearanceCss.includes('html[data-agy-radius="compact"] #agy-autonomy-pill#agy-autonomy-pill'));
+  assert.ok(
+    appearanceCss.includes('html[data-agy-wallpaper="on"]:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-panel"][data-ag-ov-enhanced="1"]')
+  );
+  assert.ok(
+    appearanceCss.includes('html[data-agy-accent]:not([data-agy-accent="default"]):not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-panel"][data-ag-ov-enhanced="1"]')
+  );
+
+  // Regression: Dark mono & all dark accents define accessible --agy-accent-fg (>= 4.5:1 WCAG AA) consumed by primary buttons & pills
+  const relLum = (hex) => {
+    const n = parseInt(hex.slice(1), 16);
+    const ch = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => {
+      const s = v / 255;
+      return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+  };
+  const contrastRatio = (a, b) => {
+    const [hi, lo] = [relLum(a), relLum(b)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  };
+  for (const accent of APPEARANCE_ACCENT_IDS.filter((id) => id !== 'default')) {
+    const darkRe = new RegExp(`html\\[data-agy-accent="${accent}"\\]\\[data-ag-theme-mode="dark"\\][^{]*\\{([^}]+)\\}`);
+    const m = darkRe.exec(tokensCss);
+    assert.ok(m, `00-tokens.css missing dark palette block for ${accent}`);
+    const bgHex = /--agy-accent:\s*(#[0-9A-Fa-f]{6})/.exec(m[1])?.[1];
+    const fgHex = /--agy-accent-fg:\s*(#[0-9A-Fa-f]{6})/.exec(m[1])?.[1];
+    assert.ok(bgHex && fgHex, `00-tokens.css dark ${accent} must define both --agy-accent and --agy-accent-fg`);
+    const ratio = contrastRatio(bgHex, fgHex);
+    assert.ok(ratio >= 4.5, `dark ${accent} contrast (${bgHex} vs ${fgHex} = ${ratio.toFixed(2)}:1) must be >= 4.5:1`);
+  }
+  assert.ok(appearanceCss.includes('--primary-foreground: var(--agy-accent-fg, #FFFFFF) !important;'));
+  assert.ok(appearanceCss.includes('.agy-ms-btn.is-primary'));
+  assert.ok(appearanceCss.includes('color: var(--agy-accent-fg, #FFFFFF);'));
+
+  // Every backdrop-filter blur rule must exclude win32, and win32 must explicitly disable backdrop-filter
+  const blurBlocks = [...appearanceCss.matchAll(/([^{}]+)\{[^}]*backdrop-filter\s*:\s*blur\([^}]*\}/g)];
+  assert.ok(blurBlocks.length >= 1, 'expected non-Windows backdrop-filter blur rule in appearance.css');
+  for (const [, selector] of blurBlocks) {
+    assert.ok(
+      selector.includes(':not([data-agy-platform="win32"])'),
+      `backdrop-filter blur selector must exclude win32: ${selector.trim()}`
+    );
+  }
+  assert.match(
+    appearanceCss,
+    /html\[data-agy-platform="win32"\][^{]*\{[^}]*backdrop-filter\s*:\s*none\s*;/,
+    'appearance.css must explicitly set backdrop-filter: none on win32'
+  );
+
+  // All radius scales & accent palettes defined in 00-tokens.css
+  assert.ok(tokensCss.includes('html[data-agy-radius="compact"]'));
+  assert.ok(tokensCss.includes('html[data-agy-radius="rounded"]'));
+  for (const accent of APPEARANCE_ACCENT_IDS.filter((id) => id !== 'default')) {
+    assert.ok(tokensCss.includes(`html[data-agy-accent="${accent}"]`), `00-tokens.css missing accent ${accent}`);
+  }
+
+  // Zero innerHTML/outerHTML/insertAdjacentHTML in appearance runtime & settings sub-view
+  for (const rel of ['studio/modules/appearance.mjs', 'studio/modules/settings/views-appearance.mjs']) {
+    const code = fs
+      .readFileSync(path.join(REPO, rel), 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/[^\n]*/g, '');
+    assert.equal(/\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/.test(code), false, `${rel} must be Pure-DOM`);
+  }
+});
+
+test('views-appearance + events: L2/L3 settings rendering, preset selection, live slider preview/commit, upload & reset', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="settings-root"></div></body></html>');
+  await withDomGlobals(dom, async () => {
+    const doc = dom.window.document;
+    const root = doc.getElementById('settings-root');
+    const L = (_zh, en) => en;
+
+    assert.equal(getViewMeta('appearance-studio', L).title, 'Desktop Appearance Studio');
+    assert.equal(getWallpaperLabel('none', L), 'Default Solid');
+    assert.equal(getWallpaperLabel('wp-01', L), 'Starlight Neon');
+    assert.equal(getAccentLabel('emerald', L), 'Emerald');
+    assert.equal(
+      getAppearanceEntrySummary({ appearanceWallpaper: 'wp-02', appearanceAccent: 'rose', appearanceRadiusScale: 'default' }, L),
+      'Sakura Dusk · Rose'
+    );
+    assert.equal(
+      getAppearanceEntrySummary({ appearanceWallpaper: 'none', appearanceAccent: 'default', appearanceRadiusScale: 'rounded' }, L),
+      'Solid · Rounded'
+    );
+
+    // L2 Appearance exposes drill-down entry to 'appearance-studio'
+    const l2Frag = renderL2Appearance(DEFAULT_STUDIO_PREFS, { modules: {}, cjkFontScale: '95' }, { L, doc });
+    const l2Host = doc.createElement('div');
+    l2Host.appendChild(l2Frag);
+    assert.ok(l2Host.querySelector('[data-ms-nav="appearance-studio"]'), 'L2 Appearance must expose appearance-studio drill row');
+
+    // Mock appearance runtime & studioPrefs wired into settings events
+    const studioPrefs = makeMockStudioPrefs({
+      appearanceWallpaper: 'wp-01',
+      appearanceWallpaperOpacity: 40,
+      appearanceWallpaperBlur: 10,
+      appearanceWallpaperDim: 30,
+      appearanceRadiusScale: 'default',
+      appearanceAccent: 'terracotta',
+    });
+    const fakeThumb = `data:image/jpeg;base64,${makeJpegBuffer(20).toString('base64')}`;
+    const fakeCustom = `data:image/png;base64,${makePngBuffer(20).toString('base64')}`;
+    const previewEvents = [];
+    let resetCalls = 0;
+    let clearCalls = 0;
+    const uploadCalls = [];
+    const cacheState = { thumbs: { 'wp-01': fakeThumb, custom: fakeCustom }, hasCustom: true, loaded: false, loading: false };
+    const appearance = {
+      getCacheState: () => ({ ...cacheState, thumbs: { ...cacheState.thumbs } }),
+      getCachedDataUrl: (id) => cacheState.thumbs[id] || '',
+      previewRange: (key, val) => previewEvents.push([key, val]),
+      loadAllPresets: async () => {
+        cacheState.loaded = true;
+        cacheState.thumbs['wp-02'] = fakeThumb;
+        return { ...cacheState, thumbs: { ...cacheState.thumbs } };
+      },
+      uploadCustom: async (dataUrl, fileName) => {
+        uploadCalls.push({ dataUrl, fileName });
+        cacheState.hasCustom = true;
+        cacheState.thumbs.custom = dataUrl;
+        studioPrefs.patch({ appearanceWallpaper: 'custom' }, { immediate: true });
+        return { ok: true, id: 'custom', dataUrl, hasCustom: true };
+      },
+      clearCustom: async () => {
+        clearCalls += 1;
+        cacheState.hasCustom = false;
+        delete cacheState.thumbs.custom;
+        return { ok: true, cleared: true, hasCustom: false };
+      },
+      resetAppearance: () => {
+        resetCalls += 1;
+        studioPrefs.patch({ ...APPEARANCE_RESET_PATCH }, { immediate: true });
+      },
+    };
+
+    const state = {};
+    const toasts = [];
+    let renders = 0;
+    const render = () => {
+      renders += 1;
+      root.replaceChildren(
+        renderSettingsViewBody('appearance-studio', {
+          p: studioPrefs.get(),
+          base: { modules: {}, cjkFontScale: '95' },
+          catalog: {},
+          state,
+          viewCtx: { state, appearance, L, doc },
+        })
+      );
+    };
+
+    bindSettingsRootEvents(root, {
+      studioPrefs,
+      state,
+      appearance,
+      pushView: () => {},
+      popView: () => {},
+      closeDrawer: () => {},
+      renderActiveHost: () => render(),
+      flashToast: (zh, en, tone = 'ok') => toasts.push({ zh, en, tone }),
+    });
+
+    // loadAppearancePresetsIfNeeded loads thumbnails for appearance-studio view and triggers callback
+    let loadedCb = 0;
+    loadAppearancePresetsIfNeeded(state, 'appearance-studio', appearance, () => {
+      loadedCb += 1;
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(loadedCb, 1);
+    assert.equal(state.appearanceCache?.loaded, true);
+
+    render();
+
+    // Verify rendered structure: none + custom + 10 curated presets = 12 tiles, 3 sliders, 3 radius opts, 7 accent swatches
+    assert.equal(root.querySelectorAll('[data-ms-wp]').length, 12);
+    assert.equal(root.querySelectorAll('input[data-ms-ap-range]').length, 3);
+    assert.equal(root.querySelectorAll('[data-ms-seg-key="appearanceRadiusScale"]').length, 3);
+    assert.equal(root.querySelectorAll('[data-ms-seg-key="appearanceAccent"]').length, 7);
+    assert.ok(root.querySelector('[data-ap-preview="1"]'));
+    assert.ok(root.querySelector('[data-ms-action="appearance-clear-custom"]'));
+    assert.equal(root.querySelectorAll('[data-ms-action="appearance-reset"]').length, 1, 'only one Reset button must render');
+
+    // Click wallpaper preset wp-05 -> patches pref & flashes toast
+    root.querySelector('[data-ms-wp="wp-05"]').click();
+    assert.equal(studioPrefs.get().appearanceWallpaper, 'wp-05');
+    assert.equal(toasts.at(-1)?.en, '✓ Wallpaper updated');
+
+    // Live slider input updates readout + preview CSS var + calls appearance.previewRange without patching prefs
+    const blurInput = root.querySelector('input[data-ms-ap-range="appearanceWallpaperBlur"]');
+    const blurVal = root.querySelector('[data-ms-ap-val="appearanceWallpaperBlur"]');
+    const previewEl = root.querySelector('[data-ap-preview="1"]');
+    blurInput.value = '18';
+    blurInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    assert.equal(blurVal.textContent, '18px');
+    assert.equal(previewEl.style.getPropertyValue('--agy-ap-pv-blur'), '18px');
+    assert.deepEqual(previewEvents.at(-1), ['appearanceWallpaperBlur', 18]);
+    assert.equal(studioPrefs.get().appearanceWallpaperBlur, 10, 'input event must not commit prefs before change');
+
+    // Slider change commits pref
+    blurInput.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    assert.equal(studioPrefs.get().appearanceWallpaperBlur, 18);
+
+    // Click radius scale 'rounded' and accent 'indigo' (delegated click handler is async)
+    root.querySelector('[data-ms-seg-key="appearanceRadiusScale"][data-ms-seg-val="rounded"]').click();
+    root.querySelector('[data-ms-seg-key="appearanceAccent"][data-ms-seg-val="indigo"]').click();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(studioPrefs.get().appearanceRadiusScale, 'rounded');
+    assert.equal(studioPrefs.get().appearanceAccent, 'indigo');
+
+    // Client-side file validation rejects >8MB and SVG before FileReader / RPC
+    const fileInput = root.querySelector('input[data-ms-ap-file]');
+    const triggerFileChange = async (fileObj) => {
+      Object.defineProperty(fileInput, 'files', { value: [fileObj], configurable: true });
+      fileInput.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 15));
+    };
+
+    await triggerFileChange({ name: 'huge.png', size: MAX_WALLPAPER_BYTES + 10, type: 'image/png' });
+    assert.equal(toasts.at(-1)?.tone, 'error');
+    assert.equal(uploadCalls.length, 0);
+
+    await triggerFileChange({ name: 'bad.svg', size: 128, type: 'image/svg+xml' });
+    assert.equal(toasts.at(-1)?.tone, 'error');
+    assert.equal(uploadCalls.length, 0);
+
+    // Valid PNG upload reads via FileReader and invokes appearance.uploadCustom
+    const pngFile = new dom.window.File([makePngBuffer(32)], 'desk.png', { type: 'image/png' });
+    await triggerFileChange(pngFile);
+    assert.equal(uploadCalls.length, 1);
+    assert.equal(uploadCalls[0].fileName, 'desk.png');
+    assert.ok(uploadCalls[0].dataUrl.startsWith('data:image/png;base64,'));
+    assert.equal(studioPrefs.get().appearanceWallpaper, 'custom');
+
+    // Clear custom button invokes appearance.clearCustom and switches active wallpaper off 'custom'
+    root.querySelector('[data-ms-action="appearance-clear-custom"]').click();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(clearCalls, 1);
+    assert.equal(studioPrefs.get().appearanceWallpaper, 'none');
+
+    // Reset button invokes appearance.resetAppearance & restores all defaults
+    const rendersBeforeReset = renders;
+    root.querySelector('[data-ms-action="appearance-reset"]').click();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(resetCalls, 1);
+    assert.ok(renders > rendersBeforeReset);
+    for (const [k, v] of Object.entries(APPEARANCE_RESET_PATCH)) {
+      assert.equal(studioPrefs.get()[k], v);
+    }
+
+    // Direct renderL3AppearanceStudio check after reset: solid canvas & no clear-custom button
+    const resetFrag = renderL3AppearanceStudio(studioPrefs.get(), { state, appearance, L, doc });
+    const resetWrap = doc.createElement('div');
+    resetWrap.appendChild(resetFrag);
+    assert.equal(resetWrap.querySelectorAll('[data-ms-wp]').length, 11, 'none + 10 presets when hasCustom is false');
+    assert.equal(resetWrap.querySelector('[data-ms-action="appearance-clear-custom"]'), null);
+  });
+});
+
+test('RPC contract, typed client, state-gc registry, and studio domain dispatcher wire studio.appearance.{get,upload,clear}', async () => {
+  // 1. Canonical-only contract entries & timeouts
+  assert.deepEqual(RPC_CONTRACT['studio.appearance.get'], { legacy: [], timeoutMs: 8000 });
+  assert.deepEqual(RPC_CONTRACT['studio.appearance.upload'], { legacy: [], timeoutMs: 15000 });
+  assert.deepEqual(RPC_CONTRACT['studio.appearance.clear'], { legacy: [], timeoutMs: 5000 });
+
+  // 2. Typed client exposes rpc.studio.appearance.{get,upload,clear}
+  const seenCalls = [];
+  const client = createRpcClient({
+    call: async (action, payload, timeoutMs) => {
+      seenCalls.push({ action, payload, timeoutMs });
+      return { ok: true, action };
+    },
+  });
+  await client.studio.appearance.get({ id: 'wp-01' });
+  await client.studio.appearance.upload({ dataUrl: 'data:image/png;base64,AAAA' });
+  await client.studio.appearance.clear({});
+  assert.deepEqual(seenCalls, [
+    { action: 'studio.appearance.get', payload: { id: 'wp-01' }, timeoutMs: 8000 },
+    { action: 'studio.appearance.upload', payload: { dataUrl: 'data:image/png;base64,AAAA' }, timeoutMs: 15000 },
+    { action: 'studio.appearance.clear', payload: {}, timeoutMs: 5000 },
+  ]);
+
+  // 3. Domain registry wires all 3 actions to studio.mjs handler
+  for (const name of ['studio.appearance.get', 'studio.appearance.upload', 'studio.appearance.clear']) {
+    const entry = resolveRpc(name);
+    assert.ok(entry, `${name} must be registered in RPC registry`);
+    assert.equal(entry.canonicalName, name);
+  }
+
+  // 4. Live dispatchRpc handles read-only preset fetch and input validation without mutating user stateDir
+  const wpRes = await dispatchRpc({ reqId: 'ap-get-1', action: 'studio.appearance.get', payload: { id: 'wp-01' } });
+  assert.equal(wpRes.reqId, 'ap-get-1');
+  assert.equal(wpRes.result.ok, true);
+  assert.equal(wpRes.result.id, 'wp-01');
+  assert.ok(wpRes.result.dataUrl.startsWith('data:image/jpeg;base64,'));
+
+  const badIdRes = await dispatchRpc({ reqId: 'ap-get-bad', action: 'studio.appearance.get', payload: { id: '../evil' } });
+  assert.deepEqual(badIdRes, { reqId: 'ap-get-bad', result: { ok: false, error: 'invalid_wallpaper_id' } });
+
+  const badUploadRes = await dispatchRpc({
+    reqId: 'ap-up-bad',
+    action: 'studio.appearance.upload',
+    payload: { dataUrl: 'data:text/html;base64,PGgxPmhpPC9oMT4=' },
+  });
+  assert.deepEqual(badUploadRes, { reqId: 'ap-up-bad', result: { ok: false, error: 'invalid_data_url' } });
+
+  // 5. STATE_REGISTRY registers wallpapers directory as active under appearance-service.mjs
+  const wpState = STATE_REGISTRY.find((entry) => entry.name === 'wallpapers');
+  assert.ok(wpState, 'STATE_REGISTRY must declare wallpapers dir');
+  assert.equal(wpState.kind, 'dir');
+  assert.equal(wpState.status, 'active');
+  assert.equal(wpState.owner, 'studio/daemon/appearance-service.mjs');
+});

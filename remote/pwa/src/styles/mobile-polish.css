@@ -104,7 +104,7 @@
   .rc-branch-pill{display:inline-block;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .rc-readonly-banner{padding:5px 14px;font-size:11px;line-height:1.35;background:color-mix(in srgb,var(--rc-blue) 6%,var(--rc-bg));border-bottom:1px solid var(--rc-border)}
   .rc-timeline{padding:14px 16px 24px;gap:16px;background:var(--rc-bg)}
-  .rc-step[data-role="assistant"]{max-width:100%;width:100%;background:transparent;border:none;box-shadow:none;border-radius:0;padding:2px 0 4px;gap:10px;& .rc-md{font-size:15px;line-height:1.75;gap:9px}& .rc-step-foot{justify-content:flex-start;gap:10px;padding-top:2px}}
+  .rc-step[data-role="assistant"]{padding:2px 0 4px;gap:10px;& .rc-md{font-size:15px;line-height:1.75;gap:9px}& .rc-step-foot{justify-content:flex-start;gap:10px;padding-top:2px}}
   .rc-step[data-role="user"]{max-width:82%;border-radius:20px 20px 6px 20px;padding:10px 14px 8px;gap:3px}
   :is(.rc-step[data-role="tool"],.rc-step[data-role="system"]){width:100%;background:var(--rc-surface);border-radius:12px;padding:9px 12px;gap:6px}
   .rc-step-head{font-size:11px}
@@ -187,8 +187,10 @@
 .rc-viewer-chips{flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px}
 .rc-viewer-body{flex:1 1 auto;overflow-y:auto;padding:12px 14px 28px;gap:10px}
 .rc-viewer-meta-row,.rc-viewer-subhead{align-items:center;gap:8px;flex-wrap:wrap}
-.rc-viewer-meta-row{justify-content:space-between}
-.rc-viewer-repo-head{gap:2px}
+.rc-viewer-meta-row{justify-content:space-between;& .rc-dock-group{min-width:0;max-width:100%;flex-wrap:wrap}}
+.rc-viewer-meta-row .rc-btn,.rc-viewer-subhead .rc-btn{white-space:nowrap;flex-shrink:0}
+.rc-viewer-proj-select{width:auto;min-width:0;max-width:min(170px,46vw);flex:1 1 auto;min-height:30px;padding:0 8px;font-size:12px}
+.rc-viewer-repo-head{gap:2px;min-width:0;flex:1 1 160px}
 .rc-viewer-filepath{font-size:12px;word-break:break-all}
 .rc-viewer-warn{font-size:12px;padding:6px 10px;border-radius:8px;border:1px solid color-mix(in srgb,var(--rc-amber) 40%,transparent);background:var(--rc-amber-soft);color:var(--rc-amber)}
 .rc-viewer-md{padding:10px 12px;border-radius:10px;border:1px solid var(--rc-border);background:var(--rc-surface)}
@@ -198,8 +200,11 @@
 .rc-viewer-file-path{flex:1 1 auto;font-size:12px}
 .rc-viewer-file-stat{flex:0 0 auto;font-family:var(--rc-mono);font-size:11px;color:var(--rc-muted)}
 .rc-viewer-commit-subj{flex:1 1 auto;font-size:13px;font-weight:500}
-.rc-diff-code{border-radius:8px;border:1px solid var(--rc-border);background:var(--rc-surface);font-family:var(--rc-mono);font-size:11.5px;line-height:1.5;padding:6px 0}
-.rc-diff-line{&.is-add{background:#34d39924;color:var(--rc-diff-add-fg,#146c43)}&.is-del{background:#f8717124;color:var(--rc-diff-del-fg,#b42318)}&.is-hunk{background:#60a5fa1f;color:var(--rc-diff-hunk-fg,#1d4ed8);font-weight:600}&.is-meta{color:var(--rc-muted)}}
+.rc-diff-code{flex-shrink:0;max-width:100%;overflow-x:auto;border-radius:8px;border:1px solid var(--rc-border);background:var(--rc-surface);font-family:var(--rc-mono);font-size:11.5px;line-height:1.5;padding:6px 0;&[data-wrap="true"] .rc-diff-line{white-space:pre-wrap;word-break:break-word;min-width:0}}
+.rc-diff-line{display:flex;align-items:baseline;padding:0 10px;white-space:pre;min-width:max-content;&.is-add{background:#34d39924;color:var(--rc-diff-add-fg,#146c43)}&.is-del{background:#f8717124;color:var(--rc-diff-del-fg,#b42318)}&.is-hunk{background:#60a5fa1f;color:var(--rc-diff-hunk-fg,#1d4ed8);font-weight:600}&.is-meta{color:var(--rc-muted)}}
+.rc-diff-ln{flex:0 0 42px;text-align:right;padding-right:10px;color:color-mix(in srgb,var(--rc-muted) 68%,transparent);user-select:none;font-size:10.5px;font-variant-numeric:tabular-nums}
+.rc-diff-text{flex:1 1 auto;min-width:0}
+.rc-diff-wrap-btn{margin-left:auto;&[aria-pressed="true"]{background:var(--rc-accent-soft);color:var(--rc-accent);border-color:color-mix(in srgb,var(--rc-accent) 40%,var(--rc-border))}}
 @media (max-width:959px){.rc-viewer-backdrop{align-items:flex-end}.rc-viewer-sheet{width:100%;height:88%;border-left:0;border-top:1px solid var(--rc-border);border-radius:16px 16px 0 0}}
 
 /* Slim Scrollbars */

@@ -97,15 +97,17 @@ test('studioPrefs syncs data-agy-quota-display and desktop quota views update li
     assert.ok(pop);
     assert.match(pop.innerHTML, /套餐使用限额/);
     assert.match(pop.innerHTML, /<span class="ag-qp-pct">30%<\/span>/);
-    assert.match(pop.innerHTML, /width:30\.0%/);
+    assert.match(pop.innerHTML, /width:\s*30(?:\.0)?%/);
     assert.match(mq.formatRingQuotaSummary(sampleGroups), /5h 30%/);
 
     ov.renderOverviewPanel(true);
     const ovEl = dom.window.document.getElementById('ag-claude-ov-sections');
     assert.match(ovEl.innerHTML, /30% 已用/);
-    assert.match(ovEl.innerHTML, /width:95\.0%;background:#DC2626/);
+    assert.match(ovEl.innerHTML, /width:\s*95(?:\.0)?%;\s*background:\s*(?:#DC2626|rgb\(220,\s*38,\s*38\))/i);
     assert.match(ovEl.innerHTML, /<span class="ag-ov-mini-pct">95%<\/span>/);
-    const usedLitSegs = (ovEl.innerHTML.match(/class="ag-ov-seg" style="background:var\(--ag-ov-blue/g) || []).length;
+    const usedLitSegs = [...ovEl.querySelectorAll('.ag-ov-seg')].filter((el) =>
+      String(el.style.background || el.getAttribute('style') || '').includes('var(--ag-ov-blue')
+    ).length;
     assert.equal(usedLitSegs, 6);
 
     // 2. Switch to 'remaining' mode via studioPrefs.patch -> live DOM update
@@ -115,14 +117,16 @@ test('studioPrefs syncs data-agy-quota-display and desktop quota views update li
 
     assert.match(pop.innerHTML, /套餐可用额度/);
     assert.match(pop.innerHTML, /<span class="ag-qp-pct">70% 可用<\/span>/);
-    assert.match(pop.innerHTML, /width:70\.0%/);
+    assert.match(pop.innerHTML, /width:\s*70(?:\.0)?%/);
     assert.match(mq.formatRingQuotaSummary(sampleGroups), /5h 70%可用/);
 
     assert.match(ovEl.innerHTML, /70% 可用/);
-    const remLitSegs = (ovEl.innerHTML.match(/class="ag-ov-seg" style="background:var\(--ag-ov-blue/g) || []).length;
+    const remLitSegs = [...ovEl.querySelectorAll('.ag-ov-seg')].filter((el) =>
+      String(el.style.background || el.getAttribute('style') || '').includes('var(--ag-ov-blue')
+    ).length;
     assert.equal(remLitSegs, 14);
     // Low remaining (5% left = 95% used) keeps red severity warning color while showing 5% bar
-    assert.match(ovEl.innerHTML, /width:5\.0%;background:#DC2626/);
+    assert.match(ovEl.innerHTML, /width:\s*5(?:\.0)?%;\s*background:\s*(?:#DC2626|rgb\(220,\s*38,\s*38\))/i);
     assert.match(ovEl.innerHTML, /<span class="ag-ov-mini-pct">5%<\/span>/);
   } finally {
     ov.dispose();
@@ -255,8 +259,8 @@ test('tri-pool quota: replaces Claude / GPT with Claude and integrates official 
     );
     assert.equal(pop.querySelector('.ag-qp-tab[data-active="true"]')?.textContent.trim(), 'GPT (Plus)');
     assert.match(pop.innerHTML, /#10A37F|rgb\(16,\s*163,\s*127\)/i);
-    assert.match(pop.innerHTML, /width:20\.0%/);
-    assert.match(pop.innerHTML, /width:35\.0%/);
+    assert.match(pop.innerHTML, /width:\s*20(?:\.0)?%/);
+    assert.match(pop.innerHTML, /width:\s*35(?:\.0)?%/);
 
     ovEn.renderOverviewPanel(true);
     const ovEl = dom.window.document.getElementById('ag-claude-ov-sections');

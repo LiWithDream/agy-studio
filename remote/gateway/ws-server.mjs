@@ -300,7 +300,17 @@ export function createWsServer({
       client.welcomeBufferDropped = 0;
       authenticatedClients.add(client);
       activateTapIfNeeded();
-      const items = ring.filter((it) => it.seq > lastSeq && it.seq <= seq0);
+      const rawItems = ring.filter((it) => it.seq > lastSeq && it.seq <= seq0);
+      const items = [];
+      for (const it of rawItems) {
+        if (client.watcherOnly && it.kind === 'summaries' && client.watcherConvoSigs) {
+          const filtered = filterSummariesDeltaForWatcher(it.data, client.watcherConvoSigs);
+          if (!filtered) continue;
+          items.push({ ...it, data: filtered });
+          continue;
+        }
+        items.push(it);
+      }
       let health = null;
       if (udsClient) {
         try {
@@ -445,6 +455,7 @@ export function createWsServer({
       closed: false,
       cleanedUp: false,
       authenticated: false,
+      initialSyncComplete: false,
       bufferingWelcome: false,
       welcomeBuffer: [],
       welcomeBufferOverflow: false,
@@ -514,16 +525,42 @@ export function createWsServer({
       close(code = 1000, reason = '') {
         if (client.closed) return;
         client.closed = true;
+        cleanupClient();
+        const destroySocket = () => {
+          try {
+            if (!socket.destroyed) socket.destroy();
+          } catch {}
+        };
         if (!closeSent && !socket.destroyed && socket.writable) {
           closeSent = true;
+          let finalized = false;
+          const finalize = () => {
+            if (finalized) return;
+            finalized = true;
+            clearTimeout(destroyTimer);
+            destroySocket();
+          };
+          const destroyTimer = setTimeout(finalize, 250);
+          destroyTimer.unref?.();
+          socket.once('close', () => clearTimeout(destroyTimer));
           try {
-            socket.write(encodeWsFrame(0x8, encodeClosePayload(code, reason)));
-          } catch {}
+            socket.write(encodeWsFrame(0x8, encodeClosePayload(code, reason)), () => {
+              if (finalized || socket.destroyed) {
+                finalize();
+                return;
+              }
+              try {
+                socket.end(finalize);
+              } catch {
+                finalize();
+              }
+            });
+          } catch {
+            finalize();
+          }
+          return;
         }
-        cleanupClient();
-        try {
-          socket.destroy();
-        } catch {}
+        destroySocket();
       },
     };
 
@@ -540,6 +577,10 @@ export function createWsServer({
     function cleanupClient() {
       if (client.cleanedUp) return;
       client.cleanedUp = true;
+      client.initialSyncComplete = false;
+      rxBuf = Buffer.alloc(0);
+      fragChunks = null;
+      fragBytes = 0;
       clearTimeout(helloTimer);
       client.bufferingWelcome = false;
       client.welcomeBuffer = [];
@@ -564,6 +605,7 @@ export function createWsServer({
     }
 
     async function onTextFrame(utf8Text) {
+      if (client.closed) return;
       let parsed;
       try {
         parsed = JSON.parse(utf8Text);
@@ -596,17 +638,24 @@ export function createWsServer({
         client.watcherOnly = Boolean(res.watcherOnly);
         client.companionCapable =
           Array.isArray(parsed.capabilities) && parsed.capabilities.includes('companion_rpc');
-        await sendInitialSync(client, { lastSeq: res.lastSeq, lastEpoch: res.lastEpoch });
+        try {
+          await sendInitialSync(client, { lastSeq: res.lastSeq, lastEpoch: res.lastEpoch });
+          if (!client.closed) client.initialSyncComplete = true;
+        } catch {
+          client.close(1011, 'initial_sync_failed');
+        }
         return;
       }
 
+      if (client.closed || !client.initialSyncComplete) return;
       await handleAuthenticatedMessage(client, parsed);
     }
 
     let processing = Promise.resolve();
     function enqueueTextFrame(text) {
+      if (client.closed) return;
       client.markAlive();
-      if (client.authenticated) {
+      if (client.authenticated && client.initialSyncComplete) {
         let parsed = null;
         try {
           parsed = JSON.parse(text);
@@ -658,7 +707,7 @@ export function createWsServer({
           }
         }
       }
-      processing = processing.then(() => onTextFrame(text)).catch(() => {});
+      processing = processing.then(() => (client.closed ? undefined : onTextFrame(text))).catch(() => {});
     }
 
     function consumeFrames() {

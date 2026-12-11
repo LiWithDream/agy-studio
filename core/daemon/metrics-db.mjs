@@ -2,19 +2,17 @@
  * 4. Read-Only SQLite & Protobuf Conversation Metrics Engine
  */
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import {
   DB_FILE_RE,
-  DatabaseSync,
   UUID_RE,
-  isUncPath,
   setBounded
 } from './env.mjs';
 import { getActiveConfig } from './prefs-bundle.mjs';
 import { extractLatestStepPlanFromOpenDb } from './remote/disk-fallback.mjs';
 
 import { parseProtoFieldsLast as parseProto, readUtf8 } from '../shared/proto-wire.mjs';
+import { getDatabaseSync, withReadOnlyDb } from '../shared/sqlite.mjs';
 
 function fmtTok(n) {
   const v = Number(n) || 0;
@@ -45,43 +43,6 @@ function getDbStatByPath(dbPath) {
     };
   } catch {
     return null;
-  }
-}
-
-let tmpSeq = 0;
-function withReadOnlyDb(dbPath, timeoutMs, fn) {
-  if (!isUncPath(dbPath)) {
-    const db = new DatabaseSync(dbPath, { readOnly: true, timeout: timeoutMs });
-    try {
-      return fn(db);
-    } finally {
-      try {
-        db.close();
-      } catch {}
-    }
-  }
-  tmpSeq = (tmpSeq + 1) % 100000;
-  const tmpBase = path.join(os.tmpdir(), `ac-wsl-sqlite-${process.pid}-${Date.now()}-${tmpSeq}.db`);
-  let tmpDb = null;
-  try {
-    fs.copyFileSync(dbPath, tmpBase);
-    const walPath = `${dbPath}-wal`;
-    if (fs.existsSync(walPath)) {
-      try {
-        fs.copyFileSync(walPath, `${tmpBase}-wal`);
-      } catch {}
-    }
-    tmpDb = new DatabaseSync(tmpBase, { readOnly: true, timeout: timeoutMs });
-    return fn(tmpDb);
-  } finally {
-    try {
-      tmpDb?.close();
-    } catch {}
-    for (const sfx of ['', '-wal', '-shm']) {
-      try {
-        fs.rmSync(`${tmpBase}${sfx}`, { force: true });
-      } catch {}
-    }
   }
 }
 
@@ -151,7 +112,7 @@ async function getDbStatByPathAsync(dbPath) {
 }
 
 function readTrajectoryMetaFromDb(dbPath) {
-  return withReadOnlyDb(dbPath, 20, (db) => {
+  return withReadOnlyDb(dbPath, (db) => {
     const row = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get();
     if (!row?.data) return { hasMeta: false, parentId: '', rootId: '' };
     const meta = parseProto(row.data);
@@ -160,7 +121,7 @@ function readTrajectoryMetaFromDb(dbPath) {
       parentId: readUtf8(meta.get(5)).trim(),
       rootId: readUtf8(meta.get(6)).trim()
     };
-  });
+  }, { timeoutMs: 20, tempCopyFallback: 'unc' });
 }
 
 function getOrCreateDirState(conversationsDir) {
@@ -208,7 +169,7 @@ function rebuildDirIndices(dirState) {
 }
 
 export function scheduleLineageDirScan(conversationsDir, opts = {}) {
-  if (!DatabaseSync || !conversationsDir) return Promise.resolve(null);
+  if (!getDatabaseSync() || !conversationsDir) return Promise.resolve(null);
   const dirState = getOrCreateDirState(conversationsDir);
   if (dirState.inFlight) {
     if (opts && (opts.force || opts.readMetaFn || opts.retryTtlMs !== undefined || opts.chunkSize !== undefined)) {
@@ -412,14 +373,14 @@ export function getLineageStateForTest(conversationsDir) {
 }
 
 function readSummaryParentEdges(conversationsDir, precomputedStat = undefined) {
-  if (!DatabaseSync || !conversationsDir) return new Map();
+  if (!getDatabaseSync() || !conversationsDir) return new Map();
   const sumDbPath = path.join(path.dirname(conversationsDir), 'conversation_summaries.db');
   const info = precomputedStat !== undefined ? precomputedStat : getDbStatByPath(sumDbPath);
   if (!info) return new Map();
   const cached = summaryLineageCache.get(sumDbPath);
   if (cached && cached.sig === info.sig) return cached.byParent;
   try {
-    const byParent = withReadOnlyDb(sumDbPath, 30, (db) => {
+    const byParent = withReadOnlyDb(sumDbPath, (db) => {
       const map = new Map();
       const rows = db
         .prepare(
@@ -438,7 +399,7 @@ function readSummaryParentEdges(conversationsDir, precomputedStat = undefined) {
         s.add(cid);
       }
       return map;
-    });
+    }, { timeoutMs: 30, tempCopyFallback: 'unc' });
     setBounded(summaryLineageCache, sumDbPath, { sig: info.sig, byParent }, 16);
     return byParent;
   } catch {
@@ -458,7 +419,7 @@ function getMergedParentChildren(parentId, dirByParent, summaryEdges) {
 }
 
 function getDescendantIds(cascadeId, conversationsDir, sumDbStat = undefined) {
-  if (!DatabaseSync || !conversationsDir) return [];
+  if (!getDatabaseSync() || !conversationsDir) return [];
   const dirState = getOrCreateDirState(conversationsDir);
   const summaryEdges = readSummaryParentEdges(conversationsDir, sumDbStat);
 
@@ -500,7 +461,7 @@ function readChildMetrics(childId, conversationsDir) {
   const cached = childScalarCache.get(dbPath);
   if (cached && cached.sig === info.sig) return cached;
   try {
-    const entry = withReadOnlyDb(dbPath, 30, (db) => {
+    const entry = withReadOnlyDb(dbPath, (db) => {
       const rows = db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx ASC').all();
       let calls = 0;
       let totalIn = 0;
@@ -516,7 +477,7 @@ function readChildMetrics(childId, conversationsDir) {
         }
       }
       return { sig: info.sig, hasData: calls > 0, calls, totalIn, totalCache, totalOut };
-    });
+    }, { timeoutMs: 30, tempCopyFallback: 'unc' });
     setBounded(childScalarCache, dbPath, entry, 256);
     return entry;
   } catch {
@@ -558,14 +519,14 @@ function parseRawSummarySubagentMeta(rawSummary) {
 }
 
 function readSubagentSummaries(descendantIds, conversationsDir, precomputedStat = undefined) {
-  if (!DatabaseSync || !Array.isArray(descendantIds) || !descendantIds.length || !conversationsDir) return [];
+  if (!getDatabaseSync() || !Array.isArray(descendantIds) || !descendantIds.length || !conversationsDir) return [];
   const sumDbPath = path.join(path.dirname(conversationsDir), 'conversation_summaries.db');
   const info = precomputedStat !== undefined ? precomputedStat : getDbStatByPath(sumDbPath);
   if (!info) return [];
   const ids = descendantIds.slice(0, 64).filter((id) => UUID_RE.test(String(id || '')));
   if (!ids.length) return [];
   try {
-    return withReadOnlyDb(sumDbPath, 30, (db) => {
+    return withReadOnlyDb(sumDbPath, (db) => {
       const cols = new Set(db.prepare('PRAGMA table_info(conversation_summaries)').all().map((c) => c.name));
       const selectCols = [
         'conversation_id',
@@ -600,14 +561,14 @@ function readSubagentSummaries(descendantIds, conversationsDir, precomputedStat 
           lastModifiedMs: parseSummaryTimestampMs(lastModifiedTime)
         };
       });
-    });
+    }, { timeoutMs: 30, tempCopyFallback: 'unc' });
   } catch {
     return [];
   }
 }
 
 export function parseConversationMetrics(cascadeId, conversationsDir) {
-  if (!DatabaseSync || !cascadeId || !UUID_RE.test(cascadeId) || !conversationsDir) return null;
+  if (!getDatabaseSync() || !cascadeId || !UUID_RE.test(cascadeId) || !conversationsDir) return null;
   const dbPath = path.join(conversationsDir, `${cascadeId}.db`);
   const statInfo = getDbStatByPath(dbPath);
   if (!statInfo) return { cascadeId, hasData: false };
@@ -683,7 +644,7 @@ export function parseConversationMetrics(cascadeId, conversationsDir) {
   };
 
   try {
-    const dbRes = withReadOnlyDb(dbPath, 150, (db) => {
+    const dbRes = withReadOnlyDb(dbPath, (db) => {
       const rows = db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx ASC').all();
       if (!rows.length) {
         let latestStepPlan = null;
@@ -720,7 +681,7 @@ export function parseConversationMetrics(cascadeId, conversationsDir) {
         latestStepPlan = null;
       }
       return { empty: false, rows, userStepsCount, rawTurnSteps, compactionCount, latestStepPlan };
-    });
+    }, { timeoutMs: 150, tempCopyFallback: 'unc' });
 
     if (dbRes.empty) {
       const emptyPayload = {

@@ -32,3 +32,12 @@ async function handleUpdate(action, payload) {
 for (const name of ['studio.version.get', 'studio.update.check', 'studio.update.start', 'studio.update.get']) {
   defineServiceRpc(name, handleUpdate);
 }
+
+async function handleAppearance(action, payload) {
+  const { handleAppearanceRpc } = await import('../../../../studio/daemon/appearance-service.mjs');
+  return handleAppearanceRpc(action, payload);
+}
+
+for (const name of ['studio.appearance.get', 'studio.appearance.upload', 'studio.appearance.clear']) {
+  defineServiceRpc(name, handleAppearance);
+}

@@ -255,9 +255,25 @@ export function createOverviewDigestRuntime({ studioPrefs } = {}) {
 
   const recentlyArchivedUntil = new Map();
   const recentlyRemovedWtUntil = new Map();
+  const digestCacheByKey = new Map();
   const localDismissedFps = new Set();
   const uncheckedChatIds = new Set();
   const expandedSections = new Set();
+
+  const storeDigest = (key, data, ts = Date.now()) => {
+    digestData = data;
+    lastFetchedKey = key;
+    pruneLocalStale();
+    pruneLocalWorktree('');
+    lastFetchTs = ts;
+    if (key) {
+      if (digestCacheByKey.has(key)) digestCacheByKey.delete(key);
+      digestCacheByKey.set(key, { data: digestData, ts });
+      while (digestCacheByKey.size > 16) {
+        digestCacheByKey.delete(digestCacheByKey.keys().next().value);
+      }
+    }
+  };
 
   const isEnabled = () => studioPrefs?.get?.()?.maintenanceDigestEnabled !== false;
 
@@ -444,7 +460,15 @@ export function createOverviewDigestRuntime({ studioPrefs } = {}) {
   }
 
   function getRenderState(ctx = resolveActiveContext(), now = Date.now()) {
-    if (!isEnabled() || !digestData || digestData.ok === false || digestData.enabled === false || digestData.snoozed) {
+    const reqKey = `${ctx?.repoRoot || ''}|${ctx?.cid || ''}`;
+    if (
+      !isEnabled() ||
+      !digestData ||
+      (lastFetchedKey && reqKey && lastFetchedKey !== reqKey) ||
+      digestData.ok === false ||
+      digestData.enabled === false ||
+      digestData.snoozed
+    ) {
       return { show: false, normalized: null, undoBannerVisible: false, hasPersistedUndo: false, undoOnly: false };
     }
     const normalized = normalizeDigest(digestData, ctx, now);
@@ -727,16 +751,15 @@ export function createOverviewDigestRuntime({ studioPrefs } = {}) {
   }
 
   async function refreshAfterMutation(extra = null) {
+    digestCacheByKey.clear();
     const ctx = resolveActiveContext();
     const key = `${ctx.repoRoot}|${ctx.cid}`;
     const refreshed = await desktopRpc.maintenance.digest.refresh(buildScopePayload(ctx, { force: true, ...(extra || {}) }));
     if (disposed) return;
+    const curCtx = resolveActiveContext();
+    if (`${curCtx.repoRoot}|${curCtx.cid}` !== key) return;
     if (refreshed?.ok) {
-      digestData = refreshed;
-      lastFetchedKey = key;
-      pruneLocalStale();
-      pruneLocalWorktree('');
-      lastFetchTs = Date.now();
+      storeDigest(key, refreshed);
       sync();
     } else {
       await fetchDigest(true, ctx);
@@ -799,13 +822,16 @@ export function createOverviewDigestRuntime({ studioPrefs } = {}) {
       const fp = String(triggerEl?.getAttribute('data-fp') || '').trim();
       if (!fp) return;
       localDismissedFps.add(fp);
+      digestCacheByKey.clear();
       sync();
       if (desktopRpc.isAvailable()) {
         const ctx = resolveActiveContext();
         const key = `${ctx.repoRoot}|${ctx.cid}`;
         desktopRpc.maintenance.item.dismiss({ fingerprint: fp, ...buildScopePayload(ctx) }).then((res) => {
-          if (!disposed && res?.digest?.ok) {
-            digestData = res.digest; lastFetchedKey = key; pruneLocalStale(); pruneLocalWorktree(''); lastFetchTs = Date.now(); sync();
+          const curCtx = resolveActiveContext();
+          if (!disposed && `${curCtx.repoRoot}|${curCtx.cid}` === key && res?.digest?.ok) {
+            storeDigest(key, res.digest);
+            sync();
           }
         }).catch(() => {});
       }
@@ -821,6 +847,9 @@ export function createOverviewDigestRuntime({ studioPrefs } = {}) {
       if (receiptId) localClearedReceiptId = receiptId;
       if (digestData && typeof digestData === 'object') {
         digestData = { ...digestData, undoReceipt: null };
+        if (lastFetchedKey && digestCacheByKey.has(lastFetchedKey)) {
+          digestCacheByKey.set(lastFetchedKey, { data: digestData, ts: lastFetchTs || Date.now() });
+        }
       }
       if (desktopRpc.isAvailable() && (repoRoot || rcpt?.id)) {
         desktopRpc.maintenance.receipt.record({
@@ -850,9 +879,16 @@ export function createOverviewDigestRuntime({ studioPrefs } = {}) {
         if (disposed) return;
         if (!res?.ok) { setStatus(mapWorktreeError(res?.reason || res?.error, res)); return; }
         pruneLocalWorktree(wtKey);
+        digestCacheByKey.clear();
         setStatus(L(`已清理工作树 ${branch || basenameOfPath(worktreePath)}`, `Removed worktree ${branch || basenameOfPath(worktreePath)}`));
         if (res.digest?.ok) {
-          digestData = res.digest; lastFetchedKey = `${ctx.repoRoot}|${ctx.cid}`; pruneLocalStale(); pruneLocalWorktree(wtKey); lastFetchTs = Date.now(); sync();
+          const key = `${ctx.repoRoot}|${ctx.cid}`;
+          const curCtx = resolveActiveContext();
+          if (`${curCtx.repoRoot}|${curCtx.cid}` === key) {
+            storeDigest(key, res.digest);
+            pruneLocalWorktree(wtKey);
+            sync();
+          }
         } else {
           await refreshAfterMutation();
         }
@@ -1057,12 +1093,11 @@ export function createOverviewDigestRuntime({ studioPrefs } = {}) {
       .get(buildScopePayload(ctx))
       .then((res) => {
         if (disposed || seq !== fetchSeq) return res;
+        const curCtx = resolveActiveContext();
+        const curKey = `${curCtx.repoRoot}|${curCtx.cid}`;
+        if (curKey !== key || (activeContextKey !== null && activeContextKey !== key)) return res;
         if (res && res.ok) {
-          digestData = res;
-          lastFetchedKey = key;
-          pruneLocalStale();
-          pruneLocalWorktree('');
-          lastFetchTs = Date.now();
+          storeDigest(key, res);
         }
         return res;
       })
@@ -1080,14 +1115,25 @@ export function createOverviewDigestRuntime({ studioPrefs } = {}) {
     const ctx = resolveActiveContext();
     const nextKey = `${ctx.repoRoot}|${ctx.cid}`;
     const contextChanged = activeContextKey !== null && nextKey !== activeContextKey;
-    const repoChanged = activeContextKey !== null && ctx.repoRoot !== activeRepoRoot;
     if (contextChanged) {
+      fetchSeq += 1;
+      fetchInFlight = false;
+      inFlightKey = '';
       activeContextKey = nextKey;
       activeRepoRoot = ctx.repoRoot;
       expandedSections.clear();
       otherWorkspacesOpen = false;
       statusText = '';
-      if (repoChanged) { digestData = null; lastFetchedKey = ''; }
+      const cached = digestCacheByKey.get(nextKey);
+      if (cached && now - cached.ts < CACHE_TTL_MS) {
+        digestData = cached.data;
+        lastFetchedKey = nextKey;
+        lastFetchTs = cached.ts;
+      } else {
+        digestData = null;
+        lastFetchedKey = '';
+        lastFetchTs = 0;
+      }
     } else if (activeContextKey === null) {
       activeContextKey = nextKey;
       activeRepoRoot = ctx.repoRoot;
@@ -1096,7 +1142,8 @@ export function createOverviewDigestRuntime({ studioPrefs } = {}) {
     if (getRenderState(ctx, now).show) { anchorCardInSections(sections); renderCard(ctx); }
     else { removeCardElement(); }
 
-    if (contextChanged || !digestData || now - lastFetchTs >= CACHE_TTL_MS) fetchDigest(contextChanged, ctx);
+    const needsFetch = !digestData || lastFetchedKey !== nextKey || now - lastFetchTs >= CACHE_TTL_MS;
+    if (needsFetch) fetchDigest(contextChanged || lastFetchedKey !== nextKey, ctx);
   }
 
   const offStudioPrefs = studioPrefs?.subscribe?.((nextPrefs) => {
@@ -1136,7 +1183,7 @@ export function createOverviewDigestRuntime({ studioPrefs } = {}) {
   function sync() { if (!disposed) write(null, read(null)); }
   function dispose() {
     if (disposed) return;
-    disposed = true; clearUndoBanner(); offStudioPrefs?.();
+    disposed = true; fetchSeq += 1; digestCacheByKey.clear(); clearUndoBanner(); offStudioPrefs?.();
     window.removeEventListener('agy:overview-rendered', onOverviewRendered); removeCardElement();
   }
 

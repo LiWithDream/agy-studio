@@ -19,12 +19,13 @@ import {
   computeSettingsDrawerTopInset,
   createGearIcon,
 } from './settings/constants.mjs';
-import { bindSettingsRootEvents, loadAiSuggestionsConfigIfNeeded, loadCodexStatusIfNeeded, loadGitWorkflowStatusIfNeeded, loadRemoteControlStatusIfNeeded, loadStudioVersionInfoIfNeeded, stopUpdateStatusPolling } from './settings/events.mjs';
+import { bindSettingsRootEvents, loadAiSuggestionsConfigIfNeeded, loadAppearancePresetsIfNeeded, loadCodexStatusIfNeeded, loadGitWorkflowStatusIfNeeded, loadRemoteControlStatusIfNeeded, loadStudioVersionInfoIfNeeded, stopUpdateStatusPolling } from './settings/events.mjs';
 import { createFxPreviewController } from './settings/preview.mjs';
 import { getViewMeta, renderSettingsHeader, renderSettingsViewBody } from './settings/views.mjs';
 
 export function createStudioSettingsRuntime({
   studioPrefs,
+  appearance = null,
   mountEffortBar,
   mountOrchestratorSwitch,
   motionThemes,
@@ -315,10 +316,12 @@ export function createStudioSettingsRuntime({
     loadRemoteControlStatusIfNeeded(state, cur.view, () => renderActiveHost(true));
     loadStudioVersionInfoIfNeeded(state, cur.view, () => renderActiveHost(true));
     loadCodexStatusIfNeeded(state, cur.view, () => renderActiveHost(true));
+    loadAppearancePresetsIfNeeded(state, cur.view, appearance, () => renderActiveHost(true));
     const meta = getViewMeta(cur.view, L);
     const doc = root.ownerDocument;
     const viewCtx = {
       studioPrefs,
+      appearance,
       state,
       L,
       renderCapsulePreview: fxController.renderCapsulePreview,
@@ -378,6 +381,7 @@ export function createStudioSettingsRuntime({
   function bindRootEvents(root) {
     bindSettingsRootEvents(root, {
       studioPrefs,
+      appearance,
       state,
       pushView,
       popView,

@@ -306,8 +306,9 @@ export function createAuthManager({
     }
 
     if (challenge.clientKey && challenge.clientKey !== normalizedKey) {
-      const f = recordFailure(normalizedKey, 'challenge_client_mismatch');
-      audit?.append('ws_auth_failed', { reason: 'challenge_client_mismatch', clientKey: normalizedKey, deviceId, failedCount: f.count });
+      // Nonce itself was valid, unexpired, and already consumed above; reject to prevent cross-client replay
+      // without burning brute-force lockout budget on legitimate mobile Wi-Fi/cellular IP handoffs.
+      audit?.append('ws_auth_failed', { reason: 'challenge_client_mismatch', clientKey: normalizedKey, deviceId });
       return { ok: false, error: 'invalid_or_expired_nonce' };
     }
 

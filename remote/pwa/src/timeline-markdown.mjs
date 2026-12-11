@@ -51,9 +51,20 @@ function findInlineDollarClose(line, openIdx) {
   if (openIdx + 1 >= line.length) return -1;
   const afterOpen = line[openIdx + 1];
   if (/\s/.test(afterOpen) || afterOpen === '$') return -1;
+  let braceDepth = 0;
   for (let j = openIdx + 1; j < line.length; j++) {
-    if (line[j] === '`') return -1;
-    if (line[j] !== '$' || isEscapedAt(line, j)) continue;
+    const ch = line[j];
+    if (ch === '`') return -1;
+    if (ch === '{' && !isEscapedAt(line, j)) {
+      braceDepth += 1;
+      continue;
+    }
+    if (ch === '}' && !isEscapedAt(line, j) && braceDepth > 0) {
+      braceDepth -= 1;
+      continue;
+    }
+    if (braceDepth > 0) continue;
+    if (ch !== '$' || isEscapedAt(line, j)) continue;
     if (line[j + 1] === '$') continue;
     if (/\s/.test(line[j - 1])) continue;
     const afterClose = line[j + 1] || '';
@@ -61,6 +72,72 @@ function findInlineDollarClose(line, openIdx) {
     return j;
   }
   return -1;
+}
+
+function buildBracketMatchMap(src) {
+  const map = new Map();
+  const stack = [];
+  for (let k = 0; k < src.length; k += 1) {
+    const c = src[k];
+    if (c === '\\') {
+      k += 1;
+      continue;
+    }
+    if (c === '\n') {
+      stack.length = 0;
+      continue;
+    }
+    if (c === '[') stack.push(k);
+    else if (c === ']' && stack.length > 0) map.set(stack.pop(), k);
+  }
+  return map;
+}
+
+function parseMarkdownLink(src, startIdx, closeBracket) {
+  if (closeBracket <= startIdx + 1 || src[closeBracket + 1] !== '(') return null;
+  const label = src.slice(startIdx + 1, closeBracket);
+  if (label.includes('\n')) return null;
+  const urlStart = closeBracket + 2;
+  let parenDepth = 0;
+  for (let j = urlStart; j < src.length; j += 1) {
+    const c = src[j];
+    if (/\s/.test(c)) return null;
+    if (c === '\\' && j + 1 < src.length) {
+      j += 1;
+      continue;
+    }
+    if (c === '(') {
+      parenDepth += 1;
+    } else if (c === ')') {
+      if (parenDepth === 0) {
+        if (j === urlStart) return null;
+        return { label, href: src.slice(urlStart, j), raw: src.slice(startIdx, j + 1), end: j + 1 };
+      }
+      parenDepth -= 1;
+    }
+  }
+  return null;
+}
+
+function parseInlineCodeSpan(src, startIdx) {
+  const tickLen = countRun(src, startIdx, '`');
+  const tickEnd = startIdx + tickLen;
+  let search = tickEnd;
+  while (search < src.length) {
+    const idx = src.indexOf('`', search);
+    if (idx === -1) return { matched: false, end: tickEnd };
+    const runLen = countRun(src, idx, '`');
+    const runEnd = idx + runLen;
+    if (runLen === tickLen) {
+      let text = src.slice(tickEnd, idx);
+      if (text.length >= 2 && text.startsWith(' ') && text.endsWith(' ') && /[^ ]/.test(text)) {
+        text = text.slice(1, -1);
+      }
+      return { matched: true, text, end: runEnd };
+    }
+    search = runEnd;
+  }
+  return { matched: false, end: tickEnd };
 }
 
 function findClosingLatexDelim(line, startIdx, delim) {
@@ -72,57 +149,7 @@ function findClosingLatexDelim(line, startIdx, delim) {
   return -1;
 }
 
-function matchInlineCodeSpan(src, pos) {
-  const tickLen = countRun(src, pos, '`');
-  const openEnd = pos + tickLen;
-  for (let k = openEnd; k < src.length; k += 1) {
-    if (src[k] !== '`') continue;
-    const runLen = countRun(src, k, '`');
-    if (runLen === tickLen) {
-      let content = src.slice(openEnd, k);
-      if (content.length >= 2 && content[0] === ' ' && content[content.length - 1] === ' ' && /[^ ]/.test(content)) {
-        content = content.slice(1, -1);
-      }
-      return { content, end: k + runLen };
-    }
-    k += runLen - 1;
-  }
-  return { content: null, end: openEnd };
-}
-
-function matchMarkdownLink(src, pos) {
-  let depth = 0;
-  let closeBracket = -1;
-  for (let k = pos + 1; k < src.length; k += 1) {
-    const c = src[k];
-    if (c === '\n') return null;
-    if (c === '\\') { k += 1; continue; }
-    if (c === '[') depth += 1;
-    else if (c === ']') {
-      if (depth === 0) { closeBracket = k; break; }
-      depth -= 1;
-    }
-  }
-  if (closeBracket <= pos + 1 || src[closeBracket + 1] !== '(') return null;
-  const urlStart = closeBracket + 2;
-  let parens = 0;
-  for (let k = urlStart; k < src.length; k += 1) {
-    const c = src[k];
-    if (c === '\n' || /\s/.test(c)) return null;
-    if (c === '\\' && /[()\\]/.test(src[k + 1] || '')) { k += 1; continue; }
-    if (c === '(') parens += 1;
-    else if (c === ')') {
-      if (parens === 0) {
-        const href = src.slice(urlStart, k);
-        return href ? { label: src.slice(pos + 1, closeBracket), href, raw: src.slice(pos, k + 1), end: k + 1 } : null;
-      }
-      parens -= 1;
-    }
-  }
-  return null;
-}
-
-function findEmphasisClose(src, pos, delimChar, delimLen) {
+function findEmphasisClose(src, pos, delimChar, delimLen, getLinkAt) {
   const startIdx = pos + delimLen;
   if (!src[startIdx] || /\s/.test(src[startIdx])) return null;
   let k = startIdx;
@@ -136,14 +163,14 @@ function findEmphasisClose(src, pos, delimChar, delimLen) {
       k = ce > k + 2 ? ce + 2 : k + 2;
       continue;
     }
-    if (c === '`') { k = matchInlineCodeSpan(src, k).end; continue; }
+    if (c === '`') { k = parseInlineCodeSpan(src, k).end; continue; }
     if (c === '$') {
       const isBlk = src[k + 1] === '$';
       const ce = isBlk ? findClosingLatexDelim(src, k + 2, '$$') : findInlineDollarClose(src, k);
       if (ce > k + (isBlk ? 2 : 1)) { k = ce + (isBlk ? 2 : 1); continue; }
     }
     if (c === '[') {
-      const lm = matchMarkdownLink(src, k);
+      const lm = getLinkAt(k);
       if (lm) { k = lm.end; continue; }
     }
     if (c === delimChar) {
@@ -164,7 +191,7 @@ function findEmphasisClose(src, pos, delimChar, delimLen) {
   return null;
 }
 
-function matchEmphasis(src, pos, delimChar) {
+function matchEmphasis(src, pos, delimChar, getLinkAt) {
   const openRun = countRun(src, pos, delimChar);
   const openEnd = pos + openRun;
   if (
@@ -177,7 +204,7 @@ function matchEmphasis(src, pos, delimChar) {
     return { match: null, skipTo: openEnd };
   }
   for (const len of openRun === 3 ? [3, 2, 1] : [openRun]) {
-    const found = findEmphasisClose(src, pos, delimChar, len);
+    const found = findEmphasisClose(src, pos, delimChar, len, getLinkAt);
     if (found?.inner) return { match: found, skipTo: openEnd };
   }
   return { match: null, skipTo: openEnd };
@@ -233,6 +260,20 @@ function appendInlineMarkdown(parent, line, depth = 0, mdOpts = null) {
   const src = String(line ?? '');
   let pos = 0;
   let plainStart = 0;
+  let bracketMap = null;
+  let hasLinkSyntax = null;
+
+  const getLinkAt = (idx) => {
+    if (hasLinkSyntax === false) return null;
+    if (hasLinkSyntax === null) {
+      const sep = src.indexOf('](');
+      hasLinkSyntax = sep !== -1 && src.indexOf(')', sep + 2) !== -1;
+      if (!hasLinkSyntax) return null;
+      bracketMap = buildBracketMatchMap(src);
+    }
+    const closeBracket = bracketMap.get(idx);
+    return closeBracket !== undefined ? parseMarkdownLink(src, idx, closeBracket) : null;
+  };
 
   const flushPlain = (endIdx) => {
     if (endIdx > plainStart) parent.appendChild(document.createTextNode(src.slice(plainStart, endIdx)));
@@ -273,10 +314,10 @@ function appendInlineMarkdown(parent, line, depth = 0, mdOpts = null) {
     }
 
     if (ch === '`') {
-      const codeSpan = matchInlineCodeSpan(src, pos);
-      if (codeSpan.content !== null) {
+      const codeSpan = parseInlineCodeSpan(src, pos);
+      if (codeSpan.matched) {
         flushPlain(pos);
-        parent.appendChild(el('code', { className: 'rc-md-code', text: codeSpan.content }));
+        parent.appendChild(el('code', { className: 'rc-md-code', text: codeSpan.text }));
         pos = codeSpan.end;
         plainStart = pos;
         continue;
@@ -285,7 +326,7 @@ function appendInlineMarkdown(parent, line, depth = 0, mdOpts = null) {
       continue;
     }
 
-    if ((ch === 'h' || ch === 'H') && BARE_URL_START_RE.test(src.slice(pos))) {
+    if ((ch === 'h' || ch === 'H') && (src[pos + 1] === 't' || src[pos + 1] === 'T')) {
       const m = BARE_URL_START_RE.exec(src.slice(pos));
       const cleanUrl = m ? trimTrailingUrlPunct(m[0]) : '';
       if (cleanUrl && cleanUrl.length >= 10) {
@@ -328,18 +369,18 @@ function appendInlineMarkdown(parent, line, depth = 0, mdOpts = null) {
     }
 
     if (ch === '[') {
-      const linkMatch = matchMarkdownLink(src, pos);
-      if (linkMatch) {
+      const link = getLinkAt(pos);
+      if (link) {
         flushPlain(pos);
-        appendLinkToken(parent, linkMatch.label, linkMatch.href, linkMatch.raw, mdOpts);
-        pos = linkMatch.end;
+        appendLinkToken(parent, link.label, link.href, link.raw, mdOpts);
+        pos = link.end;
         plainStart = pos;
         continue;
       }
     }
 
     if ((ch === '*' || ch === '_') && !isEscapedAt(src, pos)) {
-      const { match: emMatch, skipTo } = matchEmphasis(src, pos, ch);
+      const { match: emMatch, skipTo } = matchEmphasis(src, pos, ch, getLinkAt);
       if (emMatch) {
         flushPlain(pos);
         if (emMatch.delimLen === 3) {
@@ -405,7 +446,7 @@ function parseTableCells(line) {
       const runLen = countRun(inner, idx, '`');
       if (codeTickLen > 0) {
         if (runLen === codeTickLen) codeTickLen = 0;
-      } else if (matchInlineCodeSpan(inner, idx).content !== null) {
+      } else if (parseInlineCodeSpan(inner, idx).matched) {
         codeTickLen = runLen;
       }
       cur += inner.slice(idx, idx + runLen);
@@ -580,10 +621,10 @@ export function renderSafeMarkdown(text, mdOpts = null) {
       continue;
     }
 
-    const hdrMatch = /^\s*(#{1,4})\s+(.+)$/.exec(line);
+    const hdrMatch = /^\s*(#{1,6})\s+(.+)$/.exec(line);
     if (hdrMatch) {
       flushParagraph();
-      const lvl = Math.min(4, hdrMatch[1].length);
+      const lvl = hdrMatch[1].length;
       const h = el('div', { className: 'rc-md-h', 'data-level': String(lvl) });
       appendInlineMarkdown(h, hdrMatch[2], 0, mdOpts);
       root.appendChild(h);

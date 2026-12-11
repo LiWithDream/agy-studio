@@ -8,6 +8,8 @@
  *   5. bg-wait  : Other background wait / fallback when SQLite unavailable
  */
 
+import { h, strokeSvg } from '../core/dom-svg.mjs';
+
 export const RUNNING_SUBKIND_PRIORITY = Object.freeze({
   orbit: 5,
   subagent: 4,
@@ -56,6 +58,70 @@ export function renderRunningGlyphHtml(subkind) {
     return '<span class="ag-run-bg-dot" data-subkind="bg-wait" aria-hidden="true"></span>';
   }
   return '<span class="ag-folder-orbit" aria-hidden="true"></span>';
+}
+
+export function renderRunningGlyphEl(subkind, doc = null) {
+  const p = doc ? { doc } : {};
+  if (subkind === 'subagent') {
+    return h(
+      'span',
+      { ...p, className: 'ag-run-ico ag-run-ico-subagent', 'data-subkind': 'subagent', 'aria-hidden': 'true' },
+      strokeSvg(
+        12.5,
+        [
+          [
+            'g',
+            { class: 'ag-run-bot-body' },
+            ['path', { class: 'ag-run-bot-antenna', d: 'M8 2.5V5' }],
+            ['rect', { x: 3, y: 5, width: 10, height: 8, rx: 2 }],
+            ['path', { class: 'ag-run-bot-eyes', d: 'M6.2 8.8h.01M9.8 8.8h.01' }],
+            'M6.2 11h3.6',
+          ],
+        ],
+        { class: 'ag-run-svg', 'stroke-width': '1.45' },
+        '0 0 16 16',
+        doc
+      )
+    );
+  }
+  if (subkind === 'timer') {
+    return h(
+      'span',
+      { ...p, className: 'ag-run-ico ag-run-ico-timer', 'data-subkind': 'timer', 'aria-hidden': 'true' },
+      strokeSvg(
+        12,
+        [
+          ['circle', { cx: 8, cy: 8, r: 5.5 }],
+          ['path', { class: 'ag-run-clock-hour', d: 'M8 8l2.1 1.25' }],
+          ['path', { class: 'ag-run-clock-min', d: 'M8 8V5' }],
+        ],
+        { class: 'ag-run-svg', 'stroke-width': '1.5' },
+        '0 0 16 16',
+        doc
+      )
+    );
+  }
+  if (subkind === 'command') {
+    return h(
+      'span',
+      { ...p, className: 'ag-run-ico ag-run-ico-command', 'data-subkind': 'command', 'aria-hidden': 'true' },
+      strokeSvg(
+        12,
+        [
+          ['rect', { x: 2, y: 3, width: 12, height: 10, rx: 2 }],
+          ['path', { class: 'ag-run-term-prompt', d: 'M4.8 6.5L7 8.3l-2.2 1.8' }],
+          ['path', { class: 'ag-run-term-cursor', d: 'M8.3 10.2h2.8' }],
+        ],
+        { class: 'ag-run-svg', 'stroke-width': '1.5' },
+        '0 0 16 16',
+        doc
+      )
+    );
+  }
+  if (subkind === 'bg-wait') {
+    return h('span', { ...p, className: 'ag-run-bg-dot', 'data-subkind': 'bg-wait', 'aria-hidden': 'true' });
+  }
+  return h('span', { ...p, className: 'ag-folder-orbit', 'aria-hidden': 'true' });
 }
 
 function hasActiveChildInRedux(id, state) {

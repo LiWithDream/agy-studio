@@ -803,7 +803,7 @@ test('Remote boundary: convo.receipt is strictly read-only and ws-server blocks 
   assert.equal(isWsWriteMethod('landWorktreeFromReceipt'), false);
 
   const bridgeSrc = fs.readFileSync(path.join(REPO_ROOT, 'core', 'daemon', 'remote-bridge.mjs'), 'utf8');
-  assert.ok(bridgeSrc.includes("method === 'convo.receipt'"));
+  assert.ok(/'convo\.receipt'\s*:/.test(bridgeSrc));
   assert.equal(bridgeSrc.includes('landWorktreeFromReceipt'), false);
 
   const tmp = mkTmp();

@@ -9,6 +9,13 @@
  *   - `'semi'`: exposes pending compact signal to `#agy-autonomy-pill` for 1-click execution.
  *   - `'off'`: immediately dismisses any queued request and stays quiet.
  */
+import {
+  createDismissedStore,
+  createGenerationRpcGuard,
+  createTimerBag,
+  getMainComposerBox,
+  isComposerEditorEmpty,
+} from '../core/composer-dom.mjs';
 import { getActiveRouteCid, isComposerRunning, isHandoffBusy, L } from '../core/env.mjs';
 import { desktopRpc } from '../shared/rpc-client.mjs';
 
@@ -20,9 +27,6 @@ export function createAutoCompactRuntime({
   commitRetryDelayMs = 150,
   onStateChange,
 } = {}) {
-  const DISMISS_STORAGE_KEY = 'agy_studio_auto_compact_dismissed_v1';
-  const MAX_DISMISSED = 120;
-  const MAX_STATUS_CACHE = 48;
   const retrySchedule = Array.isArray(retryDelaysMs)
     ? retryDelaysMs.map((n) => Number(n)).filter((n) => Number.isFinite(n) && n > 0)
     : retryDelayMs !== undefined
@@ -34,48 +38,14 @@ export function createAutoCompactRuntime({
   let disposed = false;
   let prevCid = '';
   let prevBusy = null;
-  let settleTimer = 0;
-  let retryTimer = 0;
   let inFlightClaim = false;
   let lastEmittedSignalSig = '';
-  const statusByCid = new Map();
-  let reqSeq = 0;
-
-  function setBoundedStatus(cid, entry) {
-    if (!cid) return;
-    if (statusByCid.has(cid)) statusByCid.delete(cid);
-    statusByCid.set(cid, entry);
-    if (statusByCid.size > MAX_STATUS_CACHE) {
-      const oldest = statusByCid.keys().next().value;
-      if (oldest !== undefined) statusByCid.delete(oldest);
-    }
-  }
-
-  function getCachedEntry(cid) {
-    return cid ? statusByCid.get(cid) || null : null;
-  }
+  const statusGuard = createGenerationRpcGuard({ maxSize: 48 });
+  const timers = createTimerBag(() => disposed);
   const handledRequestIds = new Set();
   const resyncedIds = new Set();
   const fallbackPillIds = new Set();
-  const dismissedSet = new Set();
-
-  try {
-    const raw = typeof localStorage === 'object' && localStorage ? localStorage.getItem(DISMISS_STORAGE_KEY) : null;
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        for (const k of parsed) if (typeof k === 'string') dismissedSet.add(k);
-      }
-    }
-  } catch {}
-
-  function persistDismissed() {
-    try {
-      if (typeof localStorage !== 'object' || !localStorage) return;
-      const arr = Array.from(dismissedSet);
-      localStorage.setItem(DISMISS_STORAGE_KEY, JSON.stringify(arr.slice(-MAX_DISMISSED)));
-    } catch {}
-  }
+  const dismissed = createDismissedStore('agy_studio_auto_compact_dismissed_v1', 120);
 
   function computeSignalSig(sig) {
     if (!sig) return '';
@@ -112,20 +82,6 @@ export function createAutoCompactRuntime({
     return `${cid}:${req.id || req.ts || 0}`;
   }
 
-  function getMainBox() {
-    return (
-      document.getElementById('antigravity.agentSidePanelInputBox') ||
-      document.querySelector('[data-testid="conversation-view"] [data-testid="agent-input-box"]')
-    );
-  }
-
-  function isEditorEmpty(box = getMainBox()) {
-    const editor = box?.querySelector('[data-lexical-editor="true"]');
-    if (!editor) return true;
-    const text = (editor.textContent || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
-    return text.length === 0;
-  }
-
   function getBridgeCompactStatus(cid) {
     try {
       const fn = typeof window !== 'undefined' ? window.__agClaudeUxBridge?.detectCompactStatus : null;
@@ -135,22 +91,15 @@ export function createAutoCompactRuntime({
   }
 
   function clearCachedRequest(cid, reqId) {
-    const cur = getCachedEntry(cid);
-    if (cur?.data?.request?.id === reqId) {
-      setBoundedStatus(cid, { ...cur, data: { ...cur.data, request: null } });
-    }
+    statusGuard.patch(cid, (cur) =>
+      cur.data?.request?.id === reqId ? { ...cur, data: { ...cur.data, request: null } } : null
+    );
   }
 
   function dismissRequest(cid = getActiveRouteCid(), reqArg = null, { persist = true } = {}) {
-    const req = reqArg || getCachedEntry(cid)?.data?.request || null;
+    const req = reqArg || statusGuard.get(cid)?.data?.request || null;
     if (!cid || !req) return false;
-    if (persist) {
-      const key = requestKey(cid, req);
-      if (key) {
-        dismissedSet.add(key);
-        persistDismissed();
-      }
-    }
+    if (persist) dismissed.mark(requestKey(cid, req));
     clearCachedRequest(cid, req.id);
     if (desktopRpc.isAvailable()) {
       desktopRpc.compact.request.dismiss({ cascadeId: cid, requestId: req.id || '' });
@@ -160,7 +109,7 @@ export function createAutoCompactRuntime({
   }
 
   async function executeClaimAndCompact(cid = getActiveRouteCid(), reqArg = null, { requireEmptyDraft = true } = {}) {
-    const req = reqArg || getCachedEntry(cid)?.data?.request || null;
+    const req = reqArg || statusGuard.get(cid)?.data?.request || null;
     if (disposed || inFlightClaim || !cid || !req || !req.id) return false;
     if (!desktopRpc.isAvailable()) return false;
     const bridgeTrigger = window.__agClaudeUxBridge?.triggerConversationCompact;
@@ -241,7 +190,7 @@ export function createAutoCompactRuntime({
 
   async function triggerCompactNow(cid = getActiveRouteCid()) {
     if (disposed || !cid) return false;
-    const req = getCachedEntry(cid)?.data?.request || null;
+    const req = statusGuard.get(cid)?.data?.request || null;
     if (req && !req.consumed && !req.dismissed) {
       return executeClaimAndCompact(cid, req, { requireEmptyDraft: false });
     }
@@ -261,7 +210,7 @@ export function createAutoCompactRuntime({
       dismissRequest(cid, req, { persist: false });
       return;
     }
-    if (dismissedSet.has(requestKey(cid, req))) return;
+    if (dismissed.has(requestKey(cid, req))) return;
 
     if (
       mode === 'auto' &&
@@ -270,7 +219,7 @@ export function createAutoCompactRuntime({
       !inFlightClaim &&
       getActiveRouteCid() === cid &&
       !isCompactGateBusy(cid) &&
-      isEditorEmpty(getMainBox())
+      isComposerEditorEmpty()
     ) {
       void executeClaimAndCompact(cid, req);
     }
@@ -279,62 +228,45 @@ export function createAutoCompactRuntime({
   function fetchStatus(cid, { force = false, allowRetry = false, retryIndex = 0 } = {}) {
     if (disposed || !cid || !desktopRpc.isAvailable()) return;
     const mode = getLiveMode();
-    const prev = getCachedEntry(cid);
-    if (!force && prev && Date.now() - prev.ts < 8000 && !prev.inFlight) {
-      return;
-    }
-    if (prev?.inFlight && !force) return;
+    const myGen = statusGuard.begin(cid, { force, ttlMs: 8000, extra: { cid } });
+    if (!myGen) return;
 
-    const myGen = ++reqSeq;
-    setBoundedStatus(cid, {
-      cid,
-      ts: prev?.ts || 0,
-      reqGen: myGen,
-      inFlight: true,
-      data: prev?.data || null,
-    });
     desktopRpc.compact.status
       .get({ cascadeId: cid })
       .then((res) => {
-        const cur = getCachedEntry(cid);
-        if (!cur || cur.reqGen !== myGen) return;
-        setBoundedStatus(cid, { ...cur, inFlight: false });
+        if (!statusGuard.isCurrent(cid, myGen)) return;
+        statusGuard.patch(cid, { inFlight: false });
         if (disposed) return;
         if (res && res.ok) {
-          setBoundedStatus(cid, { ...cur, inFlight: false, data: res, ts: Date.now() });
+          statusGuard.finish(cid, myGen, { ok: true, data: res });
           if (res.request) {
-            if (retryTimer) {
-              clearTimeout(retryTimer);
-              retryTimer = 0;
-            }
+            timers.clear('retry');
             processFetchedRequest(cid, res.request);
           } else if (
             allowRetry &&
             mode !== 'off' &&
             res.blockedReason !== 'already_compacted' &&
             retryIndex < retrySchedule.length &&
-            !retryTimer
+            !timers.has('retry')
           ) {
-            const delay = retrySchedule[retryIndex];
-            retryTimer = setTimeout(() => {
-              retryTimer = 0;
-              if (!disposed && getLiveMode() !== 'off' && !isCompactGateBusy(cid) && getActiveRouteCid() === cid) {
-                fetchStatus(cid, { force: true, allowRetry: true, retryIndex: retryIndex + 1 });
-              }
-            }, delay);
+            timers.schedule(
+              'retry',
+              () => {
+                if (getLiveMode() !== 'off' && !isCompactGateBusy(cid) && getActiveRouteCid() === cid) {
+                  fetchStatus(cid, { force: true, allowRetry: true, retryIndex: retryIndex + 1 });
+                }
+              },
+              retrySchedule[retryIndex]
+            );
           }
         }
       })
       .catch(() => {
-        const cur = getCachedEntry(cid);
-        if (cur && cur.reqGen === myGen) {
-          setBoundedStatus(cid, { ...cur, inFlight: false });
-        }
+        statusGuard.finish(cid, myGen, { ok: false });
       })
       .finally(() => {
-        const cur = getCachedEntry(cid);
-        if (cur && cur.reqGen === myGen && cur.inFlight) {
-          setBoundedStatus(cid, { ...cur, inFlight: false });
+        if (statusGuard.isCurrent(cid, myGen) && statusGuard.get(cid)?.inFlight) {
+          statusGuard.patch(cid, { inFlight: false });
         }
         if (!disposed) emitChange();
       });
@@ -391,11 +323,11 @@ export function createAutoCompactRuntime({
     if (mode === 'off' || !cid) {
       return { available: false, mode, cid: cid || '', request: null, label: '', tip: '', inFlight: inFlightClaim };
     }
-    const box = plan ? plan.box : getMainBox();
+    const box = plan ? plan.box : getMainComposerBox();
     const running = plan ? plan.running : isComposerRunning();
     const busy = isCompactGateBusy(cid, { isRunning: running, plan });
-    const editorEmpty = plan ? plan.editorEmpty : isEditorEmpty(box);
-    const req = getCachedEntry(cid)?.data?.request || null;
+    const editorEmpty = plan ? plan.editorEmpty : isComposerEditorEmpty(box);
+    const req = statusGuard.get(cid)?.data?.request || null;
     if (busy || !editorEmpty || !req || req.consumed || req.dismissed) {
       return { available: false, mode, cid, request: null, label: '', tip: '', inFlight: inFlightClaim };
     }
@@ -403,7 +335,7 @@ export function createAutoCompactRuntime({
       return { available: false, mode, cid, request: null, label: '', tip: '', inFlight: inFlightClaim };
     }
     const key = requestKey(cid, req);
-    if (dismissedSet.has(key)) {
+    if (dismissed.has(key)) {
       return { available: false, mode, cid, request: null, label: '', tip: '', inFlight: inFlightClaim };
     }
     if (mode === 'auto' && !fallbackPillIds.has(req.id)) {
@@ -437,7 +369,7 @@ export function createAutoCompactRuntime({
     if (disposed) return;
     const mode = getLiveMode();
     const curCid = getActiveRouteCid();
-    const curReq = getCachedEntry(curCid)?.data?.request || null;
+    const curReq = statusGuard.get(curCid)?.data?.request || null;
     if (mode === 'off') {
       if (curCid && curReq) dismissRequest(curCid, curReq, { persist: false });
       else emitChange();
@@ -452,22 +384,16 @@ export function createAutoCompactRuntime({
     const mode = getLiveMode();
     const enabled = mode !== 'off';
     const cid = snapshot ? snapshot.cid : getActiveRouteCid();
-    const box = snapshot ? snapshot.mainBox : getMainBox();
+    const box = snapshot ? snapshot.mainBox : getMainComposerBox();
     const running = snapshot ? snapshot.isRunning : isComposerRunning();
     const busy = isCompactGateBusy(cid, { isRunning: running, snapshot });
-    const editorEmpty = enabled && cid ? isEditorEmpty(box) : true;
+    const editorEmpty = enabled && cid ? isComposerEditorEmpty(box) : true;
     return { enabled, mode, cid, box, running, busy, editorEmpty };
   }
 
   function clearTimers() {
-    if (settleTimer) {
-      clearTimeout(settleTimer);
-      settleTimer = 0;
-    }
-    if (retryTimer) {
-      clearTimeout(retryTimer);
-      retryTimer = 0;
-    }
+    timers.clear('settle');
+    timers.clear('retry');
   }
 
   function write(snapshot = null, planArg = undefined) {
@@ -490,14 +416,17 @@ export function createAutoCompactRuntime({
       if (cid && !busy) fetchStatus(cid, { force: true, allowRetry: false });
     } else if (prevBusy === true && !busy && cid) {
       clearTimers();
-      settleTimer = setTimeout(() => {
-        settleTimer = 0;
-        if (!disposed && getLiveMode() !== 'off' && !isCompactGateBusy(cid) && getActiveRouteCid() === cid) {
-          fetchStatus(cid, { force: true, allowRetry: true });
-        }
-      }, settleDelayMs);
+      timers.schedule(
+        'settle',
+        () => {
+          if (getLiveMode() !== 'off' && !isCompactGateBusy(cid) && getActiveRouteCid() === cid) {
+            fetchStatus(cid, { force: true, allowRetry: true });
+          }
+        },
+        settleDelayMs
+      );
     } else if (cid && !busy) {
-      const cached = getCachedEntry(cid);
+      const cached = statusGuard.get(cid);
       if (!cached) {
         fetchStatus(cid, { force: false, allowRetry: false });
       } else if (cached.data?.request) {
@@ -547,9 +476,8 @@ export function createAutoCompactRuntime({
       document.removeEventListener('visibilitychange', onVisibilityChange);
     }
     offStudioPrefs?.();
-    clearTimers();
-    reqSeq += 1;
-    statusByCid.clear();
+    timers.clearAll();
+    statusGuard.clear();
   }
 
   return {

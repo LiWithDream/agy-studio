@@ -8,6 +8,16 @@
  *    store subscription, metrics change detection, and visibilitychange recovery.
  * 4. Silent submit & Style B timeline divider (`─── ▸ Resumed ───`).
  */
+import {
+  createDismissedStore,
+  createGenerationRpcGuard,
+  createTimerBag,
+  findAgentHandleSubmit,
+  findComposerSendButton,
+  getMainComposerBox,
+  insertComposerText,
+  isComposerEditorEmpty,
+} from '../core/composer-dom.mjs';
 import { setAttr } from '../core/dom.mjs';
 import {
   findLiveTrajectoryStore,
@@ -24,9 +34,6 @@ import { desktopRpc } from '../shared/rpc-client.mjs';
 const ABNORMAL_TERM_REASONS = new Set([1, 2, 3, 6, 11]);
 
 export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
-  const DISMISS_STORAGE_KEY = 'agy_studio_resume_dismissed_v1';
-  const MAX_DISMISSED = 120;
-  const MAX_STATE_CACHE = 48;
   const RESUME_SENTINEL = '\u2063\u200B\u2063';
   const LEGACY_RESUME_RE = /^(?:\u2063\u200B\u2063)?(?:请从上次中断处继续完成剩余任务|Please resume from where the task was interrupted)/;
 
@@ -37,29 +44,14 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
   let lastLiveSig = '';
   let lastSubStoreSig = '';
   let lastEmittedSignalSig = '';
-  let settleTimer = 0;
   let kernelMarkDirty = null;
   let subscribedStore = null;
   let unsubStore = null;
   let visibilityBound = false;
-  let reqSeq = 0;
-  const stateByCid = new Map();
+  const stateGuard = createGenerationRpcGuard({ maxSize: 48 });
+  const timers = createTimerBag(() => disposed);
+  const dismissed = createDismissedStore('agy_studio_resume_dismissed_v1', 120);
   const scannedSteps = new WeakSet();
-  const fallbackTimers = new Set();
-
-  function setBoundedState(cid, entry) {
-    if (!cid) return;
-    if (stateByCid.has(cid)) stateByCid.delete(cid);
-    stateByCid.set(cid, entry);
-    if (stateByCid.size > MAX_STATE_CACHE) {
-      const oldest = stateByCid.keys().next().value;
-      if (oldest !== undefined) stateByCid.delete(oldest);
-    }
-  }
-
-  function getStateForCid(cid) {
-    return cid ? stateByCid.get(cid) || null : null;
-  }
 
   const isEnabled = () => studioPrefs?.get?.()?.resumeBannerEnabled !== false;
 
@@ -78,67 +70,15 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
     emitChange();
   });
 
-  function trackTimer(fn, ms) {
-    if (disposed) return 0;
-    const id = setTimeout(() => {
-      fallbackTimers.delete(id);
-      if (!disposed) fn();
-    }, ms);
-    fallbackTimers.add(id);
-    return id;
-  }
-
-  const dismissedSet = new Set();
-  try {
-    const raw = typeof localStorage === 'object' && localStorage ? localStorage.getItem(DISMISS_STORAGE_KEY) : null;
-    if (raw) {
-      const arr = JSON.parse(raw);
-      if (Array.isArray(arr)) {
-        for (const k of arr) if (typeof k === 'string') dismissedSet.add(k);
-      }
-    }
-  } catch {}
-
-  function persistDismissed() {
-    try {
-      if (typeof localStorage !== 'object' || !localStorage) return;
-      const arr = Array.from(dismissedSet);
-      const trimmed = arr.length > MAX_DISMISSED ? arr.slice(-MAX_DISMISSED) : arr;
-      localStorage.setItem(DISMISS_STORAGE_KEY, JSON.stringify(trimmed));
-    } catch {}
-  }
-
-  function getMainBox() {
-    return (
-      document.getElementById('antigravity.agentSidePanelInputBox') ||
-      document.querySelector('[data-testid="conversation-view"] [data-testid="agent-input-box"]')
-    );
-  }
-
-  function isEditorEmpty(box = getMainBox()) {
-    const editor = box?.querySelector('[data-lexical-editor="true"]');
-    if (!editor) return true;
-    const text = (editor.textContent || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
-    return text.length === 0;
-  }
-
-  function findLiveStore() {
-    return findLiveTrajectoryStore();
-  }
-
-  function readSummaryFromStore(store, cid) {
-    return readLiveSummaryFromStore(store, cid);
-  }
-
   function readLiveConversationSummary(cid) {
     if (!cid) return null;
-    const store = subscribedStore || findLiveStore();
-    return readSummaryFromStore(store, cid);
+    const store = subscribedStore || findLiveTrajectoryStore();
+    return readLiveSummaryFromStore(store, cid);
   }
 
   function ensureStoreSubscription() {
     if (disposed) return;
-    const store = findLiveStore();
+    const store = findLiveTrajectoryStore();
     if (!store || typeof store.subscribe !== 'function') return;
     if (subscribedStore === store && unsubStore) return;
     unsubStore?.();
@@ -150,7 +90,7 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
         if (disposed) return;
         const curCid = getActiveRouteCid();
         if (!curCid) return;
-        const summary = readSummaryFromStore(store, curCid);
+        const summary = readLiveSummaryFromStore(store, curCid);
         const sig = summary ? `${curCid}:${summary.sig}` : `${curCid}:none`;
         if (sig !== lastSubStoreSig) {
           lastSubStoreSig = sig;
@@ -206,66 +146,21 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
   }
 
   function dismissCurrent(cid = getActiveRouteCid(), lastIdxArg = null) {
-    const curData = getStateForCid(cid)?.data || null;
+    const curData = stateGuard.get(cid)?.data || null;
     const lastIdx = lastIdxArg !== null && lastIdxArg !== undefined ? lastIdxArg : curData?.lastIdx;
     if (!cid || lastIdx == null || lastIdx < 0) return false;
-    dismissedSet.add(`${cid}:${lastIdx}`);
-    persistDismissed();
+    dismissed.mark(`${cid}:${lastIdx}`);
     emitChange(true);
     return true;
   }
 
-  function findAgentHandleSubmit(box) {
-    if (!box) return null;
-    const fk = Object.keys(box).find((k) => k.startsWith('__reactFiber$'));
-    let fiber = fk ? box[fk] : null;
-    for (let i = 0; i < 8 && fiber; i++) {
-      const fn = fiber.memoizedProps?.handleSubmit;
-      if (typeof fn === 'function') return fn;
-      fiber = fiber.return;
-    }
-    return null;
-  }
-
-  function findSendButton(box) {
-    const direct = box.querySelector(
-      '.agy-composer-footer button[data-testid="input-send-button"]:not(:disabled), ' +
-      '.agy-composer-footer button[data-testid="send-button"]:not(:disabled), ' +
-      '.agy-composer-footer button[aria-label="Send"]:not(:disabled), ' +
-      '.agy-composer-footer button[aria-label="Send message"]:not(:disabled), ' +
-      '.agy-composer-footer button[aria-label*="发送"]:not(:disabled), ' +
-      '.agy-composer-footer button[data-tooltip-id*="send"]:not([data-tooltip-id*="record"]):not([data-tooltip-id*="cancel"]):not(:disabled)'
-    );
-    if (direct) return direct;
-    const rightBtns = Array.from(box.querySelectorAll('.agy-composer-footer > div:last-child button'));
-    const last = rightBtns[rightBtns.length - 1];
-    if (!last || last.disabled) return null;
-    const tid = last.getAttribute('data-testid') || '';
-    const aria = (last.getAttribute('aria-label') || '').toLowerCase();
-    if (tid === 'input-cancel-button' || tid === 'voice-start-button' || tid === 'permissions-selector-trigger') return null;
-    if (aria.includes('record') || aria.includes('voice') || aria.includes('cancel')) return null;
-    return last;
-  }
-
   function submitViaEditorFallback(box, prompt) {
-    const editor = box?.querySelector('[data-lexical-editor="true"]');
-    if (!box || !editor) return;
-    try {
-      editor.focus();
-      const sel = window.getSelection();
-      if (sel) {
-        const range = document.createRange();
-        range.selectNodeContents(editor);
-        range.collapse(false);
-        sel.removeAllRanges();
-        sel.addRange(range);
-      }
-      document.execCommand('insertText', false, prompt);
-    } catch {}
+    const editor = insertComposerText(box, prompt);
+    if (!editor) return;
 
     const clickSend = (attempt = 0) => {
-      if (disposed || isComposerRunning(box) || isEditorEmpty(box)) return;
-      const sendBtn = findSendButton(box);
+      if (disposed || isComposerRunning(box) || isComposerEditorEmpty(box)) return;
+      const sendBtn = findComposerSendButton(box, { allowFallback: true });
       if (sendBtn) {
         sendBtn.click();
         return;
@@ -286,23 +181,23 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
         } catch {}
         return;
       }
-      trackTimer(() => clickSend(attempt + 1), 45);
+      timers.after(() => clickSend(attempt + 1), 45);
     };
-    trackTimer(() => clickSend(0), 60);
+    timers.after(() => clickSend(0), 60);
   }
 
   function triggerResume(cidArg = getActiveRouteCid(), lastIdxArg = null) {
     const cid = cidArg || getActiveRouteCid();
-    const curData = getStateForCid(cid)?.data || null;
+    const curData = stateGuard.get(cid)?.data || null;
     const lastIdx = lastIdxArg !== null && lastIdxArg !== undefined ? lastIdxArg : curData?.lastIdx;
-    const box = getMainBox();
+    const box = getMainComposerBox();
     if (!box || !cid || lastIdx == null || lastIdx < 0) return false;
 
     dismissCurrent(cid, lastIdx);
 
     const prompt = `${RESUME_SENTINEL}Please resume from where the task was interrupted — quickly verify the current state and continue the remaining steps.`;
 
-    const handleSubmit = findAgentHandleSubmit(box);
+    const handleSubmit = findAgentHandleSubmit(box, 8);
     if (handleSubmit) {
       try {
         const res = handleSubmit(
@@ -314,8 +209,8 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
           undefined
         );
         Promise.resolve(res).catch(() => {});
-        trackTimer(() => {
-          if (!disposed && !isComposerRunning() && getActiveRouteCid() === cid) {
+        timers.after(() => {
+          if (!isComposerRunning() && getActiveRouteCid() === cid) {
             submitViaEditorFallback(box, prompt);
           }
         }, 450);
@@ -333,15 +228,15 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
     if (!enabled || !cid) {
       return { enabled, available: false, cid: cid || '', lastIdx: -1, reason: '', reasonText: '', tip: '' };
     }
-    const box = plan ? plan.box : getMainBox();
+    const box = plan ? plan.box : getMainComposerBox();
     const busy = plan ? plan.busy : getLiveBusyFlags(cid).busy;
-    const editorEmpty = plan ? plan.editorEmpty : isEditorEmpty(box);
-    const data = getStateForCid(cid)?.data || null;
+    const editorEmpty = plan ? plan.editorEmpty : isComposerEditorEmpty(box);
+    const data = stateGuard.get(cid)?.data || null;
     if (busy || !editorEmpty || !data || !data.interrupted) {
       return { enabled, available: false, cid, lastIdx: -1, reason: '', reasonText: '', tip: '' };
     }
     const key = `${cid}:${data.lastIdx}`;
-    if (dismissedSet.has(key)) {
+    if (dismissed.has(key)) {
       return { enabled, available: false, cid, lastIdx: Number(data.lastIdx ?? -1), reason: '', reasonText: '', tip: '' };
     }
     const rText = reasonText(data.reason);
@@ -394,31 +289,31 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
 
   function scheduleSettleRetry(cid, delayMs, nextRetryLeft, retryOnClean = false) {
     if (disposed || !cid) return;
-    if (settleTimer) clearTimeout(settleTimer);
-    settleTimer = setTimeout(() => {
-      settleTimer = 0;
-      if (disposed || !isEnabled() || getActiveRouteCid() !== cid) return;
-      const flags = getLiveBusyFlags(cid);
-      if (!flags.busy) {
-        fetchResumeState(cid, {
-          force: true,
-          liveIdle: flags.liveIdle,
-          retryLeft: nextRetryLeft,
-          retryOnClean,
-        });
-      }
-    }, delayMs);
+    timers.schedule(
+      'settle',
+      () => {
+        if (!isEnabled() || getActiveRouteCid() !== cid) return;
+        const flags = getLiveBusyFlags(cid);
+        if (!flags.busy) {
+          fetchResumeState(cid, {
+            force: true,
+            liveIdle: flags.liveIdle,
+            retryLeft: nextRetryLeft,
+            retryOnClean,
+          });
+        }
+      },
+      delayMs
+    );
   }
 
   function fetchResumeState(cid, { force = false, supersede = false, liveIdle = false, retryLeft = 0, retryOnClean = false } = {}) {
     if (!cid || disposed || !desktopRpc.isAvailable()) return;
-    const now = Date.now();
-    const prev = getStateForCid(cid);
-    if (!force && prev && (prev.inFlight || now - prev.ts < 3500)) return;
+    const prev = stateGuard.get(cid);
+    if (!force && prev && (prev.inFlight || Date.now() - prev.ts < 3500)) return;
     if (prev?.inFlight && !supersede) {
       if (force) {
-        setBoundedState(cid, {
-          ...prev,
+        stateGuard.patch(cid, {
           pendingForce: true,
           pendingOpts: {
             liveIdle: Boolean(liveIdle || prev.pendingOpts?.liveIdle),
@@ -430,34 +325,28 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
       return;
     }
 
-    const myGen = ++reqSeq;
-    setBoundedState(cid, {
-      ts: prev?.ts || 0,
-      reqGen: myGen,
-      inFlight: true,
-      pendingForce: false,
-      pendingOpts: null,
-      data: prev?.data || null,
+    const myGen = stateGuard.begin(cid, {
+      force: true,
+      extra: { pendingForce: false, pendingOpts: null },
     });
+    if (!myGen) return;
 
     let resolvedRes = null;
     const rpcPayload = liveIdle ? { cascadeId: cid, liveIdle: true } : { cascadeId: cid };
     desktopRpc.conversation.resumeState
       .get(rpcPayload)
       .then((res) => {
-        const cur = getStateForCid(cid);
-        if (disposed || !cur || cur.reqGen !== myGen) return;
+        if (disposed || !stateGuard.isCurrent(cid, myGen)) return;
         resolvedRes = res;
         if (res && res.ok && !getLiveBusyFlags(cid).busy) {
-          setBoundedState(cid, { ...cur, data: res, ts: Date.now() });
+          stateGuard.patch(cid, { data: res, ts: Date.now() });
         }
       })
       .finally(() => {
-        const cur = getStateForCid(cid);
+        const cur = stateGuard.get(cid);
         if (!cur || cur.reqGen !== myGen) return;
-        const pendingForce = cur.pendingForce;
-        const pendingOpts = cur.pendingOpts;
-        setBoundedState(cid, { ...cur, inFlight: false, pendingForce: false, pendingOpts: null });
+        const { pendingForce, pendingOpts } = cur;
+        stateGuard.patch(cid, { inFlight: false, pendingForce: false, pendingOpts: null });
         if (disposed) return;
 
         if (pendingForce && getActiveRouteCid() === cid) {
@@ -489,8 +378,7 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
                   ABNORMAL_TERM_REASONS.has(flags.liveSummary.termReason))) ||
               (!res.interrupted && retryOnClean);
             if (needRetry) {
-              const delayMs = retryLeft >= 2 ? 750 : 1500;
-              scheduleSettleRetry(cid, delayMs, retryLeft - 1, false);
+              scheduleSettleRetry(cid, retryLeft >= 2 ? 750 : 1500, retryLeft - 1, false);
             }
           }
         }
@@ -529,7 +417,7 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
     const stepTags = shouldScanSteps ? readStepTags() : null;
     const enabled = isEnabled();
     const cid = snapshot ? snapshot.cid : getActiveRouteCid();
-    const box = snapshot ? snapshot.mainBox : getMainBox();
+    const box = snapshot ? snapshot.mainBox : getMainComposerBox();
     const running = snapshot ? snapshot.isRunning : isComposerRunning();
     const idleStatusWaiting = hasVisibleIdleStatusText();
     const subagentRunning = hasRunningSubagentFromMetrics(cid);
@@ -538,7 +426,7 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
     const liveIdle = Boolean(!running && !idleStatusWaiting && !subagentRunning && liveSummary?.isFullyIdle);
     const metricsSig = getMetricsSig(cid);
     const liveSig = liveSummary?.sig || '';
-    const editorEmpty = enabled && cid ? isEditorEmpty(box) : true;
+    const editorEmpty = enabled && cid ? isComposerEditorEmpty(box) : true;
     return {
       enabled,
       cid,
@@ -572,10 +460,7 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
     );
 
     if (!plan.enabled) {
-      if (settleTimer) {
-        clearTimeout(settleTimer);
-        settleTimer = 0;
-      }
+      timers.clear('settle');
       const nextSig = computeSignalSig(getSignal(plan.cid, plan));
       if (autonomyRunsInFlush) lastEmittedSignalSig = nextSig;
       else emitChange();
@@ -588,49 +473,22 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
       prevBusy = null;
       lastMetricsSig = '';
       lastLiveSig = '';
-      if (settleTimer) {
-        clearTimeout(settleTimer);
-        settleTimer = 0;
-      }
+      timers.clear('settle');
       if (cid && busy) {
-        const prev = getStateForCid(cid);
-        if (prev) {
-          reqSeq += 1;
-          setBoundedState(cid, { ...prev, reqGen: 0, inFlight: false, data: null, pendingForce: false, pendingOpts: null });
-        }
+        stateGuard.invalidate(cid, { pendingForce: false, pendingOpts: null });
       } else if (cid && !busy) {
         fetchResumeState(cid, { force: true, supersede: true, liveIdle, retryLeft: 1 });
       }
     } else if (busy) {
-      if (settleTimer) {
-        clearTimeout(settleTimer);
-        settleTimer = 0;
-      }
-      const cur = getStateForCid(cid);
-      if (cur) {
-        reqSeq += 1;
-        setBoundedState(cid, { ...cur, reqGen: 0, inFlight: false, data: null, pendingForce: false, pendingOpts: null });
-      }
+      timers.clear('settle');
+      stateGuard.invalidate(cid, { pendingForce: false, pendingOpts: null });
     } else if (prevBusy === true && !busy && cid) {
-      if (settleTimer) clearTimeout(settleTimer);
-      settleTimer = setTimeout(() => {
-        settleTimer = 0;
-        if (disposed || !isEnabled() || getActiveRouteCid() !== cid) return;
-        const flags = getLiveBusyFlags(cid);
-        if (!flags.busy) {
-          fetchResumeState(cid, {
-            force: true,
-            liveIdle: flags.liveIdle,
-            retryLeft: 2,
-            retryOnClean: true,
-          });
-        }
-      }, 350);
+      scheduleSettleRetry(cid, 350, 2, true);
     } else if (cid && !busy) {
-      const cur = getStateForCid(cid);
+      const cur = stateGuard.get(cid);
       if (!cur) {
         fetchResumeState(cid, { force: true, liveIdle, retryLeft: 1 });
-      } else if (!settleTimer && ((metricsSig && metricsSig !== lastMetricsSig) || (liveSig && liveSig !== lastLiveSig))) {
+      } else if (!timers.has('settle') && ((metricsSig && metricsSig !== lastMetricsSig) || (liveSig && liveSig !== lastLiveSig))) {
         fetchResumeState(cid, { force: true, liveIdle, retryLeft: 1 });
       }
     }
@@ -653,8 +511,7 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
   function dispose() {
     if (disposed) return;
     disposed = true;
-    reqSeq += 1;
-    stateByCid.clear();
+    stateGuard.clear();
     offStudioPrefs?.();
     unsubStore?.();
     unsubStore = null;
@@ -663,12 +520,7 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
       document.removeEventListener('visibilitychange', onVisibilityChange);
       visibilityBound = false;
     }
-    if (settleTimer) {
-      clearTimeout(settleTimer);
-      settleTimer = 0;
-    }
-    for (const id of fallbackTimers) clearTimeout(id);
-    fallbackTimers.clear();
+    timers.clearAll();
     document.querySelectorAll('[data-agy-resumed-step="1"]').forEach((el) => {
       el.removeAttribute('data-agy-resumed-step');
       el.removeAttribute('data-agy-resumed-label');

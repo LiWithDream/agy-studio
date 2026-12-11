@@ -52,6 +52,9 @@
 | `npm run probe:host` | `node studio/probe-host.mjs` |
 | `npm run learn` | `node studio/cli.mjs learn` |
 | `npm run smoke:live` | `node studio/smoke-live.mjs` |
+| `npm run probe:live` | `node studio/probe-live.mjs` |
+| `npm run probe:shadow` | `node studio/shadow-e2e.mjs` |
+| `npm run probe:organic` | `node studio/probe-organic-trigger.mjs` |
 | `npm run studio:off` | `node studio/cli.mjs off` |
 | `npm run studio:on` | `node studio/cli.mjs on` |
 | `npm run rollback` | `node studio/cli.mjs rollback` |
@@ -102,6 +105,7 @@
 | `hideThinkingProse` | `true` | `boolean` |
 | `collapseToolDetails` | `true` | `boolean` |
 | `stepPlanDockEnabled` | `true` | `boolean` |
+| `quarantineEosLeaks` | `true` | `boolean` |
 | `resumeBannerEnabled` | `true` | `boolean` |
 | `overviewUsageEnabled` | `true` | `boolean` |
 | `overviewUsageDefaultPeriod` | `day` | `day` · `week` · `month` |
@@ -113,8 +117,7 @@
 | `sidebarProjectSortMode` | `recent` | `recent` · `fixed` · `name` · `usage` |
 | `sidebarProjectSortCooldownSec` | `300` | `number` |
 | `opusGateMode` | `semi` | `off` · `semi` · `auto` |
-| `opusGateModel` | `opus` | `carbon` · `opus` · `codex` |
-| `opusGateCarbonFallback` | `false` | `boolean` |
+| `opusGateModel` | `opus` | `opus` · `codex` |
 | `opusGateMinQuota5hPct` | `20` | `number` |
 | `opusGateMinQuotaWeeklyPct` | `15` | `number` |
 | `opusGateMaxAutoPerSession` | `2` | `number` |
@@ -126,13 +129,21 @@
 | `autoCompactThresholdPct` | `50` | `number` |
 | `autoCompactMinWaitSec` | `300` | `number` |
 | `autoCompactHighWaterPct` | `0` | `number` |
+| `autoCompactHighWaterTokens` | `0` | `number` |
+| `autoCompactEosLeakGuard` | `true` | `boolean` |
 | `autoCompactTriggers` | `{"longTimer":true,"modelRequest":true,"highWater":false}` | `object` |
 | `anchorsMode` | `semi` | `off` · `semi` |
 | `fleetVerifyMode` | `semi` | `off` · `semi` · `auto` |
 | `maintenanceDigestEnabled` | `true` | `boolean` |
 | `motionLevel` | `full` | `full` · `reduced` · `off` |
+| `appearanceWallpaper` | `none` | `none` · `wp-01` · `wp-02` · `wp-03` · `wp-04` · `wp-05` · `wp-06` · `wp-07` · `wp-08` · `wp-09` · `wp-10` · `custom` |
+| `appearanceWallpaperOpacity` | `35` | `number` |
+| `appearanceWallpaperBlur` | `8` | `number` |
+| `appearanceWallpaperDim` | `35` | `number` |
+| `appearanceRadiusScale` | `default` | `compact` · `default` · `rounded` |
+| `appearanceAccent` | `default` | `default` · `terracotta` · `indigo` · `emerald` · `rose` · `amber` · `mono` |
 | `uiModules` | `{"i18n":false,"claudeUxStepUnfold":true,"claudeUxCodeFold":true,"claudeUxHideSidebarProjects":false,"claudeUxContextRing":true,"claudeUxProjects":true,"claudeUxCustomizations":true}` | `object` |
-| `cjkFontScale` | `null` | `object` |
+| `cjkFontScale` | `null` | `string` · `null` |
 | `uiState` | `{}` | `object` |
 <!-- END GENERATED:PREFS -->
 
@@ -143,7 +154,7 @@
 - **原气泡修改提问**：直接点击历史用户消息即可原位修改，在点下确认重发前下方回复始终保留。
 - **Remote 快捷键**：Web / 移动端输入框支持 `Ctrl/Cmd + Enter` 发送指令、`Ctrl/Cmd + V` 粘贴截图。
 - **用户术语 ↔ 源码内部概念对照**：
-  - 桌面驾驶舱：`studio/modules/*`、`user/src/*` 与单一 `MagaKernel` 根观察者。
+  - 桌面驾驶舱与外观工坊：`studio/modules/*`、`user/src/*`、单一 `MagaKernel` 根观察者及 `~/.gemini/antigravity/anti-claude/wallpapers/`。
   - 顶栏核验与碰撞雷达：`verify-land-service.mjs`、`receipt-service.mjs`、`test-anticheat.mjs`、`inbox-git-scan.mjs`。
-  - 长会话接力：`Lineage Charter v2`（`lineage-charter.mjs`、`charter-distill.mjs`）。
-  - 经验提炼：`Learn Evidence Pack`（`learn-harvest.mjs`、`learn-pack-service.mjs`）。
+  - 长会话工作记忆 v4：`lineage-anchors-v4.mjs`、`lineage-charter.mjs` 与 `maga-anchors` `anchor_record` MCP（`lineage-v4/`）。
+  - 工作区整理 v2 与经验提炼：`maintenance-service.mjs`、`maintenance-hygiene.mjs`、`learn-harvest.mjs`、`learn-pack-service.mjs`。

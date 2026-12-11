@@ -3,8 +3,10 @@
  * and quota display/reset formatting helpers.
  * Imported by `user/src/modules/metrics-quota.mjs`.
  */
+import { h, setChildren, strokeSvg, renderIcon } from '../core/dom-svg.mjs';
+
 export function createQuotaPopoverController(rt, deps) {
-  const { FEAT, L, state: rtState, frame, later, cancelLater, escapeHtml } = rt;
+  const { FEAT, L, state: rtState, frame, later, cancelLater } = rt;
   const {
     SVG_COMPACT_ICON,
     SVG_COMPACT_DONE,
@@ -227,16 +229,37 @@ export function createQuotaPopoverController(rt, deps) {
       ? `${rtState.latestCtxState.ratioText}${rtState.latestCtxState.outText ? ` · ${rtState.latestCtxState.outText}` : ''}`
       : L('当前会话暂无消耗', 'No usage yet');
     let ctxColor = barColorForPct(ctxPct, 70, 85);
-    let fillCompactingAttr = '';
-    let compactBtnHtml = '';
+    let fillCompacting = false;
+    let compactBtnNode = null;
+    const mkCompactBtn = (stateVal, disabled, title, icon, label, urgent) =>
+      h(
+        'button',
+        {
+          type: 'button',
+          className: 'ag-qp-compact-btn',
+          'data-ag-qp-compact': 'true',
+          'data-state': stateVal,
+          ...(urgent ? { 'data-urgent': urgent } : {}),
+          disabled,
+          title,
+        },
+        renderIcon(icon),
+        h('span', null, label)
+      );
 
     if (compactStatus === 'compacting') {
       ctxPct = 14;
       ctxPctLabel = '…';
       ctxSub = preUsed ? L(`正在压缩 ${preUsed}…`, `Compacting ${preUsed}…`) : L('正在生成压缩摘要…', 'Summarizing context…');
       ctxColor = 'var(--primary, #2F75C3)';
-      fillCompactingAttr = ' data-compacting="true"';
-      compactBtnHtml = `<button type="button" class="ag-qp-compact-btn" data-ag-qp-compact="true" data-state="compacting" disabled title="${escapeHtml(L('正在总结历史并压缩上下文…', 'Summarizing history and compacting context…'))}">${SVG_COMPACT_ICON}<span>${L('压缩中…', 'Compacting…')}</span></button>`;
+      fillCompacting = true;
+      compactBtnNode = mkCompactBtn(
+        'compacting',
+        true,
+        L('正在总结历史并压缩上下文…', 'Summarizing history and compacting context…'),
+        SVG_COMPACT_ICON,
+        L('压缩中…', 'Compacting…')
+      );
     } else if (compactStatus === 'compacted') {
       if (summaryLabel && limitLabel) {
         ctxPct = Math.max(2, summaryPct);
@@ -255,44 +278,71 @@ export function createQuotaPopoverController(rt, deps) {
               `Compacted ${preUsed} into a ${summaryLabel} summary; refreshes on next message`
             )
           : L('当前对话历史已完成压缩，发下一条消息即按新上下文计费', 'Context compacted; refreshes on next message');
-      compactBtnHtml = `<button type="button" class="ag-qp-compact-btn" data-ag-qp-compact="true" data-state="compacted" disabled title="${escapeHtml(doneTitle)}">${SVG_COMPACT_DONE}<span>${L('已压缩', 'Compacted')}</span></button>`;
+      compactBtnNode = mkCompactBtn('compacted', true, doneTitle, SVG_COMPACT_DONE, L('已压缩', 'Compacted'));
     } else if (!hasCtx) {
-      compactBtnHtml = `<button type="button" class="ag-qp-compact-btn" data-ag-qp-compact="true" data-state="empty" disabled title="${escapeHtml(L('当前会话暂无可压缩上下文', 'No context to compact yet'))}">${SVG_COMPACT_ICON}<span>${L('压缩', 'Compact')}</span></button>`;
+      compactBtnNode = mkCompactBtn(
+        'empty',
+        true,
+        L('当前会话暂无可压缩上下文', 'No context to compact yet'),
+        SVG_COMPACT_ICON,
+        L('压缩', 'Compact')
+      );
     } else if (paneRunning) {
-      compactBtnHtml = `<button type="button" class="ag-qp-compact-btn" data-ag-qp-compact="true" data-state="busy" disabled title="${escapeHtml(L('请等待当前回复结束后再压缩上下文', 'Wait for the current response to finish before compacting'))}">${SVG_COMPACT_ICON}<span>${L('压缩', 'Compact')}</span></button>`;
+      compactBtnNode = mkCompactBtn(
+        'busy',
+        true,
+        L('请等待当前回复结束后再压缩上下文', 'Wait for the current response to finish before compacting'),
+        SVG_COMPACT_ICON,
+        L('压缩', 'Compact')
+      );
     } else {
-      const urgentAttr = ctxPct >= 85 ? ' data-urgent="crit"' : ctxPct >= 70 ? ' data-urgent="warn"' : '';
-      compactBtnHtml = `<button type="button" class="ag-qp-compact-btn" data-ag-qp-compact="true" data-state="ready"${urgentAttr} title="${escapeHtml(L('立即执行 /compact 压缩当前对话上下文', 'Run /compact to compress this conversation context'))}">${SVG_COMPACT_ICON}<span>${L('压缩', 'Compact')}</span></button>`;
+      const urgent = ctxPct >= 85 ? 'crit' : ctxPct >= 70 ? 'warn' : '';
+      compactBtnNode = mkCompactBtn(
+        'ready',
+        false,
+        L('立即执行 /compact 压缩当前对话上下文', 'Run /compact to compress this conversation context'),
+        SVG_COMPACT_ICON,
+        L('压缩', 'Compact'),
+        urgent
+      );
     }
 
     discoverQuotaService();
     const tierShort = rtState.cachedUserTierName
       ? rtState.cachedUserTierName.replace(/^Google\s+AI\s+/i, '').trim() || rtState.cachedUserTierName
       : '';
-    const tierSuffix = tierShort ? ` · ${escapeHtml(tierShort)}` : '';
+    const tierSuffix = tierShort ? ` · ${tierShort}` : '';
 
     const groups = rtState.cachedQuotaGroups || [];
     if (groups.length > 0 && (selectedQuotaGroupIdx < 0 || selectedQuotaGroupIdx >= groups.length)) {
       selectedQuotaGroupIdx = detectDefaultGroupIndex(groups);
     }
 
-    let tabsHtml = '';
-    if (groups.length > 1) {
-      tabsHtml = `<div class="ag-qp-tabs">${groups
-        .map((g, idx) => {
-          const active = idx === selectedQuotaGroupIdx ? ' data-active="true"' : '';
-          return `<button type="button" class="ag-qp-tab" data-ag-quota-tab="${idx}"${active}>${escapeHtml(localizeGroupShortName(
-            g.displayName
-          ))}</button>`;
-        })
-        .join('')}</div>`;
-    }
+    const tabsNode =
+      groups.length > 1
+        ? h(
+            'div',
+            { className: 'ag-qp-tabs' },
+            groups.map((g, idx) =>
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'ag-qp-tab',
+                  'data-ag-quota-tab': String(idx),
+                  ...(idx === selectedQuotaGroupIdx ? { 'data-active': 'true' } : {}),
+                },
+                localizeGroupShortName(g.displayName)
+              )
+            )
+          )
+        : null;
 
-    let quotaRowsHtml = '';
+    let quotaRowNodes = [];
     if (!rtState.cachedQuotaGroups && rtState.quotaFetchInFlight) {
-      quotaRowsHtml = `<div class="ag-qp-empty">${L('正在读取实时套餐限额…', 'Loading plan usage…')}</div>`;
+      quotaRowNodes = [h('div', { className: 'ag-qp-empty' }, L('正在读取实时套餐限额…', 'Loading plan usage…'))];
     } else if (groups.length === 0) {
-      quotaRowsHtml = `<div class="ag-qp-empty">${L('暂无可用套餐限额数据', 'No plan usage data available')}</div>`;
+      quotaRowNodes = [h('div', { className: 'ag-qp-empty' }, L('暂无可用套餐限额数据', 'No plan usage data available'))];
     } else {
       const grp = groups[selectedQuotaGroupIdx] || groups[0];
       const grpShort = localizeGroupShortName(grp.displayName);
@@ -303,62 +353,104 @@ export function createQuotaPopoverController(rt, deps) {
         });
       const sortedBuckets = sortBuckets(grp.buckets);
 
-      quotaRowsHtml = sortedBuckets
-        .map((b) => {
-          const rem = readBucketRemaining(b);
-          const usedRaw = Math.max(0, Math.min(100, (1 - rem) * 100));
-          const remRaw = Math.max(0, Math.min(100, 100 - usedRaw));
-          const usedPctStr = formatQuotaUsedPctStr(usedRaw);
-          const remPctStr = formatQuotaUsedPctStr(remRaw);
-          const barRaw = isRemainingMode ? remRaw : usedRaw;
-          const pctLabel = isRemainingMode ? `${remPctStr}% ${L('可用', 'left')}` : `${usedPctStr}%`;
-          const itemTip = isRemainingMode
-            ? L(`可用 ${remPctStr}% · 已用 ${usedPctStr}%`, `${remPctStr}% left · ${usedPctStr}% used`)
-            : L(`已用 ${usedPctStr}% · 剩余 ${remPctStr}%`, `${usedPctStr}% used · ${remPctStr}% left`);
-          const win = String(b.window || '').trim().toLowerCase();
-          const title =
-            win === '5h'
-              ? L('5 小时限额', '5-hour limit')
-              : win === 'weekly'
-                ? L(`每周 · ${grpShort}`, `Weekly · ${grpShort}`)
-                : win === 'daily'
-                  ? L(`每日 · ${grpShort}`, `Daily · ${grpShort}`)
-                  : b.displayName || L('使用限额', 'Usage limit');
-          const resetTxt = formatResetLabel(b, usedRaw);
-          const fillCol = barColorForPoolPct(usedRaw, grp.displayName, 75, 90);
-          return `<div class="ag-qp-item" title="${escapeHtml(itemTip)}">
-            <div class="ag-qp-row">
-              <span class="ag-qp-title">${escapeHtml(title)}</span>
-              <span class="ag-qp-meta"><span class="ag-qp-reset">${escapeHtml(resetTxt)}</span><span class="ag-qp-pct">${escapeHtml(pctLabel)}</span></span>
-            </div>
-            <div class="ag-qp-track"><div class="ag-qp-fill" style="width:${barRaw.toFixed(1)}%;background:${fillCol}"></div></div>
-          </div>`;
-        })
-        .join('');
+      quotaRowNodes = sortedBuckets.map((b) => {
+        const rem = readBucketRemaining(b);
+        const usedRaw = Math.max(0, Math.min(100, (1 - rem) * 100));
+        const remRaw = Math.max(0, Math.min(100, 100 - usedRaw));
+        const usedPctStr = formatQuotaUsedPctStr(usedRaw);
+        const remPctStr = formatQuotaUsedPctStr(remRaw);
+        const barRaw = isRemainingMode ? remRaw : usedRaw;
+        const pctLabel = isRemainingMode ? `${remPctStr}% ${L('可用', 'left')}` : `${usedPctStr}%`;
+        const itemTip = isRemainingMode
+          ? L(`可用 ${remPctStr}% · 已用 ${usedPctStr}%`, `${remPctStr}% left · ${usedPctStr}% used`)
+          : L(`已用 ${usedPctStr}% · 剩余 ${remPctStr}%`, `${usedPctStr}% used · ${remPctStr}% left`);
+        const win = String(b.window || '').trim().toLowerCase();
+        const title =
+          win === '5h'
+            ? L('5 小时限额', '5-hour limit')
+            : win === 'weekly'
+              ? L(`每周 · ${grpShort}`, `Weekly · ${grpShort}`)
+              : win === 'daily'
+                ? L(`每日 · ${grpShort}`, `Daily · ${grpShort}`)
+                : b.displayName || L('使用限额', 'Usage limit');
+        const resetTxt = formatResetLabel(b, usedRaw);
+        const fillCol = barColorForPoolPct(usedRaw, grp.displayName, 75, 90);
+        return h(
+          'div',
+          { className: 'ag-qp-item', title: itemTip },
+          h(
+            'div',
+            { className: 'ag-qp-row' },
+            h('span', { className: 'ag-qp-title' }, title),
+            h(
+              'span',
+              { className: 'ag-qp-meta' },
+              h('span', { className: 'ag-qp-reset' }, resetTxt),
+              h('span', { className: 'ag-qp-pct' }, pctLabel)
+            )
+          ),
+          h(
+            'div',
+            { className: 'ag-qp-track' },
+            h('div', {
+              className: 'ag-qp-fill',
+              style: { width: `${barRaw.toFixed(1)}%`, background: fillCol },
+            })
+          )
+        );
+      });
     }
 
-    pop.innerHTML = `
-      <div class="ag-qp-hdr">
-        <span class="ag-qp-tier">${isRemainingMode ? L('套餐可用额度', 'Plan quota left') : L('套餐使用限额', 'Plan usage')}${tierSuffix}</span>
-        <button type="button" class="ag-qp-all" data-ag-quota-view-all="true">
-          <span>${L('查看全部', 'View all')}</span>
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.5 8h9m0 0L8.8 4.3M12.5 8l-3.7 3.7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </button>
-      </div>
-      <div class="ag-qp-item">
-        <div class="ag-qp-row">
-          <span class="ag-qp-title-group">
-            <span class="ag-qp-title">${L('当前上下文', 'Context window')}</span>
-            ${compactBtnHtml}
-          </span>
-          <span class="ag-qp-meta"><span class="ag-qp-reset">${escapeHtml(ctxSub)}</span><span class="ag-qp-pct">${escapeHtml(ctxPctLabel)}</span></span>
-        </div>
-        <div class="ag-qp-track"><div class="ag-qp-fill"${fillCompactingAttr} style="width:${ctxPct}%;background:${ctxColor}"></div></div>
-      </div>
-      <div class="ag-qp-divider"></div>
-      ${tabsHtml}
-      <div class="ag-qp-group-list">${quotaRowsHtml}</div>
-    `;
+    setChildren(
+      pop,
+      h(
+        'div',
+        { className: 'ag-qp-hdr' },
+        h(
+          'span',
+          { className: 'ag-qp-tier' },
+          `${isRemainingMode ? L('套餐可用额度', 'Plan quota left') : L('套餐使用限额', 'Plan usage')}${tierSuffix}`
+        ),
+        h(
+          'button',
+          { type: 'button', className: 'ag-qp-all', 'data-ag-quota-view-all': 'true' },
+          h('span', null, L('查看全部', 'View all')),
+          strokeSvg(12, ['M3.5 8h9m0 0L8.8 4.3M12.5 8l-3.7 3.7'], { 'stroke-width': '1.5' }, '0 0 16 16')
+        )
+      ),
+      h(
+        'div',
+        { className: 'ag-qp-item' },
+        h(
+          'div',
+          { className: 'ag-qp-row' },
+          h(
+            'span',
+            { className: 'ag-qp-title-group' },
+            h('span', { className: 'ag-qp-title' }, L('当前上下文', 'Context window')),
+            compactBtnNode
+          ),
+          h(
+            'span',
+            { className: 'ag-qp-meta' },
+            h('span', { className: 'ag-qp-reset' }, ctxSub),
+            h('span', { className: 'ag-qp-pct' }, ctxPctLabel)
+          )
+        ),
+        h(
+          'div',
+          { className: 'ag-qp-track' },
+          h('div', {
+            className: 'ag-qp-fill',
+            ...(fillCompacting ? { 'data-compacting': 'true' } : {}),
+            style: { width: `${ctxPct}%`, background: ctxColor },
+          })
+        )
+      ),
+      h('div', { className: 'ag-qp-divider' }),
+      tabsNode,
+      h('div', { className: 'ag-qp-group-list' }, quotaRowNodes)
+    );
     positionQuotaPopover();
     if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
       try { window.dispatchEvent(new CustomEvent('agy:quota-popover-rendered')); } catch {}

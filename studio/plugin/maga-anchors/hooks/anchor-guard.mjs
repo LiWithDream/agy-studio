@@ -14,77 +14,56 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import {
-  CASE_INSENSITIVE_FS,
-  CHARTER_ID_PREFIXES,
-  CONSENT_TTL_MS,
-  findFastUpwardLocks,
-  getSafeCid,
-  hasValidLockedFileConsent,
-  isAnchorsEnabled,
-  isInsideDirPath,
-  isReadOnlyShellInspection,
-  isSafeBoundedRegex,
-  isZhUiConfigured,
-  loadConvAnchorState,
-  matchesShellScope,
-  normalizeLocksSchema,
-  normalizeRelCompare,
-  readCompactionGenerationCount,
-  readJsonSafe,
-  redactSensitiveText,
-  renameWithWinRetry,
-  resolveAnchorPaths,
-  resolveProjectShellLocksMode,
-  sha1Short,
-  writeAtomicJson,
+  CASE_INSENSITIVE_FS, CHARTER_ID_PREFIXES, CONSENT_TTL_MS, findFastUpwardLocks, getSafeCid,
+  hasValidLockedFileConsent, isAnchorsEnabled, isInsideDirPath, isReadOnlyShellInspection,
+  isSafeBoundedRegex, isZhUiConfigured, loadConvAnchorState, matchesShellScope, normalizeLocksSchema,
+  normalizeRelCompare, readCompactionGenerationCount, readJsonSafe, redactSensitiveText,
+  renameWithWinRetry, resolveAnchorPaths, resolveProjectShellLocksMode, sha1Short, writeAtomicJson,
 } from './lib/anchor-paths.mjs';
-import {
-  evaluateHighWaterCaptureNudge,
-  evaluateOptInRepoEscort,
-  evaluatePostCompactionReanchor,
-  isAnchorRecordToolCall,
-  recordAnchorToolPostUse,
-} from './lib/reanchor.mjs';
-import { recordAnchorAdoptionCall, recordSessionPulseAndHeartbeat } from './lib/pulse-adoption.mjs';
 
-export {
-  CHARTER_ID_PREFIXES,
-  evaluateHighWaterCaptureNudge,
-  evaluateOptInRepoEscort,
-  evaluatePostCompactionReanchor,
-  readCompactionGenerationCount,
-  redactSensitiveText,
-  renameWithWinRetry,
-  resolveAnchorPaths,
-  sha1Short,
+export { CHARTER_ID_PREFIXES, readCompactionGenerationCount, redactSensitiveText, renameWithWinRetry, resolveAnchorPaths, sha1Short };
+
+const req = createRequire(import.meta.url);
+const modCache = new Map();
+const LAZY_MODULES = {
+  reanchor: ['./lib/reanchor.mjs', () => import('./lib/reanchor.mjs')],
+  'pulse-adoption': ['./lib/pulse-adoption.mjs', () => import('./lib/pulse-adoption.mjs')],
 };
+function loadModSync(key) {
+  let mod = modCache.get(key);
+  if (!mod) modCache.set(key, (mod = req(LAZY_MODULES[key][0])));
+  return mod;
+}
+async function loadModAsync(key) {
+  let mod = modCache.get(key);
+  if (!mod) modCache.set(key, (mod = await LAZY_MODULES[key][1]()));
+  return mod;
+}
+let cachedDatabaseSync;
+let databaseSyncLoaded = false;
+function getDatabaseSync() {
+  if (databaseSyncLoaded) return cachedDatabaseSync;
+  databaseSyncLoaded = true;
+  try { cachedDatabaseSync = req('node:sqlite').DatabaseSync || null; } catch { cachedDatabaseSync = null; }
+  return cachedDatabaseSync;
+}
+export function evaluateHighWaterCaptureNudge(...args) { return loadModSync('reanchor').evaluateHighWaterCaptureNudge(...args); }
+export function evaluateOptInRepoEscort(...args) { return loadModSync('reanchor').evaluateOptInRepoEscort(...args); }
+export function evaluatePostCompactionReanchor(...args) { return loadModSync('reanchor').evaluatePostCompactionReanchor(...args); }
+const ANCHOR_RECORD_DIRECT_TOOL_RE =
+  /^(?:(?:default_api:)?(?:mcp_maga-anchors(?:_maga-anchors)?_anchor_record|maga-anchors[:/.]anchor_record)|anchor_record)$/;
+function mayBeAnchorRecordTool(toolName) {
+  return toolName === 'call_mcp_tool' || ANCHOR_RECORD_DIRECT_TOOL_RE.test(toolName);
+}
 
-let DatabaseSync = null;
-try {
-  const req = createRequire(import.meta.url);
-  ({ DatabaseSync } = req('node:sqlite'));
-} catch {}
-
-const FILE_EDIT_TOOLS = new Set([
-  'edit_file',
-  'write_file',
-  'write_to_file',
-  'replace_file_content',
-  'multi_replace_file_content',
-]);
+const FILE_EDIT_TOOLS = new Set(['edit_file', 'write_file', 'write_to_file', 'replace_file_content', 'multi_replace_file_content']);
 const MAX_TAIL_READ_BYTES = 512 * 1024;
 const MAX_ZOMBIE_TAIL_BYTES = 256 * 1024;
 const MAX_CRON_SCAN_BYTES = 8 * 1024 * 1024;
 const MAX_KNOWN_CRON_TASKS = 32;
 const ACTION_LOOP_THRESHOLD = 3;
 const realpathNative = fs.realpathSync.native || fs.realpathSync;
-
-const DELEGATED_MUTATION_TOOLS = new Set([
-  'invoke_subagent',
-  'run_workflow',
-  'swarm',
-  'schedule',
-]);
+const DELEGATED_MUTATION_TOOLS = new Set(['invoke_subagent', 'run_workflow', 'swarm', 'schedule']);
 
 function countConversationUserTurnsFast(cid, payload, paths) {
   let tfPath = '';
@@ -801,6 +780,8 @@ export function evaluateLocksPreToolUse(payload, opts = {}) {
     return { decision: 'allow' };
   }
 
+  if (toolName !== 'run_command') return { decision: 'allow' };
+
   // Zero-subprocess fast path (<0.2ms pure fs walk; zero git spawn when `.agents/locks.json` is absent)
   const loaded = findFastUpwardLocks(rawCwd);
   if (!loaded) return { decision: 'allow' };
@@ -922,9 +903,12 @@ export function evaluateActionLoopPostToolUse(payload, opts = {}) {
         state.killedCronTaskIds = pruneBoundedTimestampMap(state.killedCronTaskIds, MAX_KNOWN_CRON_TASKS);
         dirty = true;
       }
-    } else if (isAnchorRecordToolCall(payload?.toolCall)) {
-      if (recordAnchorToolPostUse(cid, payload, paths, state, opts)) dirty = true;
-      if (!isChildConversation(cid, payload, opts)) recordAnchorAdoptionCall(paths, cid, { ...opts, now });
+    } else if (mayBeAnchorRecordTool(toolName)) {
+      const reanchorMod = loadModSync('reanchor');
+      if (reanchorMod.isAnchorRecordToolCall(payload?.toolCall)) {
+        if (reanchorMod.recordAnchorToolPostUse(cid, payload, paths, state, opts)) dirty = true;
+        if (!isChildConversation(cid, payload, opts)) loadModSync('pulse-adoption').recordAnchorAdoptionCall(paths, cid, { ...opts, now });
+      }
     }
     // 30-min deduplicated consent: if user approved a lockedFile edit and it succeeded,
     // cache consent for this `(cid, lockedFile)` so rapid follow-up edits do not re-prompt.
@@ -1128,10 +1112,10 @@ function readConversationDbInfo(cid, payload = null, opts = {}, { includeCompact
     const rawParent = String(payload.parentConversationId || payload.parent_conversation_id || '').trim();
     if (payload.isSubagent === true || (rawParent && rawParent !== safeCid)) return { isChild: true, sqlGen: 0 };
   }
-  const DatabaseSyncImpl = opts.DatabaseSyncImpl || DatabaseSync;
-  if (!DatabaseSyncImpl) return { isChild: false, sqlGen: 0 };
   const dbPath = path.join(resolveAnchorPaths(opts).conversationsDir, `${safeCid}.db`);
   if (!fs.existsSync(dbPath)) return { isChild: false, sqlGen: 0 };
+  const DatabaseSyncImpl = opts.DatabaseSyncImpl || getDatabaseSync();
+  if (!DatabaseSyncImpl) return { isChild: false, sqlGen: 0 };
   let db = null;
   try {
     db = new DatabaseSyncImpl(dbPath, { readOnly: true, timeout: includeCompactionGen ? 40 : 30 });
@@ -1225,88 +1209,47 @@ function buildIncrementalCharterSyncMessage(charter) {
 
   const lines = [`[AGY Studio Live Lineage Charter Update · rev ${rev}]`];
   if (charter.lastUserEditSummary) lines.push(`Recent Edit: ${cleanLine(charter.lastUserEditSummary, 180)}`);
-  const ds = charter.derivedSummary && typeof charter.derivedSummary === 'object' ? charter.derivedSummary : null;
-  const goal = cleanLine(charter.userGoalOverride || ds?.goal || charter.rootUserGoal || '', 260);
+  const goal = cleanLine(charter.userGoalOverride || charter.rootUserGoal || '', 260);
   if (goal) lines.push(`Goal: ${goal}`);
   if (charter.phaseOverride) lines.push(`Phase: ${cleanLine(charter.phaseOverride, 40)}`);
 
-  const msGlyph = { done: '✓', active: '▶', pending: '○' };
-  const storedList = Array.isArray(charter.milestones) ? charter.milestones : [];
-  const storedById = new Map();
-  const userCustomMs = [];
-  for (const m of storedList) {
-    if (!m?.id || dismissed.has(m.id)) continue;
-    storedById.set(m.id, m);
-    if (m.source === 'user') userCustomMs.push(m);
-  }
-  const baseMs = Array.isArray(ds?.milestones) && ds.milestones.length > 0 ? ds.milestones : storedList;
-  const [msItems, seenMsIds] = [[], new Set()];
-  for (const m of baseMs) {
-    if (!m?.id || dismissed.has(m.id) || seenMsIds.has(m.id) || !m.text) continue;
-    seenMsIds.add(m.id);
-    const override = storedById.get(m.id);
-    msItems.push(override ? { ...m, status: override.status || m.status } : m);
-  }
-  for (const u of userCustomMs) {
-    if (seenMsIds.has(u.id) || !u.text) continue;
-    seenMsIds.add(u.id);
-    msItems.push(u);
-  }
-  const recentMs = msItems.slice(-12);
-  if (recentMs.length > 0) {
-    lines.push('Execution Path:');
-    for (const m of recentMs) lines.push(`- [${msGlyph[m.status] || '○'}] ${m.stage ? `[${cleanLine(m.stage, 16)}] ` : ''}${cleanLine(m.text, 120)}`);
-  }
-
-  const pushUnique = (list, seen, id, text, altId = '') => {
-    const clean = cleanLine(text, 160);
-    if (!id || !clean || dismissed.has(id) || (altId && dismissed.has(altId))) return;
-    const key = clean.toLowerCase();
-    if (seen.has(key)) return;
-    seen.add(key);
-    list.push(clean);
-  };
-  const [guardItems, seenGuard] = [[], new Set()];
-  for (const g of Array.isArray(charter.userGuardrails) ? charter.userGuardrails : []) pushUnique(guardItems, seenGuard, g?.id, g?.rule);
-  const guardrailIds = ds?.guardrailIds && typeof ds.guardrailIds === 'object' ? ds.guardrailIds : null;
-  if (Array.isArray(ds?.guardrails)) {
-    for (const raw of ds.guardrails) {
-      const clean = cleanLine(raw, 140);
+  const v4Items = (Array.isArray(charter.v4Items) ? charter.v4Items : []).filter(
+    (it) => it && (!it.id || !dismissed.has(it.id))
+  );
+  const pushSection = (header, items, fmt, limit) => {
+    const out = [];
+    const seen = new Set();
+    for (const it of items) {
+      const clean = cleanLine(fmt(it), 160);
       if (!clean) continue;
-      pushUnique(guardItems, seenGuard, guardrailIds?.[clean] || guardrailIds?.[raw] || `${CHARTER_ID_PREFIXES.distilledGuardrail}${sha1Short(clean)}`, clean, `${CHARTER_ID_PREFIXES.legacyInvariant}${sha1Short(raw)}`);
+      const key = clean.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(clean);
+      if (out.length >= limit) break;
     }
-  } else {
-    for (const inv of Array.isArray(ds?.activeInvariants) ? ds.activeInvariants : []) {
-      const clean = cleanLine(inv, 160);
-      if (clean) pushUnique(guardItems, seenGuard, `${CHARTER_ID_PREFIXES.legacyInvariant}${sha1Short(inv)}`, clean);
+    if (out.length > 0) {
+      lines.push(header);
+      for (const entry of out) lines.push(`- ${entry}`);
     }
-    for (const g of Array.isArray(charter.guardrails) ? charter.guardrails : []) pushUnique(guardItems, seenGuard, `${CHARTER_ID_PREFIXES.autoGuardrail}${g?.hopCid}#${g?.stepIdx}`, g?.rule);
-  }
-  if (guardItems.length > 0) {
-    lines.push('Active Guardrails:');
-    for (const rule of guardItems.slice(0, 8)) lines.push(`- ${rule}`);
-  }
+  };
 
-  const [tombItems, seenTomb] = [[], new Set()];
-  for (const t of Array.isArray(charter.userTombstones) ? charter.userTombstones : []) pushUnique(tombItems, seenTomb, t?.id, t?.text);
-  const tombstoneIds = ds?.tombstoneIds && typeof ds.tombstoneIds === 'object' ? ds.tombstoneIds : null;
-  const dsTombstones = Array.isArray(ds?.tombstones) ? ds.tombstones : [];
-  for (const raw of dsTombstones) {
-    const clean = cleanLine(raw, 140);
-    if (clean) pushUnique(tombItems, seenTomb, tombstoneIds?.[clean] || tombstoneIds?.[raw] || `${CHARTER_ID_PREFIXES.distilledTombstone}${sha1Short(clean)}`, clean);
-  }
-  if (dsTombstones.length === 0) {
-    for (const d of Array.isArray(charter.decisions) ? charter.decisions : []) {
-      if (d?.supersededBy) pushUnique(tombItems, seenTomb, `${CHARTER_ID_PREFIXES.supersededDecision}${d.hopCid}#${d.stepIdx}`, `${d.userVerdict} (superseded by ${d.supersededBy})`);
-    }
-  }
-  if (tombItems.length > 0) {
-    lines.push('Falsified Dead-Ends (Do NOT Repeat):');
-    for (const tomb of tombItems.slice(0, 6)) lines.push(`- ${tomb}`);
-  }
+  pushSection('Active Guardrails:', v4Items.filter((it) => it.kind === 'user_veto'), (it) => it.statement, 8);
+  pushSection(
+    'Falsified Dead-Ends (Do NOT Repeat):',
+    v4Items.filter((it) => it.kind === 'verified_dead_end'),
+    (it) => (it.whyFailed ? `${it.statement} (${it.whyFailed})` : it.statement),
+    6
+  );
+  pushSection(
+    'Locked Quantitative Anchors:',
+    v4Items.filter((it) => it.kind === 'quant_anchor'),
+    (it) => (it.metricOrKey && it.value ? `${it.metricOrKey}=${it.value}: ${it.statement}` : it.statement),
+    6
+  );
 
   if (lines.length <= 1) return '';
-  lines.push('Follow these user-updated charter rules and execution order over any earlier conflicting context.');
+  lines.push('Follow these user-updated charter rules over any earlier conflicting context.');
   const msg = lines.join('\n');
   return msg.length > 1800 ? `${msg.slice(0, 1797)}...` : msg;
 }
@@ -1317,7 +1260,7 @@ export function evaluatePreInvocationCharterSync(payload, opts = {}) {
 
   const cid = getSafeCid(payload?.conversationId);
   if (!cid || isChildConversation(cid, payload, opts)) return {};
-  recordSessionPulseAndHeartbeat(paths, cid, opts);
+  loadModSync('pulse-adoption').recordSessionPulseAndHeartbeat(paths, cid, opts);
 
   const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid, paths.anchorsDataDir);
   const injectSteps = [];
@@ -1341,14 +1284,15 @@ export function evaluatePreInvocationCharterSync(payload, opts = {}) {
     injectSteps.push({ systemMessage: { systemMessage: buildZombieCronPreInvocationDirective(zombie) } });
   }
 
-  const reanchor = evaluatePostCompactionReanchor(cid, payload, paths, state, opts);
+  const reanchorMod = loadModSync('reanchor');
+  const reanchor = reanchorMod.evaluatePostCompactionReanchor(cid, payload, paths, state, opts);
   if (reanchor.dirty) dirty = true;
   if (reanchor.step) injectSteps.push(reanchor.step);
-  const escort = evaluateOptInRepoEscort(cid, paths, state, opts);
+  const escort = reanchorMod.evaluateOptInRepoEscort(cid, paths, state, opts);
   if (escort.dirty) dirty = true;
   if (escort.step) injectSteps.push(escort.step);
   if (!reanchor.step) {
-    const nudge = evaluateHighWaterCaptureNudge(cid, payload, paths, state, { ...opts, completedCheckpointIdx: reanchor.completedCheckpointIdx });
+    const nudge = reanchorMod.evaluateHighWaterCaptureNudge(cid, payload, paths, state, { ...opts, completedCheckpointIdx: reanchor.completedCheckpointIdx });
     if (nudge.dirty) dirty = true;
     if (nudge.step) injectSteps.push(nudge.step);
   }
@@ -1442,29 +1386,36 @@ export function evaluateStopBoundary(payload, opts = {}) {
   return {};
 }
 
+function dispatchAnchorGuardPayload(payload, opts) {
+  const ev = String(payload?.hookEventName || '');
+  if (ev === 'PreToolUse' || (!ev && payload?.toolCall)) return evaluateLocksPreToolUse(payload, opts);
+  if (ev === 'PostToolUse') return evaluateActionLoopPostToolUse(payload, opts);
+  if (ev === 'PreInvocation') return evaluatePreInvocationCharterSync(payload, opts);
+  if (ev === 'Stop') return evaluateStopBoundary(payload, opts);
+  return {};
+}
+
 export function runAnchorGuardCli(opts = {}) {
+  let raw = '';
+  try {
+    raw = fs.readFileSync(0, 'utf8').trim();
+    process.stdout.write(`${JSON.stringify(dispatchAnchorGuardPayload(raw ? JSON.parse(raw) : {}, opts))}\n`);
+  } catch {
+    const isPre = raw.includes('PreToolUse') || raw.includes('"toolCall"');
+    process.stdout.write(`${JSON.stringify(isPre ? { decision: 'allow' } : {})}\n`);
+  }
+}
+
+export async function runAnchorGuardCliAsync(opts = {}) {
   let raw = '';
   try {
     raw = fs.readFileSync(0, 'utf8').trim();
     const payload = raw ? JSON.parse(raw) : {};
     const ev = String(payload?.hookEventName || '');
-    if (ev === 'PreToolUse' || (!ev && payload?.toolCall)) {
-      process.stdout.write(`${JSON.stringify(evaluateLocksPreToolUse(payload, opts))}\n`);
-      return;
+    if (ev === 'PreInvocation' || (ev === 'PostToolUse' && mayBeAnchorRecordTool(String(payload?.toolCall?.name || '').toLowerCase()))) {
+      await Promise.all([loadModAsync('reanchor'), loadModAsync('pulse-adoption')]);
     }
-    if (ev === 'PostToolUse') {
-      process.stdout.write(`${JSON.stringify(evaluateActionLoopPostToolUse(payload, opts))}\n`);
-      return;
-    }
-    if (ev === 'PreInvocation') {
-      process.stdout.write(`${JSON.stringify(evaluatePreInvocationCharterSync(payload, opts))}\n`);
-      return;
-    }
-    if (ev === 'Stop') {
-      process.stdout.write(`${JSON.stringify(evaluateStopBoundary(payload, opts))}\n`);
-      return;
-    }
-    process.stdout.write('{}\n');
+    process.stdout.write(`${JSON.stringify(dispatchAnchorGuardPayload(payload, opts))}\n`);
   } catch {
     const isPre = raw.includes('PreToolUse') || raw.includes('"toolCall"');
     process.stdout.write(`${JSON.stringify(isPre ? { decision: 'allow' } : {})}\n`);
@@ -1475,19 +1426,11 @@ const isMain = (() => {
   if (!process.argv[1]) return false;
   const norm = (p) => (process.platform === 'win32' ? String(p).toLowerCase() : String(p));
   const canon = (p) => {
-    try {
-      return norm(realpathNative(p));
-    } catch {
-      return norm(path.resolve(p));
-    }
+    try { return norm(realpathNative(p)); } catch { return norm(path.resolve(p)); }
   };
-  try {
-    return canon(fileURLToPath(import.meta.url)) === canon(path.resolve(process.argv[1]));
-  } catch {
-    return false;
-  }
+  try { return canon(fileURLToPath(import.meta.url)) === canon(path.resolve(process.argv[1])); } catch { return false; }
 })();
 
 if (isMain) {
-  runAnchorGuardCli();
+  void runAnchorGuardCliAsync();
 }

@@ -2,9 +2,7 @@
  * Lean, zero-dependency protobuf + SQLite usage row reader for Antigravity conversation DBs.
  * Opens idle databases with immutable=1 so SQLite never leaves stray -wal/-shm sidecar files.
  */
-import { DatabaseSync } from 'node:sqlite';
-import { statSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { withReadOnlyDb } from '../../core/shared/sqlite.mjs';
 import { parsePbMap, readVarintAt as readVarint } from './lib/proto-wire.mjs';
 
 const MIN_USAGE_EPOCH_S = 1577836800; // 2020-01-01T00:00:00Z
@@ -93,38 +91,29 @@ function readTrajectoryLineage(db) {
 }
 
 export function readConversationUsageRecord(dbPath, { immutable = true } = {}) {
-  const walSt = statSync(`${dbPath}-wal`, { throwIfNoEntry: false });
-  const shmSt = statSync(`${dbPath}-shm`, { throwIfNoEntry: false });
-  const hasActiveWal = Boolean((walSt && walSt.size > 0) || (shmSt && shmSt.size > 0));
-  const useImmutable = immutable && !hasActiveWal;
-  let location = dbPath;
-  if (useImmutable) {
-    location = pathToFileURL(dbPath);
-    location.searchParams.set('immutable', '1');
-  }
-  const db = new DatabaseSync(location, { readOnly: true, timeout: 150 });
-  try {
-    if (!useImmutable) db.exec('PRAGMA busy_timeout = 150');
-    let requests = [];
-    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gen_metadata'").get()) {
-      const hasSteps = Boolean(
-        db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='steps'").get()
-      );
-      let stepStmt = null;
-      const stepMetadata = hasSteps
-        ? (index) => (stepStmt ??= db.prepare('SELECT metadata FROM steps WHERE idx = ?')).get(index)?.metadata
-        : () => undefined;
-      requests = db
-        .prepare('SELECT data FROM gen_metadata ORDER BY idx ASC')
-        .all()
-        .map((row) => parseUsageRow(row.data, stepMetadata))
-        .filter(Boolean);
-    }
-    const { parentId, rootId } = readTrajectoryLineage(db);
-    return { requests, parentId, rootId };
-  } finally {
-    db.close();
-  }
+  return withReadOnlyDb(
+    dbPath,
+    (db) => {
+      let requests = [];
+      if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gen_metadata'").get()) {
+        const hasSteps = Boolean(
+          db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='steps'").get()
+        );
+        let stepStmt = null;
+        const stepMetadata = hasSteps
+          ? (index) => (stepStmt ??= db.prepare('SELECT metadata FROM steps WHERE idx = ?')).get(index)?.metadata
+          : () => undefined;
+        requests = db
+          .prepare('SELECT data FROM gen_metadata ORDER BY idx ASC')
+          .all()
+          .map((row) => parseUsageRow(row.data, stepMetadata))
+          .filter(Boolean);
+      }
+      const { parentId, rootId } = readTrajectoryLineage(db);
+      return { requests, parentId, rootId };
+    },
+    { immutable }
+  );
 }
 
 export function readConversationUsage(dbPath, opts = {}) {

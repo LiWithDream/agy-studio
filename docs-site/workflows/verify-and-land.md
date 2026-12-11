@@ -1,44 +1,56 @@
-# Topbar Verify & Land, Collision Radar & Evidence Receipts
+# Topbar Verify & Land, Collision Scan & Receipts
 
-Before merging parallel worktree branches back to `main`, Studio moves verification, collision detection, and atomic landing directly into the conversation topbar worktree menu (`#agy-wt-menu`), plus a turn-settle capsule nudge governed by `fleetVerifyMode`.
+Before unlocking the local merge button to `main`, the conversation topbar worktree menu (`#agy-wt-menu`) runs three automatic local checks against the bound worktree—real command exit codes, test integrity, and sibling worktree conflicts—and pairs them with one-click PR summary export and turn-settle nudges (`fleetVerifyMode`).
 
-*(Note: Previous desktop full-screen `Decision Inbox` and `Receipt Drawer` overlays were retired in favor of the topbar workflow; mobile/browser users still have read-only Inbox & Receipt views in Remote PWA.)*
-
-![Topbar Verify and Land catching a masked rc=1 test failure and cross-worktree conflict before enabling merge](/images/demo-verify-land-v2.webp)
+![Topbar Verify and Land catching a masked rc=1 failure and cross-worktree conflict before unlocking merge](/images/demo-verify-land-v2.webp)
 
 ---
 
-## How Evidence Receipts Verify Real Test Runs
+## Gate 1 & Gate 2: Real Exit Codes & Test Integrity
 
-Rather than trusting a model's prose summary ("all tests passed"), `receipt-service.mjs` and `receipt-transcript.mjs` scan the local `transcript_full.jsonl` for the bound worktree and evaluate real execution outcomes:
+To verify test runs directly from execution artifacts, `receipt-service.mjs` and `receipt-transcript.mjs` read the local `transcript_full.jsonl` for the bound worktree and evaluate every recorded command:
 
-1. **Unmasking hidden failures**: inspects `run_command` exit codes and flags masked shell patterns such as `npm test || true`, `cmd; echo ok`, or piped commands where a failing test stage was swallowed.
-2. **4 deterministic states**:
-   - **Verified (`passed`)**: latest test command exited `0` after the last file mutation.
-   - **Failed (`failed`)**: test command exited non-zero or failed inside a pipeline/chain.
-   - **Unverified after edit (`unverified_after_edit`)**: source files changed after the last green test run.
-   - **No test runs (`no_tests`)**: no matching test execution was found for the worktree.
-3. **Test anti-cheat checks (`test-anticheat.mjs`)**: inspects git test diffs for deleted test cases, newly skipped/xfailed assertions (JS `skip`/`todo` and Python `pytest`/`unittest` `skip`/`xfail`), or weakened assertions, and marks independent reviewer provenance (`Cross-Model ✓`).
-4. **PR Markdown export**: copy a compact receipt + test summary directly into clipboard for GitHub PR descriptions.
+1. **Real exit-code check**: inspects actual `run_command` exit statuses and catches masked shell patterns such as `npm test || true`, `cmd; echo ok`, or piped commands where a failing test stage was swallowed.
+2. **Test integrity check (`test-anticheat.mjs`)**: scans the git diff for deleted test cases, newly introduced `skip`/`todo` markers (including Python `pytest`/`unittest` `skip`/`xfail`), or weakened assertions, and marks independent reviewer provenance (`Cross-Model ✓`).
+
+| Receipt State | Meaning |
+| :--- | :--- |
+| `passed` | Latest matching test command exited `0` after the last file edit. |
+| `failed` | Latest test command exited non-zero or failed inside a chained/piped stage. |
+| `unverified_after_edit` | Files were modified after the most recent passing test run. |
+| `no_tests` | No matching test command execution was recorded in the worktree. |
 
 ---
 
-## Cross-Worktree Collision Radar & Safe Landing
+## Gate 3: Sibling Worktree Collision Scan
 
-Inside `#agy-wt-menu`:
+Inside `#agy-wt-menu`, Collision Radar runs a read-only check across all active sibling worktrees in the same repository before you land:
 
-- **Collision Radar**: compares active sibling worktrees using `git merge-base` fork-point diffs, identical-blob filtering (eliminating cherry-pick/stacked false positives), and non-mutating in-memory `git merge-tree --write-tree` conflict detection. Colliding branches are surfaced as `Live Edit` or `Merge Conflict` alerts before you land.
-- **Atomic Landing (`landWorktreeFromReceipt`)**:
-  - Verifies the target branch matches its 40-char `HEAD` SHA (optimistic lock).
-  - Refuses to merge worktrees with live active conversations or dirty working trees (`worktree_dirty`).
-  - Supports **Merge (`--no-ff`)** and **Squash**, respects repository git hooks, and rolls back atomically on pre-commit or merge error without disturbing unrelated workspace files.
-  - **Explicit push toggle**: `pushOrigin` defaults to `false`; Studio never runs `git push` unless you explicitly check the push toggle.
+- Compares fork-point diffs from `git merge-base` and filters identical blobs to eliminate cherry-pick and stacked-branch false positives.
+- Runs a non-mutating, in-memory `git merge-tree --write-tree` conflict probe against overlapping paths.
+- Flags overlapping files upfront as **Live Edit** (same file actively edited in another worktree) or **Merge Conflict** (conflicting hunks that would fail a clean merge).
+
+---
+
+## Atomic Local Merge, PR Summary & Explicit Push
+
+Once the three pre-merge gates clear, `#agy-wt-menu` unlocks local landing (`landWorktreeFromReceipt`) alongside worktree switching and PR export:
+
+- **Optimistic lock & clean-tree checks**: verifies the target branch matches its 40-character `HEAD` SHA, and refuses to land worktrees with uncommitted changes (`worktree_dirty`) or an active running session.
+- **Atomic Merge (`--no-ff`) or Squash**: runs your repository's local git hooks and rolls back atomically on merge or pre-commit failure without disturbing unrelated workspace state.
+- **1-click Markdown PR summary**: copies a structured Markdown summary of verified commands, exit codes, and changed files to the clipboard for GitHub PR descriptions.
+- **Explicit push checkbox**: `pushOrigin` defaults to `false`; Studio never runs `git push` unless you explicitly tick the push checkbox in the menu.
+
+![Topbar worktree menu for switching and landing isolated branches](/images/demo-git-worktree-v2.webp)
 
 ---
 
 ## Turn-Settle Verify Nudge (`fleetVerifyMode`)
 
-When a linked worktree conversation transitions from active generation to idle at the composer, `verify-land-signal.mjs` checks live topbar verification state inside the single-slot **Autonomy** capsule:
-- `off` (default in `solo` preset): quiet; inspect `#agy-wt-menu` manually.
-- `semi` (default in `guarded` preset): shows a compact verify/land reminder pill when the worktree has unlanded changes.
-- `auto` (default in `fleet` preset): proactively opens or highlights landing readiness on clean settled turns.
+When a linked worktree session finishes a turn and returns to idle at the composer, `verify-land-signal.mjs` updates the bottom **Autonomy** capsule according to `fleetVerifyMode`:
+
+| Mode | Default Preset | Behavior on Settled Turn |
+| :--- | :--- | :--- |
+| `off` | `solo` | Stays quiet; open `#agy-wt-menu` whenever you want to verify or land. |
+| `semi` | `guarded` | Displays a compact verify/land reminder pill when the worktree has unlanded changes. |
+| `auto` | `fleet` | Refreshes verification readiness automatically and highlights the landing entry on clean settled turns. |

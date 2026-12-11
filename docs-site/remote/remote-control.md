@@ -1,16 +1,25 @@
-# Remote Control: PWA, Android & Reverse Proxy
+# Remote Control: Web PWA & Native Android
 
-AGY Studio Remote lets you check active threads, view diffs, approve tool prompts, upload screenshots/files, and create projects from your phone or another browser.
+Leave long coding tasks or experiments running and check in from anywhere. Approve blocked commands, send follow-up instructions, upload photos or files, and review diffs and commits from your phone, tablet, or another browser.
 
-> **Security default**: The gateway is **off by default**, binds strictly to loopback **`127.0.0.1:18791`**, strips all raw chain-of-thought (`stripThinking: true`), and restricts branch merges to the desktop client.
-
-![AGY Studio Remote PWA side-by-side mobile approval inbox and live thread confirmation with local loopback security boundaries](/images/demo-remote-phone-v2.png)
+![AGY Studio Remote 3-column Web PWA workbench with math rendering, quotas, and mobile command approval](/images/demo-remote-phone-v2.png)
 
 ---
 
-## 1. Local Gateway, QR Pairing & Pure-DOM PWA
+## Capabilities & Two Clients
 
-Enable and manage the gateway from **AGY Studio Settings → Remote Control** or the CLI:
+AGY Studio includes two encrypted clients backed by the same local gateway:
+
+- **Web PWA**: opens as a 3-column remote workbench on desktop and tablet screens (project & approval inbox, live thread, and quota/session inspector) and adapts cleanly to phones. Ships 6 WCAG 2.1 AA light/dark themes, native LaTeX math rendering (MathML) so experimental results stay readable on the go, 3-pool quota display (Gemini, Claude, and optional Codex), live desktop project order sync, configurable footer metrics (`context` / `tok/s` / `quota`), remote directory browsing and project creation (`fs.listDirs` / `project.create`), and ticket-authenticated file upload/download (`Camera` / `Image` / `File`) with `Range` media streaming.
+- **Native Android App**: built from `remote/android/`, adding background WebSocket keep-alive (`NativeWsWatcher` + `KeepAliveService`) and actionable push notifications without relying on Firebase/GCM.
+
+---
+
+## Enable & Pair Locally
+
+The gateway is off by default and binds to local loopback **`127.0.0.1:18791`**. Raw chain-of-thought is stripped on remote streams (`stripThinking: true`), and branch merges stay restricted to the desktop client.
+
+Enable it in **AGY Studio Settings → Remote Control**, or manage pairing and devices from the CLI:
 
 ```bash
 node studio/cli.mjs remote on
@@ -20,33 +29,20 @@ node studio/cli.mjs remote devices
 node studio/cli.mjs remote revoke <device-id>
 ```
 
-The built-in Pure-DOM PWA ships 6 light/dark themes calibrated to **WCAG 2.1 AA** contrast (`>= 4.5:1`), native MathML LaTeX formula rendering, reversible EOS leak quarantine bars, 3-pool quota display (Gemini, Claude & optional Codex), a categorized settings drawer with configurable footer metrics (`context` / `tok/s` / `quota`), live desktop project order sync, bounded backward step-plan recovery, **remote host directory browsing & project creation** (`fs.listDirs` / `project.create`), and **sandboxed ticket-authenticated file upload/download** (`Camera` / `Image` / `File`) with hardened HTTP `Range` media-ticket streaming and file-transfer guards. Mobile and desktop interactions enforce **`>= 32px` touch targets** and keyboard **`Tab` focus traps** inside modals and sheets that automatically restore focus to the triggering control on close.
+Scan the pairing QR code (or paste the pairing token) on your phone or browser to establish an encrypted WebCrypto session.
 
 ---
 
-## 2. Native Android Client (`NativeWsWatcher`)
+## Access Outside Your Local Network
 
-Source code lives under `remote/android/`. Build and locally sign your APK with JDK 17 + Android SDK:
+Pair the loopback gateway (`127.0.0.1:18791`) with an authenticated tunnel or reverse proxy when accessing it remotely:
 
-```bash
-npm run build:android
-```
-
-Key Android features:
-- **Background WebSocket watcher (`NativeWsWatcher` + `KeepAliveService`)**: maintains a native encrypted connection without relying on Firebase/GCM, surfacing compact actionable notifications after a 4.5s completion debounce.
-- **Per-build server & UA flags**: parameterize `AGY_SERVER_URL` and optional `AGY_REMOTE_UA_TAG` at build time for custom proxy setups.
-- **6 adaptive dark/light B2 launcher icons** with Android 13+ monochrome support.
-- **Verified APK build & transfer hardening**: verified clean Gradle debug assembly and Android lint checks with filename path-traversal guards and resilient service lifecycle handling.
-
----
-
-## 3. Public Access: Cloudflare, Tailscale, or Self-Hosted Reverse Proxy
-
-Never expose `127.0.0.1:18791` directly without edge authentication. Supported access modes:
-
-- **Tailscale Serve**: bind via tailnet HTTPS (`tailscale serve --bg 18791`) restricted to your authenticated tailnet devices.
-- **Cloudflare Tunnel + Access**: route your domain to `http://127.0.0.1:18791` with a Cloudflare Access policy (email OTP / IdP) in front; a bounded `cloudflared` auto-healing watchdog recovers automatically from sleep/wake or network drops, while native Android OAuth flows inside the app WebView stay isolated from third-party schemes.
-- **Trusted Reverse Proxy (`trusted-proxy` for Lucky / Nginx)**: forward TLS traffic to `127.0.0.1:18791`, pass WebSocket upgrade headers, and require gateway token / proxy auth headers:
+- **Tailscale Serve**: expose over private tailnet HTTPS restricted to your authenticated devices:
+  ```bash
+  tailscale serve --bg 18791
+  ```
+- **Cloudflare Tunnel + Access**: point a tunnel to `http://127.0.0.1:18791` behind a Cloudflare Access policy (email OTP or IdP). A built-in `cloudflared` watchdog recovers automatically after sleep/wake or network drops.
+- **Trusted Reverse Proxy (`trusted-proxy` for Nginx / Lucky)**: terminate TLS with proxy authentication and forward WebSocket headers to `127.0.0.1:18791`:
 
 ```nginx
 location / {
@@ -61,6 +57,20 @@ location / {
 
 ---
 
-## 4. Opt-In Companion RPC Bridge
+## Build the Native Android APK
 
-Authenticated `watcherOnly` WebSocket clients declaring `companion_rpc` can opt into a local Unix-domain socket / Windows Named Pipe bridge (`companion-rpc.sock`) forwarding strictly allowlisted typed RPC calls with metadata-only audit logs and L2 safety blocks.
+With JDK 17 and the Android SDK installed, build and sign the APK locally:
+
+```bash
+npm run build:android
+```
+
+- **Background notifications**: `NativeWsWatcher` + `KeepAliveService` maintains a direct encrypted WebSocket connection and delivers compact actionable notifications after a 4.5s completion debounce.
+- **Build-time configuration**: set `AGY_SERVER_URL` and optional `AGY_REMOTE_UA_TAG` at build time for custom HTTPS reverse proxies.
+- **Adaptive icons**: includes 6 dark/light geometric launcher icons with Android 13+ monochrome support.
+
+---
+
+## Opt-In Companion RPC Bridge
+
+Authenticated `watcherOnly` WebSocket clients declaring `companion_rpc` can opt into a local Unix-domain socket / Windows Named Pipe bridge (`companion-rpc.sock`) that forwards allowlisted typed RPC calls with metadata-only audit logs.

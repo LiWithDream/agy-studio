@@ -1,40 +1,29 @@
-# Architecture Boundaries, Known Limitations & Troubleshooting
+# Architecture, Platform Limits & Troubleshooting
 
-## Runtime Boundaries (What Changes vs. What Never Changes)
+## Zero-Invasive Runtime Architecture
 
-- **Managed strictly by AGY Studio**:
-  - `~/.gemini/antigravity/anti-claude/` (compiled bundles, preferences, local telemetry caches, working memory under `lineage-v4/`, custom wallpapers under `wallpapers/`, repository policies)
-  - User-level daemon (`com.antigravity.anti-claude.daemon.plist` on macOS, `AGYStudioDaemon` Scheduled Task on Windows)
-  - 7 managed plugins under `~/.gemini/config/plugins/` (5 default, plus optional `maga-fast-io` and `maga-codex`)
-- **Strictly Untouched (0 bytes modified)**:
-  - Official client binaries (`/Applications/Antigravity.app`, `Antigravity.exe`, `app.asar`)
-  - `~/.gemini/config/config.json`, `~/.gemini/antigravity/antigravity_state.pbtxt`, and `~/.gemini/AGENTS.md`
-  - Conversation databases (`~/.gemini/antigravity/conversations/*.db` — opened strictly read-only with `PRAGMA query_only = ON`, `-wal`/`-shm`/`-journal` sidecar awareness, isolated temp-copy fallback for live WAL databases, and `?immutable=1` on idle DBs)
+AGY Studio runs as a local companion layer alongside Google Antigravity Desktop using a background daemon, CDP runtime injection, and standalone user-space plugins — without patching the official application bundle, so official Antigravity updates continue working normally.
 
----
-
-## Pure-DOM & Bundle Guardrails
-
-- **100% Pure-DOM Desktop & PWA Rendering**: `studio/modules/`, `user/src/`, and `remote/pwa/` construct UI strictly through DOM APIs (`0` `innerHTML` usage), preventing unsafe HTML interpolation and keeping streaming updates React-safe.
-- **Automated CSS/JS Bundle-Size & `!important` Ratchets**: Static architecture invariants enforce minified size budgets for desktop JS/CSS and Remote PWA bundles alongside CSS `!important` ceilings so updates stay lean over time.
-- **Read-Only SQLite `-wal`/`-shm` Temp-Copy Hardening**: Shared daemon and hook readers enforce `PRAGMA query_only = ON` with `-wal`/`-shm` sidecar pre-checks and isolated temp-copy fallback on active databases so Studio never contends with Antigravity Desktop writes.
+- **Managed by AGY Studio**:
+  - `~/.gemini/antigravity/anti-claude/` (compiled UI/PWA bundles, preferences, local telemetry caches, `lineage-v4/` working memory, `wallpapers/`, and repository policies)
+  - User-level background daemon (`com.antigravity.anti-claude.daemon.plist` on macOS; `AGYStudioDaemon` Scheduled Task on Windows)
+  - Standalone managed plugins under `~/.gemini/config/plugins/` (5 default, plus optional `maga-fast-io` and `maga-codex`)
+- **Untouched (0 bytes modified)**:
+  - Official binaries and archives (`/Applications/Antigravity.app`, `Antigravity.exe`, `app.asar`)
+  - `~/.gemini/config/config.json`, `~/.gemini/antigravity/antigravity_state.pbtxt`, and your personal `~/.gemini/AGENTS.md`
+  - Conversation SQLite databases (`~/.gemini/antigravity/conversations/*.db`), opened strictly read-only (`PRAGMA query_only = ON`) with `-wal`/`-shm` sidecar awareness and isolated temp-copy fallback on active databases so Studio never contends with desktop writes
+- **Pure-DOM UI**: Desktop modules (`studio/modules/`) and Remote PWA (`remote/pwa/`) render exclusively via native DOM APIs (`0` `innerHTML` calls), keeping live streaming updates clean alongside Antigravity's React tree.
 
 ---
 
-## Known Limitations
+## Host Version Baseline & Safe-Mode Fallback
 
-1. **No Linux support yet**: Tested and packaged for macOS (Apple Silicon / Intel) and Windows 10/11 (x64 / ARM64) on Node.js `>= 22`.
-2. **Coupled to desktop internals**: UI attachment relies on Antigravity Desktop DOM, React Fiber, and local SQLite contracts (`2.33–2.39` baseline; live-verified on macOS `2.39.0`).
-3. **Desktop-only write landings**: Confirm Git branch merges in the desktop client.
-4. **Cold-start AI project suggestions**: Requires your own Gemini API key (only sends compact scrubbed summaries; core quota, receipt, and distillation features use zero LLM calls).
+UI attachment and live telemetry rely on Antigravity Desktop DOM, React Fiber, and local SQLite contracts:
 
----
+- **Tested baseline**: compatible with Antigravity Desktop **`2.33–2.39`**, daily-tested on macOS **`2.39.0`**.
+- **Automatic host-drift safe mode**: when the daemon detects an unseen host version on startup, it probes core contracts once (`npm run probe:host`). If critical DOM, Fiber, or SQLite checks fail twice consecutively, Studio switches into read-only **`safeMode`**, suspending UI injection and background writes so vanilla Antigravity stays unaffected.
 
-## Host-Drift Safe-Mode & Maintenance
-
-On daemon startup against an unseen host version, `host-tripwire.mjs` probes critical host contracts once (`npm run probe:host`). If critical DOM, Fiber, or SQLite contracts fail across two consecutive checks, Studio engages read-only **`safeMode`**, suspending UI injection and background writes while leaving Antigravity Desktop fully usable.
-
-Inspect or manually reset safe mode:
+Check or exit safe mode anytime:
 
 ```bash
 node studio/cli.mjs safe-mode status
@@ -43,11 +32,37 @@ node studio/cli.mjs safe-mode off
 
 ---
 
-## Compatibility & Proxy Troubleshooting
+## Local-First Privacy Boundaries
 
-- **Other ecosystem tools**: `agy-capsule` is already integrated (`studio/modules/capsule-picker.mjs`); `agy-fast` can coexist if desired; avoid running `agy-powertools` simultaneously as both mutate composer/footer containers.
-- **UI missing after an Antigravity restart**:
-  1. Run `npm run probe:host` to check whether a host update changed DOM or Fiber shapes.
-  2. Run `node studio/cli.mjs doctor` and confirm `cdpStatus` and `daemonPointsToStudio`.
-  3. On Windows with `-NoAutoRelaunch`, launch via the **Antigravity (AGY Studio)** Start Menu shortcut so `--remote-debugging-port=0` is set.
-- **`Error Loading Models` / proxy `EOF`**: inspect proxy hints in `node studio/cli.mjs doctor` (`proxyDiagnostics`); macOS/Windows bootstrap preserves proxy environment variables automatically without storing credentials.
+- **Zero telemetry**: no analytics, cloud relay, or third-party data collection; all caches, receipts, and working memory remain local.
+- **Zero LLM calls for core features**: quota tracking, evidence receipts, workspace hygiene, and `Learn` rule distillation run deterministically offline. Only optional cold-start AI project suggestions use your own Gemini API key (sending compact scrubbed project summaries).
+- **Raw thinking stays local**: remote streams strip raw chain-of-thought (`stripThinking: true`).
+- **Desktop-only merges**: Git branch merges into `main` must be confirmed on the desktop client, and `pushOrigin` defaults to `false`.
+
+---
+
+## Platform Status & Known Limitations
+
+- **macOS (Apple Silicon / Intel)**: daily-tested on Antigravity Desktop `2.39.0` with Node.js `>= 22`.
+- **Windows 10/11 (x64 / ARM64)**: passes automated CI checks (including Lite mode without glass blur and Named Pipe IPC), but has not yet had long-term real-machine verification.
+- **Linux**: not supported yet.
+- **Host coupling**: major Antigravity Desktop UI rewrites may temporarily trigger safe mode until selectors are updated.
+
+---
+
+## Compatibility & Troubleshooting
+
+- **Other ecosystem plugins**: `agy-capsule` is built in (`studio/modules/capsule-picker.mjs`); `agy-fast` can coexist; avoid running `agy-powertools` at the same time since both modify composer and footer containers.
+- **Quick recovery & toggle commands**:
+  ```bash
+  npm run doctor       # Inspect daemon, CDP status, host contract & proxy hints
+  npm run probe:host   # Re-verify Antigravity DOM, Fiber & SQLite contracts
+  npm run studio:off   # Temporarily return to vanilla Antigravity
+  npm run studio:on    # Re-enable AGY Studio
+  npm run rollback     # Roll back to the previous deployed bundle snapshot
+  ```
+- **Studio UI missing after restarting Antigravity**:
+  1. Run `npm run probe:host` to check for host-version drift or active `safeMode`.
+  2. Run `npm run doctor` and confirm `cdpStatus` and `daemonPointsToStudio`.
+  3. On Windows with `-NoAutoRelaunch`, launch via the **Antigravity (AGY Studio)** Start Menu shortcut so `--remote-debugging-port=0` is enabled.
+- **`Error Loading Models` or proxy `EOF`**: inspect `proxyDiagnostics` in `npm run doctor`; restarts preserve active proxy environment variables automatically without writing credentials to disk.

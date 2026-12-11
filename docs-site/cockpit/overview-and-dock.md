@@ -1,57 +1,66 @@
-# Desktop Cockpit: Overview, Appearance Studio, Quotas & Dock
+# Desktop Cockpit: Sidebar, Quotas, Model Menu & Appearance Studio
 
-The Desktop Cockpit turns local read-only SQLite telemetry, composer state, appearance preferences, and sidebar metadata into transparent controls while preserving Antigravity's native layout.
-
-## Overview Panel, Three-Pool Quotas & Workspace Hygiene
-
-The right-hand Overview panel replaces empty space with live operational telemetry:
-
-- **Context & Prompt Cache card**: displays active context fill (`cacheRead + uncached` vs. model window limit), three-segment visual ratio, Prompt Cache hit rate (`%` + session average), and a manual **Compact** trigger with urgency colors at `60%` / `75%` (`autoCompactThresholdPct`).
-- **Three-pool quota pacing (Gemini, Claude & optional Codex)**: splits **Gemini** and **Claude** into independent **5-hour** and **Weekly** bars, and automatically adds a 3rd emerald (`#10A37F`) **Codex** 5h/7d pool whenever a direct ChatGPT/Codex OAuth subscription is active (gracefully keeping the 2-pool layout otherwise). Each bar overlays a vertical **elapsed-time tick** so you see immediately whether your current consumption pace is ahead of or behind the reset window.
-- **Usage breakdown**: click any daily, weekly, or monthly chart column to inspect per-model token spend underneath.
-- **Overview Workspace Hygiene card**: surfaces repo-scoped stale/merged chats, squash-merged orphan worktrees, and cached rule rot with 24-hour reversible archive undo (see [Working Memory & Hygiene](/workflows/lineage-and-learn)).
-
-![Context headroom and quota pace](/images/quota-pools-v2.png)
+AGY Studio reworks Antigravity's main interface around four everyday workflows—multi-project organization, live quotas and telemetry, streamlined model and composer controls, and visual customization—backed by local read-only SQLite reads and native layout geometry.
 
 ---
 
-## Desktop Appearance Studio
+## Multi-Project Sidebar & Projects Overview
 
-Personalize Antigravity Desktop without sacrificing code legibility or Windows frame rate under **AGY Studio Settings → Language & Appearance → Appearance Studio**:
+Multiple repositories and dozens of active threads are grouped by project in both the unified sidebar and the **Projects** overview, while the top bar keeps the active repository, branch, and thread title visible as you switch context.
 
-- **10 Curated Built-In Wallpapers + Drag, Paste & File Upload**: choose **Default Solid**, pick from 10 curated dark and light wallpapers (*Starlight Neon*, *Sakura Dusk*, *Quiet Study*, *Azure Breeze*, *Wisteria Moon*, *Aurora Snow*, *Morning Moss*, *Crimson Bamboo*, *Galaxy Express*, *Amber Cafe*), or supply a custom local **PNG, JPEG, or WebP** image up to **8 MB** via file picker, drag-and-drop, or clipboard paste (validated strictly via image magic bytes and persisted atomically under `~/.gemini/antigravity/anti-claude/wallpapers/`).
-- **True Glass Translucency, Background-Only Blur & Adaptive Contrast Scrim**: adjust **Wallpaper Opacity** (`0–100%`, default `35%`), **Background Blur** (`0–32px`, default `8px`), and **Contrast Scrim** (`0–85%`, default `35%`). True Glass calibrates single-layer translucency by neutralizing nested opaque chrome shells while keeping foreground prose, diffs, and code blocks 100% sharp; the composer preserves a translucent surface without `backdrop-filter` so `@`/`/` mention popups are never trapped, and preset wallpapers automatically adapt the contrast scrim to light or dark tones. On Windows (`win32`), `backdrop-filter` stays strictly disabled for high-refresh rendering.
-- **Corner Radius Scale & Keyboard Navigation**: switch Studio surfaces and controls between **`compact`**, **`default`**, and **`rounded`**, and navigate wallpaper, radius, and accent radiogroups with **`Arrow` / `Home` / `End`** keys with preserved focus indicators.
-- **7 WCAG 2.1 AA Accent Color Palettes**: pick from **`default`** (Blue), **`terracotta`**, **`indigo`**, **`emerald`**, **`rose`**, **`amber`**, and **`mono`**—each calibrated to **WCAG 2.1 AA** contrast (`>= 4.5:1`) in both light and dark modes and unified across sidebar, composer, and Studio accent tokens.
-- **1-Click Reset**: restore wallpaper, sliders, corner radius, and accent color to native defaults instantaneously.
+- **Active status indicators**: sidebar rows distinguish primary reasoning (`orbit`), active subagents (`subagent`), running commands (`command`), waiting timers (`timer`), background waits (`bg-wait`), and pending approval locks.
+- **Visibility caps & sorting**: keep long thread lists scannable with configurable per-project and global caps (`sidebarProjectCapEnabled`, `sidebarProjectMaxPerProject` default `4`, `sidebarProjectMaxTotal` default `8`), four sort modes (`sidebarProjectSortMode`: `recent`, `fixed`, `name`, `usage`), and a reorder cooldown (`sidebarProjectSortCooldownSec`, default `300` s) that prevents rows from jumping while you click.
+- **Projects Hub & workspace hygiene**: open **Projects** to view active conversations, background tasks, and linked worktrees per repository, or review stale/merged sessions and orphan worktrees with 24-hour reversible archive undo (see [Worktrees & Governance](/projects/worktrees-and-governance) and [Working Memory & Hygiene](/workflows/lineage-and-learn)).
 
----
-
-## Streamlined Two-Row Dock & Model Routing
-
-The bottom composer bar collapses deep routing menus into fast controls, with Review Gate, Codex channel, and visual theme settings organized under **Settings → Models & Agents**:
-
-- **Unified Orchestrator switch**: toggle Orchestrator mode directly at the top of the model menu, pick custom sub-agents on new threads, and keep lightweight executor selections persistent across restarts.
-- **Family-grouped effort defaults**: fold unused model families, hide unused models or promotional labels, and pin default reasoning effort per family (e.g. `Gemini 4 Neon` defaults to `high`).
-- **Live throughput & narrow-pane tiers**: shows live `tok/s` and `TTFT` on an interactive capsule and progressively trims labels across 4 width tiers without wrapping.
-- **Immediate-exit subagent capsule & side-panel split**: active subagents appear on a fixed-width main-footer capsule that retires completed runs immediately without manual dismissal; full role names and `50/50` parent/subagent split views remain accessible from tooltips and the side-panel composer.
-
-![Model router with Orchestrator toggle and effort controls](/images/demo-model-menu-v2.webp)
+![Projects Hub overview](/images/projects-hub-v2.png)
 
 ---
 
-## Pinned Step Plan Bar & Tool Auto-Collapse
+## Quotas & Live Telemetry
 
-The **Pinned Step Plan Progress Bar (`#agy-step-plan-bar`)** docks cleanly as a monochrome top-eave drawer above the main composer (`done/total` badge, active headline, expandable task checklist, and automatic hide once all steps complete; controlled by `stepPlanDockEnabled`).
+The right-hand Overview panel and quota popover keep remaining capacity and session health visible in real time:
 
-**Active Tool Auto-Collapse** intercepts Antigravity's auto-expansion on `tool-group-collapsible` rows while tools run, keeping the stream readable as single-line rows while keeping running/approval cards open and honoring manual clicks (`collapseToolDetails`).
+- **Quota pools (Gemini, Claude & optional Codex)**: displays independent **5-hour** and **Weekly** bars for **Gemini** and **Claude**, and adds a third emerald (`#10A37F`) **Codex** 5h/7d pool whenever a direct ChatGPT/Codex OAuth subscription is connected (keeping the two-pool layout otherwise). Each bar draws an elapsed-time pace tick so you can tell whether current usage is ahead of or behind the reset window.
+- **Usage breakdown**: click any daily, weekly, or monthly column (`overviewUsageDefaultPeriod`: `day`, `week`, `month`) to inspect per-model token spend underneath.
+
+| Signal | Where Shown | Config Key / Behavior |
+| :--- | :--- | :--- |
+| 5h & Weekly Quotas | Overview & quota popover | `quotaDisplayMode` (`used` / `remaining`); elapsed-time pace tick |
+| Context Fill & Compact Cue | Context card | `cacheRead + uncached` vs. limit; urgency cues at `60%` / `75%` (`autoCompactThresholdPct`) |
+| Prompt Cache Hit Rate | Context card | Live hit `%` + session average |
+| Cumulative Output & Compactions | Overview & context card | Running session output tokens and compaction generation count |
+| Throughput (`tok/s`) & TTFT | Composer dock capsule | Live generation speed and time-to-first-token across 4 width tiers |
 
 ---
 
-## Conversation Stream, Sidebar & Windows Lite Mode
+## Model Menu, Orchestrator & Composer Ergonomics
 
-The stream keeps phase summaries inside `Worked for` sections, folds code blocks over 40 lines, isolates hallucinated `<SYSTEM_MESSAGE>` turn-boundary tails behind reversible quarantine bars (`quarantineEosLeaks`), and supports **non-destructive in-bubble prompt edits** that preserve downstream replies until you confirm **Resend**.
+The bottom two-row dock and model picker bring routing controls, reasoning effort, and stream ergonomics into one compact area (detailed themes and channels live under **Settings → Models & Agents**):
 
-Sidebar rows distinguish primary reasoning (`orbit`), active subagents (`subagent`), running commands (`command`), waiting timers (`timer`), background waits (`bg-wait`), and bubbled approval locks. Visibility enforces `4/8` per-project/total caps across 4 sort modes (`recent`, `fixed`, `name`, `usage`) with reorder cooldown.
+- **Integrated Orchestrator switch**: toggle Orchestrator mode directly above the Effort slider inside the model picker, choose custom sub-agents on new threads, and persist lightweight executor selections across restarts.
+- **Model list & per-family effort memory**: fold unused model families, hide unused models (`customizeModelList`, `hiddenModels`) or promotional tags (`hideModelTags`), and remember default reasoning effort per model family (`defaultTierByFamily`, e.g. `Gemini 4 Neon` defaults to `high`).
+- **Live subagent capsule & split view**: active subagents appear on a fixed-width footer capsule (`subagentFooterEnabled`) that clears completed runs immediately; full role labels and `50/50` parent/subagent split views remain available via tooltips and the side-panel composer.
 
-Built-in Simplified Chinese includes 95% CJK optical scaling. On Windows (`win32`), Studio sets `data-agy-perf="lite"`, pausing inner-SVG loops, hidden animations, and full-screen `backdrop-filter` blurs under a single root `MagaKernel` observer with zero CSS `:has()` rules.
+![Model menu with integrated Orchestrator toggle and effort slider](/images/demo-model-menu-v2.webp)
+
+Conversation reading and editing controls sit right alongside the composer:
+
+- **Pinned Step Plan Bar (`#agy-step-plan-bar`)**: docks directly above the composer with a `done/total` counter, active step headline, expandable task checklist, and automatic hide once all steps finish (`stepPlanDockEnabled`).
+- **Active Tool Auto-Collapse**: intercepts auto-expansion on `tool-group-collapsible` rows while tools run so tool calls stay on a single line, while keeping approval cards open and honoring manual clicks (`collapseToolDetails`).
+- **Long code folding & inline edit/resend**: automatically folds code blocks longer than 40 lines (`uiModules.claudeUxCodeFold`), keeps phase summaries inside `Worked for`, and supports editing sent prompts in place while preserving downstream replies until you confirm **Resend**.
+
+---
+
+## Customizable Interface (Appearance Studio) & Chinese Localization
+
+Customize the workspace under **AGY Studio Settings → Language & Appearance → Appearance Studio** while keeping text, diffs, and code legible:
+
+- **10 built-in wallpapers + custom images**: switch between **Default Solid** (`none`), 10 dark and light presets (*Starlight Neon*, *Sakura Dusk*, *Quiet Study*, *Azure Breeze*, *Wisteria Moon*, *Aurora Snow*, *Morning Moss*, *Crimson Bamboo*, *Galaxy Express*, *Amber Cafe*), or supply a local **PNG, JPEG, or WebP** image up to **8 MB** via file picker, drag-and-drop, or clipboard paste (validated by image magic bytes and saved atomically under `~/.gemini/antigravity/anti-claude/wallpapers/`).
+- **Glass & readability controls**: tune **Wallpaper Opacity** (`appearanceWallpaperOpacity`, `0–100%`, default `35%`), **Background Blur** (`appearanceWallpaperBlur`, `0–32px`, default `8px`), and **Contrast Scrim** (`appearanceWallpaperDim`, `0–85%`, default `35%`). Single-layer translucency clears nested opaque shells while keeping foreground prose, diffs, and code sharp; the composer omits `backdrop-filter` so `@`/`/` mention popups stay unclipped, and built-in wallpapers adapt scrim strength to light or dark tones.
+- **7 accent palettes & 3 corner radii**: pick `appearanceAccent` from `default` (Blue), `terracotta`, `indigo`, `emerald`, `rose`, `amber`, or `mono`—each calibrated to **WCAG 2.1 AA** contrast (`>= 4.5:1`) in light and dark modes—and switch `appearanceRadiusScale` between `compact`, `default`, and `rounded`. All radiogroups support `Arrow` / `Home` / `End` keyboard navigation.
+- **1-click Reset**: restore wallpaper, sliders, corner radius, and accent color to defaults immediately.
+
+![Appearance Studio live customization](/images/demo-appearance-v2.webp)
+
+- **Simplified Chinese & CJK typography**: enable full Simplified Chinese localization (`uiModules.i18n`) with independent CJK optical scaling (`cjkFontScale`: `94.5`, `95`, or `100`).
+- **Windows Lite Mode**: on Windows (`win32`), Studio sets `data-agy-perf="lite"` to pause inner-SVG loops, hidden animations, and full-screen `backdrop-filter` blurs under a single root `MagaKernel` observer with zero CSS `:has()` rules.

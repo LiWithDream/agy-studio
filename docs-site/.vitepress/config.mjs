@@ -22,69 +22,80 @@ export default defineConfig({
       label: 'English',
       lang: 'en-US',
       title: 'AGY Studio',
-      description: 'Local companion layer for Google Antigravity Desktop: isolated Git worktrees, verified topbar merges, parallel subagents, long-thread relay, and mobile approvals.',
+      description: 'Enhanced desktop workbench for Google Antigravity Desktop: multi-repo organization, isolated Git worktrees, automatic pre-merge verification, long-session autonomy, and mobile remote control.',
       themeConfig: {
         nav: [
-          { text: 'Getting Started', link: '/guide/getting-started', activeMatch: '/guide/getting-started' },
-          { text: 'Cockpit', link: '/cockpit/overview-and-dock', activeMatch: '/cockpit/' },
+          { text: 'Quick Start', link: '/guide/getting-started', activeMatch: '^/guide/getting-started' },
+          { text: 'Workbench', link: '/cockpit/overview-and-dock', activeMatch: '^/cockpit/' },
           {
-            text: 'Workflows',
-            activeMatch: '/workflows/',
+            text: 'Branches',
+            activeMatch: '^/(projects/|workflows/verify-and-land)',
             items: [
+              { text: 'Worktrees & Governance', link: '/projects/worktrees-and-governance' },
               { text: 'Verify & Land', link: '/workflows/verify-and-land' },
-              { text: 'Parallel Subagents', link: '/workflows/parallel-subagents' },
-              { text: 'Autonomy & Review Gates', link: '/workflows/autonomy-and-gates' },
-              { text: 'Working Memory & Hygiene', link: '/workflows/lineage-and-learn' },
             ],
           },
-          { text: 'Projects', link: '/projects/worktrees-and-governance', activeMatch: '/projects/' },
-          { text: 'Remote', link: '/remote/remote-control', activeMatch: '/remote/' },
+          {
+            text: 'Autonomy',
+            activeMatch: '^/workflows/(autonomy-and-gates|parallel-subagents|lineage-and-learn)',
+            items: [
+              { text: 'Autonomy & Review Gates', link: '/workflows/autonomy-and-gates' },
+              { text: 'Parallel Subagents', link: '/workflows/parallel-subagents' },
+              { text: 'Working Memory & Learn', link: '/workflows/lineage-and-learn' },
+            ],
+          },
+          { text: 'Remote', link: '/remote/remote-control', activeMatch: '^/remote/' },
           {
             text: 'Reference',
-            activeMatch: '/reference/',
+            activeMatch: '^/reference/',
             items: [
               { text: 'Managed Plugins (7)', link: '/reference/managed-plugins' },
               { text: 'CLI, Shortcuts & Prefs', link: '/reference/cli-shortcuts-and-prefs' },
               { text: 'Architecture & Troubleshooting', link: '/reference/architecture-and-troubleshooting' },
+              { text: 'Releases', link: RELEASES_URL },
             ],
           },
-          { text: 'Releases', link: RELEASES_URL },
         ],
         sidebar: [
           {
-            text: 'Getting Started',
+            text: 'Quick Start',
             items: [
-              { text: 'Install, Workflow & Uninstall', link: '/guide/getting-started' },
+              { text: 'Getting Started', link: '/guide/getting-started' },
             ],
           },
           {
-            text: 'Desktop Cockpit',
+            text: 'Desktop Workbench',
             items: [
-              { text: 'Overview, Appearance Studio, Quotas & Dock', link: '/cockpit/overview-and-dock' },
+              { text: 'Overview, Quotas, Appearance & Dock', link: '/cockpit/overview-and-dock' },
             ],
           },
           {
-            text: 'Multi-Repo & Long Sessions',
+            text: 'Parallel Branches',
             items: [
-              { text: 'Topbar Verify & Land + Receipts', link: '/workflows/verify-and-land' },
-              { text: 'maga-fleet Subagents', link: '/workflows/parallel-subagents' },
+              { text: 'Worktrees & Governance', link: '/projects/worktrees-and-governance' },
+              { text: 'Verify & Land', link: '/workflows/verify-and-land' },
+            ],
+          },
+          {
+            text: 'Autonomy & Evolution',
+            items: [
               { text: 'Autonomy, Auto-Compact & Review Gates', link: '/workflows/autonomy-and-gates' },
-              { text: 'Working Memory v4, Hygiene & Learn', link: '/workflows/lineage-and-learn' },
+              { text: 'Parallel Subagents', link: '/workflows/parallel-subagents' },
+              { text: 'Working Memory, Hygiene & Learn', link: '/workflows/lineage-and-learn' },
             ],
           },
           {
-            text: 'Projects & Remote',
+            text: 'Remote Control',
             items: [
-              { text: 'Worktrees, Guardrails & Locks', link: '/projects/worktrees-and-governance' },
-              { text: 'PWA, Android & Reverse Proxy', link: '/remote/remote-control' },
+              { text: 'Web PWA, Android & Remote Access', link: '/remote/remote-control' },
             ],
           },
           {
-            text: 'Reference & Operations',
+            text: 'Reference',
             items: [
-              { text: 'Managed Plugins Matrix', link: '/reference/managed-plugins' },
-              { text: 'CLI, Shortcuts & Prefs Schema', link: '/reference/cli-shortcuts-and-prefs' },
-              { text: 'Architecture, Limits & Troubleshooting', link: '/reference/architecture-and-troubleshooting' },
+              { text: 'Managed Plugins (7)', link: '/reference/managed-plugins' },
+              { text: 'CLI, Shortcuts & Prefs', link: '/reference/cli-shortcuts-and-prefs' },
+              { text: 'Architecture & Troubleshooting', link: '/reference/architecture-and-troubleshooting' },
             ],
           },
         ],
@@ -105,69 +116,80 @@ export default defineConfig({
       lang: 'zh-CN',
       link: '/zh/',
       title: 'AGY Studio',
-      description: 'Google Antigravity Desktop 本地增强层：对话级 Git Worktree、顶栏测试回执合入、无感并行子代理、长会话接力与手机远程审批。',
+      description: 'Google Antigravity Desktop 增强工作台：多项目桌面体验、独立 Git worktree 并行开发、合入前自动核验、长任务自治与手机远程接管。',
       themeConfig: {
         nav: [
-          { text: '快速开始', link: '/zh/guide/getting-started', activeMatch: '/zh/guide/getting-started' },
-          { text: '桌面驾驶舱', link: '/zh/cockpit/overview-and-dock', activeMatch: '/zh/cockpit/' },
+          { text: '快速开始', link: '/zh/guide/getting-started', activeMatch: '^/zh/guide/getting-started' },
+          { text: '桌面工作台', link: '/zh/cockpit/overview-and-dock', activeMatch: '^/zh/cockpit/' },
           {
-            text: '协作与长任务',
-            activeMatch: '/zh/workflows/',
+            text: '多分支并行',
+            activeMatch: '^/zh/(projects/|workflows/verify-and-land)',
             items: [
-              { text: '顶栏核验与合入', link: '/zh/workflows/verify-and-land' },
+              { text: 'Worktree 与仓库治理', link: '/zh/projects/worktrees-and-governance' },
+              { text: '合入前核验', link: '/zh/workflows/verify-and-land' },
+            ],
+          },
+          {
+            text: '自治与进化',
+            activeMatch: '^/zh/workflows/(autonomy-and-gates|parallel-subagents|lineage-and-learn)',
+            items: [
+              { text: '自治模式与跨模型复核', link: '/zh/workflows/autonomy-and-gates' },
               { text: '并行子代理', link: '/zh/workflows/parallel-subagents' },
-              { text: '自治、压缩与审查门禁', link: '/zh/workflows/autonomy-and-gates' },
-              { text: '工作记忆、工作区整理与提炼', link: '/zh/workflows/lineage-and-learn' },
+              { text: '长期记忆、整理与 Learn', link: '/zh/workflows/lineage-and-learn' },
             ],
           },
-          { text: '项目与隔离', link: '/zh/projects/worktrees-and-governance', activeMatch: '/zh/projects/' },
-          { text: '远程控制', link: '/zh/remote/remote-control', activeMatch: '/zh/remote/' },
+          { text: '远程接管', link: '/zh/remote/remote-control', activeMatch: '^/zh/remote/' },
           {
-            text: '插件与参考',
-            activeMatch: '/zh/reference/',
+            text: '参考手册',
+            activeMatch: '^/zh/reference/',
             items: [
-              { text: '7 个受管插件矩阵', link: '/zh/reference/managed-plugins' },
+              { text: '受管插件（7 个）', link: '/zh/reference/managed-plugins' },
               { text: 'CLI、快捷键与配置项', link: '/zh/reference/cli-shortcuts-and-prefs' },
-              { text: '架构边界与故障排查', link: '/zh/reference/architecture-and-troubleshooting' },
+              { text: '架构边界与排障', link: '/zh/reference/architecture-and-troubleshooting' },
+              { text: '版本发布', link: RELEASES_URL },
             ],
           },
-          { text: '版本发布', link: RELEASES_URL },
         ],
         sidebar: [
           {
-            text: '快速上手',
+            text: '快速开始',
             items: [
-              { text: '安装、10 分钟上手与卸载', link: '/zh/guide/getting-started' },
+              { text: '安装、上手与卸载', link: '/zh/guide/getting-started' },
             ],
           },
           {
-            text: '桌面界面',
+            text: '桌面工作台',
             items: [
-              { text: '概览、外观工坊、三池额度与底栏', link: '/zh/cockpit/overview-and-dock' },
+              { text: '多项目总览、额度、外观工坊与底栏', link: '/zh/cockpit/overview-and-dock' },
             ],
           },
           {
-            text: '多仓协作与长任务',
+            text: '多分支并行',
             items: [
-              { text: '顶栏核验合入与碰撞雷达', link: '/zh/workflows/verify-and-land' },
-              { text: '并行子代理与升级', link: '/zh/workflows/parallel-subagents' },
-              { text: '自治档位、趁热压缩与审查门禁', link: '/zh/workflows/autonomy-and-gates' },
-              { text: '工作记忆、工作区整理与提炼', link: '/zh/workflows/lineage-and-learn' },
+              { text: 'Worktree 与仓库治理', link: '/zh/projects/worktrees-and-governance' },
+              { text: '合入前核验与冲突检查', link: '/zh/workflows/verify-and-land' },
             ],
           },
           {
-            text: '项目隔离与远程',
+            text: '自治与进化',
             items: [
-              { text: 'Worktree、项目护栏与文件锁', link: '/zh/projects/worktrees-and-governance' },
-              { text: 'PWA、原生 Android 与反代接入', link: '/zh/remote/remote-control' },
+              { text: '自治模式、趁热压缩与跨模型复核', link: '/zh/workflows/autonomy-and-gates' },
+              { text: '并行子代理', link: '/zh/workflows/parallel-subagents' },
+              { text: '长期记忆、工作区整理与 Learn', link: '/zh/workflows/lineage-and-learn' },
             ],
           },
           {
-            text: '参考与运维',
+            text: '远程接管',
             items: [
-              { text: '7 个受管插件矩阵', link: '/zh/reference/managed-plugins' },
-              { text: 'CLI、快捷键与配置项参考', link: '/zh/reference/cli-shortcuts-and-prefs' },
-              { text: '架构边界、已知限制与排障', link: '/zh/reference/architecture-and-troubleshooting' },
+              { text: 'Web PWA、原生 Android 与外网接入', link: '/zh/remote/remote-control' },
+            ],
+          },
+          {
+            text: '参考手册',
+            items: [
+              { text: '受管插件矩阵（7 个）', link: '/zh/reference/managed-plugins' },
+              { text: 'CLI、快捷键与配置项', link: '/zh/reference/cli-shortcuts-and-prefs' },
+              { text: '架构边界、限制与排障', link: '/zh/reference/architecture-and-troubleshooting' },
             ],
           },
         ],

@@ -153,6 +153,44 @@ export function createOrchMiniIcon(kind, doc) {
   return buildStrokeSvg(spec.attrs, spec.shapes, doc);
 }
 
+export const APPEARANCE_WALLPAPER_PRESETS = Object.freeze([
+  ['wp-01', '星夜霓虹', 'Starlight Neon'],
+  ['wp-02', '樱雨黄昏', 'Sakura Dusk'],
+  ['wp-03', '静谧书屋', 'Quiet Study'],
+  ['wp-04', '澄澈海风', 'Azure Breeze'],
+  ['wp-05', '紫藤月影', 'Wisteria Moon'],
+  ['wp-06', '极光雪境', 'Aurora Snow'],
+  ['wp-07', '晨光花房', 'Morning Moss'],
+  ['wp-08', '绯红竹林', 'Crimson Bamboo'],
+  ['wp-09', '银河列车', 'Galaxy Express'],
+  ['wp-10', '琥珀咖啡馆', 'Amber Cafe'],
+]);
+
+export const APPEARANCE_ACCENT_PRESETS = Object.freeze([
+  ['default', '默认蓝', 'Default', '#2F75C3'],
+  ['terracotta', '暖陶', 'Terracotta', '#C96442'],
+  ['indigo', '靛蓝', 'Indigo', '#4F46E5'],
+  ['emerald', '松绿', 'Emerald', '#059669'],
+  ['rose', '玫红', 'Rose', '#E11D48'],
+  ['amber', '琥珀', 'Amber', '#D97706'],
+  ['mono', '极简灰', 'Mono', '#52524E'],
+]);
+
+export const APPEARANCE_RADIUS_OPTIONS = Object.freeze([
+  ['compact', '紧凑', 'Compact'],
+  ['default', '标准', 'Default'],
+  ['rounded', '圆润', 'Rounded'],
+]);
+
+export const APPEARANCE_RESET_PATCH = Object.freeze({
+  appearanceWallpaper: 'none',
+  appearanceWallpaperOpacity: 35,
+  appearanceWallpaperBlur: 8,
+  appearanceWallpaperDim: 35,
+  appearanceRadiusScale: 'default',
+  appearanceAccent: 'default',
+});
+
 export const TIER_ORDER = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'extra', 'max'];
 export const TIER_NAMES = {
   off: 'Off',

@@ -4,7 +4,7 @@
 import { resolveActiveWorkspacePath } from '../../core/env.mjs';
 import { isSameRepoAllowlistPath, normalizeRepoAllowlistPath } from '../../shared/prefs-schema.mjs';
 import { desktopRpc } from '../../shared/rpc-client.mjs';
-import { PREVIEW_SAMPLE_GROUPS, buildDefaultPreviewSelectionMap } from './constants.mjs';
+import { APPEARANCE_RESET_PATCH, PREVIEW_SAMPLE_GROUPS, buildDefaultPreviewSelectionMap } from './constants.mjs';
 import { handleRemoteSettingsClick, loadRemoteControlStatusIfNeeded } from './remote-events.mjs';
 import {
   handleUpdateSettingsClick,
@@ -13,6 +13,43 @@ import {
 } from './update-events.mjs';
 
 export { loadRemoteControlStatusIfNeeded, loadStudioVersionInfoIfNeeded, stopUpdateStatusPolling };
+
+const MAX_AP_BYTES = 8 * 1024 * 1024;
+const ALLOWED_AP_MIMES = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp']);
+
+function readFileDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('read_failed'));
+    reader.readAsDataURL(file);
+  });
+}
+
+export function loadAppearancePresetsIfNeeded(state, viewName, appearance, onLoaded) {
+  if (!state || viewName !== 'appearance-studio' || state.appearanceLoading) return;
+  const cached = appearance?.getCacheState?.();
+  if (cached?.loaded || cached?.loading) return;
+  state.appearanceLoading = true;
+  const task =
+    typeof appearance?.loadAllPresets === 'function'
+      ? appearance.loadAllPresets()
+      : desktopRpc.isAvailable()
+        ? desktopRpc.studio.appearance.get({ includeAllPresets: true }).then((res) => {
+            if (!res?.ok) return null;
+            const thumbs = Object.fromEntries((res.presets || []).filter((x) => x?.id && x.dataUrl).map((x) => [x.id, x.dataUrl]));
+            if (res.customDataUrl) thumbs.custom = res.customDataUrl;
+            return { thumbs, hasCustom: Boolean(res.hasCustom), loaded: true, loading: false };
+          })
+        : Promise.resolve(null);
+  task.then((next) => {
+    state.appearanceLoading = false;
+    if (next) {
+      state.appearanceCache = next;
+      onLoaded?.();
+    }
+  });
+}
 
 export function loadAiSuggestionsConfigIfNeeded(state, viewName, onLoaded) {
   if (!state || (viewName !== 'workspace' && viewName !== 'workspace-ai-suggestions')) return;
@@ -156,6 +193,7 @@ function syncAutonomyPluginsIfActivated(prev, after) {
 export function bindSettingsRootEvents(root, {
   studioPrefs,
   state,
+  appearance,
   pushView,
   popView,
   closeDrawer,
@@ -208,6 +246,16 @@ export function bindSettingsRootEvents(root, {
         };
         const [zhMsg, enMsg] = toastNames[nextProfile];
         flashToast(zhMsg, enMsg);
+      }
+      return;
+    }
+
+    const wpBtn = target.closest('[data-ms-wp]');
+    if (wpBtn) {
+      const wpId = wpBtn.getAttribute('data-ms-wp');
+      if (wpId) {
+        studioPrefs.patch({ appearanceWallpaper: wpId });
+        flashToast('✓ 已切换壁纸', '✓ Wallpaper updated');
       }
       return;
     }
@@ -273,6 +321,36 @@ export function bindSettingsRootEvents(root, {
       const act = actionBtn.getAttribute('data-ms-action');
       if (act === 'back') {
         popView();
+      } else if (act === 'appearance-upload') {
+        const input = root.querySelector('input[data-ms-ap-file]');
+        if (input) {
+          input.value = '';
+          input.click();
+        }
+      } else if (act === 'appearance-clear-custom') {
+        const res =
+          typeof appearance?.clearCustom === 'function'
+            ? await appearance.clearCustom()
+            : await desktopRpc.studio.appearance.clear({});
+        if (res?.ok) {
+          if (state.appearanceCache?.thumbs) delete state.appearanceCache.thumbs.custom;
+          if (state.appearanceCache) state.appearanceCache.hasCustom = false;
+          if (studioPrefs.get().appearanceWallpaper === 'custom') {
+            studioPrefs.patch({ appearanceWallpaper: 'none' }, { immediate: true });
+          }
+          renderActiveHost(true);
+          flashToast('✓ 已清除自定义壁纸', '✓ Custom wallpaper removed');
+        } else {
+          flashToast('清除自定义壁纸失败', 'Failed to clear custom wallpaper', 'error');
+        }
+      } else if (act === 'appearance-reset') {
+        if (typeof appearance?.resetAppearance === 'function') {
+          appearance.resetAppearance();
+        } else {
+          studioPrefs.patch({ ...APPEARANCE_RESET_PATCH }, { immediate: true });
+        }
+        renderActiveHost(true);
+        flashToast('✓ 已恢复默认外观', '✓ Appearance reset to default');
       } else if (act === 'toggle-autonomy-advanced') {
         state.autonomyAdvancedOpen = !state.autonomyAdvancedOpen;
         renderActiveHost(true);
@@ -728,6 +806,23 @@ export function bindSettingsRootEvents(root, {
 
   root.addEventListener('input', (e) => {
     const target = e.target;
+    if (target?.matches?.('input[data-ms-ap-range]')) {
+      const key = target.getAttribute('data-ms-ap-range');
+      const unit = target.getAttribute('data-ms-ap-unit') || '';
+      const numVal = Number(target.value);
+      if (key && Number.isFinite(numVal)) {
+        const valEl = root.querySelector(`[data-ms-ap-val="${key}"]`);
+        if (valEl) valEl.textContent = `${Math.round(numVal)}${unit}`;
+        appearance?.previewRange?.(key, numVal);
+        const pv = root.querySelector('[data-ap-preview]');
+        if (pv?.style) {
+          if (key === 'appearanceWallpaperOpacity') pv.style.setProperty('--agy-ap-pv-opacity', (numVal / 100).toFixed(2));
+          else if (key === 'appearanceWallpaperBlur') pv.style.setProperty('--agy-ap-pv-blur', `${Math.round(numVal)}px`);
+          else if (key === 'appearanceWallpaperDim') pv.style.setProperty('--agy-ap-pv-dim', (numVal / 100).toFixed(2));
+        }
+      }
+      return;
+    }
     if (!target?.matches?.('[data-ms-codex-input]')) return;
     const key = target.getAttribute('data-ms-codex-input');
     const form = ensureCodexForm(state);
@@ -756,6 +851,41 @@ export function bindSettingsRootEvents(root, {
       if (hostKey && Number.isFinite(numVal)) {
         await studioPrefs.setHostPref(hostKey, numVal);
         flashToast('✓ 已同步宿主配置', '✓ Host preference saved');
+      }
+      return;
+    }
+    if (target.matches?.('input[data-ms-ap-range]')) {
+      const key = target.getAttribute('data-ms-ap-range');
+      const numVal = Number(target.value);
+      if (key && Number.isFinite(numVal)) {
+        studioPrefs.patch({ [key]: Math.round(numVal) });
+        flashToast('✓ 已保存', '✓ Saved');
+      }
+      return;
+    }
+    if (target.matches?.('input[data-ms-ap-file]')) {
+      const file = target.files?.[0];
+      if (!file) return;
+      if (file.size > MAX_AP_BYTES) return flashToast('图片超过 8 MB 限制', 'Image exceeds 8 MB limit', 'error');
+      if (file.type && !ALLOWED_AP_MIMES.has(file.type.toLowerCase())) {
+        return flashToast('仅支持 PNG / JPG / WebP', 'PNG / JPG / WebP only', 'error');
+      }
+      try {
+        const dataUrl = await readFileDataUrl(file);
+        const res = typeof appearance?.uploadCustom === 'function'
+          ? await appearance.uploadCustom(dataUrl, file.name)
+          : await desktopRpc.studio.appearance.upload({ dataUrl, fileName: file.name });
+        if (res?.ok) {
+          state.appearanceCache = { ...(state.appearanceCache || { thumbs: {} }), hasCustom: true };
+          if (res.dataUrl) state.appearanceCache.thumbs = { ...state.appearanceCache.thumbs, custom: res.dataUrl };
+          if (studioPrefs.get().appearanceWallpaper !== 'custom') studioPrefs.patch({ appearanceWallpaper: 'custom' }, { immediate: true });
+          renderActiveHost(true);
+          flashToast('✓ 已上传自定义壁纸', '✓ Custom wallpaper uploaded');
+        } else {
+          flashToast(res?.error === 'image_too_large' ? '图片超过 8 MB 限制' : '无效的图片格式', res?.error === 'image_too_large' ? 'Image exceeds 8 MB limit' : 'Unsupported image format', 'error');
+        }
+      } catch {
+        flashToast('读取图片失败', 'Failed to read image', 'error');
       }
       return;
     }

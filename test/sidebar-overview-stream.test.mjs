@@ -294,6 +294,43 @@ test('computeSidebarProjectAllocation balances 4/8 budgets, protects priority ch
   assert.equal(smallOverride.items[1].visibleChats.length, 5);
   assert.equal(smallOverride.items[1].canCollapseToCompact, true);
   assert.equal(smallOverride.expandedOverrideCount, 1);
+
+  // 11. Active-switch stability regression (verifier fuzz defects):
+  // (a) Switching activeId between already-visible rows (running vs recent) NEVER shifts slot counts.
+  const fuzzRepro = [
+    { id: 'p1', collapsed: false, expandedOverride: false, chats: mkAgedChats('p1', [60, 120, 180, 240, 300], { 0: { kind: 'running', subkind: 'orbit' } }) },
+    { id: 'p2', collapsed: false, expandedOverride: false, chats: mkAgedChats('p2', [60, 120, 180, 240, 300], { 0: { kind: 'running', subkind: 'orbit' } }) },
+    { id: 'p3', collapsed: false, expandedOverride: false, chats: mkAgedChats('p3', [60, 120, 180, 240, 300]) },
+  ];
+  const baseCounts = computeSidebarProjectAllocation(fuzzRepro, { maxPerProject: 4, maxTotal: 8, activeId: 'p1-1', nowSec }).items.map((x) => x.visibleChats.length);
+  assert.deepEqual(baseCounts, [3, 3, 2]);
+  for (const visId of ['p1-1', 'p1-2', 'p1-3', 'p2-1', 'p2-2', 'p3-1', 'p3-2']) {
+    const nextCounts = computeSidebarProjectAllocation(fuzzRepro, { maxPerProject: 4, maxTotal: 8, activeId: visId, nowSec }).items.map((x) => x.visibleChats.length);
+    assert.deepEqual(nextCounts, baseCounts, `switching activeId to already-visible ${visId} must keep identical slot counts`);
+  }
+
+  // (b) activeId on an unread chat (e.g., unfocused window / markedAsUnread) preserves unreadCount & activityScore.
+  const unreadActive = [
+    { id: 'u1', collapsed: false, expandedOverride: false, chats: mkAgedChats('u1', [60, 120, 180, 240], { 0: { kind: 'unread', subkind: 'dot' } }) },
+    { id: 'u2', collapsed: false, expandedOverride: false, chats: mkAgedChats('u2', [60, 120, 180, 240]) },
+  ];
+  const uaNoActive = computeSidebarProjectAllocation(unreadActive, { maxPerProject: 4, maxTotal: 5, activeId: '', nowSec }).items.map((x) => x.visibleChats.length);
+  const uaWithActive = computeSidebarProjectAllocation(unreadActive, { maxPerProject: 4, maxTotal: 5, activeId: 'u1-1', nowSec }).items.map((x) => x.visibleChats.length);
+  assert.deepEqual(uaNoActive, [3, 2]);
+  assert.deepEqual(uaWithActive, [3, 2], 'activeId on unread chat keeps its unread weight');
+
+  // (c) activeId inside a 0-slot dormant project gets rescued to 1 row without breaking total cap or active projects.
+  const rescue = computeSidebarProjectAllocation(
+    [
+      { id: 'maga', collapsed: false, expandedOverride: false, chats: mkAgedChats('maga', [60, 120, 180, 240, 300, 360], { 0: { kind: 'running', subkind: 'orbit' } }) },
+      { id: 'levi', collapsed: false, expandedOverride: false, chats: mkAgedChats('levi', [60, 120, 180, 240], { 0: { kind: 'running', subkind: 'subagent' } }) },
+      { id: 'oc', collapsed: false, expandedOverride: false, chats: mkAgedChats('oc', [30 * 3600, 32 * 3600]) },
+      { id: 'sscl', collapsed: false, expandedOverride: false, chats: mkAgedChats('sscl', [72 * 3600, 80 * 3600]) },
+    ],
+    { maxPerProject: 5, maxTotal: 10, activeId: 'sscl-2', nowSec }
+  );
+  assert.deepEqual(rescue.items.map((x) => x.visibleChats.length), [5, 4, 0, 1]);
+  assert.deepEqual(rescue.items[3].visibleChats.map((c) => c.id), ['sscl-2']);
 });
 
 test('usage tier classification & logarithmic bar spread differentiate 366k / 36.6M / 1.19B', async () => {

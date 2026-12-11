@@ -47,9 +47,9 @@ const svgRefresh = (doc) => strokeSvg(12, ['M13 7.5A5 5 0 1 0 11.7 11.4', 'M13.2
 function getChatPriorityTier(chat, activeId) {
   if (!chat) return 0;
   const kind = chat.status && chat.status.kind;
-  if (kind === 'pending') return 4;
+  if (kind === 'pending') return 5;
+  if (activeId && chat.id === activeId) return 4;
   if (kind === 'running') return 3;
-  if (activeId && chat.id === activeId) return 3;
   if (kind === 'unread') return 2;
   return 0;
 }
@@ -93,38 +93,36 @@ function allocateExpandedProjects(eligible, { perCap, totCap, activeId = '', now
     const ts = Number(chat?.updatedAt || 0);
     return ts > 0 && nowSec > 0 && nowSec - ts <= RECENT_ACTIVE_WINDOW_SEC;
   };
+  // Compute intrinsic project profiles completely independent of `activeId` so switching
+  // between already-visible conversations never shifts slot counts or causes sidebar jumps.
   const profiles = eligible.map((p, displayIdx) => {
     let pendingCount = 0, runningCount = 0, unreadCount = 0, recentIdleCount = 0, latestUpdatedAt = 0;
-    let hasSeparateActive = false, activeIsRecent = false;
+    let hasActiveId = false;
     for (const c of p.chats) {
       const ts = Number(c?.updatedAt || 0);
       if (ts > latestUpdatedAt) latestUpdatedAt = ts;
+      if (activeId && c?.id === activeId) hasActiveId = true;
       const kind = c?.status?.kind;
       if (kind === 'pending') pendingCount += 1;
       else if (kind === 'running') runningCount += 1;
-      else if (activeId && c?.id === activeId) {
-        hasSeparateActive = true;
-        if (isRecent(c)) activeIsRecent = true;
-      }
       else if (kind === 'unread') unreadCount += 1;
       else if (isRecent(c)) recentIdleCount += 1;
     }
     const maxForProj = Math.min(p.chats.length, perCap);
     const urgentCount = pendingCount + runningCount;
-    const liveNeed = urgentCount + (hasSeparateActive ? 1 : 0);
     return {
       id: p.id,
       displayIdx,
       maxForProj,
       pendingCount,
       urgentCount,
-      liveNeed,
+      hasActiveId,
       unreadCount,
       recentIdleCount,
       attentionCount: urgentCount + unreadCount,
-      recentTotal: Math.min(maxForProj, liveNeed + unreadCount + recentIdleCount),
+      recentTotal: Math.min(maxForProj, urgentCount + unreadCount + recentIdleCount),
       latestUpdatedAt,
-      activityScore: pendingCount * 100 + runningCount * 60 + unreadCount * 35 + (recentIdleCount + (activeIsRecent ? 1 : 0)) * 10,
+      activityScore: pendingCount * 100 + runningCount * 60 + unreadCount * 35 + recentIdleCount * 10,
     };
   });
 
@@ -168,11 +166,11 @@ function allocateExpandedProjects(eligible, { perCap, totCap, activeId = '', now
     }
   };
 
-  // Pass 1a/1b: mandatory floor + round-robin for pending/running/activeId.
-  grantOne(byUrgency, (p) => p.liveNeed > 0, false);
-  roundRobinFill(byUrgency, (p) => p.liveNeed);
+  // Pass 1a/1b: mandatory floor + round-robin for pending/running chats.
+  grantOne(byUrgency, (p) => p.urgentCount > 0, false);
+  roundRobinFill(byUrgency, (p) => p.urgentCount);
   // Pass 2: unread chats by activity score.
-  roundRobinFill(byActivity, (p) => p.liveNeed + p.unreadCount);
+  roundRobinFill(byActivity, (p) => p.urgentCount + p.unreadCount);
   // Pass 3a/3b: recently active (<=24h) projects before dormant ones.
   grantOne(byActivity, (p) => p.recentIdleCount > 0);
   roundRobinFill(byActivity, (p) => p.recentTotal);
@@ -181,6 +179,30 @@ function allocateExpandedProjects(eligible, { perCap, totCap, activeId = '', now
   // Pass 5a/5b: priority headroom for active/unread projects, then fair water-fill.
   roundRobinFill(byActivity, (p) => (p.attentionCount > 0 ? p.maxForProj : 0));
   roundRobinFill(byRecency, (p) => p.maxForProj);
+
+  // Post-pass: guarantee visibility for `activeId` only when its project received 0 rows.
+  if (activeId) {
+    const activeProj = profiles.find((p) => p.hasActiveId);
+    if (activeProj && !(allocMap.get(activeProj.id) || 0)) {
+      if (used >= totCap && Number.isFinite(totCap)) {
+        const donor = profiles
+          .filter((p) => p.id !== activeProj.id && (allocMap.get(p.id) || 0) > p.urgentCount)
+          .sort(
+            (a, b) =>
+              a.activityScore - b.activityScore ||
+              a.latestUpdatedAt - b.latestUpdatedAt ||
+              (allocMap.get(b.id) || 0) - (allocMap.get(a.id) || 0) ||
+              b.displayIdx - a.displayIdx
+          )[0];
+        if (donor) {
+          allocMap.set(donor.id, (allocMap.get(donor.id) || 0) - 1);
+          used -= 1;
+        }
+      }
+      allocMap.set(activeProj.id, 1);
+      used += 1;
+    }
+  }
   return allocMap;
 }
 

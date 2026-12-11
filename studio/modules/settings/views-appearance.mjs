@@ -54,7 +54,14 @@ export function renderL3AppearanceStudio(p, { state, appearance, L, doc }) {
 
   const renderTile = (id, label, thumb) => node(
     'button',
-    { type: 'button', className: 'agy-ap-tile', role: 'radio', 'data-ms-wp': id, 'aria-checked': wp === id },
+    {
+      type: 'button',
+      className: 'agy-ap-tile',
+      role: 'radio',
+      tabIndex: wp === id ? 0 : -1,
+      'data-ms-wp': id,
+      'aria-checked': wp === id,
+    },
     id === 'none'
       ? node('span', { className: 'agy-ap-tile-solid', 'aria-hidden': true })
       : thumb
@@ -91,7 +98,8 @@ export function renderL3AppearanceStudio(p, { state, appearance, L, doc }) {
             : L(`透明 ${opacity}% · 模糊 ${blur}px · 遮罩 ${dim}%`, `Opacity ${opacity}% · Blur ${blur}px · Dim ${dim}%`)
         ),
         node('span', { className: 'agy-ap-preview-pill' }, getAccentLabel(accent, L))
-      )
+      ),
+      node('span', { className: 'agy-ap-drop-hint', 'data-ap-drop-hint': '1' }, L('拖拽 / 粘贴图片', 'Drop / Paste image'))
     )
   );
 
@@ -132,6 +140,7 @@ export function renderL3AppearanceStudio(p, { state, appearance, L, doc }) {
       type: 'button',
       className: 'agy-ap-swatch',
       role: 'radio',
+      tabIndex: accent === id ? 0 : -1,
       'data-ms-seg-kind': 'studio',
       'data-ms-seg-key': 'appearanceAccent',
       'data-ms-seg-val': id,
@@ -160,7 +169,10 @@ export function renderL3AppearanceStudio(p, { state, appearance, L, doc }) {
           doc
         ),
         node('div', { className: 'agy-ap-grid', role: 'radiogroup', 'aria-label': L('壁纸预设', 'Wallpaper presets') }, tiles),
-        renderNote(L('支持 PNG / JPG / WebP（≤8 MB），持久化保存于用户数据目录。', 'PNG / JPG / WebP up to 8 MB, persisted across upgrades.'), doc),
+        renderNote(
+          L('支持拖拽或粘贴（⌘V / Ctrl+V）PNG / JPG / WebP（≤8 MB），持久化保存于用户数据目录。', 'Drop or paste (Ctrl/⌘+V) PNG / JPG / WebP up to 8 MB, persisted across upgrades.'),
+          doc
+        ),
       ],
       '',
       doc

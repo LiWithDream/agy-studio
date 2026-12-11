@@ -17,6 +17,9 @@ export { loadRemoteControlStatusIfNeeded, loadStudioVersionInfoIfNeeded, stopUpd
 
 const MAX_AP_BYTES = 8 * 1024 * 1024;
 const AP_MIME_RE = /^image\/(?:png|jpe?g|webp)$/i;
+const AP_EXT_RE = /\.(?:png|jpe?g|webp)$/i;
+const AP_DROP_SELECTOR = '.agy-ap-preview, .agy-ap-grid';
+const RADIO_NAV_KEYS = new Set(['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp', 'Home', 'End']);
 
 function readFileDataUrl(file) {
   return new Promise((resolve, reject) => {
@@ -25,6 +28,69 @@ function readFileDataUrl(file) {
     reader.onerror = () => reject(new Error('read_failed'));
     reader.readAsDataURL(file);
   });
+}
+
+function cssEscapeAttr(val) {
+  return String(val).replace(/["\\]/g, '\\$&');
+}
+
+function buildRadioFocusSelector(el) {
+  if (!el?.getAttribute) return '';
+  const wp = el.getAttribute('data-ms-wp');
+  if (wp) return `[data-ms-wp="${cssEscapeAttr(wp)}"]`;
+  const segKey = el.getAttribute('data-ms-seg-key');
+  const segVal = el.getAttribute('data-ms-seg-val');
+  if (segKey && segVal !== null) {
+    return `[data-ms-seg-key="${cssEscapeAttr(segKey)}"][data-ms-seg-val="${cssEscapeAttr(segVal)}"]`;
+  }
+  return '';
+}
+
+function isEditableTarget(el) {
+  if (!el || el.nodeType !== 1) return false;
+  if (el.isContentEditable) return true;
+  const tag = String(el.tagName || '').toUpperCase();
+  if (tag === 'TEXTAREA') return true;
+  if (tag === 'INPUT') {
+    const t = String(el.type || 'text').toLowerCase();
+    return !['range', 'button', 'checkbox', 'radio', 'file', 'submit', 'reset'].includes(t);
+  }
+  return Boolean(el.closest?.('[contenteditable="true"], [contenteditable=""], [role="textbox"]'));
+}
+
+function isAppearanceViewActive(root) {
+  if (!root || !root.isConnected || !root.querySelector?.('[data-ap-preview]')) return false;
+  const drawer = root.closest?.('#agy-maga-settings-drawer');
+  if (drawer && drawer.getAttribute('data-open') !== '1') return false;
+  const panel = root.closest?.('#ag-claude-ux-settings-panel');
+  if (panel && panel.hidden) return false;
+  return true;
+}
+
+function extractTransferFile(transfer, { imageOnly = false } = {}) {
+  if (!transfer) return null;
+  const files = [];
+  if (transfer.files?.length) {
+    for (let i = 0; i < transfer.files.length; i += 1) {
+      if (transfer.files[i]) files.push(transfer.files[i]);
+    }
+  }
+  if (!files.length && transfer.items?.length) {
+    for (let i = 0; i < transfer.items.length; i += 1) {
+      const item = transfer.items[i];
+      if (item?.kind === 'file' && typeof item.getAsFile === 'function') {
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+  }
+  if (!files.length) return null;
+  const supported = files.find((f) => (f.type ? AP_MIME_RE.test(f.type) : AP_EXT_RE.test(f.name || '')));
+  if (supported) return supported;
+  if (imageOnly) {
+    return files.find((f) => /^image\//i.test(f.type || '') || /\.(?:png|jpe?g|webp|gif|svg|bmp|ico|avif)$/i.test(f.name || '')) || null;
+  }
+  return files[0];
 }
 
 export function loadAppearancePresetsIfNeeded(state, viewName, appearance, onLoaded) {
@@ -190,8 +256,68 @@ export function bindSettingsRootEvents(root, {
   renderActiveHost,
   flashToast,
 }) {
-  if (!root || root.__agyMsBound) return;
+  if (!root || root.__agyMsBound) return root?.__agyMsDispose;
   root.__agyMsBound = true;
+
+  const doc = root.ownerDocument || (typeof document === 'object' ? document : null);
+  let everConnected = Boolean(root.isConnected);
+
+  const clearDropZones = (except = null) => {
+    for (const z of root.querySelectorAll('.agy-ap-drop-active')) {
+      if (z !== except) z.classList.remove('agy-ap-drop-active');
+    }
+  };
+
+  const applyStudioSeg = (key, val) => {
+    const prevMode = studioPrefs.get().opusGateMode;
+    const prevAcMode = studioPrefs.get().autoCompactMode;
+    const prevAnchorsMode = studioPrefs.get().anchorsMode;
+    studioPrefs.patch({ [key]: val });
+    if (key === 'opusGateMode' && prevMode === 'off' && val !== 'off' && desktopRpc.isAvailable()) {
+      desktopRpc.opus.plugin.sync();
+    }
+    if (key === 'autoCompactMode' && prevAcMode === 'off' && val !== 'off' && desktopRpc.isAvailable()) {
+      desktopRpc.compact.plugin.sync();
+    }
+    if (key === 'anchorsMode' && prevAnchorsMode === 'off' && val !== 'off' && desktopRpc.isAvailable()) {
+      desktopRpc.anchors.plugin.sync();
+    }
+    flashToast('✓ 已保存', '✓ Saved');
+  };
+
+  async function uploadAppearanceFile(file) {
+    if (!file) return false;
+    if (typeof file.size === 'number' && file.size > MAX_AP_BYTES) {
+      flashToast('图片超过 8 MB 限制', 'Image exceeds 8 MB limit', 'error');
+      return false;
+    }
+    const badType = file.type ? !AP_MIME_RE.test(file.type) : Boolean(file.name && !AP_EXT_RE.test(file.name));
+    if (badType) {
+      flashToast('仅支持 PNG / JPG / WebP', 'PNG / JPG / WebP only', 'error');
+      return false;
+    }
+    try {
+      const dataUrl = await readFileDataUrl(file);
+      const ext = (file.type || 'image/png').split('/')[1]?.replace('jpeg', 'jpg') || 'png';
+      const res = await appearance?.uploadCustom?.(dataUrl, file.name || `clipboard.${ext}`);
+      if (res?.ok) {
+        state.appearanceCache = {
+          ...(state.appearanceCache || {}),
+          hasCustom: true,
+          thumbs: { ...(state.appearanceCache?.thumbs || {}), custom: res.dataUrl || dataUrl },
+        };
+        renderActiveHost(true);
+        flashToast('✓ 已上传自定义壁纸', '✓ Custom wallpaper uploaded');
+        return true;
+      }
+      const tooBig = res?.error === 'image_too_large';
+      flashToast(tooBig ? '图片超过 8 MB 限制' : '无效的图片格式', tooBig ? 'Image exceeds 8 MB limit' : 'Unsupported image format', 'error');
+      return false;
+    } catch {
+      flashToast('读取图片失败', 'Failed to read image', 'error');
+      return false;
+    }
+  }
 
   root.addEventListener('click', async (e) => {
     const target = e.target;
@@ -730,20 +856,7 @@ export function bindSettingsRootEvents(root, {
         }
         return;
       } else if (kind === 'studio') {
-        const prevMode = studioPrefs.get().opusGateMode;
-        const prevAcMode = studioPrefs.get().autoCompactMode;
-        const prevAnchorsMode = studioPrefs.get().anchorsMode;
-        studioPrefs.patch({ [key]: val });
-        if (key === 'opusGateMode' && prevMode === 'off' && val !== 'off' && desktopRpc.isAvailable()) {
-          desktopRpc.opus.plugin.sync();
-        }
-        if (key === 'autoCompactMode' && prevAcMode === 'off' && val !== 'off' && desktopRpc.isAvailable()) {
-          desktopRpc.compact.plugin.sync();
-        }
-        if (key === 'anchorsMode' && prevAnchorsMode === 'off' && val !== 'off' && desktopRpc.isAvailable()) {
-          desktopRpc.anchors.plugin.sync();
-        }
-        flashToast('✓ 已保存', '✓ Saved');
+        applyStudioSeg(key, val);
       } else if (kind === 'studio-num') {
         const numVal = Number(val);
         if (Number.isFinite(numVal)) {
@@ -818,8 +931,118 @@ export function bindSettingsRootEvents(root, {
     if (e.key === 'Enter' && e.target?.matches?.('[data-ms-codex-repo-input]')) {
       e.preventDefault();
       root.querySelector('[data-ms-action="codex-add-repo"]')?.click();
+      return;
+    }
+    if (e.altKey || e.ctrlKey || e.metaKey || !RADIO_NAV_KEYS.has(e.key)) return;
+    const radio = e.target?.closest?.('[role="radio"]');
+    const group = radio?.closest?.('[role="radiogroup"]');
+    if (!radio || !group || !root.contains(group)) return;
+    const radios = Array.from(group.querySelectorAll('[role="radio"]')).filter((el) => !el.disabled && !el.hidden);
+    const curIdx = radios.indexOf(radio);
+    if (curIdx < 0 || radios.length < 2) return;
+    let nextIdx = curIdx;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') nextIdx = (curIdx + 1) % radios.length;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') nextIdx = (curIdx - 1 + radios.length) % radios.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = radios.length - 1;
+    const nextRadio = radios[nextIdx];
+    if (!nextRadio) return;
+    e.preventDefault();
+    if (nextRadio === radio && radio.getAttribute('aria-checked') === 'true') {
+      radio.focus?.();
+      return;
+    }
+    const liveSel = buildRadioFocusSelector(nextRadio);
+    if (nextRadio.hasAttribute('data-ms-wp')) {
+      const wpId = nextRadio.getAttribute('data-ms-wp');
+      if (wpId) {
+        studioPrefs.patch({ appearanceWallpaper: wpId });
+        flashToast('✓ 已切换壁纸', '✓ Wallpaper updated');
+      }
+    } else if (nextRadio.getAttribute('data-ms-seg-kind') === 'studio') {
+      const segKey = nextRadio.getAttribute('data-ms-seg-key');
+      const segVal = nextRadio.getAttribute('data-ms-seg-val');
+      if (segKey && segVal !== null) applyStudioSeg(segKey, segVal);
+    } else {
+      nextRadio.click();
+    }
+    if (nextRadio.isConnected) {
+      for (const r of radios) {
+        const active = r === nextRadio;
+        r.setAttribute('aria-checked', active ? 'true' : 'false');
+        if (r.hasAttribute('tabindex')) r.tabIndex = active ? 0 : -1;
+      }
+      nextRadio.focus?.();
+    } else if (liveSel) {
+      root.querySelector(liveSel)?.focus?.();
     }
   });
+
+  root.addEventListener('dragenter', (e) => {
+    const zone = e.target?.closest?.(AP_DROP_SELECTOR);
+    if (!zone) return;
+    e.preventDefault();
+    clearDropZones(zone);
+    zone.classList.add('agy-ap-drop-active');
+  });
+
+  root.addEventListener('dragover', (e) => {
+    const zone = e.target?.closest?.(AP_DROP_SELECTOR);
+    if (!zone) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    if (!zone.classList.contains('agy-ap-drop-active')) {
+      clearDropZones(zone);
+      zone.classList.add('agy-ap-drop-active');
+    }
+  });
+
+  root.addEventListener('dragleave', (e) => {
+    const zone = e.target?.closest?.(AP_DROP_SELECTOR);
+    if (!zone) return;
+    if (e.relatedTarget && zone.contains(e.relatedTarget)) return;
+    zone.classList.remove('agy-ap-drop-active');
+  });
+
+  root.addEventListener('dragend', () => clearDropZones());
+
+  root.addEventListener('drop', async (e) => {
+    const zone = e.target?.closest?.(AP_DROP_SELECTOR);
+    if (!zone) return;
+    e.preventDefault();
+    clearDropZones();
+    const file = extractTransferFile(e.dataTransfer);
+    if (!file) {
+      flashToast('仅支持 PNG / JPG / WebP', 'PNG / JPG / WebP only', 'error');
+      return;
+    }
+    await uploadAppearanceFile(file);
+  });
+
+  const onDocPaste = async (e) => {
+    if (root.isConnected) everConnected = true;
+    else if (everConnected) {
+      dispose();
+      return;
+    }
+    if (e.defaultPrevented || e.__agyApPasteHandled) return;
+    if (!isAppearanceViewActive(root)) return;
+    if (isEditableTarget(e.target) || isEditableTarget(doc?.activeElement)) return;
+    const file = extractTransferFile(e.clipboardData, { imageOnly: true });
+    if (!file) return;
+    e.__agyApPasteHandled = true;
+    e.preventDefault();
+    await uploadAppearanceFile(file);
+  };
+
+  doc?.addEventListener?.('paste', onDocPaste, true);
+
+  function dispose() {
+    doc?.removeEventListener?.('paste', onDocPaste, true);
+    clearDropZones();
+    delete root.__agyMsDispose;
+  }
+  root.__agyMsDispose = dispose;
 
   root.addEventListener('change', async (e) => {
     const target = e.target;
@@ -843,30 +1066,7 @@ export function bindSettingsRootEvents(root, {
       return;
     }
     if (target.matches?.('input[data-ms-ap-file]')) {
-      const file = target.files?.[0];
-      if (!file) return;
-      if (file.size > MAX_AP_BYTES) return flashToast('图片超过 8 MB 限制', 'Image exceeds 8 MB limit', 'error');
-      if (file.type && !AP_MIME_RE.test(file.type)) {
-        return flashToast('仅支持 PNG / JPG / WebP', 'PNG / JPG / WebP only', 'error');
-      }
-      try {
-        const dataUrl = await readFileDataUrl(file);
-        const res = await appearance?.uploadCustom?.(dataUrl, file.name);
-        if (res?.ok) {
-          state.appearanceCache = {
-            ...(state.appearanceCache || {}),
-            hasCustom: true,
-            thumbs: { ...(state.appearanceCache?.thumbs || {}), custom: res.dataUrl || dataUrl },
-          };
-          renderActiveHost(true);
-          flashToast('✓ 已上传自定义壁纸', '✓ Custom wallpaper uploaded');
-        } else {
-          const tooBig = res?.error === 'image_too_large';
-          flashToast(tooBig ? '图片超过 8 MB 限制' : '无效的图片格式', tooBig ? 'Image exceeds 8 MB limit' : 'Unsupported image format', 'error');
-        }
-      } catch {
-        flashToast('读取图片失败', 'Failed to read image', 'error');
-      }
+      await uploadAppearanceFile(target.files?.[0]);
       return;
     }
     if (target.matches?.('input[data-ms-file-input]')) {
@@ -886,4 +1086,6 @@ export function bindSettingsRootEvents(root, {
       }
     }
   });
+
+  return dispose;
 }

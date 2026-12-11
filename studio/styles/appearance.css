@@ -50,8 +50,27 @@ body[data-has-drawer-browser-hole="true"] #agy-appearance-bg {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  background-color: rgba(var(--agy-wp-scrim-rgb, 255, 255, 255), var(--agy-wp-dim, 0.35));
+  background-color: rgba(
+    var(--agy-wp-scrim-rgb, 255, 255, 255),
+    clamp(var(--agy-wp-dim-min, 0), calc(var(--agy-wp-dim, 0.35) + var(--agy-wp-dim-boost, 0)), var(--agy-wp-dim-max, 0.85))
+  );
   transition: background-color 160ms ease;
+}
+
+/* Preset Wallpaper Contrast Auto-Tune: gently lift scrim floor/ceiling on light-in-dark or dark-in-light mismatches */
+html[data-agy-wallpaper="on"][data-ag-theme-mode="dark"][data-agy-wp-tone="light"],
+html[data-agy-wallpaper="on"].dark[data-agy-wp-tone="light"],
+html[data-agy-wallpaper="on"][data-agy-wp-tone="light"] body.dark,
+html[data-agy-wallpaper="on"][data-agy-wp-tone="light"] body.theme-dark {
+  --agy-wp-dim-min: 0.42;
+  --agy-wp-dim-boost: 0.14;
+  --agy-wp-dim-max: 0.90;
+}
+
+html[data-agy-wallpaper="on"]:not([data-ag-theme-mode="dark"]):not(.dark)[data-agy-wp-tone="dark"] body:not(.dark):not(.theme-dark) {
+  --agy-wp-dim-min: 0.40;
+  --agy-wp-dim-boost: 0.12;
+  --agy-wp-dim-max: 0.88;
 }
 
 html[data-agy-motion="off"] #agy-appearance-bg-img,
@@ -346,12 +365,18 @@ html[data-agy-radius="rounded"] :is(#antigravity\.agentSidePanelInputBox, [id="a
 .agy-ap-preview-scrim {
   position: absolute;
   inset: 0;
-  background: rgba(255, 255, 255, var(--agy-ap-pv-dim, 0.35));
+  background: rgba(
+    255, 255, 255,
+    clamp(var(--agy-wp-dim-min, 0), calc(var(--agy-ap-pv-dim, 0.35) + var(--agy-wp-dim-boost, 0)), var(--agy-wp-dim-max, 0.85))
+  );
   pointer-events: none;
 }
 
 :is(html[data-ag-theme-mode="dark"], html.dark, body.dark) .agy-ap-preview-scrim {
-  background: rgba(20, 20, 19, var(--agy-ap-pv-dim, 0.35));
+  background: rgba(
+    20, 20, 19,
+    clamp(var(--agy-wp-dim-min, 0), calc(var(--agy-ap-pv-dim, 0.35) + var(--agy-wp-dim-boost, 0)), var(--agy-wp-dim-max, 0.85))
+  );
 }
 
 .agy-ap-preview-chrome {
@@ -407,11 +432,37 @@ html[data-agy-radius="rounded"] :is(#antigravity\.agentSidePanelInputBox, [id="a
   width: fit-content;
 }
 
+.agy-ap-drop-hint {
+  align-self: flex-end;
+  padding: 3px 8px;
+  border-radius: var(--agy-radius-md);
+  border: 1px dashed var(--agy-accent-border, var(--ms-border));
+  background: color-mix(in srgb, var(--ms-surface) 84%, transparent);
+  color: var(--ms-muted);
+  font-size: 10.5px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.agy-ap-preview.agy-ap-drop-active,
+.agy-ap-grid.agy-ap-drop-active {
+  border-color: var(--agy-accent, #2F75C3);
+  box-shadow: inset 0 0 0 2px var(--agy-accent, #2F75C3), 0 0 0 2px var(--agy-accent-soft, rgba(47, 117, 195, 0.16));
+}
+
+.agy-ap-preview.agy-ap-drop-active .agy-ap-drop-hint {
+  border-color: var(--agy-accent, #2F75C3);
+  color: var(--agy-accent-link, var(--agy-accent, #2F75C3));
+  background: var(--agy-accent-soft, rgba(47, 117, 195, 0.12));
+}
+
 .agy-ap-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
   padding: 10px 12px;
+  border-radius: var(--agy-radius-lg);
+  transition: box-shadow 140ms ease;
 }
 
 .agy-ap-tile {
@@ -558,4 +609,14 @@ html[data-agy-radius="rounded"] :is(#antigravity\.agentSidePanelInputBox, [id="a
   border-radius: 999px;
   flex-shrink: 0;
   box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14);
+}
+
+/* Keyboard Focus Visibility across Appearance Studio Controls */
+.agy-ap-tile:focus-visible,
+.agy-ap-swatch:focus-visible,
+.agy-ap-range:focus-visible,
+#agy-maga-settings-root .agy-ms-seg-btn:focus-visible,
+#agy-maga-settings-root .agy-ms-btn:focus-visible {
+  outline: 2px solid var(--agy-accent, #2F75C3);
+  outline-offset: 2px;
 }

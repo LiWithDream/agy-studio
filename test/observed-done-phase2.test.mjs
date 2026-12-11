@@ -328,11 +328,16 @@ test('Phase 2: shadow-e2e handles empty-corpus, catches legacy .edges drift, sta
   const stateDir = path.join(root, 'anti-claude');
   const brainDir = path.join(root, 'brain');
   const pluginDataDir = path.join(root, 'plugin_data');
-  fs.mkdirSync(path.join(stateDir, 'lineage-charter'), { recursive: true });
+  fs.mkdirSync(path.join(stateDir, 'lineage-v4'), { recursive: true });
   fs.mkdirSync(path.join(stateDir, 'evolution'), { recursive: true });
   fs.mkdirSync(path.join(pluginDataDir, 'maga-anchors'), { recursive: true });
 
   const cid = 'conv-shadow-1';
+  fs.writeFileSync(
+    path.join(stateDir, 'lineage-v4', `${cid}--none.json`),
+    JSON.stringify({ schema: 4, cid, rootCid: cid, tipCid: cid, storageKey: `${cid}--none`, v4Items: [] }),
+    'utf8'
+  );
   const logDir = path.join(brainDir, cid, '.system_generated', 'logs');
   fs.mkdirSync(logDir, { recursive: true });
   const COT_SECRET = 'NEVER_LEAK_SHADOW_COT_999';
@@ -380,6 +385,8 @@ test('Phase 2: shadow-e2e handles empty-corpus, catches legacy .edges drift, sta
     outPath,
   });
   assert.equal(healthy.ok, true);
+  assert.equal(healthy.checks.charters.scannedCount, 1);
+  assert.equal(healthy.checks.charters.viewModelOkCount, 1);
   assert.equal(fs.statSync(lineagePath).mtimeMs, beforeMtime);
   assert.equal(fs.existsSync(outPath), true);
   assert.equal(JSON.stringify(healthy).includes(COT_SECRET), false);

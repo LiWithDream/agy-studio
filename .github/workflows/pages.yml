@@ -11,6 +11,9 @@ on:
       - 'studio/cli.mjs'
       - 'studio/install-manifest.mjs'
       - 'studio/plugin/*/plugin.json'
+      - 'studio/plugin/*/hooks.json'
+      - 'studio/plugin/*/skills/**'
+      - 'studio/plugin/*/agents/**'
       - '.github/workflows/pages.yml'
   pull_request:
     paths:
@@ -21,6 +24,9 @@ on:
       - 'studio/cli.mjs'
       - 'studio/install-manifest.mjs'
       - 'studio/plugin/*/plugin.json'
+      - 'studio/plugin/*/hooks.json'
+      - 'studio/plugin/*/skills/**'
+      - 'studio/plugin/*/agents/**'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 

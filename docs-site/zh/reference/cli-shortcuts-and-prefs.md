@@ -136,6 +136,12 @@
 | `fleetVerifyMode` | `semi` | `off` · `semi` · `auto` |
 | `maintenanceDigestEnabled` | `true` | `boolean` |
 | `motionLevel` | `full` | `full` · `reduced` · `off` |
+| `appearanceWallpaper` | `none` | `none` · `wp-01` · `wp-02` · `wp-03` · `wp-04` · `wp-05` · `wp-06` · `wp-07` · `wp-08` · `wp-09` · `wp-10` · `custom` |
+| `appearanceWallpaperOpacity` | `35` | `number` |
+| `appearanceWallpaperBlur` | `8` | `number` |
+| `appearanceWallpaperDim` | `35` | `number` |
+| `appearanceRadiusScale` | `default` | `compact` · `default` · `rounded` |
+| `appearanceAccent` | `default` | `default` · `terracotta` · `indigo` · `emerald` · `rose` · `amber` · `mono` |
 | `uiModules` | `{"i18n":false,"claudeUxStepUnfold":true,"claudeUxCodeFold":true,"claudeUxHideSidebarProjects":false,"claudeUxContextRing":true,"claudeUxProjects":true,"claudeUxCustomizations":true}` | `object` |
 | `cjkFontScale` | `null` | `string` · `null` |
 | `uiState` | `{}` | `object` |

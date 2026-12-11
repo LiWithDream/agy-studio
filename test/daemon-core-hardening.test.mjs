@@ -287,9 +287,22 @@ test('Fix 2: createMilestoneHandoff serializes persisting charter sync and scanT
       events.push('holder:end');
     });
 
+    let liveFetchAttempted = false;
     const handoffPromise = createMilestoneHandoff(
-      { userInitiated: true, cascadeId: cid, nextStep: 'Verify serialization' },
-      { stateDir, brainDir, conversationsDir, gitSnapshotOverride: null, activeParentSchedulesOverride: [] }
+      { userInitiated: true, cascadeId: cid, preferRendererLaunch: true, nextStep: 'Verify serialization' },
+      {
+        stateDir,
+        brainDir,
+        conversationsDir,
+        gitSnapshotOverride: null,
+        activeParentSchedulesOverride: [],
+        lsAddress: '',
+        csrfToken: '',
+        fetchImpl: async () => {
+          liveFetchAttempted = true;
+          throw new Error('hermetic test must never hit live Antigravity ConversationService');
+        },
+      }
     ).then((res) => {
       events.push('handoff:done');
       return res;
@@ -303,8 +316,40 @@ test('Fix 2: createMilestoneHandoff serializes persisting charter sync and scanT
     releaseGate();
     const [, handoffRes] = await Promise.all([holder, handoffPromise]);
     assert.equal(handoffRes.ok, true);
+    assert.equal(handoffRes.mode, 'prompt_ready');
+    assert.equal(liveFetchAttempted, false, 'hermetic createMilestoneHandoff test must never call CreateConversation');
     assert.deepEqual(events, ['holder:start', 'holder:end', 'handoff:done']);
     assert.equal(fs.existsSync(storage.charterFile), true, 'persisting handoff writes charter after lock release');
+
+    // 2b-bis. Explicit lsAddress: '' / csrfToken: '' must block fallback to process.env.ANTIGRAVITY_LS_ADDRESS
+    const prevEnvLs = process.env.ANTIGRAVITY_LS_ADDRESS;
+    const prevEnvCsrf = process.env.ANTIGRAVITY_CSRF_TOKEN;
+    try {
+      process.env.ANTIGRAVITY_LS_ADDRESS = '127.0.0.1:59998';
+      process.env.ANTIGRAVITY_CSRF_TOKEN = 'env-leak-sentinel';
+      const noFallbackRes = await createMilestoneHandoff(
+        { userInitiated: true, cascadeId: cid, nextStep: 'Verify explicit empty lsAddress override' },
+        {
+          stateDir,
+          brainDir,
+          conversationsDir,
+          gitSnapshotOverride: null,
+          activeParentSchedulesOverride: [],
+          lsAddress: '',
+          csrfToken: '',
+          fetchImpl: async () => {
+            throw new Error('explicit empty lsAddress must prevent env fallback');
+          },
+        }
+      );
+      assert.equal(noFallbackRes.ok, true);
+      assert.equal(noFallbackRes.mode, 'prompt_ready');
+    } finally {
+      if (prevEnvLs === undefined) delete process.env.ANTIGRAVITY_LS_ADDRESS;
+      else process.env.ANTIGRAVITY_LS_ADDRESS = prevEnvLs;
+      if (prevEnvCsrf === undefined) delete process.env.ANTIGRAVITY_CSRF_TOKEN;
+      else process.env.ANTIGRAVITY_CSRF_TOKEN = prevEnvCsrf;
+    }
 
     // 2c. syncAndBuildLineageCharterSerialized with persist: false runs without writing
     const cidRo = '77777777-3333-4444-5555-666666666666';

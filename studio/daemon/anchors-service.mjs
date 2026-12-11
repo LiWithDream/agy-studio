@@ -687,8 +687,12 @@ async function applyPostHandoffSideEffects(
   } catch {}
 
   if (archiveParent === true) {
-    const lsAddress = String(opts.lsAddress || process.env.ANTIGRAVITY_LS_ADDRESS || '').trim();
-    const csrfToken = String(opts.csrfToken || process.env.ANTIGRAVITY_CSRF_TOKEN || '').trim();
+    const lsAddress = String(
+      opts.lsAddress !== undefined ? opts.lsAddress : process.env.ANTIGRAVITY_LS_ADDRESS || ''
+    ).trim();
+    const csrfToken = String(
+      opts.csrfToken !== undefined ? opts.csrfToken : process.env.ANTIGRAVITY_CSRF_TOKEN || ''
+    ).trim();
     const fetchFn = opts.fetchImpl || (typeof fetch === 'function' ? fetch : null);
     if (lsAddress && csrfToken && fetchFn && /^127\.0\.0\.1:\d+$|^localhost:\d+$/i.test(lsAddress)) {
       try {
@@ -890,8 +894,13 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
 
   const skipDaemonCreate = payload.promptOnly === true || payload.preferRendererLaunch === true;
   // Take lsAddress & csrfToken strictly from trusted opts or daemon process.env — NEVER from untrusted renderer payload!
-  const lsAddress = String(opts.lsAddress || process.env.ANTIGRAVITY_LS_ADDRESS || '').trim();
-  const csrfToken = String(opts.csrfToken || process.env.ANTIGRAVITY_CSRF_TOKEN || '').trim();
+  // Honor explicit empty-string overrides (opts.lsAddress: '') so callers/tests can hermetically disable live LS HTTP calls.
+  const lsAddress = String(
+    opts.lsAddress !== undefined ? opts.lsAddress : process.env.ANTIGRAVITY_LS_ADDRESS || ''
+  ).trim();
+  const csrfToken = String(
+    opts.csrfToken !== undefined ? opts.csrfToken : process.env.ANTIGRAVITY_CSRF_TOKEN || ''
+  ).trim();
   const fetchFn = opts.fetchImpl || (typeof fetch === 'function' ? fetch : null);
 
   if (skipDaemonCreate || !lsAddress || !csrfToken || !fetchFn || !/^127\.0\.0\.1:\d+$|^localhost:\d+$/i.test(lsAddress)) {

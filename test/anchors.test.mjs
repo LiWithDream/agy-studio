@@ -253,6 +253,8 @@ test('Pillar 1 & 3B (Pillar 2 Retired): UTF-8 checkpoint cursor, G>=3 nudge, Han
     assert.equal(synced.ok, true);
     assert.equal(synced.installed, true);
     assert.ok(synced.files.includes('hooks/lib/anchor-paths.mjs'), 'syncAnchorsPlugin copies hooks/lib/anchor-paths.mjs');
+    assert.ok(synced.files.includes('rules/AGENTS.md'), 'syncAnchorsPlugin copies rules/AGENTS.md');
+    assert.equal(fs.existsSync(path.join(pluginsDir, 'maga-anchors', 'rules', 'AGENTS.md')), true, 'synced rules/AGENTS.md must exist on disk');
     assert.equal(
       fs.existsSync(path.join(pluginsDir, 'maga-anchors', 'hooks', 'lib', 'anchor-paths.mjs')),
       true,
@@ -1411,7 +1413,11 @@ test('PreInvocation charter sync: injects once per charter revision on lineage h
     fs.readFileSync(path.join(REPO_ROOT, 'studio', 'plugin', 'maga-anchors', 'hooks.json'), 'utf8')
   );
   assert.ok(Array.isArray(hooksCfg['maga-anchors']?.PreInvocation), 'hooks.json must register PreInvocation');
-  assert.equal(hooksCfg['maga-anchors'].PreInvocation[0]?.hooks?.[0]?.command, 'node ./hooks/anchor-guard.mjs');
+  assert.equal('hooks' in (hooksCfg['maga-anchors'].PreInvocation[0] || {}), false, 'PreInvocation must be flat without nested hooks wrapper');
+  assert.equal(hooksCfg['maga-anchors'].PreInvocation[0]?.type, 'command');
+  assert.equal(hooksCfg['maga-anchors'].PreInvocation[0]?.command, 'node ./hooks/anchor-guard.mjs');
+  assert.equal('hooks' in (hooksCfg['maga-anchors'].Stop?.[0] || {}), false, 'Stop must be flat without nested hooks wrapper');
+  assert.equal(hooksCfg['maga-anchors'].Stop?.[0]?.command, 'node ./hooks/anchor-guard.mjs');
 
   const guardSrc = fs.readFileSync(
     path.join(REPO_ROOT, 'studio', 'plugin', 'maga-anchors', 'hooks', 'anchor-guard.mjs'),

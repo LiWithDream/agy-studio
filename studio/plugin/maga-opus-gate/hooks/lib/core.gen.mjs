@@ -1,4 +1,4 @@
-// @generated from core/shared@0f9057c366f8171606ce4f53b57a573600694886 DO NOT EDIT
+// @generated from core/shared@0220ef2103f9b675ad804621ad098b4e32c7ab14 DO NOT EDIT
 // core/shared/git-paths.mjs
 import fs2 from "node:fs";
 import os from "node:os";

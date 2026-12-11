@@ -69,9 +69,14 @@ export {
 
 const MAX_ACTIVE_STREAMS = 3;
 const MAX_UDS_LINE_BYTES = 4 * 1024 * 1024;
+export const DEFAULT_TAP_HEALTHY_LEASE_MS = 60_000;
+const TAP_RETRY_BACKOFF_STEPS_MS = Object.freeze([2000, 4000, 8000, 10000]);
+const TAP_RETRY_JITTER_RATIO = 0.2;
+const TAP_RETRY_MAX_JITTER_MS = 1000;
 const TAP_INVOKE_METHODS = new Set(['convo.owns', 'convo.create', 'convo.send', 'convo.approve', 'convo.cancel', 'convo.compact', 'convo.annotate', 'models.list', 'models.select']);
 
 let bridgeState = null;
+let bridgeSequence = 0;
 
 async function invokeTapOnHost(entry, method, payload, timeoutMs = 8000) {
   return invokeTapOnHostShared(entry, method, payload, timeoutMs, { tapMethods: TAP_INVOKE_METHODS });
@@ -180,71 +185,434 @@ function broadcastTapEvent(kind, data) {
   }
 }
 
-async function applyTapStateToHost(entry, active, skipWatchCid = null) {
-  if (!entry?.hostConfirmed || entry.type !== 'page' || !entry.rpcToken) return false;
-  entry._remoteCapAt = 0;
-  try {
-    if (active) {
-      const r = await evalOnHost(
-        entry,
-        `window.__agRemoteTap ? window.__agRemoteTap.enable(${JSON.stringify({ token: entry.rpcToken, throttleMs: 150 })}) : { ok: false }`,
-        3000
-      );
-      if (!r.ok || !r.value?.ok) return false;
-      if (bridgeState) {
-        for (const cid of bridgeState.watchedStreams.keys()) {
-          if (skipWatchCid && cid === skipWatchCid) continue;
-          await evalOnHost(
-            entry,
-            `window.__agRemoteTap ? window.__agRemoteTap.watch(${JSON.stringify(cid)}) : { ok: false }`,
-            3000
-          );
-        }
-      }
-      return true;
+export function createTapLeaseController({
+  state = {},
+  bridgeId = 0,
+  isBridgeCurrent = () => true,
+  getConfirmedHosts = getConfirmedHostEntries,
+  resolvePrimaryHost = resolvePrimaryHostEntry,
+  evalOnHost: evalOnHostFn = evalOnHost,
+  onBroadcastHostStatus = () => {},
+  now = () => Date.now(),
+  random = () => Math.random(),
+  tapHealthyLeaseMs = DEFAULT_TAP_HEALTHY_LEASE_MS,
+  backoffStepsMs = TAP_RETRY_BACKOFF_STEPS_MS,
+  jitterRatio = TAP_RETRY_JITTER_RATIO,
+  maxJitterMs = TAP_RETRY_MAX_JITTER_MS,
+} = {}) {
+  const leaseMs = Number(tapHealthyLeaseMs) > 0 ? Number(tapHealthyLeaseMs) : DEFAULT_TAP_HEALTHY_LEASE_MS;
+  const stepsMs = Array.isArray(backoffStepsMs) && backoffStepsMs.length > 0
+    ? backoffStepsMs.map((n) => Math.max(1, Number(n) || 2000))
+    : TAP_RETRY_BACKOFF_STEPS_MS;
+
+  if (!state.watchedStreams) state.watchedStreams = new Map();
+  state.tapDesiredActive = Boolean(state.tapDesiredActive);
+  state.tapActive = Boolean(state.tapActive);
+  state.tapState = state.tapDesiredActive ? 'waitingForHost' : 'off';
+  state.tapLeaseUntil = 0;
+  state.tapRetryNextAt = 0;
+  state.tapRetryBackoffMs = stepsMs[0];
+  state.activeTapTargetId = null;
+  if (typeof state.lastHostAttached !== 'boolean') state.lastHostAttached = getConfirmedHosts().length > 0;
+  state.shuttingDown = Boolean(state.shuttingDown);
+
+  let desiredGeneration = 0;
+  let targetGeneration = 0;
+  let activeTargetRef = null;
+  let activeTargetFingerprint = '';
+  let backoffIdx = 0;
+  let inFlightPromise = null;
+  let loopQueued = false;
+  let needsDisableSweep = false;
+  let needsForceReenable = false;
+  let pendingStatusBroadcast = false;
+  let isDisposed = false;
+  const injectEpochs = new WeakMap();
+  const skipWatchCounts = new Map();
+  const touchedEnableTargets = new Set();
+
+  const isCurrentBridge = () => !isDisposed && Boolean(isBridgeCurrent(bridgeId));
+  const isAlive = () => isCurrentBridge() && !state.shuttingDown;
+  const getTargetFingerprint = (entry) =>
+    entry && typeof entry === 'object'
+      ? `${entry.id ?? ''}|${entry.navGen ?? 0}|${entry.trustedContextId ?? ''}|${entry.rpcToken ?? ''}|${entry.rpcSessionId ?? ''}|${injectEpochs.get(entry) || 0}`
+      : '';
+  const isTargetCurrent = (ref, fp, hosts = getConfirmedHosts()) =>
+    Boolean(ref && fp && hosts.some((h) => h === ref && h.hostConfirmed && h.type === 'page' && getTargetFingerprint(h) === fp));
+  const matchesActiveTarget = (entry) =>
+    Boolean(entry && ((activeTargetRef && entry === activeTargetRef) || (entry.id && state.activeTapTargetId === entry.id)));
+  const resetBackoff = () => {
+    backoffIdx = 0;
+    state.tapRetryBackoffMs = stepsMs[0];
+    state.tapRetryNextAt = 0;
+  };
+  const clearActiveTarget = () => {
+    state.tapActive = false;
+    state.tapLeaseUntil = 0;
+    state.activeTapTargetId = null;
+    activeTargetRef = null;
+    activeTargetFingerprint = '';
+  };
+  const setOffState = () => {
+    clearActiveTarget();
+    resetBackoff();
+    needsForceReenable = false;
+    pendingStatusBroadcast = false;
+    state.tapState = 'off';
+  };
+  const transitionWaitingForHost = () => {
+    clearActiveTarget();
+    resetBackoff();
+    needsForceReenable = false;
+    state.tapState = 'waitingForHost';
+  };
+  const scheduleRetryBackoff = () => {
+    clearActiveTarget();
+    needsForceReenable = false;
+    const baseMs = stepsMs[Math.min(backoffIdx, stepsMs.length - 1)];
+    const jitterCap = Math.min(maxJitterMs, Math.round(baseMs * Math.max(0, Number(jitterRatio) || 0)));
+    const rawRand = Number(random());
+    const r = Number.isFinite(rawRand) ? Math.min(1, Math.max(0, rawRand)) : 0;
+    backoffIdx = Math.min(backoffIdx + 1, stepsMs.length - 1);
+    state.tapRetryBackoffMs = baseMs;
+    state.tapRetryNextAt = now() + baseMs + Math.round(jitterCap * r);
+    state.tapState = 'retryWait';
+  };
+  const handleEnableFailure = () => (getConfirmedHosts().length === 0 ? transitionWaitingForHost() : scheduleRetryBackoff());
+  const syncHostAttachment = (count, tapActiveVal) => {
+    const attached = count > 0;
+    if (attached !== state.lastHostAttached) {
+      state.lastHostAttached = attached;
+      onBroadcastHostStatus({ hostAttached: attached, hostCount: count, tapActive: attached ? tapActiveVal : false });
     }
-    await evalOnHost(entry, 'window.__agRemoteTap ? window.__agRemoteTap.disable() : { ok: true }', 2500);
-    return true;
-  } finally {
+    return attached;
+  };
+
+  async function evalTapToggle(entry, enable) {
+    if (!entry?.hostConfirmed || entry.type !== 'page' || !entry.rpcToken) return false;
     entry._remoteCapAt = 0;
+    try {
+      const expr = enable
+        ? `window.__agRemoteTap ? window.__agRemoteTap.enable(${JSON.stringify({ token: entry.rpcToken, throttleMs: 150 })}) : { ok: false }`
+        : 'window.__agRemoteTap ? window.__agRemoteTap.disable() : { ok: true }';
+      const r = await evalOnHostFn(entry, expr, enable ? 3000 : 2500);
+      return enable ? Boolean(r?.ok && r.value?.ok) : true;
+    } catch {
+      return false;
+    } finally {
+      entry._remoteCapAt = 0;
+    }
   }
+
+  async function doDisableSweep() {
+    const capDesiredGen = desiredGeneration;
+    const targets = Array.from(new Set([...getConfirmedHosts(), ...touchedEnableTargets].filter(Boolean)));
+    touchedEnableTargets.clear();
+    if (targets.length > 0) await Promise.allSettled(targets.map((entry) => evalTapToggle(entry, false)));
+    if (isCurrentBridge() && desiredGeneration === capDesiredGen && !state.tapDesiredActive) setOffState();
+  }
+
+  async function doProbe(targetRef) {
+    const capDesiredGen = desiredGeneration;
+    const capTargetGen = targetGeneration;
+    const capTargetFp = activeTargetFingerprint;
+    const stillValid = () =>
+      isAlive() && state.tapDesiredActive && desiredGeneration === capDesiredGen &&
+      targetGeneration === capTargetGen && isTargetCurrent(targetRef, capTargetFp);
+    if (!stillValid()) return;
+    const capRes = await evalOnHostFn(
+      targetRef,
+      'window.__agRemoteTap ? window.__agRemoteTap.getCapabilities() : null',
+      2500
+    ).catch(() => ({ ok: false, value: null }));
+    if (!stillValid()) return;
+    const cap = capRes?.ok && capRes.value && typeof capRes.value === 'object' ? capRes.value : null;
+    if (cap?.tapActive) {
+      state.tapActive = true;
+      state.tapState = 'active';
+      state.activeTapTargetId = targetRef.id;
+      state.tapLeaseUntil = Math.max(state.tapLeaseUntil, now() + leaseMs);
+      resetBackoff();
+      return;
+    }
+    clearActiveTarget();
+    needsForceReenable = true;
+    pendingStatusBroadcast = true;
+    loopQueued = true;
+  }
+
+  async function doEnable(initialHosts) {
+    const capDesiredGen = desiredGeneration;
+    const capTargetGen = targetGeneration;
+    const genUnchanged = () =>
+      isAlive() && state.tapDesiredActive && desiredGeneration === capDesiredGen && targetGeneration === capTargetGen;
+    needsForceReenable = false;
+    clearActiveTarget();
+    state.tapState = 'enabling';
+
+    let primary = initialHosts.length === 1 ? initialHosts[0] : null;
+    if (!primary && initialHosts.length > 1) {
+      primary = await Promise.resolve(resolvePrimaryHost()).catch(() => null);
+      if (!genUnchanged()) return;
+    }
+    const hostsAfterPick = getConfirmedHosts();
+    if (!primary) return handleEnableFailure();
+
+    const capTargetFp = getTargetFingerprint(primary);
+    const stillValid = () => genUnchanged() && isTargetCurrent(primary, capTargetFp);
+    if (!stillValid()) {
+      if (genUnchanged()) handleEnableFailure();
+      return;
+    }
+
+    touchedEnableTargets.add(primary);
+    const otherHosts = hostsAfterPick.filter((h) => h !== primary && h.id !== primary.id);
+    if (otherHosts.length > 0) {
+      await Promise.allSettled(otherHosts.map((h) => evalTapToggle(h, false)));
+      if (!stillValid()) return;
+    }
+
+    const enableOk = await evalTapToggle(primary, true);
+    if (!stillValid()) return;
+    if (!enableOk) return handleEnableFailure();
+
+    for (const [cid, streamEntry] of Array.from(state.watchedStreams.entries())) {
+      if (skipWatchCounts.has(cid) || streamEntry?.pending === true || !state.watchedStreams.has(cid)) continue;
+      if (!stillValid()) return;
+      const wRes = await evalOnHostFn(
+        primary,
+        `window.__agRemoteTap ? window.__agRemoteTap.watch(${JSON.stringify(cid)}) : { ok: false, error: "tap_not_mounted" }`,
+        3000
+      ).catch(() => ({ ok: false, value: null }));
+      if (!stillValid()) return;
+      const wErr = wRes?.value?.error || '';
+      if (!wRes?.ok || wErr === 'tap_not_active' || wErr === 'tap_not_mounted' || wErr === 'disposed') {
+        return handleEnableFailure();
+      }
+    }
+
+    if (!stillValid()) return;
+    state.tapActive = true;
+    state.tapState = 'active';
+    state.activeTapTargetId = primary.id;
+    activeTargetRef = primary;
+    activeTargetFingerprint = capTargetFp;
+    state.tapLeaseUntil = now() + leaseMs;
+    resetBackoff();
+    if (pendingStatusBroadcast) {
+      pendingStatusBroadcast = false;
+      onBroadcastHostStatus({ hostAttached: true, hostCount: getConfirmedHosts().length, tapActive: true });
+    }
+  }
+
+  async function runStep() {
+    if (!isCurrentBridge()) return;
+    if (!state.tapDesiredActive) {
+      if (needsDisableSweep) {
+        needsDisableSweep = false;
+        await doDisableSweep();
+      } else {
+        setOffState();
+      }
+      return;
+    }
+    if (state.shuttingDown) return;
+    const hosts = getConfirmedHosts();
+    if (hosts.length === 0) return transitionWaitingForHost();
+
+    if (state.tapState === 'active' && state.tapActive && !needsForceReenable) {
+      if (isTargetCurrent(activeTargetRef, activeTargetFingerprint, hosts)) {
+        if (now() < state.tapLeaseUntil) return;
+        await doProbe(activeTargetRef);
+        return;
+      }
+      clearActiveTarget();
+      needsForceReenable = true;
+      pendingStatusBroadcast = true;
+    }
+    if (state.tapState === 'retryWait' && !needsForceReenable && now() < state.tapRetryNextAt) return;
+    await doEnable(hosts);
+  }
+
+  function kickLoop() {
+    if (inFlightPromise) {
+      loopQueued = true;
+      return inFlightPromise;
+    }
+    inFlightPromise = (async () => {
+      try {
+        do {
+          loopQueued = false;
+          await runStep();
+        } while (loopQueued && isCurrentBridge());
+      } finally {
+        inFlightPromise = null;
+        loopQueued = false;
+      }
+    })();
+    return inFlightPromise;
+  }
+
+  async function setDesiredActive(active, { skipWatchCid = null, allowDuringShutdown = false } = {}) {
+    if (!isCurrentBridge()) return { ok: false, active: false };
+    const next = Boolean(active);
+    if ((next && state.shuttingDown) || (!next && state.shuttingDown && !allowDuringShutdown)) {
+      return { ok: false, active: false };
+    }
+    if (!next) {
+      state.tapDesiredActive = false;
+      desiredGeneration += 1;
+      needsDisableSweep = true;
+      setOffState();
+      state.watchedStreams.clear();
+      skipWatchCounts.clear();
+      await kickLoop();
+      return { ok: true, active: false };
+    }
+    if (skipWatchCid) skipWatchCounts.set(skipWatchCid, (skipWatchCounts.get(skipWatchCid) || 0) + 1);
+    try {
+      const wasDesired = state.tapDesiredActive;
+      if (!wasDesired) {
+        state.tapDesiredActive = true;
+        desiredGeneration += 1;
+        needsDisableSweep = false;
+        resetBackoff();
+      }
+      if (
+        wasDesired && !inFlightPromise && !needsForceReenable &&
+        state.tapState === 'active' && state.tapActive &&
+        isTargetCurrent(activeTargetRef, activeTargetFingerprint)
+      ) {
+        return { ok: true, active: true, tapEnabledOnHost: true };
+      }
+      if (wasDesired && inFlightPromise) {
+        await inFlightPromise;
+      } else {
+        resetBackoff();
+        await kickLoop();
+      }
+      return { ok: true, active: Boolean(state.tapDesiredActive), tapEnabledOnHost: Boolean(state.tapActive) };
+    } finally {
+      if (skipWatchCid) {
+        const left = (skipWatchCounts.get(skipWatchCid) || 0) - 1;
+        if (left <= 0) skipWatchCounts.delete(skipWatchCid);
+        else skipWatchCounts.set(skipWatchCid, left);
+      }
+    }
+  }
+
+  function tick() {
+    if (!isAlive() || !state.tapDesiredActive || inFlightPromise) return Promise.resolve(false);
+    const hosts = getConfirmedHosts();
+    if (hosts.length === 0) {
+      if (state.tapState !== 'waitingForHost' || state.tapActive || state.activeTapTargetId) transitionWaitingForHost();
+      return Promise.resolve(false);
+    }
+    if (state.tapState === 'active' && state.tapActive && !needsForceReenable) {
+      const valid = isTargetCurrent(activeTargetRef, activeTargetFingerprint, hosts);
+      if (valid && now() < state.tapLeaseUntil) return Promise.resolve(false);
+      if (!valid) {
+        clearActiveTarget();
+        needsForceReenable = true;
+        pendingStatusBroadcast = true;
+      }
+      return kickLoop().then(() => true);
+    }
+    if (state.tapState === 'retryWait' && !needsForceReenable && now() < state.tapRetryNextAt) {
+      return Promise.resolve(false);
+    }
+    pendingStatusBroadcast = true;
+    return kickLoop().then(() => true);
+  }
+
+  function noteTapActivity(entry) {
+    if (!isAlive() || !state.tapDesiredActive || state.tapState !== 'active' || !state.tapActive) return false;
+    if (!entry || entry !== activeTargetRef || entry.id !== state.activeTapTargetId) return false;
+    if (!entry.hostConfirmed || getTargetFingerprint(entry) !== activeTargetFingerprint) return false;
+    state.tapLeaseUntil = Math.max(state.tapLeaseUntil, now() + leaseMs);
+    return true;
+  }
+
+  function onHostTargetInjected(entry) {
+    if (!isCurrentBridge()) return null;
+    if (entry && typeof entry === 'object') injectEpochs.set(entry, (injectEpochs.get(entry) || 0) + 1);
+    syncHostAttachment(getConfirmedHosts().length, state.tapActive);
+    if (state.shuttingDown || !state.tapDesiredActive || !entry?.hostConfirmed || entry.type !== 'page') return null;
+    const isActiveTarget = matchesActiveTarget(entry);
+    const needsTarget = !state.activeTapTargetId || !state.tapActive || state.tapState === 'waitingForHost' || state.tapState === 'retryWait';
+    if (!isActiveTarget && !needsTarget) return null;
+    targetGeneration += 1;
+    if (isActiveTarget) clearActiveTarget();
+    resetBackoff();
+    needsForceReenable = true;
+    pendingStatusBroadcast = true;
+    return kickLoop().then(() => true);
+  }
+
+  function onHostTargetClosed(closedEntry) {
+    if (!isCurrentBridge()) return null;
+    if (closedEntry) touchedEnableTargets.delete(closedEntry);
+    const closedIsActive = matchesActiveTarget(closedEntry);
+    if (closedIsActive) {
+      targetGeneration += 1;
+      clearActiveTarget();
+    }
+    const attached = syncHostAttachment(getConfirmedHosts().filter((h) => h !== closedEntry).length, state.tapActive);
+    if (state.shuttingDown || !state.tapDesiredActive || (!closedIsActive && state.activeTapTargetId)) return null;
+    resetBackoff();
+    if (!attached) {
+      if (!inFlightPromise) state.tapState = 'waitingForHost';
+      else loopQueued = true;
+      return null;
+    }
+    needsForceReenable = true;
+    pendingStatusBroadcast = true;
+    return kickLoop().then(() => true);
+  }
+
+  function notifyWatchFailure(target, errorCode = '') {
+    if (!isAlive() || !state.tapDesiredActive) return null;
+    const code = String(errorCode || '');
+    if (code === 'invalid_cascade_id' || code === 'max_streams_reached') return null;
+    if (!target || !state.activeTapTargetId || matchesActiveTarget(target)) {
+      targetGeneration += 1;
+      clearActiveTarget();
+    }
+    resetBackoff();
+    needsForceReenable = true;
+    pendingStatusBroadcast = true;
+    return kickLoop().then(() => true);
+  }
+
+  const getStatus = () => ({
+    state: state.tapState,
+    tapDesiredActive: state.tapDesiredActive,
+    tapActive: state.tapActive,
+    activeTapTargetId: state.activeTapTargetId,
+    tapLeaseUntil: state.tapLeaseUntil,
+    tapRetryNextAt: state.tapRetryNextAt,
+    tapRetryBackoffMs: state.tapRetryBackoffMs,
+    desiredGeneration,
+    targetGeneration,
+    inFlight: Boolean(inFlightPromise),
+  });
+
+  const dispose = () => {
+    isDisposed = true;
+    loopQueued = false;
+    needsDisableSweep = false;
+    needsForceReenable = false;
+    pendingStatusBroadcast = false;
+    skipWatchCounts.clear();
+    touchedEnableTargets.clear();
+  };
+
+  return { setDesiredActive, tick, noteTapActivity, onHostTargetInjected, onHostTargetClosed, notifyWatchFailure, getStatus, dispose };
 }
 
-async function setTapActive(active, { skipWatchCid = null } = {}) {
-  if (!bridgeState) return { ok: false, active: false };
-  const next = Boolean(active);
-  bridgeState.tapDesiredActive = next;
-  const hosts = getConfirmedHostEntries();
-  if (!next) {
-    bridgeState.tapActive = false;
-    bridgeState.activeTapTargetId = null;
-    bridgeState.tapRetryNextAt = 0;
-    bridgeState.tapRetryBackoffMs = 2000;
-    bridgeState.watchedStreams.clear();
-    await Promise.allSettled(hosts.map((entry) => applyTapStateToHost(entry, false)));
-    return { ok: true, active: false };
-  }
-  const primary = await resolvePrimaryHostEntry();
-  let applied = false;
-  if (primary) {
-    bridgeState.activeTapTargetId = primary.id;
-    const results = await Promise.allSettled(
-      hosts.map((entry) => applyTapStateToHost(entry, entry.id === primary.id, skipWatchCid))
-    );
-    const pIdx = hosts.indexOf(primary);
-    applied = pIdx !== -1 && results[pIdx]?.status === 'fulfilled' && results[pIdx].value === true;
-    bridgeState.tapActive = applied;
-    if (!applied) {
-      bridgeState.tapRetryBackoffMs = 2000;
-      bridgeState.tapRetryNextAt = Date.now() + 2000;
-    } else {
-      bridgeState.tapRetryBackoffMs = 2000;
-      bridgeState.tapRetryNextAt = 0;
-    }
-  } else {
-    bridgeState.tapActive = false;
-  }
-  return { ok: true, active: next, tapEnabledOnHost: applied };
+async function setTapActive(active, opts = {}) {
+  if (!bridgeState?.tapController) return { ok: false, active: false };
+  return bridgeState.tapController.setDesiredActive(Boolean(active), opts);
 }
 
 async function handleConvoList(params = {}) {
@@ -326,6 +694,26 @@ function mergeDiskProjects(liveProjects) {
   return out;
 }
 
+function resolveSnapshotStepMeta(raw, steps) {
+  const totalSteps = Number.isInteger(raw?.totalSteps) && raw.totalSteps >= 0 ? raw.totalSteps : undefined;
+  const rawLast = Number.isInteger(raw?.lastStepIdx) && raw.lastStepIdx >= 0 ? raw.lastStepIdx : undefined;
+  const tailIdx =
+    Array.isArray(steps) &&
+    steps.length > 0 &&
+    Number.isInteger(steps[steps.length - 1]?.idx) &&
+    steps[steps.length - 1].idx >= 0
+      ? steps[steps.length - 1].idx
+      : undefined;
+  return { totalSteps, lastStepIdx: rawLast ?? tailIdx };
+}
+
+function attachDiskSnapshotStepMeta(diskSnap) {
+  const { totalSteps, lastStepIdx } = resolveSnapshotStepMeta(diskSnap, diskSnap?.steps);
+  if (totalSteps !== undefined) diskSnap.totalSteps = totalSteps;
+  if (lastStepIdx !== undefined) diskSnap.lastStepIdx = lastStepIdx;
+  return diskSnap;
+}
+
 async function handleConvoSnapshot(params = {}) {
   const cascadeId = typeof params?.cascadeId === 'string' ? params.cascadeId.trim() : '';
   if (!UUID_RE.test(cascadeId)) {
@@ -353,7 +741,7 @@ async function handleConvoSnapshot(params = {}) {
       diskPage.steps[diskPage.steps.length - 1]?.idx === beforeIdx - 1
     ) {
       diskPage.cascadeId = cascadeId;
-      return diskPage;
+      return attachDiskSnapshotStepMeta(diskPage);
     }
   }
 
@@ -395,7 +783,7 @@ async function handleConvoSnapshot(params = {}) {
             liveWaiting: false,
             ...(bridgeState?.conversationsDir ? { conversationsDir: bridgeState.conversationsDir } : {}),
           });
-          return diskSnap;
+          return attachDiskSnapshotStepMeta(diskSnap);
         }
       }
     }
@@ -413,6 +801,7 @@ async function handleConvoSnapshot(params = {}) {
       const snapStatus = String(r.value.status || 'IDLE');
       const waitingSteps = normalizeWaitingStepsWithSha(cascadeId, r.value.waitingSteps);
       const enrichedSteps = enrichSnapshotToolArgsFromDisk(cascadeId, r.value.steps);
+      const { totalSteps, lastStepIdx } = resolveSnapshotStepMeta(r.value, enrichedSteps);
       const rawActiveIndices = Array.isArray(r.value.activeStepIndices)
         ? r.value.activeStepIndices.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 0).slice(-64)
         : null;
@@ -434,6 +823,8 @@ async function handleConvoSnapshot(params = {}) {
         ...(typeof r.value.turnActive === 'boolean' ? { turnActive: r.value.turnActive } : {}),
         ...(typeof r.value.backgroundRunning === 'boolean' ? { backgroundRunning: r.value.backgroundRunning } : {}),
         steps: enrichedSteps,
+        ...(totalSteps !== undefined ? { totalSteps } : {}),
+        ...(lastStepIdx !== undefined ? { lastStepIdx } : {}),
         ...(Array.isArray(rawActiveIndices) ? { activeStepIndices: rawActiveIndices } : {}),
         ...(enrichedOlderActive.length > 0 ? { activeOlderTasks: enrichedOlderActive } : {}),
         ...(latestStepPlan ? { latestStepPlan } : {}),
@@ -461,7 +852,7 @@ async function handleConvoSnapshot(params = {}) {
     liveWaiting: Array.isArray(disk.waitingSteps) && disk.waitingSteps.length > 0,
     ...(bridgeState?.conversationsDir ? { conversationsDir: bridgeState.conversationsDir } : {}),
   });
-  return disk;
+  return attachDiskSnapshotStepMeta(disk);
 }
 
 async function handleConvoWatch(client, params = {}) {
@@ -488,7 +879,7 @@ async function handleConvoWatch(client, params = {}) {
         throw Object.assign(new Error('no_host_attached'), { code: 'no_host_attached' });
       }
 
-      streamEntry = { owners: new Set([client]), readyPromise: null };
+      streamEntry = { owners: new Set([client]), readyPromise: null, pending: true };
       streams.set(cascadeId, streamEntry);
       clientSet?.add(cascadeId);
 
@@ -509,10 +900,12 @@ async function handleConvoWatch(client, params = {}) {
           4000
         );
         if (!r.ok || !r.value?.ok) {
-          throw Object.assign(new Error(r.value?.error || r.error || 'watch_failed'), {
-            code: r.value?.error || r.error || 'watch_failed'
-          });
+          const errCode = r.value?.error || r.error || 'watch_failed';
+          bridgeState?.tapController?.notifyWatchFailure(target, errCode)?.catch?.(() => {});
+          throw Object.assign(new Error(errCode), { code: errCode });
         }
+        streamEntry.pending = false;
+        bridgeState?.tapController?.noteTapActivity(target);
       })();
     } else {
       streamEntry.owners.add(client);
@@ -828,15 +1221,18 @@ function createUdsServer(sockPath, remoteDir) {
   });
 }
 
-function handleTapBindingEvent(parsed) {
+function handleTapBindingEvent(parsed, entry = null) {
   if (!bridgeState || !parsed || typeof parsed !== 'object') return;
   const kind = parsed.kind;
   if (kind !== 'summaries' && kind !== 'stream' && kind !== 'host_status') return;
+  if (entry) {
+    bridgeState.tapController?.noteTapActivity(entry);
+  }
   let data = parsed.data && typeof parsed.data === 'object' ? parsed.data : {};
   if (kind === 'host_status' || (kind === 'summaries' && data.globalPreset !== undefined)) {
-    for (const entry of getConfirmedHostEntries()) {
-      if (kind === 'host_status' || entry._remoteCap?.globalPreset !== data.globalPreset) {
-        entry._remoteCapAt = 0;
+    for (const hostEntry of getConfirmedHostEntries()) {
+      if (kind === 'host_status' || hostEntry._remoteCap?.globalPreset !== data.globalPreset) {
+        hostEntry._remoteCapAt = 0;
       }
     }
   }
@@ -852,51 +1248,7 @@ function handleTapBindingEvent(parsed) {
   broadcastTapEvent(kind, data);
 }
 
-async function retryTapIfNeeded() {
-  if (!bridgeState || bridgeState.shuttingDown || !bridgeState.tapDesiredActive) return;
-  if (Date.now() < bridgeState.tapRetryNextAt) return;
-  const hosts = getConfirmedHostEntries();
-  if (hosts.length === 0) return;
-
-  const target =
-    (bridgeState.activeTapTargetId && hosts.find((e) => e.id === bridgeState.activeTapTargetId)) ||
-    (await resolvePrimaryHostEntry());
-  if (!target) return;
-
-  const capRes = await evalOnHost(
-    target,
-    'window.__agRemoteTap ? window.__agRemoteTap.getCapabilities() : null',
-    2500
-  );
-  const cap = capRes.ok && capRes.value && typeof capRes.value === 'object' ? capRes.value : null;
-  if (cap?.tapActive) {
-    bridgeState.tapActive = true;
-    bridgeState.activeTapTargetId = target.id;
-    bridgeState.tapRetryBackoffMs = 2000;
-    bridgeState.tapRetryNextAt = 0;
-    return;
-  }
-
-  const ok = await applyTapStateToHost(target, true);
-  if (ok) {
-    bridgeState.tapActive = true;
-    bridgeState.activeTapTargetId = target.id;
-    bridgeState.tapRetryBackoffMs = 2000;
-    bridgeState.tapRetryNextAt = 0;
-    broadcastTapEvent('host_status', {
-      hostAttached: true,
-      hostCount: hosts.length,
-      tapActive: true
-    });
-  } else {
-    bridgeState.tapActive = false;
-    const backoff = Math.min(10000, bridgeState.tapRetryBackoffMs || 2000);
-    bridgeState.tapRetryNextAt = Date.now() + backoff;
-    bridgeState.tapRetryBackoffMs = Math.min(10000, backoff * 2);
-  }
-}
-
-export async function initRemoteBridge({ env = process.env, gatewayScript } = {}) {
+export async function initRemoteBridge({ env = process.env, gatewayScript, tapHealthyLeaseMs, now, random } = {}) {
   if (bridgeState) return bridgeState;
   const paths = resolveRemotePaths(env);
   ensureRemoteDir(paths.remoteDir);
@@ -927,7 +1279,9 @@ export async function initRemoteBridge({ env = process.env, gatewayScript } = {}
       ? path.resolve(env.MAGA_REMOTE_CONV_DIR.trim())
       : undefined;
 
-  bridgeState = {
+  const bridgeId = ++bridgeSequence;
+  const state = {
+    bridgeId,
     paths,
     studioOpts,
     conversationsDir,
@@ -941,9 +1295,12 @@ export async function initRemoteBridge({ env = process.env, gatewayScript } = {}
     watchedStreams: new Map(),
     tapDesiredActive: false,
     tapActive: false,
+    tapState: 'off',
+    tapLeaseUntil: 0,
     tapRetryNextAt: 0,
-    tapRetryBackoffMs: 2000,
+    tapRetryBackoffMs: TAP_RETRY_BACKOFF_STEPS_MS[0],
     activeTapTargetId: null,
+    tapController: null,
     gatewayChild: null,
     lastConfigRaw: '',
     restartTimer: 0,
@@ -954,94 +1311,49 @@ export async function initRemoteBridge({ env = process.env, gatewayScript } = {}
     lastHostAttached: getConfirmedHostEntries().length > 0,
     shuttingDown: false
   };
-  bridgeState.tunnelWatchdog = createTunnelWatchdog({ remoteDir: bridgeState.paths.remoteDir, env });
+  bridgeState = state;
+  state.tunnelWatchdog = createTunnelWatchdog({ remoteDir: state.paths.remoteDir, env });
+  state.tapController = createTapLeaseController({
+    state,
+    bridgeId,
+    isBridgeCurrent: () => bridgeState === state,
+    onBroadcastHostStatus: (payload) => {
+      if (bridgeState === state) broadcastTapEvent('host_status', payload);
+    },
+    ...(tapHealthyLeaseMs !== undefined ? { tapHealthyLeaseMs } : {}),
+    ...(typeof now === 'function' ? { now } : {}),
+    ...(typeof random === 'function' ? { random } : {}),
+  });
 
   runtimeState.onRemoteTapEvent = handleTapBindingEvent;
   runtimeState.onHostTargetInjected = (entry) => {
-    if (!bridgeState) return;
-    const hosts = getConfirmedHostEntries();
-    const attached = hosts.length > 0;
-    if (attached !== bridgeState.lastHostAttached) {
-      bridgeState.lastHostAttached = attached;
-      broadcastTapEvent('host_status', {
-        hostAttached: attached,
-        hostCount: hosts.length,
-        tapActive: bridgeState.tapActive
-      });
-    }
-    if (bridgeState.tapDesiredActive && entry?.hostConfirmed && entry.type === 'page') {
-      if (!bridgeState.activeTapTargetId || bridgeState.activeTapTargetId === entry.id) {
-        bridgeState.activeTapTargetId = entry.id;
-        applyTapStateToHost(entry, true)
-          .then((ok) => {
-            if (!bridgeState) return;
-            bridgeState.tapActive = Boolean(ok);
-            if (ok) {
-              bridgeState.tapRetryBackoffMs = 2000;
-              bridgeState.tapRetryNextAt = 0;
-              broadcastTapEvent('host_status', {
-                hostAttached: true,
-                hostCount: getConfirmedHostEntries().length,
-                tapActive: true
-              });
-            } else {
-              bridgeState.tapRetryBackoffMs = 2000;
-              bridgeState.tapRetryNextAt = Date.now() + 2000;
-            }
-          })
-          .catch(() => {});
-      }
-    }
+    if (bridgeState !== state) return;
+    state.tapController?.onHostTargetInjected(entry)?.catch?.(() => {});
   };
   runtimeState.onHostTargetClosed = (closedEntry) => {
-    if (!bridgeState) return;
-    if (closedEntry?.id && bridgeState.activeTapTargetId === closedEntry.id) {
-      bridgeState.activeTapTargetId = null;
-      bridgeState.tapActive = false;
-    }
-    const hosts = getConfirmedHostEntries();
-    const count = hosts.length;
-    const attached = count > 0;
-    if (attached !== bridgeState.lastHostAttached) {
-      bridgeState.lastHostAttached = attached;
-      broadcastTapEvent('host_status', {
-        hostAttached: attached,
-        hostCount: count,
-        tapActive: attached ? bridgeState.tapActive : false
-      });
-    }
-    if (bridgeState.tapDesiredActive && !bridgeState.activeTapTargetId && attached) {
-      resolvePrimaryHostEntry()
-        .then((nextPrimary) => {
-          if (!bridgeState || !nextPrimary) return;
-          bridgeState.activeTapTargetId = nextPrimary.id;
-          return applyTapStateToHost(nextPrimary, true).then((ok) => {
-            if (bridgeState) bridgeState.tapActive = Boolean(ok);
-          });
-        })
-        .catch(() => {});
-    }
+    if (bridgeState !== state) return;
+    state.tapController?.onHostTargetClosed(closedEntry)?.catch?.(() => {});
   };
 
-  reconcileGatewayProcess(bridgeState);
+  reconcileGatewayProcess(state);
 
-  bridgeState.pollTimer = setInterval(() => {
-    if (!bridgeState || bridgeState.shuttingDown || bridgeState.pollInFlight) return;
-    bridgeState.pollInFlight = true;
+  state.pollTimer = setInterval(() => {
+    if (bridgeState !== state || state.shuttingDown || state.pollInFlight) return;
+    state.pollInFlight = true;
     Promise.resolve()
       .then(async () => {
-        reconcileGatewayProcess(bridgeState);
-        await retryTapIfNeeded();
-        await bridgeState.tunnelWatchdog?.tick().catch(() => {});
+        reconcileGatewayProcess(state);
+        state.tapController?.tick().catch(() => {});
+        await state.tunnelWatchdog?.tick().catch(() => {});
       })
       .catch(() => {})
       .finally(() => {
-        if (bridgeState) bridgeState.pollInFlight = false;
+        if (bridgeState === state) state.pollInFlight = false;
       });
   }, 2000);
-  bridgeState.pollTimer.unref?.();
+  state.pollTimer.unref?.();
 
-  return bridgeState;
+  return state;
 }
 
 export function triggerRemoteGatewayReconcile() {
@@ -1059,6 +1371,10 @@ export function shutdownRemoteBridgeSync() {
     clearInterval(bridgeState.pollTimer);
     bridgeState.pollTimer = null;
   }
+  try {
+    bridgeState.tapController?.dispose();
+  } catch {}
+  bridgeState.tapController = null;
   try {
     bridgeState.tunnelWatchdog?.stop();
   } catch {}
@@ -1092,9 +1408,13 @@ export async function shutdownRemoteBridge() {
     state.tunnelWatchdog?.stop();
   } catch {}
   state.tunnelWatchdog = null;
-  if (state.tapActive) {
-    await setTapActive(false).catch(() => {});
+  if (state.tapActive || state.tapDesiredActive || state.tapController?.getStatus().inFlight) {
+    await state.tapController?.setDesiredActive(false, { allowDuringShutdown: true }).catch(() => {});
   }
+  try {
+    state.tapController?.dispose();
+  } catch {}
+  state.tapController = null;
   await stopGatewayChildGracefully(state);
   for (const client of Array.from(state.clients.keys())) {
     try {

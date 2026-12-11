@@ -4,7 +4,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { withFileLock } from '../shared/git-paths.mjs';
+import { writeFileAtomicAsync } from '../shared/fs-atomic.mjs';
+import { withFileLock, withFileLockAsync } from '../shared/git-paths.mjs';
 import {
   DEFAULT_STUDIO_PREFS,
   STUDIO_PREFS_SCHEMA_VERSION,
@@ -205,6 +206,24 @@ function updateStudioPrefs(opts, update) {
   return locked.ok ? { ok: true, prefs: locked.value } : locked;
 }
 
+async function updateStudioPrefsAsync(opts, update) {
+  const paths = getPrefsPaths(opts);
+  const locked = await withFileLockAsync(
+    paths.studioPrefsFile,
+    async () => {
+      const current = loadPrefs(paths, readJsonOrFallback(paths.studioPrefsFile, null), true);
+      const next = update(current, paths.userConfigFile);
+      await writeFileAtomicAsync(paths.studioPrefsFile, `${JSON.stringify(next, null, 2)}\n`, {
+        followSymlink: true,
+        preserveMode: true,
+      });
+      return next;
+    },
+    { busyError: 'prefs_locked' }
+  );
+  return locked.ok ? { ok: true, prefs: locked.value } : locked;
+}
+
 function mergeUiPrefs(current, patch, userConfigFile) {
   // A first UI write may contain only one setting. Preserve other explicit config choices.
   const configModules = current.uiPrefsUpdatedAt ? {} : readConfigModules(userConfigFile);
@@ -221,21 +240,32 @@ function nextTimestamp(current, incoming) {
   return Math.max(Date.now(), (current || 0) + 1, Number.isFinite(timestamp) ? Math.floor(timestamp) : 0);
 }
 
-export function saveUiPrefs(payload, opts = {}) {
+function buildUiPrefsUpdate(payload) {
   const patch = sanitizeUiPrefsPatch({ ...payload, uiModules: payload?.modules });
-  const res = updateStudioPrefs(opts, (cur, userConfigFile) => ({
+  return (cur, userConfigFile) => ({
     ...cur,
     ...mergeUiPrefs(cur, patch, userConfigFile),
     uiPrefsUpdatedAt: nextTimestamp(cur.uiPrefsUpdatedAt, payload?.updatedAt),
-  }));
+  });
+}
+
+function formatUiPrefsSaveResult(res) {
   if (!res.ok) return res;
   const { uiModules: modules, cjkFontScale, uiState, uiPrefsUpdatedAt: updatedAt } = res.prefs;
   return { ok: true, updatedAt, modules, cjkFontScale, uiState };
 }
 
-export function saveStudioPrefs(payload, opts = {}) {
+export function saveUiPrefs(payload, opts = {}) {
+  return formatUiPrefsSaveResult(updateStudioPrefs(opts, buildUiPrefsUpdate(payload)));
+}
+
+export async function saveUiPrefsAsync(payload, opts = {}) {
+  return formatUiPrefsSaveResult(await updateStudioPrefsAsync(opts, buildUiPrefsUpdate(payload)));
+}
+
+function buildStudioPrefsUpdate(payload) {
   const src = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {};
-  return updateStudioPrefs(opts, (cur, userConfigFile) => {
+  return (cur, userConfigFile) => {
     const raw = src.reset === true ? {} : src.replace === true ? (src.prefs ?? src) : src;
     const incomingUiTs = Number(raw?.uiPrefsUpdatedAt ?? src.uiPrefsUpdatedAt ?? 0);
     const preserveNewerUi =
@@ -264,7 +294,15 @@ export function saveStudioPrefs(payload, opts = {}) {
       merged.uiPrefsUpdatedAt = nextTimestamp(cur.uiPrefsUpdatedAt, src.updatedAt);
     }
     return sanitizeStudioPrefs(merged);
-  });
+  };
+}
+
+export function saveStudioPrefs(payload, opts = {}) {
+  return updateStudioPrefs(opts, buildStudioPrefsUpdate(payload));
+}
+
+export async function saveStudioPrefsAsync(payload, opts = {}) {
+  return updateStudioPrefsAsync(opts, buildStudioPrefsUpdate(payload));
 }
 
 export function rebuildBundleIfNeeded() {
@@ -273,14 +311,14 @@ export function rebuildBundleIfNeeded() {
   const userJsFile = path.join(USER_DIR, 'custom.js');
   const userI18nFile = path.join(USER_DIR, 'i18n.override.json');
 
-  const studioPrefs = loadStudioPrefs();
-  const filesSig = [
+  const computeFilesSig = () => [
     statSig(PKG_FILE),
     statSig(CORE_BASE_CSS_FILE),
     statSig(CORE_I18N_FILE),
     statSig(CORE_RUNTIME_FILE),
     statSig(userConfigFile),
     statSig(STUDIO_PREFS_FILE),
+    statSig(UI_PREFS_FILE),
     statSig(DAEMON_OPTIONS_FILE),
     statSig(PENDING_HOST_SEED_FILE),
     statSig(userCssFile),
@@ -288,13 +326,16 @@ export function rebuildBundleIfNeeded() {
     statSig(userI18nFile)
   ].join('|');
 
+  const filesSig = computeFilesSig();
+
   const endpoints = discoverEndpoints();
   activeConfig.endpoints = endpoints;
 
   if (filesSig === lastBundleFilesSig && cachedBootPayloadBase) {
     return false;
   }
-  lastBundleFilesSig = filesSig;
+  const studioPrefs = loadStudioPrefs();
+  lastBundleFilesSig = computeFilesSig();
 
   const pkg = readJsonOrFallback(PKG_FILE, {});
   cachedVersion = pkg?.version ? `anti-claude-${pkg.version}` : 'anti-claude-3.0.2';

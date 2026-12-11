@@ -1,4 +1,4 @@
-// @generated from core/shared@28fde758bd1e533fbb0ea6076b4ebc444da7d029 DO NOT EDIT
+// @generated from core/shared@e31048ff5bab2d89634590c363c624533033444e DO NOT EDIT
 // core/shared/anchor-paths.mjs
 import fs3 from "node:fs";
 import os2 from "node:os";

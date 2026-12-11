@@ -1,4 +1,4 @@
-// @generated from core/shared@4dce9f93070b113f74b84ebb050e2581df967db8 DO NOT EDIT
+// @generated from core/shared@e22cd0173d950fa49fe6ba84467f5d681025b696 DO NOT EDIT
 // core/shared/git-workflow-core.mjs
 import { execFileSync } from "node:child_process";
 import fs2 from "node:fs";

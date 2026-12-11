@@ -225,56 +225,102 @@ export function copyTextWithFeedback(btn, text, { idleText = '复制', doneText 
 }
 
 /* Safe DOM helper — strictly textContent / setAttribute only */
-export function el(tag, props = {}, ...children) {
-  const node = document.createElement(tag);
-  for (const [key, val] of Object.entries(props || {})) {
-    if (val === undefined || val === null || val === false) continue;
-    if (key === 'className') {
-      node.className = String(val);
-    } else if (key === 'text') {
-      node.textContent = String(val);
-    } else if (/^on[A-Z]/.test(key) && typeof val === 'function') {
-      node.addEventListener(key.slice(2).toLowerCase(), val);
-    } else if (key === 'disabled') {
-      node.disabled = Boolean(val);
-    } else if (key === 'checked') {
-      node.checked = Boolean(val);
-    } else if (key === 'value') {
-      node.value = String(val);
-    } else if (key === 'open') {
-      node.open = Boolean(val);
-    } else if (key === 'style') {
-      if (typeof val === 'object') {
-        for (const [cssProp, cssVal] of Object.entries(val)) {
-          if (cssVal === undefined || cssVal === null || cssVal === false) continue;
-          if (cssProp.startsWith('--') || cssProp.includes('-')) {
-            node.style.setProperty(cssProp, String(cssVal));
-          } else {
-            node.style[cssProp] = String(cssVal);
+export function el(spec, propsOrChild, ...children) {
+  const parts = String(spec).split('.');
+  const node = document.createElement(parts[0] || 'div');
+  const baseCls = parts.length > 1 ? parts.slice(1).filter(Boolean).join(' ') : '';
+  if (baseCls) node.className = baseCls;
+  const hasProps =
+    propsOrChild !== null &&
+    typeof propsOrChild === 'object' &&
+    !Array.isArray(propsOrChild) &&
+    !propsOrChild.nodeType;
+  if (hasProps) {
+    for (const [key, val] of Object.entries(propsOrChild)) {
+      if (val === undefined || val === null || val === false) continue;
+      if (key === 'className') {
+        const extra = String(val).trim();
+        if (extra) node.className = baseCls ? `${baseCls} ${extra}` : extra;
+        else if (!baseCls) node.className = '';
+      } else if (key === 'text') {
+        node.textContent = String(val);
+      } else if (/^on[A-Z]/.test(key) && typeof val === 'function') {
+        node.addEventListener(key.slice(2).toLowerCase(), val);
+      } else if (key === 'disabled' || key === 'checked' || key === 'open') {
+        node[key] = Boolean(val);
+      } else if (key === 'value') {
+        node.value = String(val);
+      } else if (key === 'style') {
+        if (typeof val === 'object') {
+          for (const [cssProp, cssVal] of Object.entries(val)) {
+            if (cssVal === undefined || cssVal === null || cssVal === false) continue;
+            if (cssProp.startsWith('--') || cssProp.includes('-')) {
+              node.style.setProperty(cssProp, String(cssVal));
+            } else {
+              node.style[cssProp] = String(cssVal);
+            }
+          }
+        } else if (typeof val === 'string') {
+          for (const decl of val.split(';')) {
+            const idx = decl.indexOf(':');
+            if (idx <= 0) continue;
+            const prop = decl.slice(0, idx).trim();
+            const v = decl.slice(idx + 1).trim();
+            if (prop && v) node.style.setProperty(prop, v);
           }
         }
-      } else if (typeof val === 'string') {
-        for (const decl of val.split(';')) {
-          const idx = decl.indexOf(':');
-          if (idx <= 0) continue;
-          const prop = decl.slice(0, idx).trim();
-          const v = decl.slice(idx + 1).trim();
-          if (prop && v) node.style.setProperty(prop, v);
-        }
+      } else if (/^on/i.test(key)) {
+        // Never emit inline on* HTML attributes under strict script-src 'self' CSP
+        continue;
+      } else {
+        node.setAttribute(key, String(val));
       }
-    } else if (/^on/i.test(key)) {
-      // Never emit inline on* HTML attributes under strict script-src 'self' CSP
-      continue;
-    } else {
-      node.setAttribute(key, String(val));
     }
+    return appendNodes(node, ...children);
   }
-  return appendNodes(node, ...children);
+  return appendNodes(node, propsOrChild, ...children);
+}
+
+export function btn(className, content, onClick, attrs) {
+  const hasFn = typeof onClick === 'function';
+  const extra = hasFn ? attrs : onClick && typeof onClick === 'object' ? onClick : attrs;
+  const props = { type: 'button', ...(className ? { className } : {}), ...(extra || {}) };
+  if (hasFn) props.onClick = onClick;
+  return el('button', props, content);
+}
+
+export function readFileAsDataUrl(
+  file,
+  { unavailableErr = 'file_reader_unavailable', readErr = 'file_read_failed' } = {}
+) {
+  return new Promise((resolve, reject) => {
+    if (!file || typeof FileReader !== 'function') {
+      reject(new Error(unavailableErr));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => reject(new Error(readErr));
+    reader.readAsDataURL(file);
+  });
+}
+
+export function renderScaledCanvas(source, origW, origH, maxEdge, dimFactor = 1) {
+  const w0 = Math.max(1, origW || 1);
+  const h0 = Math.max(1, origH || 1);
+  const scale = Math.min(1, maxEdge / Math.max(w0, h0)) * dimFactor;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(w0 * scale));
+  canvas.height = Math.max(1, Math.round(h0 * scale));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+  return canvas;
 }
 
 export function appendNodes(parent, ...items) {
   for (const child of items.flat(Infinity)) {
-    if (child === undefined || child === null || child === false) continue;
+    if (child === undefined || child === null || child === false || child === '') continue;
     if (typeof child === 'string' || typeof child === 'number') {
       parent.appendChild(document.createTextNode(String(child)));
     } else {
@@ -482,58 +528,32 @@ export function reconcilePreservedOlderSteps(olderSteps, { nextMin = null, activ
 }
 
 export function buildTimelineLoadingSkeleton(label = '正在加载会话') {
-  const mkBar = (cls) => el('span', { className: `rc-skel-bar ${cls}` });
+  const mkBar = (cls) => el(`span.rc-skel-bar.${cls}`);
   return el(
-    'div',
-    {
-      className: 'rc-loading-shell',
-      role: 'status',
-      'aria-live': 'polite',
-      'aria-busy': 'true',
-    },
+    'div.rc-loading-shell',
+    { role: 'status', 'aria-live': 'polite', 'aria-busy': 'true' },
     el(
-      'div',
-      { className: 'rc-loading-banner' },
-      el('span', { className: 'rc-loading-orbit', 'aria-hidden': 'true' }),
-      el('span', { className: 'rc-loading-label', text: label }),
+      'div.rc-loading-banner',
+      el('span.rc-loading-orbit', { 'aria-hidden': 'true' }),
+      el('span.rc-loading-label', label),
       el(
-        'span',
-        { className: 'rc-loading-dots', 'aria-hidden': 'true' },
-        el('span', { className: 'rc-loading-dot' }),
-        el('span', { className: 'rc-loading-dot' }),
-        el('span', { className: 'rc-loading-dot' })
+        'span.rc-loading-dots',
+        { 'aria-hidden': 'true' },
+        el('span.rc-loading-dot'),
+        el('span.rc-loading-dot'),
+        el('span.rc-loading-dot')
       )
     ),
     el(
-      'div',
-      { className: 'rc-loading-skeleton', 'aria-hidden': 'true' },
+      'div.rc-loading-skeleton',
+      { 'aria-hidden': 'true' },
+      el('div.rc-skel-row.is-user', el('div.rc-skel-bubble', mkBar('is-w78'), mkBar('is-w46'))),
       el(
-        'div',
-        { className: 'rc-skel-row is-user' },
-        el('div', { className: 'rc-skel-bubble' }, mkBar('is-w78'), mkBar('is-w46'))
+        'div.rc-skel-row.is-assistant.is-delay-1',
+        el('div.rc-skel-card', el('div.rc-skel-chip'), mkBar('is-w92'), mkBar('is-w78'), mkBar('is-w54'))
       ),
-      el(
-        'div',
-        { className: 'rc-skel-row is-assistant is-delay-1' },
-        el(
-          'div',
-          { className: 'rc-skel-card' },
-          el('div', { className: 'rc-skel-chip' }),
-          mkBar('is-w92'),
-          mkBar('is-w78'),
-          mkBar('is-w54')
-        )
-      ),
-      el(
-        'div',
-        { className: 'rc-skel-row is-user is-delay-2' },
-        el('div', { className: 'rc-skel-bubble is-compact' }, mkBar('is-w64'))
-      ),
-      el(
-        'div',
-        { className: 'rc-skel-row is-assistant is-delay-3' },
-        el('div', { className: 'rc-skel-card' }, mkBar('is-w84'), mkBar('is-w60'))
-      )
+      el('div.rc-skel-row.is-user.is-delay-2', el('div.rc-skel-bubble.is-compact', mkBar('is-w64'))),
+      el('div.rc-skel-row.is-assistant.is-delay-3', el('div.rc-skel-card', mkBar('is-w84'), mkBar('is-w60')))
     )
   );
 }

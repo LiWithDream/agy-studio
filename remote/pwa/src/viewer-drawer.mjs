@@ -2,7 +2,7 @@
  * AGY Studio Remote PWA — Sandboxed Read-Only Artifact & Git Diff Viewer Drawer
  * Strict invariant: NEVER use unsafe HTML injection APIs; build DOM with createElement + textContent only.
  */
-import { appendNodes, clearNode, copyTextWithFeedback, el, formatBytes, formatRelativeTime } from './ui-helpers.mjs';
+import { appendNodes, btn, clearNode, copyTextWithFeedback, el, formatBytes, formatRelativeTime } from './ui-helpers.mjs';
 import { formatWriteError } from './mobile-enhancements.mjs';
 import { renderSafeMarkdown } from './timeline-view.mjs';
 
@@ -11,6 +11,8 @@ const ARTIFACT_KIND_BADGES = {
   walkthrough: ['总结', 'ok'],
   task: ['清单', 'warn'],
 };
+const DIFF_META_RE = /^(?:\+\+\+|---|index |\\|(?:new|deleted) file mode |(?:old|new) mode |rename (?:from|to) |similarity index |Binary files )/;
+const mkPill = (text, tone, attrs) => el('span.rc-pill', { ...(tone ? { 'data-tone': tone } : {}), ...(attrs || {}) }, text);
 
 function artifactKindBadge(kind) {
   const [label, tone] = Object.hasOwn(ARTIFACT_KIND_BADGES, kind) ? ARTIFACT_KIND_BADGES[kind] : ['文档', 'neutral'];
@@ -22,10 +24,10 @@ function statusBadgeTone(status) {
 }
 
 export function renderUnifiedDiffDom(diffText, { wrap = false } = {}) {
-  const wrapEl = el('div', { className: 'rc-diff-code', 'data-wrap': wrap ? 'true' : 'false' });
+  const wrapEl = el('div.rc-diff-code', { 'data-wrap': wrap ? 'true' : 'false' });
   const text = String(diffText || '');
   if (!text.trim()) {
-    wrapEl.appendChild(el('div', { className: 'rc-empty', text: '无文本差异（可能是空变更或二进制文件）。' }));
+    wrapEl.appendChild(el('div.rc-empty', '无文本差异（可能是空变更或二进制文件）。'));
     return wrapEl;
   }
   const lines = text.split('\n');
@@ -45,20 +47,7 @@ export function renderUnifiedDiffDom(diffText, { wrap = false } = {}) {
       kind = 'meta';
       oldLn = 0;
       newLn = 0;
-    } else if (
-      line.startsWith('+++') ||
-      line.startsWith('---') ||
-      line.startsWith('index ') ||
-      line.startsWith('\\') ||
-      line.startsWith('new file mode ') ||
-      line.startsWith('deleted file mode ') ||
-      line.startsWith('old mode ') ||
-      line.startsWith('new mode ') ||
-      line.startsWith('rename from ') ||
-      line.startsWith('rename to ') ||
-      line.startsWith('similarity index ') ||
-      line.startsWith('Binary files ')
-    ) {
+    } else if (DIFF_META_RE.test(line)) {
       kind = 'meta';
     } else if (line.startsWith('+')) {
       kind = 'add';
@@ -70,220 +59,133 @@ export function renderUnifiedDiffDom(diffText, { wrap = false } = {}) {
       if (oldLn > 0) oldLn++;
       if (newLn > 0) lnText = String(newLn++);
     }
-    wrapEl.appendChild(
-      el(
-        'div',
-        { className: `rc-diff-line is-${kind}` },
-        el('span', { className: 'rc-diff-ln', text: lnText }),
-        el('span', { className: 'rc-diff-text', text: line || ' ' })
-      )
-    );
+    wrapEl.appendChild(el(`div.rc-diff-line.is-${kind}`, el('span.rc-diff-ln', lnText), el('span.rc-diff-text', line || ' ')));
   }
   return wrapEl;
 }
 
 function renderArtifactsTab(viewer, { canWrite, online, onSelectArtifact, onRefreshArtifacts, onDownloadArtifact, onQuickReply }) {
-  const body = el('div', { className: 'rc-viewer-body' });
-  if (viewer.artifactsLoading) {
-    body.appendChild(el('div', { className: 'rc-empty', text: '正在加载会话文档列表…' }));
-    return body;
-  }
-  if (viewer.artifactsError) {
-    body.appendChild(el('div', { className: 'rc-error-banner', text: viewer.artifactsError }));
-    return body;
-  }
+  const body = el('div.rc-viewer-body');
+  if (viewer.artifactsLoading) return appendNodes(body, el('div.rc-empty', '正在加载会话文档列表…'));
+  if (viewer.artifactsError) return appendNodes(body, el('div.rc-error-banner', viewer.artifactsError));
   const list = Array.isArray(viewer.artifacts) ? viewer.artifacts : [];
   if (list.length === 0) {
-    body.appendChild(
+    return appendNodes(
+      body,
       el(
-        'div',
-        { className: 'rc-empty' },
-        el('div', { text: '当前会话暂无 Markdown 文档（如 implementation_plan.md / walkthrough.md）。' }),
-        el('button', {
-          type: 'button',
-          className: 'rc-btn is-sm',
-          text: '重新扫描',
-          onClick: () => onRefreshArtifacts?.(),
-        })
+        'div.rc-empty',
+        el('div', '当前会话暂无 Markdown 文档（如 implementation_plan.md / walkthrough.md）。'),
+        btn('rc-btn is-sm', '重新扫描', () => onRefreshArtifacts?.())
       )
-    );
-    return body;
-  }
-
-  // Selector strip
-  const chips = el('div', { className: 'rc-viewer-chips' });
-  for (const item of list) {
-    const selected = viewer.activeArtifactName === item.name;
-    const badge = artifactKindBadge(item.kind);
-    chips.appendChild(
-      el(
-        'button',
-        {
-          type: 'button',
-          className: 'rc-chip',
-          'aria-pressed': selected ? 'true' : 'false',
-          onClick: () => onSelectArtifact?.(item.name),
-        },
-        el('span', { className: 'rc-pill', 'data-tone': badge.tone, text: badge.label }),
-        el('span', { text: item.name })
-      )
-    );
-  }
-  body.appendChild(chips);
-
-  if (viewer.artifactReadLoading) {
-    body.appendChild(el('div', { className: 'rc-empty', text: '正在读取文档内容…' }));
-    return body;
-  }
-  if (viewer.artifactReadError) {
-    body.appendChild(el('div', { className: 'rc-error-banner', text: viewer.artifactReadError }));
-    return body;
-  }
-  const doc = viewer.activeArtifactDoc;
-  if (!doc) {
-    body.appendChild(el('div', { className: 'rc-empty', text: '请选择上方文档查看内容。' }));
-    return body;
-  }
-
-  const copyBtn = el('button', {
-    type: 'button',
-    className: 'rc-btn is-sm',
-    text: '复制全文',
-    onClick: () => copyTextWithFeedback(copyBtn, doc.content || '', { idleText: '复制全文', doneText: '已复制' }),
-  });
-
-  const actionButtons = [copyBtn];
-  if (onDownloadArtifact && doc.name) {
-    actionButtons.push(
-      el('button', {
-        type: 'button',
-        className: 'rc-btn is-sm',
-        text: '⬇ 下载',
-        onClick: () => onDownloadArtifact(viewer.cascadeId, doc.name),
-      })
-    );
-  }
-  if (canWrite && online && doc.kind === 'plan') {
-    actionButtons.push(
-      el('button', {
-        type: 'button',
-        className: 'rc-btn is-sm is-primary',
-        text: '填入「批准按计划执行」',
-        onClick: () => onQuickReply?.('批准该计划，请开始按方案实施。'),
-      })
     );
   }
 
   body.appendChild(
     el(
-      'div',
-      { className: 'rc-viewer-meta-row' },
-      el('span', {
-        className: 'rc-convo-meta',
-        text: `${doc.name} · ${formatBytes(doc.sizeBytes)}${doc.updatedAt ? ` · ${formatRelativeTime(doc.updatedAt)}` : ''}`,
-      }),
-      el('div', { className: 'rc-dock-group' }, ...actionButtons)
+      'div.rc-viewer-chips',
+      ...list.map((item) => {
+        const badge = artifactKindBadge(item.kind);
+        return btn(
+          'rc-chip',
+          [mkPill(badge.label, badge.tone), el('span', item.name)],
+          () => onSelectArtifact?.(item.name),
+          { 'aria-pressed': viewer.activeArtifactName === item.name ? 'true' : 'false' }
+        );
+      })
     )
   );
-  if (doc.truncated) {
-    body.appendChild(
-      el('div', { className: 'rc-viewer-warn', text: '文档超过 128 KB 上限，已截断显示前段内容。' })
-    );
-  }
-  body.appendChild(el('div', { className: 'rc-viewer-md' }, renderSafeMarkdown(doc.content || '')));
-  return body;
+
+  if (viewer.artifactReadLoading) return appendNodes(body, el('div.rc-empty', '正在读取文档内容…'));
+  if (viewer.artifactReadError) return appendNodes(body, el('div.rc-error-banner', viewer.artifactReadError));
+  const doc = viewer.activeArtifactDoc;
+  if (!doc) return appendNodes(body, el('div.rc-empty', '请选择上方文档查看内容。'));
+
+  const copyBtn = btn('rc-btn is-sm', '复制全文', () =>
+    copyTextWithFeedback(copyBtn, doc.content || '', { idleText: '复制全文', doneText: '已复制' })
+  );
+  const actionButtons = [
+    copyBtn,
+    onDownloadArtifact && doc.name ? btn('rc-btn is-sm', '⬇ 下载', () => onDownloadArtifact(viewer.cascadeId, doc.name)) : null,
+    canWrite && online && doc.kind === 'plan'
+      ? btn('rc-btn is-sm is-primary', '填入「批准按计划执行」', () => onQuickReply?.('批准该计划，请开始按方案实施。'))
+      : null,
+  ];
+
+  return appendNodes(
+    body,
+    el(
+      'div.rc-viewer-meta-row',
+      el('span.rc-convo-meta', `${doc.name} · ${formatBytes(doc.sizeBytes)}${doc.updatedAt ? ` · ${formatRelativeTime(doc.updatedAt)}` : ''}`),
+      el('div.rc-dock-group', ...actionButtons)
+    ),
+    doc.truncated ? el('div.rc-viewer-warn', '文档超过 128 KB 上限，已截断显示前段内容。') : null,
+    el('div.rc-viewer-md', renderSafeMarkdown(doc.content || ''))
+  );
 }
 
 function renderGitTab(
   viewer,
   { projects = [], onRefreshGit, onSelectProjectGit, onSelectDirtyFile, onSelectCommit, onSelectCommitFile, onBackToGitList, onToggleDiffWrap }
 ) {
-  const body = el('div', { className: 'rc-viewer-body' });
-  if (viewer.gitLoading) {
-    body.appendChild(el('div', { className: 'rc-empty', text: '正在读取仓库 Git 状态…' }));
-    return body;
-  }
+  const body = el('div.rc-viewer-body');
+  if (viewer.gitLoading) return appendNodes(body, el('div.rc-empty', '正在读取仓库 Git 状态…'));
   const buildProjectPicker = () =>
     Array.isArray(projects) && projects.length > 0 && onSelectProjectGit
       ? el(
-          'div',
-          { className: 'rc-viewer-file-list' },
+          'div.rc-viewer-file-list',
           ...projects.map((p) =>
-            el(
-              'button',
-              {
-                type: 'button',
-                className: 'rc-viewer-file-row',
-                onClick: () => onSelectProjectGit(p.id),
-              },
-              el('span', { className: 'rc-pill', 'data-tone': 'info', text: 'Git' }),
-              el('span', { className: 'rc-viewer-file-path', text: p.name || p.shortPath || p.id }),
-              p.shortPath ? el('span', { className: 'rc-viewer-file-stat', text: p.shortPath }) : null
+            btn(
+              'rc-viewer-file-row',
+              [mkPill('Git', 'info'), el('span.rc-viewer-file-path', p.name || p.shortPath || p.id), p.shortPath ? el('span.rc-viewer-file-stat', p.shortPath) : null],
+              () => onSelectProjectGit(p.id)
             )
           )
         )
       : null;
 
   if (viewer.gitError) {
-    body.appendChild(el('div', { className: 'rc-error-banner', text: viewer.gitError }));
     const fallbackPicker = buildProjectPicker();
-    if (fallbackPicker) {
-      body.appendChild(el('div', { className: 'rc-convo-meta', text: '可选择其他已授权仓库查看 Git 变更：' }));
-      body.appendChild(fallbackPicker);
-    }
-    return body;
+    return appendNodes(
+      body,
+      el('div.rc-error-banner', viewer.gitError),
+      fallbackPicker ? el('div.rc-convo-meta', '可选择其他已授权仓库查看 Git 变更：') : null,
+      fallbackPicker
+    );
   }
 
   const status = viewer.gitStatus;
   if (!status) {
     const pickerList = buildProjectPicker();
-    body.appendChild(
+    return appendNodes(
+      body,
       el(
-        'div',
-        { className: 'rc-empty' },
-        el('div', {
-          text: pickerList
+        'div.rc-empty',
+        el(
+          'div',
+          pickerList
             ? '当前会话未绑定特定 Git 分支，可直接选择下方项目查看变更：'
-            : '当前会话未绑定本地 Git 仓库，可在概览页选择任意项目查看 Git 变更。',
-        }),
-        pickerList ? null : el('button', {
-          type: 'button',
-          className: 'rc-btn is-sm',
-          text: '重试读取',
-          onClick: () => onRefreshGit?.(),
-        })
-      )
+            : '当前会话未绑定本地 Git 仓库，可在概览页选择任意项目查看 Git 变更。'
+        ),
+        pickerList ? null : btn('rc-btn is-sm', '重试读取', () => onRefreshGit?.())
+      ),
+      pickerList
     );
-    if (pickerList) body.appendChild(pickerList);
-    return body;
   }
 
-  // Repo header summary
   const repoPills = [
-    el('span', { className: 'rc-pill', 'data-tone': 'info', text: `⎇ ${status.branch || 'HEAD'}` }),
-    el('span', {
-      className: 'rc-pill',
-      'data-tone': status.dirtyCount > 0 ? 'warn' : 'ok',
-      text: status.dirtyCount > 0 ? `${status.dirtyCount} 个修改` : '工作区干净',
-    }),
+    mkPill(`⎇ ${status.branch || 'HEAD'}`, 'info'),
+    mkPill(status.dirtyCount > 0 ? `${status.dirtyCount} 个修改` : '工作区干净', status.dirtyCount > 0 ? 'warn' : 'ok'),
+    status.added > 0 || status.deleted > 0 ? mkPill(`+${status.added} / -${status.deleted}`) : null,
+    status.ahead > 0 ? mkPill(`↑${status.ahead}`, 'info') : null,
+    status.behind > 0 ? mkPill(`↓${status.behind}`, 'warn') : null,
   ];
-  if (status.added > 0 || status.deleted > 0) {
-    repoPills.push(el('span', { className: 'rc-pill', text: `+${status.added} / -${status.deleted}` }));
-  }
-  if (status.ahead > 0) {
-    repoPills.push(el('span', { className: 'rc-pill', 'data-tone': 'info', text: `↑${status.ahead}` }));
-  }
-  if (status.behind > 0) {
-    repoPills.push(el('span', { className: 'rc-pill', 'data-tone': 'warn', text: `↓${status.behind}` }));
-  }
 
   const activeProjId = viewer.projectId || status.projectId || '';
   const switcherSelect =
     Array.isArray(projects) && projects.length > 1 && onSelectProjectGit
       ? el(
-          'select',
+          'select.rc-select.rc-viewer-proj-select',
           {
-            className: 'rc-select rc-viewer-proj-select',
             'aria-label': '切换仓库',
             title: '切换查看其他项目仓库',
             value: activeProjId,
@@ -293,178 +195,103 @@ function renderGitTab(
             },
           },
           ...projects.map((p) =>
-            el('option', {
-              value: p.id,
-              text: p.name || p.shortPath || p.id,
-              ...(p.id === activeProjId ? { selected: 'selected' } : {}),
-            })
+            el('option', { value: p.id, ...(p.id === activeProjId ? { selected: 'selected' } : {}) }, p.name || p.shortPath || p.id)
           )
         )
       : null;
 
-  body.appendChild(
+  appendNodes(
+    body,
     el(
-      'div',
-      { className: 'rc-viewer-meta-row' },
-      el(
-        'div',
-        { className: 'rc-viewer-repo-head' },
-        switcherSelect ? null : el('strong', { text: status.repoName || 'Git 仓库' }),
-        status.shortPath ? el('span', { className: 'rc-mono rc-ov-muted', text: status.shortPath }) : null
-      ),
-      el(
-        'div',
-        { className: 'rc-dock-group' },
-        switcherSelect,
-        el('button', {
-          type: 'button',
-          className: 'rc-btn is-sm',
-          text: '刷新',
-          onClick: () => onRefreshGit?.(),
-        })
-      )
-    )
+      'div.rc-viewer-meta-row',
+      el('div.rc-viewer-repo-head', switcherSelect ? null : el('strong', status.repoName || 'Git 仓库'), status.shortPath ? el('span.rc-mono.rc-ov-muted', status.shortPath) : null),
+      el('div.rc-dock-group', switcherSelect, btn('rc-btn is-sm', '刷新', () => onRefreshGit?.()))
+    ),
+    el('div.rc-studio-pills', ...repoPills)
   );
-  body.appendChild(el('div', { className: 'rc-studio-pills' }, ...repoPills));
 
-  // If viewing a specific file diff
   if (viewer.diffTarget) {
     body.appendChild(
       el(
-        'div',
-        { className: 'rc-viewer-subhead' },
-        el('button', {
-          type: 'button',
-          className: 'rc-btn is-sm',
-          text: '‹ 返回列表',
-          onClick: () => onBackToGitList?.(),
-        }),
-        el('span', {
-          className: 'rc-mono rc-viewer-filepath',
-          text: viewer.diffTarget.commitHash
-            ? `${viewer.diffTarget.commitHash.slice(0, 7)} · ${viewer.diffTarget.filePath}`
-            : viewer.diffTarget.filePath,
-        }),
+        'div.rc-viewer-subhead',
+        btn('rc-btn is-sm', '‹ 返回列表', () => onBackToGitList?.()),
+        el(
+          'span.rc-mono.rc-viewer-filepath',
+          viewer.diffTarget.commitHash ? `${viewer.diffTarget.commitHash.slice(0, 7)} · ${viewer.diffTarget.filePath}` : viewer.diffTarget.filePath
+        ),
         onToggleDiffWrap
-          ? el('button', {
-              type: 'button',
-              className: 'rc-btn is-sm rc-diff-wrap-btn',
-              'aria-pressed': viewer.diffWrap ? 'true' : 'false',
-              text: '自动换行',
-              onClick: () => onToggleDiffWrap(),
-            })
+          ? btn('rc-btn is-sm rc-diff-wrap-btn', '自动换行', () => onToggleDiffWrap(), { 'aria-pressed': viewer.diffWrap ? 'true' : 'false' })
           : null
       )
     );
-    if (viewer.diffLoading) {
-      body.appendChild(el('div', { className: 'rc-empty', text: '正在加载单文件 Diff…' }));
-      return body;
-    }
-    if (viewer.diffError) {
-      body.appendChild(el('div', { className: 'rc-error-banner', text: viewer.diffError }));
-      return body;
-    }
-    if (viewer.diffResult?.truncated) {
-      body.appendChild(
-        el('div', { className: 'rc-viewer-warn', text: 'Diff 超过 64 KB 上限，已截断显示。' })
-      );
-    }
-    body.appendChild(renderUnifiedDiffDom(viewer.diffResult?.diff || '', { wrap: Boolean(viewer.diffWrap) }));
-    return body;
+    if (viewer.diffLoading) return appendNodes(body, el('div.rc-empty', '正在加载单文件 Diff…'));
+    if (viewer.diffError) return appendNodes(body, el('div.rc-error-banner', viewer.diffError));
+    return appendNodes(
+      body,
+      viewer.diffResult?.truncated ? el('div.rc-viewer-warn', 'Diff 超过 64 KB 上限，已截断显示。') : null,
+      renderUnifiedDiffDom(viewer.diffResult?.diff || '', { wrap: Boolean(viewer.diffWrap) })
+    );
   }
 
   const buildGitFileList = (files, onSelect) =>
     el(
-      'div',
-      { className: 'rc-viewer-file-list' },
+      'div.rc-viewer-file-list',
       ...files.map((f) =>
-        el(
-          'button',
-          {
-            type: 'button',
-            className: 'rc-viewer-file-row',
-            disabled: Boolean(f.sensitive),
-            onClick: () => {
-              if (!f.sensitive) onSelect?.(f.path);
-            },
-          },
-          el('span', { className: 'rc-pill', 'data-tone': f.sensitive ? 'danger' : statusBadgeTone(f.status), text: f.status || 'M' }),
-          el('span', { className: 'rc-mono rc-viewer-file-path', text: f.path }),
-          f.sensitive
-            ? el('span', { className: 'rc-pill', 'data-tone': 'danger', text: '敏感已隐藏' })
-            : el('span', { className: 'rc-viewer-file-stat', text: `+${f.added || 0} -${f.deleted || 0}` })
+        btn(
+          'rc-viewer-file-row',
+          [
+            mkPill(f.status || 'M', f.sensitive ? 'danger' : statusBadgeTone(f.status)),
+            el('span.rc-mono.rc-viewer-file-path', f.path),
+            f.sensitive ? mkPill('敏感已隐藏', 'danger') : el('span.rc-viewer-file-stat', `+${f.added || 0} -${f.deleted || 0}`),
+          ],
+          () => !f.sensitive && onSelect?.(f.path),
+          { disabled: Boolean(f.sensitive) }
         )
       )
     );
 
-  // If viewing files in a selected commit
   if (viewer.selectedCommit) {
     body.appendChild(
       el(
-        'div',
-        { className: 'rc-viewer-subhead' },
-        el('button', {
-          type: 'button',
-          className: 'rc-btn is-sm',
-          text: '‹ 返回仓库',
-          onClick: () => onBackToGitList?.(true),
-        }),
-        el('span', {
-          className: 'rc-mono',
-          text: `${viewer.selectedCommit.shortHash} ${viewer.selectedCommit.subject || ''}`,
-        })
+        'div.rc-viewer-subhead',
+        btn('rc-btn is-sm', '‹ 返回仓库', () => onBackToGitList?.(true)),
+        el('span.rc-mono', `${viewer.selectedCommit.shortHash} ${viewer.selectedCommit.subject || ''}`)
       )
     );
-    if (viewer.commitFilesLoading) {
-      body.appendChild(el('div', { className: 'rc-empty', text: '正在加载提交文件列表…' }));
-      return body;
-    }
-    if (viewer.commitFilesError) {
-      body.appendChild(el('div', { className: 'rc-error-banner', text: viewer.commitFilesError }));
-      return body;
-    }
-    const cFiles = Array.isArray(viewer.commitFiles) ? viewer.commitFiles : [];
-    body.appendChild(buildGitFileList(cFiles, (filePath) => onSelectCommitFile?.(viewer.selectedCommit.hash, filePath)));
-    return body;
+    if (viewer.commitFilesLoading) return appendNodes(body, el('div.rc-empty', '正在加载提交文件列表…'));
+    if (viewer.commitFilesError) return appendNodes(body, el('div.rc-error-banner', viewer.commitFilesError));
+    return appendNodes(
+      body,
+      buildGitFileList(Array.isArray(viewer.commitFiles) ? viewer.commitFiles : [], (fp) => onSelectCommitFile?.(viewer.selectedCommit.hash, fp))
+    );
   }
 
-  // Dirty files list
   const dirty = Array.isArray(status.dirtyFiles) ? status.dirtyFiles : [];
-  body.appendChild(el('div', { className: 'rc-sec-label', text: `工作区变更 (${dirty.length})` }));
-  if (dirty.length === 0) {
-    body.appendChild(el('div', { className: 'rc-convo-meta', text: '当前工作区没有未提交的变更。' }));
-  } else {
-    body.appendChild(buildGitFileList(dirty, onSelectDirtyFile));
-  }
+  appendNodes(
+    body,
+    el('div.rc-sec-label', `工作区变更 (${dirty.length})`),
+    dirty.length === 0 ? el('div.rc-convo-meta', '当前工作区没有未提交的变更。') : buildGitFileList(dirty, onSelectDirtyFile)
+  );
 
-  // Recent commits
   const commits = Array.isArray(status.commits) ? status.commits : [];
   if (commits.length > 0) {
-    body.appendChild(el('div', { className: 'rc-sec-label', text: `最近提交 (${commits.length})` }));
-    const commitList = el('div', { className: 'rc-viewer-file-list' });
-    for (const c of commits) {
-      commitList.appendChild(
-        el(
-          'button',
-          {
-            type: 'button',
-            className: 'rc-viewer-commit-row',
-            onClick: () => onSelectCommit?.(c),
-          },
-          el(
-            'div',
-            { className: 'rc-convo-top' },
-            el('span', { className: 'rc-pill', 'data-tone': 'neutral', text: c.shortHash }),
-            el('span', { className: 'rc-viewer-commit-subj', text: c.subject || '(无提交说明)' })
-          ),
-          el('div', {
-            className: 'rc-convo-meta',
-            text: `${c.author || ''}${c.date ? ` · ${formatRelativeTime(c.date)}` : ''}`,
-          })
+    appendNodes(
+      body,
+      el('div.rc-sec-label', `最近提交 (${commits.length})`),
+      el(
+        'div.rc-viewer-file-list',
+        ...commits.map((c) =>
+          btn(
+            'rc-viewer-commit-row',
+            [
+              el('div.rc-convo-top', mkPill(c.shortHash, 'neutral'), el('span.rc-viewer-commit-subj', c.subject || '(无提交说明)')),
+              el('div.rc-convo-meta', `${c.author || ''}${c.date ? ` · ${formatRelativeTime(c.date)}` : ''}`),
+            ],
+            () => onSelectCommit?.(c)
+          )
         )
-      );
-    }
-    body.appendChild(commitList);
+      )
+    );
   }
 
   return body;
@@ -515,87 +342,36 @@ function buildFallbackReceiptMarkdown(r) {
 }
 
 function renderReceiptTab(viewer, { onRefreshReceipt }) {
-  const body = el('div', { className: 'rc-viewer-body' });
-  if (viewer.receiptLoading) {
-    body.appendChild(el('div', { className: 'rc-empty', text: '正在采集确定性交付回执…' }));
-    return body;
-  }
+  const body = el('div.rc-viewer-body');
+  if (viewer.receiptLoading) return appendNodes(body, el('div.rc-empty', '正在采集确定性交付回执…'));
   if (viewer.receiptError) {
-    body.appendChild(el('div', { className: 'rc-error-banner', text: viewer.receiptError }));
-    body.appendChild(
-      el('button', {
-        type: 'button',
-        className: 'rc-btn is-sm',
-        text: '重试读取',
-        onClick: () => onRefreshReceipt?.(),
-      })
-    );
-    return body;
+    return appendNodes(body, el('div.rc-error-banner', viewer.receiptError), btn('rc-btn is-sm', '重试读取', () => onRefreshReceipt?.()));
   }
   const r = viewer.receipt;
   if (!r) {
-    body.appendChild(
-      el(
-        'div',
-        { className: 'rc-empty' },
-        el('div', { text: '请先选择一个会话以查看交付回执。' }),
-        el('button', {
-          type: 'button',
-          className: 'rc-btn is-sm',
-          text: '刷新回执',
-          onClick: () => onRefreshReceipt?.(),
-        })
-      )
+    return appendNodes(
+      body,
+      el('div.rc-empty', el('div', '请先选择一个会话以查看交付回执。'), btn('rc-btn is-sm', '刷新回执', () => onRefreshReceipt?.()))
     );
-    return body;
   }
 
   const vBadge = receiptVerificationBadge(r.verificationState);
   const rvBadge = receiptReviewBadge(r.reviewVerdict?.status);
   const mdText = typeof r.markdown === 'string' && r.markdown.trim() ? r.markdown : buildFallbackReceiptMarkdown(r);
 
-  const copyBtn = el('button', {
-    type: 'button',
-    className: 'rc-btn is-sm is-primary',
-    'data-rc-receipt-copy': '1',
-    text: '复制 PR 回执',
-    onClick: () => copyTextWithFeedback(copyBtn, mdText, { idleText: '复制 PR 回执', doneText: '已复制 Markdown' }),
-  });
-
-  body.appendChild(
-    el(
-      'div',
-      { className: 'rc-viewer-meta-row' },
-      el(
-        'div',
-        { className: 'rc-viewer-repo-head' },
-        el('strong', { text: r.repoName || '当前会话回执' }),
-        r.worktreePath ? el('span', { className: 'rc-mono rc-ov-muted', text: r.worktreePath }) : null
-      ),
-      el(
-        'div',
-        { className: 'rc-dock-group' },
-        copyBtn,
-        el('button', {
-          type: 'button',
-          className: 'rc-btn is-sm',
-          text: '刷新',
-          onClick: () => onRefreshReceipt?.(),
-        })
-      )
-    )
+  const copyBtn = btn(
+    'rc-btn is-sm is-primary',
+    '复制 PR 回执',
+    () => copyTextWithFeedback(copyBtn, mdText, { idleText: '复制 PR 回执', doneText: '已复制 Markdown' }),
+    { 'data-rc-receipt-copy': '1' }
   );
 
   const heroPills = [
-    el('span', { className: 'rc-pill', 'data-tone': vBadge.tone, 'data-rc-receipt-state': r.verificationState, text: vBadge.label }),
-    el('span', { className: 'rc-pill', 'data-tone': 'neutral', text: `G${Number(r.compactionGen || 0)}` }),
+    mkPill(vBadge.label, vBadge.tone, { 'data-rc-receipt-state': r.verificationState }),
+    mkPill(`G${Number(r.compactionGen || 0)}`, 'neutral'),
+    r.branch ? mkPill(`⎇ ${r.branch}${r.baseBranch ? ` → ${r.baseBranch}` : ''}`, 'info') : null,
+    r.headShortSha ? mkPill(r.headShortSha, 'neutral') : null,
   ];
-  if (r.branch) {
-    heroPills.push(el('span', { className: 'rc-pill', 'data-tone': 'info', text: `⎇ ${r.branch}${r.baseBranch ? ` → ${r.baseBranch}` : ''}` }));
-  }
-  if (r.headShortSha) {
-    heroPills.push(el('span', { className: 'rc-pill', 'data-tone': 'neutral', text: r.headShortSha }));
-  }
 
   const heroSub =
     r.verificationState === 'unverified_after_edit' && r.commandStats?.lastEditPath
@@ -604,119 +380,60 @@ function renderReceiptTab(viewer, { onRefreshReceipt }) {
         ? `最近测试：${r.commandStats.lastTestCommand}`
         : '所有字段均取自本地命令退出码、Git 与只读 SQLite（零 CoT 传输）';
 
-  body.appendChild(
-    el(
-      'div',
-      { className: 'rc-receipt-hero', 'data-tone': vBadge.tone },
-      el('div', { className: 'rc-receipt-pills' }, ...heroPills),
-      el('div', { className: 'rc-receipt-sub', text: heroSub })
-    )
-  );
-
-  if (Array.isArray(r.warnings) && r.warnings.length > 0) {
-    body.appendChild(
-      el('div', {
-        className: 'rc-viewer-warn',
-        text: `提示：${r.warnings.join(' · ')}`,
-      })
-    );
-  }
-
-  const costText = r.cost?.available
-    ? `${fmtReceiptTokens(r.cost.self?.totalTokens)} (${r.cost.self?.sessionCacheRate || 0}% cache)`
-    : '—';
-
-  const mkKpi = (lbl, valNode) =>
-    el('div', { className: 'rc-receipt-kpi' }, el('span', { className: 'rc-receipt-kpi-lbl', text: lbl }), valNode);
-
-  body.appendChild(
-    el(
-      'div',
-      { className: 'rc-receipt-kpis' },
-      mkKpi('代码差异', el('strong', { className: 'rc-receipt-kpi-val', text: `+${r.diffStat?.added || 0} / -${r.diffStat?.deleted || 0} (${r.diffStat?.filesChanged || 0})` })),
-      mkKpi('工作区', el('strong', { className: 'rc-receipt-kpi-val', text: r.dirtyCount > 0 ? `${r.dirtyCount} 未提交 · ↑${r.ahead || 0}` : `干净 · ↑${r.ahead || 0} / ↓${r.behind || 0}` })),
-      mkKpi('审查印章', el('span', { className: 'rc-pill', 'data-tone': rvBadge.tone, text: rvBadge.label })),
-      mkKpi('Token 开销', el('strong', { className: 'rc-receipt-kpi-val', text: costText }))
-    )
-  );
-
+  const costText = r.cost?.available ? `${fmtReceiptTokens(r.cost.self?.totalTokens)} (${r.cost.self?.sessionCacheRate || 0}% cache)` : '—';
+  const mkKpi = (lbl, valNode) => el('div.rc-receipt-kpi', el('span.rc-receipt-kpi-lbl', lbl), valNode);
   const cmds = Array.isArray(r.commands) ? r.commands : [];
-  body.appendChild(
-    el('div', {
-      className: 'rc-sec-label',
-      text: `实跑命令 (${r.commandStats?.testRuns || 0} 测试 / ${r.commandStats?.total || 0} 总计)`,
-    })
-  );
-  if (cmds.length === 0) {
-    body.appendChild(el('div', { className: 'rc-convo-meta', text: '未检测到本地命令执行记录。' }));
-  } else {
-    const cmdList = el('div', { className: 'rc-viewer-file-list' });
-    for (const c of cmds.slice(-10).reverse()) {
-      const tone = c.status === 'passed' ? 'ok' : c.status === 'failed' ? 'danger' : c.status === 'unverified' ? 'warn' : 'neutral';
-      const rcTxt = c.exitCode === null || c.exitCode === undefined ? c.status : `rc=${c.exitCode}`;
-      cmdList.appendChild(
-        el(
-          'div',
-          { className: 'rc-receipt-cmd-row' },
-          el('span', { className: 'rc-pill', 'data-tone': tone, text: rcTxt }),
-          c.isTestCommand ? el('span', { className: 'rc-pill', 'data-tone': 'info', text: 'TEST' }) : null,
-          el('span', { className: 'rc-receipt-cmd-code', text: c.command || '' })
-        )
-      );
-    }
-    body.appendChild(cmdList);
-  }
-
   const diffFiles = Array.isArray(r.diffStat?.files) ? r.diffStat.files : [];
-  if (diffFiles.length > 0) {
-    body.appendChild(el('div', { className: 'rc-sec-label', text: `变更文件 (${r.diffStat.filesChanged})` }));
-    const fileList = el('div', { className: 'rc-viewer-file-list' });
-    for (const f of diffFiles.slice(0, 15)) {
-      fileList.appendChild(
-        el(
-          'div',
-          { className: 'rc-viewer-file-row' },
-          el('span', { className: 'rc-mono rc-viewer-file-path', text: f.path }),
-          el('span', { className: 'rc-viewer-file-stat', text: `+${f.added || 0} -${f.deleted || 0}` })
+
+  return appendNodes(
+    body,
+    el(
+      'div.rc-viewer-meta-row',
+      el('div.rc-viewer-repo-head', el('strong', r.repoName || '当前会话回执'), r.worktreePath ? el('span.rc-mono.rc-ov-muted', r.worktreePath) : null),
+      el('div.rc-dock-group', copyBtn, btn('rc-btn is-sm', '刷新', () => onRefreshReceipt?.()))
+    ),
+    el('div.rc-receipt-hero', { 'data-tone': vBadge.tone }, el('div.rc-receipt-pills', ...heroPills), el('div.rc-receipt-sub', heroSub)),
+    Array.isArray(r.warnings) && r.warnings.length > 0 ? el('div.rc-viewer-warn', `提示：${r.warnings.join(' · ')}`) : null,
+    el(
+      'div.rc-receipt-kpis',
+      mkKpi('代码差异', el('strong.rc-receipt-kpi-val', `+${r.diffStat?.added || 0} / -${r.diffStat?.deleted || 0} (${r.diffStat?.filesChanged || 0})`)),
+      mkKpi('工作区', el('strong.rc-receipt-kpi-val', r.dirtyCount > 0 ? `${r.dirtyCount} 未提交 · ↑${r.ahead || 0}` : `干净 · ↑${r.ahead || 0} / ↓${r.behind || 0}`)),
+      mkKpi('审查印章', mkPill(rvBadge.label, rvBadge.tone)),
+      mkKpi('Token 开销', el('strong.rc-receipt-kpi-val', costText))
+    ),
+    el('div.rc-sec-label', `实跑命令 (${r.commandStats?.testRuns || 0} 测试 / ${r.commandStats?.total || 0} 总计)`),
+    cmds.length === 0
+      ? el('div.rc-convo-meta', '未检测到本地命令执行记录。')
+      : el(
+          'div.rc-viewer-file-list',
+          ...cmds
+            .slice(-10)
+            .reverse()
+            .map((c) => {
+              const tone = c.status === 'passed' ? 'ok' : c.status === 'failed' ? 'danger' : c.status === 'unverified' ? 'warn' : 'neutral';
+              return el(
+                'div.rc-receipt-cmd-row',
+                mkPill(c.exitCode === null || c.exitCode === undefined ? c.status : `rc=${c.exitCode}`, tone),
+                c.isTestCommand ? mkPill('TEST', 'info') : null,
+                el('span.rc-receipt-cmd-code', c.command || '')
+              );
+            })
+        ),
+    diffFiles.length > 0 ? el('div.rc-sec-label', `变更文件 (${r.diffStat.filesChanged})`) : null,
+    diffFiles.length > 0
+      ? el(
+          'div.rc-viewer-file-list',
+          ...diffFiles
+            .slice(0, 15)
+            .map((f) => el('div.rc-viewer-file-row', el('span.rc-mono.rc-viewer-file-path', f.path), el('span.rc-viewer-file-stat', `+${f.added || 0} -${f.deleted || 0}`)))
         )
-      );
-    }
-    body.appendChild(fileList);
-  }
-
-  body.appendChild(
-    el('div', {
-      className: 'rc-receipt-ro-note',
-      text: '只读回执视图（Remote 严格遵循只读权限边界，Worktree 合入操作仅限桌面端执行）。',
-    })
+      : null,
+    el('div.rc-receipt-ro-note', '只读回执视图（Remote 严格遵循只读权限边界，Worktree 合入操作仅限桌面端执行）。')
   );
-
-  return body;
 }
 
-export function renderViewerDrawer(
-  container,
-  {
-    viewer,
-    projects = [],
-    canWrite = false,
-    online = false,
-    onSwitchTab = null,
-    onClose = null,
-    onSelectArtifact = null,
-    onRefreshArtifacts = null,
-    onDownloadArtifact = null,
-    onQuickReply = null,
-    onRefreshGit = null,
-    onSelectProjectGit = null,
-    onSelectDirtyFile = null,
-    onSelectCommit = null,
-    onSelectCommitFile = null,
-    onBackToGitList = null,
-    onToggleDiffWrap = null,
-    onRefreshReceipt = null,
-  } = {}
-) {
+export function renderViewerDrawer(container, opts = {}) {
+  const { viewer, onSwitchTab = null, onClose = null } = opts;
   if (!container) return;
   clearNode(container);
   if (!viewer || !viewer.open) {
@@ -726,84 +443,33 @@ export function renderViewerDrawer(
   container.classList.remove('rc-hidden');
 
   const tab = viewer.tab === 'git' ? 'git' : viewer.tab === 'receipt' ? 'receipt' : 'artifacts';
+  const tabs = [
+    ['artifacts', '文档 (Artifacts)'],
+    ['git', 'Git 变更'],
+    ['receipt', '交付回执', { 'data-rc-viewer-tab': 'receipt' }],
+  ];
   const sheet = el(
-    'div',
+    'div.rc-viewer-sheet',
     {
-      className: 'rc-viewer-sheet',
       role: 'dialog',
       'aria-modal': 'true',
       'aria-label': '文档、代码变更与交付回执阅读器',
       onClick: (ev) => ev?.stopPropagation?.(),
     },
     el(
-      'div',
-      { className: 'rc-viewer-head' },
+      'div.rc-viewer-head',
       el(
-        'div',
-        { className: 'rc-viewer-tabs' },
-        el('button', {
-          type: 'button',
-          className: 'rc-chip',
-          'aria-pressed': tab === 'artifacts' ? 'true' : 'false',
-          text: '文档 (Artifacts)',
-          onClick: () => onSwitchTab?.('artifacts'),
-        }),
-        el('button', {
-          type: 'button',
-          className: 'rc-chip',
-          'aria-pressed': tab === 'git' ? 'true' : 'false',
-          text: 'Git 变更',
-          onClick: () => onSwitchTab?.('git'),
-        }),
-        el('button', {
-          type: 'button',
-          className: 'rc-chip',
-          'data-rc-viewer-tab': 'receipt',
-          'aria-pressed': tab === 'receipt' ? 'true' : 'false',
-          text: '交付回执',
-          onClick: () => onSwitchTab?.('receipt'),
-        })
+        'div.rc-viewer-tabs',
+        ...tabs.map(([id, label, extra]) =>
+          btn('rc-chip', label, () => onSwitchTab?.(id), { ...(extra || {}), 'aria-pressed': tab === id ? 'true' : 'false' })
+        )
       ),
-      el('button', {
-        type: 'button',
-        className: 'rc-icon-btn',
-        'aria-label': '关闭阅读器',
-        text: '✕',
-        onClick: () => onClose?.(),
-      })
+      btn('rc-icon-btn', '✕', () => onClose?.(), { 'aria-label': '关闭阅读器' })
     ),
-    tab === 'git'
-      ? renderGitTab(viewer, {
-          projects,
-          onRefreshGit,
-          onSelectProjectGit,
-          onSelectDirtyFile,
-          onSelectCommit,
-          onSelectCommitFile,
-          onBackToGitList,
-          onToggleDiffWrap,
-        })
-      : tab === 'receipt'
-        ? renderReceiptTab(viewer, { onRefreshReceipt })
-        : renderArtifactsTab(viewer, {
-            canWrite,
-            online,
-            onSelectArtifact,
-            onRefreshArtifacts,
-            onDownloadArtifact,
-            onQuickReply,
-          })
+    tab === 'git' ? renderGitTab(viewer, opts) : tab === 'receipt' ? renderReceiptTab(viewer, opts) : renderArtifactsTab(viewer, opts)
   );
 
-  const backdrop = el(
-    'div',
-    {
-      className: 'rc-viewer-backdrop',
-      onClick: () => onClose?.(),
-    },
-    sheet
-  );
-  appendNodes(container, backdrop);
+  appendNodes(container, el('div.rc-viewer-backdrop', { onClick: () => onClose?.() }, sheet));
 }
 
 export function createInitialViewerState() {
@@ -873,6 +539,13 @@ export function createViewerController({
 }) {
   let reqSeq = 0;
 
+  const curCid = () => state.viewer.cascadeId || state.selectedId || '';
+  const gitScopeArgs = () => ({
+    cascadeId: state.viewer.cascadeId || (state.viewer.projectId ? '' : state.selectedId || ''),
+    projectId: state.viewer.projectId || state.selectedProjectId || '',
+  });
+  const resetArtifacts = () => Object.assign(state.viewer, { artifacts: [], activeArtifactName: '', activeArtifactDoc: null, artifactReadError: '' });
+
   function render() {
     const host = getHostEl?.();
     if (!host) return;
@@ -883,68 +556,32 @@ export function createViewerController({
       online: Boolean(state.hostAttached && state.wsStatus === 'connected'),
       onSwitchTab: (nextTab) => {
         state.viewer.tab = nextTab;
-        if (nextTab === 'artifacts') {
-          loadArtifacts(state.viewer.cascadeId || state.selectedId || '');
-        } else if (nextTab === 'receipt') {
-          loadReceipt(state.viewer.cascadeId || state.selectedId || '');
-        } else {
-          const fallbackCid = state.viewer.projectId ? '' : state.selectedId || '';
-          loadGitStatus({
-            cascadeId: state.viewer.cascadeId || fallbackCid,
-            projectId: state.viewer.projectId || state.selectedProjectId || '',
-          });
-        }
+        if (nextTab === 'artifacts') loadArtifacts(curCid());
+        else if (nextTab === 'receipt') loadReceipt(curCid());
+        else loadGitStatus(gitScopeArgs());
         render();
       },
-      onRefreshReceipt: () => {
-        loadReceipt(state.viewer.cascadeId || state.selectedId || '');
-      },
-      onClose: () => close(),
-      onSelectArtifact: (fileName) => {
-        loadArtifactDoc(state.viewer.cascadeId || state.selectedId || '', fileName);
-      },
-      onRefreshArtifacts: () => {
-        loadArtifacts(state.viewer.cascadeId || state.selectedId || '');
-      },
-      onDownloadArtifact: onDownloadFile
-        ? (cid, fileName) => onDownloadFile(cid || state.viewer.cascadeId || state.selectedId || '', fileName)
-        : null,
+      onRefreshReceipt: () => loadReceipt(curCid()),
+      onClose: close,
+      onSelectArtifact: (fileName) => loadArtifactDoc(curCid(), fileName),
+      onRefreshArtifacts: () => loadArtifacts(curCid()),
+      onDownloadArtifact: onDownloadFile ? (cid, fileName) => onDownloadFile(cid || curCid(), fileName) : null,
       onQuickReply: (text) => {
         close();
         onInsertQuickReply?.(text);
       },
-      onRefreshGit: () => {
-        const fallbackCid = state.viewer.projectId ? '' : state.selectedId || '';
-        loadGitStatus({
-          cascadeId: state.viewer.cascadeId || fallbackCid,
-          projectId: state.viewer.projectId || state.selectedProjectId || '',
-        });
-      },
-      onSelectProjectGit: (projectId) => {
-        loadGitStatus({ projectId, cascadeId: '' });
-      },
-      onSelectDirtyFile: (filePath) => {
-        loadGitDiff({ filePath });
-      },
-      onSelectCommit: (commit) => {
-        loadCommitFiles(commit);
-      },
-      onSelectCommitFile: (commitHash, filePath) => {
-        loadGitDiff({ commitHash, filePath });
-      },
+      onRefreshGit: () => loadGitStatus(gitScopeArgs()),
+      onSelectProjectGit: (projectId) => loadGitStatus({ projectId, cascadeId: '' }),
+      onSelectDirtyFile: (filePath) => loadGitDiff({ filePath }),
+      onSelectCommit: loadCommitFiles,
+      onSelectCommitFile: (commitHash, filePath) => loadGitDiff({ commitHash, filePath }),
       onBackToGitList: (clearCommit = false) => {
         if (state.viewer.diffTarget) {
           reqSeq += 1;
-          state.viewer.diffTarget = null;
-          state.viewer.diffResult = null;
-          state.viewer.diffError = '';
-          state.viewer.diffLoading = false;
+          Object.assign(state.viewer, { diffTarget: null, diffResult: null, diffError: '', diffLoading: false });
         } else if (clearCommit) {
           reqSeq += 1;
-          state.viewer.selectedCommit = null;
-          state.viewer.commitFiles = [];
-          state.viewer.commitFilesError = '';
-          state.viewer.commitFilesLoading = false;
+          Object.assign(state.viewer, { selectedCommit: null, commitFiles: [], commitFilesError: '', commitFilesLoading: false });
         }
         render();
       },
@@ -955,14 +592,15 @@ export function createViewerController({
     });
   }
 
-  function clearAllLoadingFlags() {
-    state.viewer.artifactsLoading = false;
-    state.viewer.artifactReadLoading = false;
-    state.viewer.gitLoading = false;
-    state.viewer.commitFilesLoading = false;
-    state.viewer.diffLoading = false;
-    state.viewer.receiptLoading = false;
-  }
+  const clearAllLoadingFlags = () =>
+    Object.assign(state.viewer, {
+      artifactsLoading: false,
+      artifactReadLoading: false,
+      gitLoading: false,
+      commitFilesLoading: false,
+      diffLoading: false,
+      receiptLoading: false,
+    });
 
   function close() {
     if (!state.viewer.open) return;
@@ -998,16 +636,10 @@ export function createViewerController({
   async function loadArtifactDoc(cascadeId, fileName) {
     const wsClient = getWsClient?.();
     if (!wsClient || !cascadeId || !fileName) return;
-    state.viewer.activeArtifactName = fileName;
-    state.viewer.activeArtifactDoc = null;
-    await runViewerLoad(
-      'artifactReadLoading',
-      'artifactReadError',
-      () => wsClient.readArtifact(cascadeId, fileName),
-      (doc) => {
-        state.viewer.activeArtifactDoc = doc;
-      }
-    );
+    Object.assign(state.viewer, { activeArtifactName: fileName, activeArtifactDoc: null });
+    await runViewerLoad('artifactReadLoading', 'artifactReadError', () => wsClient.readArtifact(cascadeId, fileName), (doc) => {
+      state.viewer.activeArtifactDoc = doc;
+    });
   }
 
   async function loadArtifacts(cascadeId, targetFileName = '') {
@@ -1017,10 +649,7 @@ export function createViewerController({
     if (!wsClient || !cascadeId) {
       reqSeq += 1;
       clearAllLoadingFlags();
-      state.viewer.artifacts = [];
-      state.viewer.activeArtifactName = '';
-      state.viewer.activeArtifactDoc = null;
-      state.viewer.artifactReadError = '';
+      resetArtifacts();
       state.viewer.artifactsError = cascadeId ? '网关未连接' : '请先选择一个会话';
       render();
       return;
@@ -1028,12 +657,7 @@ export function createViewerController({
     const seq = ++reqSeq;
     clearAllLoadingFlags();
     state.viewer.cascadeId = cascadeId;
-    if (switchedCid) {
-      state.viewer.artifacts = [];
-      state.viewer.activeArtifactName = '';
-      state.viewer.activeArtifactDoc = null;
-      state.viewer.artifactReadError = '';
-    }
+    if (switchedCid) resetArtifacts();
     state.viewer.artifactsLoading = true;
     state.viewer.artifactsError = '';
     render();
@@ -1043,22 +667,11 @@ export function createViewerController({
       if (seq !== reqSeq || !state.viewer.open) return;
       const list = Array.isArray(res?.artifacts) ? res.artifacts : [];
       state.viewer.artifacts = list;
-      pick =
-        (targetFileName && list.find((a) => a.name === targetFileName)?.name) ||
-        targetFileName ||
-        list[0]?.name ||
-        '';
-      if (!pick) {
-        state.viewer.activeArtifactName = '';
-        state.viewer.activeArtifactDoc = null;
-        state.viewer.artifactReadError = '';
-      }
+      pick = (targetFileName && list.find((a) => a.name === targetFileName)?.name) || targetFileName || list[0]?.name || '';
+      if (!pick) Object.assign(state.viewer, { activeArtifactName: '', activeArtifactDoc: null, artifactReadError: '' });
     } catch (err) {
       if (seq !== reqSeq || !state.viewer.open) return;
-      state.viewer.artifacts = [];
-      state.viewer.activeArtifactName = '';
-      state.viewer.activeArtifactDoc = null;
-      state.viewer.artifactReadError = '';
+      resetArtifacts();
       state.viewer.artifactsError = formatWriteError(err);
     } finally {
       if (seq === reqSeq) {
@@ -1066,9 +679,7 @@ export function createViewerController({
         render();
       }
     }
-    if (pick && seq === reqSeq && state.viewer.open) {
-      await loadArtifactDoc(cascadeId, pick);
-    }
+    if (pick && seq === reqSeq && state.viewer.open) await loadArtifactDoc(cascadeId, pick);
   }
 
   const resolveGitScope = (opts = {}) => resolveGitScopeFromState(state, opts);

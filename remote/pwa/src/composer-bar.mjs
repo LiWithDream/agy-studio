@@ -3,7 +3,7 @@
  * Live Speed Pill, Auto-Growing Composer & Client-Side Image Attachment Compression).
  * Strict invariant: NEVER use unsafe HTML injection APIs; build DOM with createElement / createElementNS + textContent only.
  */
-import { appendNodes, clearNode, createSvgIcon, el, svgEl } from './ui-helpers.mjs';
+import { appendNodes, btn, clearNode, createSvgIcon, el, readFileAsDataUrl, renderScaledCanvas, svgEl } from './ui-helpers.mjs';
 import {
   UPDATE_STEPS_TOOL_RE,
   buildStepPlanSummary,
@@ -20,23 +20,17 @@ const MAX_B64_CHARS = 600_000;
 const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
 const ALLOWED_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
-function readFileAsDataUrl(fileOrBlob) {
-  return new Promise((resolve, reject) => {
-    if (typeof FileReader !== 'function') {
-      reject(new Error('file_reader_unavailable'));
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('file_read_failed'));
-    reader.readAsDataURL(fileOrBlob);
-  });
-}
+const stopClick = (fn) => (ev) => {
+  ev?.stopPropagation?.();
+  fn?.();
+};
+const mkPopHead = (title, onClose) =>
+  el('div.rc-model-pop-head', el('strong', title), btn('rc-btn is-sm is-ghost', '关闭', stopClick(onClose)));
+const mkFooterPill = (cls, content, onClick, attrs) => btn(`rc-footer-pill ${cls}`, content, stopClick(onClick), attrs);
 
 function parseDataUrlParts(dataUrl) {
   const m = /^data:([^;,]+);base64,([A-Za-z0-9+/=]+)$/i.exec(String(dataUrl || '').trim());
-  if (!m) return null;
-  return { mimeType: m[1].toLowerCase(), dataBase64: m[2] };
+  return m ? { mimeType: m[1].toLowerCase(), dataBase64: m[2] } : null;
 }
 
 function encodeCanvasDataUrl(canvas, mime, quality) {
@@ -59,9 +53,7 @@ function makeImageRecord(name, parts) {
 }
 
 export async function compressImageFile(file) {
-  if (!file || typeof file !== 'object') {
-    throw new Error('invalid_image_file');
-  }
+  if (!file || typeof file !== 'object') throw new Error('invalid_image_file');
   const rawType = String(file.type || 'image/png').toLowerCase();
   const safeName = String(file.name || 'pasted-image.png').slice(0, 128);
   const canCanvas =
@@ -71,34 +63,18 @@ export async function compressImageFile(file) {
 
   // Keep small animated GIFs intact if possible; otherwise compress via Canvas
   if (!canCanvas || (rawType === 'image/gif' && Number(file.size || 0) <= 380_000)) {
-    const rawUrl = await readFileAsDataUrl(file);
-    const parsed = parseDataUrlParts(rawUrl);
-    if (!parsed || !ALLOWED_MIME_TYPES.has(parsed.mimeType)) {
-      throw new Error('unsupported_image_type');
-    }
-    if (parsed.dataBase64.length > MAX_B64_CHARS) {
-      throw new Error('image_too_large');
-    }
+    const parsed = parseDataUrlParts(await readFileAsDataUrl(file));
+    if (!parsed || !ALLOWED_MIME_TYPES.has(parsed.mimeType)) throw new Error('unsupported_image_type');
+    if (parsed.dataBase64.length > MAX_B64_CHARS) throw new Error('image_too_large');
     return makeImageRecord(safeName, parsed);
   }
 
   const bitmap = await createImageBitmap(file);
   try {
-    const origW = Math.max(1, bitmap.width || 1);
-    const origH = Math.max(1, bitmap.height || 1);
-    const baseScale = Math.min(1, MAX_IMAGE_DIM / Math.max(origW, origH));
-
     let chosenUrl = '';
     for (const dimFactor of [1, 0.78, 0.58]) {
-      const w = Math.max(1, Math.round(origW * baseScale * dimFactor));
-      const h = Math.max(1, Math.round(origH * baseScale * dimFactor));
-      const canvas = document.createElement('canvas');
-      canvas.width = w;
-      canvas.height = h;
-      const ctx2d = canvas.getContext('2d');
-      if (!ctx2d) throw new Error('canvas_unavailable');
-      ctx2d.drawImage(bitmap, 0, 0, w, h);
-
+      const canvas = renderScaledCanvas(bitmap, bitmap.width, bitmap.height, MAX_IMAGE_DIM, dimFactor);
+      if (!canvas) throw new Error('canvas_unavailable');
       for (const mime of ['image/webp', 'image/jpeg']) {
         for (const q of [0.82, 0.68, 0.52]) {
           const candidate = encodeCanvasDataUrl(canvas, mime, q);
@@ -114,9 +90,7 @@ export async function compressImageFile(file) {
     }
 
     const finalParts = parseDataUrlParts(chosenUrl);
-    if (!finalParts || finalParts.dataBase64.length > MAX_B64_CHARS) {
-      throw new Error('image_too_large');
-    }
+    if (!finalParts || finalParts.dataBase64.length > MAX_B64_CHARS) throw new Error('image_too_large');
     return makeImageRecord(safeName, finalParts);
   } finally {
     bitmap.close?.();
@@ -184,30 +158,20 @@ export function renderMediaPreviewStrip(container, mediaList = [], { disabled = 
         ? `${(rawBytes / (1024 * 1024)).toFixed(1)} MB`
         : `${Math.max(1, Math.round(rawBytes / 1024))} KB`;
     const leadEl = isFileItem
-      ? el('span', { className: 'rc-media-file-icon', 'aria-hidden': 'true', text: '📎' })
-      : el('img', {
-          className: 'rc-media-thumb',
-          src: item.previewUrl,
-          alt: String(item.name || 'image'),
-        });
+      ? el('span.rc-media-file-icon', { 'aria-hidden': 'true' }, '📎')
+      : el('img.rc-media-thumb', { src: item.previewUrl, alt: String(item.name || 'image') });
     container.appendChild(
       el(
-        'div',
-        { className: `rc-media-chip${isFileItem ? ' is-file' : ''}${item.uploading ? ' is-uploading' : ''}` },
+        `div.rc-media-chip${isFileItem ? '.is-file' : ''}${item.uploading ? '.is-uploading' : ''}`,
         leadEl,
         el(
-          'div',
-          { className: 'rc-media-meta' },
-          el('span', { className: 'rc-media-name', text: String(item.name || (isFileItem ? '文件' : '图片')) }),
-          el('span', { className: 'rc-media-size', text: sizeText })
+          'div.rc-media-meta',
+          el('span.rc-media-name', String(item.name || (isFileItem ? '文件' : '图片'))),
+          el('span.rc-media-size', sizeText)
         ),
-        el('button', {
-          type: 'button',
-          className: 'rc-media-rm',
+        btn('rc-media-rm', '×', () => onRemove?.(item.id), {
           disabled: disabled || Boolean(item.uploading),
           'aria-label': `移除 ${item.name || '附件'}`,
-          text: '×',
-          onClick: () => onRemove?.(item.id),
         })
       )
     );
@@ -227,6 +191,7 @@ const MODEL_ACCENT_RULES = [
 ];
 
 const TIER_SUFFIX_RE = /\s*\((?:off|low|medium|high|extra\s*high|extra|xhigh|max|minimal)(?:\s+thinking)?\)\s*$/i;
+const TIER_KEY_ALIASES = { extra: 'xhigh', 'extra high': 'xhigh', extra_high: 'xhigh', med: 'medium', min: 'minimal' };
 
 export function stripModelTierSuffix(name) {
   return String(name || '').replace(TIER_SUFFIX_RE, '').trim();
@@ -234,21 +199,17 @@ export function stripModelTierSuffix(name) {
 
 export function extractOrchestratorPlanner(baseName = '', plannerLabel = '') {
   const raw = String(baseName || '').trim();
-  const arrowMatch = /^orchestrator\s*[·→\-–:]\s*(.+)$/i.exec(raw);
-  if (arrowMatch && arrowMatch[1].trim()) return stripModelTierSuffix(arrowMatch[1]);
-  const parenMatch = /^orchestrator\s*\(([^)]+)\)$/i.exec(raw);
-  if (parenMatch && parenMatch[1].trim()) return stripModelTierSuffix(parenMatch[1]);
+  const m = /^orchestrator\s*(?:[·→\-–:]\s*(.+)|\(([^)]+)\))$/i.exec(raw);
+  const hit = (m && (m[1] || m[2])?.trim()) || '';
+  if (hit) return stripModelTierSuffix(hit);
   const pLbl = stripModelTierSuffix(plannerLabel);
-  if (pLbl && !/^orchestrator$/i.test(pLbl)) return pLbl;
-  return '';
+  return pLbl && !/^orchestrator$/i.test(pLbl) ? pLbl : '';
 }
 
 export function resolveModelAccent(name) {
   const raw = String(name || '').trim();
   const target = /^orchestrator/i.test(raw) ? extractOrchestratorPlanner(raw, '') || raw : raw;
-  for (const [re, color] of MODEL_ACCENT_RULES) {
-    if (re.test(target)) return color;
-  }
+  for (const [re, color] of MODEL_ACCENT_RULES) if (re.test(target)) return color;
   return '#7c5ce6';
 }
 
@@ -261,16 +222,14 @@ export function shortenModelName(name) {
     .replace(/^Claude\s+(?:\d+(?:\.\d+)?\s+)?/i, '')
     .replace(/^OpenAI\s+/i, '')
     .trim();
-  if (stripped && stripped.length >= 2 && stripped.length < raw.length) return stripped;
-  return raw;
+  return stripped && stripped.length >= 2 && stripped.length < raw.length ? stripped : raw;
 }
 
 export function shortenEffortBadge(effortText) {
   const raw = String(effortText || '').trim();
   if (!raw) return '';
   return raw
-    .replace(/\bExtra\s+High\b/i, 'XHigh')
-    .replace(/\bExtra\b/i, 'XHigh')
+    .replace(/\bExtra(?:\s+High)?\b/i, 'XHigh')
     .replace(/\bMedium\b/i, 'Med')
     .replace(/\bMinimal\b/i, 'Min')
     .trim();
@@ -278,15 +237,7 @@ export function shortenEffortBadge(effortText) {
 
 export function normalizeTierKey(raw) {
   const s = String(raw || '').trim().toLowerCase();
-  if (!s) return '';
-  if (s === 'xhigh' || s === 'extra' || s === 'extra high' || s === 'extra_high') return 'xhigh';
-  if (s === 'high') return 'high';
-  if (s === 'medium' || s === 'med') return 'medium';
-  if (s === 'low') return 'low';
-  if (s === 'max') return 'max';
-  if (s === 'minimal' || s === 'min') return 'minimal';
-  if (s === 'off') return 'off';
-  return s;
+  return s ? TIER_KEY_ALIASES[s] || s : '';
 }
 
 function lookupDefaultTierKey(defaultTierByFamily, familyName) {
@@ -380,61 +331,34 @@ function renderModelPopoverPanel(
     container.style.setProperty('--rc-model-accent', activeAccent);
   }
 
-  const children = [
-    el(
-      'div',
-      { className: 'rc-model-pop-head' },
-      el('strong', { text: canWrite ? '切换模型与思考深度' : '模型与思考深度（只读预览）' }),
-      el('button', {
-        type: 'button',
-        className: 'rc-btn is-sm is-ghost',
-        text: '关闭',
-        onClick: (ev) => {
-          ev?.stopPropagation?.();
-          onClose?.();
-        },
-      })
-    ),
-  ];
+  const children = [mkPopHead(canWrite ? '切换模型与思考深度' : '模型与思考深度（只读预览）', onClose)];
 
   // Desktop-parity Accent-Tinted Segmented Effort Bar
   const effortVariants = Array.isArray(activeFam?.variants) ? activeFam.variants.filter((v) => v.effort) : [];
+  const pickVar = (v) =>
+    onSelectModelOption?.({ model: v.value, plannerModel: v.plannerValue ?? null, customLabel: v.customLabel || '' });
   if (showEffortBar && effortVariants.length > 1) {
-    const seg = el('div', { className: 'rc-effort-seg' });
-    for (const v of effortVariants) {
-      const isActiveVar = Boolean(
-        selected &&
-          v.value === selected.value &&
-          (!activeFam.isOrchestrator || !selected.plannerValue || v.plannerValue === selected.plannerValue)
-      );
-      seg.appendChild(
-        el('button', {
-          type: 'button',
-          className: 'rc-effort-btn',
-          'aria-pressed': isActiveVar ? 'true' : 'false',
-          disabled: !canWrite || modelBusy,
-          text: v.displayEffort || v.effort,
-          onClick: (ev) => {
-            ev?.stopPropagation?.();
-            onSelectModelOption?.({
-              model: v.value,
-              plannerModel: v.plannerValue ?? null,
-              customLabel: v.customLabel || '',
-            });
-          },
-        })
-      );
-    }
     children.push(
-      el('div', { className: 'rc-model-pop-section' }, el('div', { className: 'rc-model-sec-title', text: '思考深度 (Effort)' }), seg)
+      el(
+        'div.rc-model-pop-section',
+        el('div.rc-model-sec-title', '思考深度 (Effort)'),
+        el(
+          'div.rc-effort-seg',
+          ...effortVariants.map((v) => {
+            const isActiveVar = Boolean(
+              selected &&
+                v.value === selected.value &&
+                (!activeFam.isOrchestrator || !selected.plannerValue || v.plannerValue === selected.plannerValue)
+            );
+            return btn('rc-effort-btn', v.displayEffort || v.effort, stopClick(() => pickVar(v)), {
+              'aria-pressed': isActiveVar ? 'true' : 'false',
+              disabled: !canWrite || modelBusy,
+            });
+          })
+        )
+      )
     );
   }
-
-  const groupMeta = [
-    { id: 'primary', label: '主力模型' },
-    { id: 'orch', label: '编排器 (Orchestrator)' },
-    { id: 'other', label: '其他模型' },
-  ];
 
   let hiddenCount = 0;
   const visibleFamilies = families.filter((fam) => {
@@ -444,88 +368,50 @@ function renderModelPopoverPanel(
     return !hidden || showHiddenModels || isFamActive;
   });
 
-  const listWrap = el('div', { className: 'rc-model-fam-list' });
-  for (const gm of groupMeta) {
-    const groupFams = visibleFamilies.filter((f) => f.group === gm.id);
+  const listWrap = el('div.rc-model-fam-list');
+  for (const [gid, glabel] of [
+    ['primary', '主力模型'],
+    ['orch', '编排器 (Orchestrator)'],
+    ['other', '其他模型'],
+  ]) {
+    const groupFams = visibleFamilies.filter((f) => f.group === gid);
     if (groupFams.length === 0) continue;
-    listWrap.appendChild(el('div', { className: 'rc-model-sec-title', text: gm.label }));
+    listWrap.appendChild(el('div.rc-model-sec-title', glabel));
     for (const fam of groupFams) {
       const isFamActive = Boolean(activeFam && fam.baseName === activeFam.baseName);
-      const isOrchFam = Boolean(fam.isOrchestrator || gm.id === 'orch');
+      const isOrchFam = Boolean(fam.isOrchestrator || gid === 'orch');
       const famPlanner = isOrchFam ? extractOrchestratorPlanner(fam.baseName, '') : '';
       const famLookupName = famPlanner || fam.baseName;
-      const famAccent = resolveModelAccent(famLookupName);
       const prefTierKey = lookupDefaultTierKey(defaultTiers, famLookupName);
       const desiredEffKey = normalizeTierKey(selected?.effort || selected?.displayEffort || '');
-
-      const targetVar =
-        (prefTierKey &&
-          fam.variants.find((v) => normalizeTierKey(v.effort || v.displayEffort) === prefTierKey)) ||
-        (desiredEffKey &&
-          fam.variants.find((v) => normalizeTierKey(v.effort || v.displayEffort) === desiredEffKey)) ||
-        fam.variants.find((v) => normalizeTierKey(v.effort) === 'high') ||
-        fam.variants.find((v) => normalizeTierKey(v.effort) === 'medium') ||
-        fam.variants[0];
-
-      const rawBadge =
-        isFamActive && selected?.displayEffort ? selected.displayEffort : targetVar?.displayEffort || '';
-      const badgeText = shortenEffortBadge(rawBadge);
-      const displayName = isOrchFam && famPlanner ? famPlanner : fam.baseName;
-
-      const rowBtn = el(
-        'button',
+      const findTier = (k) => k && fam.variants.find((v) => normalizeTierKey(v.effort || v.displayEffort) === k);
+      const targetVar = findTier(prefTierKey) || findTier(desiredEffKey) || findTier('high') || findTier('medium') || fam.variants[0];
+      const badgeText = shortenEffortBadge(isFamActive && selected?.displayEffort ? selected.displayEffort : targetVar?.displayEffort || '');
+      const rowBtn = btn(
+        'rc-model-fam-btn',
+        [
+          el(
+            'span.rc-model-fam-main',
+            isOrchFam ? createOrchestratorPrismSvg() : showDots ? el('span.rc-model-dot', { 'aria-hidden': 'true' }) : null,
+            el('span.rc-model-fam-name', isOrchFam && famPlanner ? famPlanner : fam.baseName)
+          ),
+          badgeText ? el('span.rc-model-row-effort', { 'data-active': isFamActive ? 'true' : 'false' }, badgeText) : null,
+        ],
+        stopClick(() => targetVar && pickVar(targetVar)),
         {
-          type: 'button',
-          className: 'rc-model-fam-btn',
           'data-selected': isFamActive ? 'true' : 'false',
           'data-is-orch': isOrchFam ? '1' : '0',
           disabled: !canWrite || modelBusy,
-          onClick: (ev) => {
-            ev?.stopPropagation?.();
-            if (!targetVar) return;
-            onSelectModelOption?.({
-              model: targetVar.value,
-              plannerModel: targetVar.plannerValue ?? null,
-              customLabel: targetVar.customLabel || '',
-            });
-          },
-        },
-        el(
-          'span',
-          { className: 'rc-model-fam-main' },
-          isOrchFam
-            ? createOrchestratorPrismSvg()
-            : showDots
-              ? el('span', { className: 'rc-model-dot', 'aria-hidden': 'true' })
-              : null,
-          el('span', { className: 'rc-model-fam-name', text: displayName })
-        ),
-        badgeText
-          ? el('span', {
-              className: 'rc-model-row-effort',
-              'data-active': isFamActive ? 'true' : 'false',
-              text: badgeText,
-            })
-          : null
+        }
       );
-      if (rowBtn.style?.setProperty) {
-        rowBtn.style.setProperty('--rc-row-accent', famAccent);
-      }
+      rowBtn.style?.setProperty?.('--rc-row-accent', resolveModelAccent(famLookupName));
       listWrap.appendChild(rowBtn);
     }
   }
 
   if (hiddenCount > 0 && typeof onToggleShowHiddenModels === 'function') {
     listWrap.appendChild(
-      el('button', {
-        type: 'button',
-        className: 'rc-model-hidden-toggle',
-        text: showHiddenModels ? '收起已隐藏模型' : `显示已隐藏模型 (${hiddenCount})`,
-        onClick: (ev) => {
-          ev?.stopPropagation?.();
-          onToggleShowHiddenModels();
-        },
-      })
+      btn('rc-model-hidden-toggle', showHiddenModels ? '收起已隐藏模型' : `显示已隐藏模型 (${hiddenCount})`, stopClick(onToggleShowHiddenModels))
     );
   }
 
@@ -535,16 +421,13 @@ function renderModelPopoverPanel(
 
 function formatQuotaShort(pool) {
   if (!pool || typeof pool !== 'object') return null;
-  const h5 = pool.fiveHourRemainingPct;
-  const wk = pool.weeklyRemainingPct;
-  const hasH5 = h5 !== null && h5 !== undefined && Number.isFinite(Number(h5));
-  const hasWk = wk !== null && wk !== undefined && Number.isFinite(Number(wk));
-  if (!hasH5 && !hasWk) return null;
-  const h5Pct = hasH5 ? Math.max(0, Math.min(100, Math.round(Number(h5)))) : null;
-  const wkPct = hasWk ? Math.max(0, Math.min(100, Math.round(Number(wk)))) : null;
+  const normPct = (v) =>
+    v !== null && v !== undefined && Number.isFinite(Number(v)) ? Math.max(0, Math.min(100, Math.round(Number(v)))) : null;
+  const h5Pct = normPct(pool.fiveHourRemainingPct);
+  const wkPct = normPct(pool.weeklyRemainingPct);
+  if (h5Pct === null && wkPct === null) return null;
   const minPct = Math.min(h5Pct ?? 100, wkPct ?? 100);
-  const tone = minPct <= 10 ? 'crit' : minPct <= 25 ? 'warn' : 'ok';
-  return { h5Pct, wkPct, tone };
+  return { h5Pct, wkPct, tone: minPct <= 10 ? 'crit' : minPct <= 25 ? 'warn' : 'ok' };
 }
 
 function renderContextPopoverPanel(
@@ -553,7 +436,6 @@ function renderContextPopoverPanel(
     open = false,
     metrics = null,
     quota = null,
-    footerVis = null,
     canWrite = false,
     online = false,
     compactBusy = false,
@@ -574,41 +456,21 @@ function renderContextPopoverPanel(
   const ctxPct = hasMetrics ? Math.max(0, Math.min(100, Math.round(Number(metrics.ctxPct || 0)))) : 0;
   const tone = !hasMetrics ? 'neutral' : ctxPct >= 90 ? 'crit' : ctxPct >= 75 ? 'warn' : 'ok';
 
-  const head = el(
-    'div',
-    { className: 'rc-model-pop-head' },
-    el('strong', { text: '上下文窗口' }),
-    el('button', {
-      type: 'button',
-      className: 'rc-btn is-sm is-ghost',
-      text: '关闭',
-      onClick: (ev) => {
-        ev?.stopPropagation?.();
-        onClose?.();
-      },
-    })
-  );
-
-  const fillEl = el('div', { className: 'rc-ctx-meter-fill', 'data-tone': tone });
-  if (fillEl.style) {
-    fillEl.style.width = `${hasMetrics ? ctxPct : 0}%`;
-  }
+  const fillEl = el('div.rc-ctx-meter-fill', { 'data-tone': tone });
+  if (fillEl.style) fillEl.style.width = `${hasMetrics ? ctxPct : 0}%`;
 
   const summary = el(
-    'div',
-    { className: 'rc-ctx-pop-summary' },
+    'div.rc-ctx-pop-summary',
     el(
-      'div',
-      { className: 'rc-ctx-pop-top' },
-      el('span', { className: 'rc-ctx-pop-pct', 'data-tone': tone, text: hasMetrics ? `${ctxPct}%` : '--%' }),
-      el('span', { className: 'rc-ctx-pop-ratio', text: hasMetrics ? String(metrics.ctxRatioStr || '') : '暂无上下文计量数据' })
+      'div.rc-ctx-pop-top',
+      el('span.rc-ctx-pop-pct', { 'data-tone': tone }, hasMetrics ? `${ctxPct}%` : '--%'),
+      el('span.rc-ctx-pop-ratio', hasMetrics ? String(metrics.ctxRatioStr || '') : '暂无上下文计量数据')
     ),
-    el('div', { className: 'rc-meter-track' }, fillEl)
+    el('div.rc-meter-track', fillEl)
   );
 
   const kvRows = [];
-  const pushKv = (k, v) =>
-    kvRows.push(el('div', { className: 'rc-ctx-pop-kv' }, el('span', { className: 'rc-ctx-pop-k', text: k }), el('span', { className: 'rc-ctx-pop-v', text: v })));
+  const pushKv = (k, v) => kvRows.push(el('div.rc-ctx-pop-kv', el('span.rc-ctx-pop-k', k), el('span.rc-ctx-pop-v', v)));
   if (hasMetrics) {
     pushKv('本轮缓存命中', `${Number(metrics.lastCacheRate || 0).toFixed(1)}%`);
     pushKv('会话平均缓存', `${Number(metrics.sessionCacheRate || 0).toFixed(1)}%`);
@@ -626,40 +488,27 @@ function renderContextPopoverPanel(
     [formatCodexLabel(quota), formatQuotaShort(quota?.codex)],
   ]) {
     if (!pool) continue;
-    const parts = [pool.h5Pct !== null ? `5h ${pool.h5Pct}%` : '', pool.wkPct !== null ? `周 ${pool.wkPct}%` : ''].filter(Boolean);
-    pushKv(`${label} 剩余限额`, parts.join(' · '));
+    pushKv(`${label} 剩余限额`, [pool.h5Pct !== null ? `5h ${pool.h5Pct}%` : '', pool.wkPct !== null ? `周 ${pool.wkPct}%` : ''].filter(Boolean).join(' · '));
   }
 
-  let actionsSection = null;
-  if (canWrite) {
-    const compactDisabled = !online || compactBusy || compactSupported === false;
-    let hintText = '整理历史上下文以释放窗口空间';
-    if (!online) hintText = '宿主离线，暂无法触发上下文压缩';
-    else if (compactSupported === false) hintText = '当前宿主版本暂不支持远程触发 /compact';
-    actionsSection = el(
-      'div',
-      { className: 'rc-ctx-pop-actions' },
-      el('div', { className: 'rc-ctx-pop-hint', text: hintText }),
-      el('button', {
-        type: 'button',
-        className: 'rc-btn is-sm rc-ctx-compact-btn',
-        disabled: compactDisabled,
-        text: compactBusy ? '正在压缩上下文…' : '压缩上下文 (/compact)',
-        onClick: (ev) => {
-          ev?.stopPropagation?.();
-          onCompact?.();
-        },
-      })
-    );
-  }
+  const actionsSection = canWrite
+    ? el(
+        'div.rc-ctx-pop-actions',
+        el(
+          'div.rc-ctx-pop-hint',
+          !online
+            ? '宿主离线，暂无法触发上下文压缩'
+            : compactSupported === false
+              ? '当前宿主版本暂不支持远程触发 /compact'
+              : '整理历史上下文以释放窗口空间'
+        ),
+        btn('rc-btn is-sm rc-ctx-compact-btn', compactBusy ? '正在压缩上下文…' : '压缩上下文 (/compact)', stopClick(onCompact), {
+          disabled: !online || compactBusy || compactSupported === false,
+        })
+      )
+    : null;
 
-  appendNodes(
-    container,
-    head,
-    summary,
-    kvRows.length > 0 ? el('div', { className: 'rc-ctx-pop-meta' }, ...kvRows) : null,
-    actionsSection
-  );
+  appendNodes(container, mkPopHead('上下文窗口', onClose), summary, kvRows.length > 0 ? el('div.rc-ctx-pop-meta', ...kvRows) : null, actionsSection);
 }
 
 const attachPopoverState = new WeakMap();
@@ -759,8 +608,8 @@ export function renderComposerFooterBar(
     });
   }
 
-  const leftCluster = el('div', { className: 'rc-footer-left' });
-  const rightCluster = el('div', { className: 'rc-footer-right' });
+  const leftCluster = el('div.rc-footer-left');
+  const rightCluster = el('div.rc-footer-right');
 
   // 1. Single "+" attach trigger with compact popover: Camera / Image / File
   const attachPopover = refs?.attachPopover || null;
@@ -770,10 +619,7 @@ export function renderComposerFooterBar(
   if (canWrite && hasSelection) {
     const attachDisabled = !online || sendBusy || mediaCount >= 4;
     const isAttachOpen = Boolean(attachPopover && attachPopover.dataset?.open === 'true');
-    const triggerNodes = [el('span', { className: 'rc-attach-plus', text: '+' })];
-    if (mediaCount > 0) {
-      triggerNodes.push(el('span', { className: 'rc-attach-count', text: ` ${mediaCount}/4` }));
-    }
+    const triggerNodes = [el('span.rc-attach-plus', '+'), mediaCount > 0 ? el('span.rc-attach-count', ` ${mediaCount}/4`) : null];
     let attachBtn = null;
     const openAttachPopover = () => {
       if (!attachPopover || attachDisabled) return;
@@ -784,27 +630,20 @@ export function renderComposerFooterBar(
       onCloseModelPopover?.();
       onCloseContextPopover?.();
       clearNode(attachPopover);
-      const menuItems = [
-        { key: 'camera', icon: 'camera', label: '相机', onPick: () => (onPickCamera || onPickImages)?.() },
-        { key: 'image', icon: 'image', label: '图片', onPick: () => onPickImages?.() },
-        { key: 'file', icon: 'paperclip', label: '文件', onPick: () => (onPickFiles || onPickImages)?.() },
-      ];
-      for (const item of menuItems) {
+      for (const [key, icon, label, onPick] of [
+        ['camera', 'camera', '相机', () => (onPickCamera || onPickImages)?.()],
+        ['image', 'image', '图片', () => onPickImages?.()],
+        ['file', 'paperclip', '文件', () => (onPickFiles || onPickImages)?.()],
+      ]) {
         attachPopover.appendChild(
-          el(
-            'button',
-            {
-              type: 'button',
-              className: 'rc-attach-menu-item',
-              'data-attach-kind': item.key,
-              onClick: (ev) => {
-                ev?.stopPropagation?.();
-                closeAttachPopover(refs);
-                item.onPick();
-              },
-            },
-            createSvgIcon(item.icon, { size: 15, className: 'rc-svg-icon rc-attach-menu-icon' }),
-            el('span', { text: item.label })
+          btn(
+            'rc-attach-menu-item',
+            [createSvgIcon(icon, { size: 15, className: 'rc-svg-icon rc-attach-menu-icon' }), el('span', label)],
+            stopClick(() => {
+              closeAttachPopover(refs);
+              onPick();
+            }),
+            { 'data-attach-kind': key }
           )
         );
       }
@@ -820,8 +659,7 @@ export function renderComposerFooterBar(
         closeAttachPopover(refs);
       };
       const onDocKeydown = (ev) => {
-        if (ev?.isComposing || ev?.keyCode === 229) return;
-        if (ev?.key !== 'Escape') return;
+        if (ev?.isComposing || ev?.keyCode === 229 || ev?.key !== 'Escape') return;
         ev.preventDefault?.();
         ev.stopPropagation?.();
         closeAttachPopover(refs, { restoreFocus: true });
@@ -838,28 +676,14 @@ export function renderComposerFooterBar(
         document.addEventListener('keydown', onDocKeydown, true);
       }
     };
-    attachBtn = el(
-      'button',
-      {
-        type: 'button',
-        className: 'rc-footer-pill rc-attach-btn',
-        'data-has-media': mediaCount > 0 ? 'true' : 'false',
-        'aria-haspopup': attachPopover ? 'menu' : null,
-        'aria-expanded': attachPopover ? (isAttachOpen ? 'true' : 'false') : null,
-        disabled: attachDisabled,
-        'aria-label': '添加附件（相机、图片、文件）',
-        title: '添加附件：相机、图片、文件（最多 4 个）',
-        onClick: (ev) => {
-          ev?.stopPropagation?.();
-          if (attachPopover) {
-            openAttachPopover();
-          } else {
-            onPickImages?.();
-          }
-        },
-      },
-      ...triggerNodes
-    );
+    attachBtn = mkFooterPill('rc-attach-btn', triggerNodes, () => (attachPopover ? openAttachPopover() : onPickImages?.()), {
+      'data-has-media': mediaCount > 0 ? 'true' : 'false',
+      'aria-haspopup': attachPopover ? 'menu' : null,
+      'aria-expanded': attachPopover ? (isAttachOpen ? 'true' : 'false') : null,
+      disabled: attachDisabled,
+      'aria-label': '添加附件（相机、图片、文件）',
+      title: '添加附件：相机、图片、文件（最多 4 个）',
+    });
     if (attachPopover && isAttachOpen) {
       const prev = attachPopoverState.get(attachPopover);
       if (prev) prev.triggerBtn = attachBtn;
@@ -873,7 +697,6 @@ export function renderComposerFooterBar(
   const isOrch = Boolean(!modelBusy && (selected?.isOrchestrator || /^orchestrator/i.test(rawBaseName)));
   const plannerBase = isOrch ? extractOrchestratorPlanner(rawBaseName, selected?.plannerLabel || '') : '';
   const accentSource = plannerBase || rawBaseName;
-  const accent = resolveModelAccent(accentSource);
   const showDots = effectivePrefs.showModelDots !== false;
 
   const modelLabelFull = modelBusy ? '切换中…' : isOrch && plannerBase ? 'Orchestrator' : rawBaseName;
@@ -883,8 +706,7 @@ export function renderComposerFooterBar(
   const effortShort = shortenEffortBadge(effortLabelRaw);
   const defaultTierKey = lookupDefaultTierKey(effectivePrefs.defaultTierByFamily, accentSource);
   const currentTierKey = normalizeTierKey(selected?.effort || effortLabelRaw);
-  const isDefaultTier = Boolean(defaultTierKey && currentTierKey && defaultTierKey === currentTierKey);
-  const hideDefaultEff = Boolean(effectivePrefs.hideDefaultEffort && isDefaultTier);
+  const hideDefaultEff = Boolean(effectivePrefs.hideDefaultEffort && defaultTierKey && currentTierKey && defaultTierKey === currentTierKey);
 
   let effortFullText = '';
   let effortShortText = '';
@@ -899,51 +721,29 @@ export function renderComposerFooterBar(
     }
   }
 
-  const modelDisabled = !online || !hasModels || modelBusy;
-  const capsuleBtn = el(
-    'button',
+  const capsuleBtn = mkFooterPill(
+    'rc-model-capsule',
+    [
+      isOrch ? createOrchestratorPrismSvg() : showDots ? el('span.rc-model-dot', { 'aria-hidden': 'true' }) : null,
+      el('span.rc-model-capsule-name', el('span.rc-model-name-full', modelLabelFull), el('span.rc-model-name-short', { 'aria-hidden': 'true' }, modelLabelShort)),
+      effortShortText
+        ? el('span.rc-model-effort-tag', el('span.rc-effort-full', effortFullText), el('span.rc-effort-short', { 'aria-hidden': 'true' }, effortShortText))
+        : null,
+      createChevronDownSvg(),
+    ],
+    onToggleModelPopover,
     {
-      type: 'button',
-      className: 'rc-footer-pill rc-model-capsule',
       'data-is-orch': isOrch ? '1' : '0',
       'data-has-effort': effortShortText ? '1' : '0',
       'aria-expanded': modelPopoverOpen ? 'true' : 'false',
-      disabled: modelDisabled,
-      title: canWrite
-        ? `${rawBaseName}${effortLabelRaw ? ` · ${effortLabelRaw}` : ''}（点击切换模型与思考深度）`
-        : `${rawBaseName}${effortLabelRaw ? ` · ${effortLabelRaw}` : ''}（只读模式）`,
-      onClick: (ev) => {
-        ev?.stopPropagation?.();
-        onToggleModelPopover?.();
-      },
-    },
-    isOrch
-      ? createOrchestratorPrismSvg()
-      : showDots
-        ? el('span', { className: 'rc-model-dot', 'aria-hidden': 'true' })
-        : null,
-    el(
-      'span',
-      { className: 'rc-model-capsule-name' },
-      el('span', { className: 'rc-model-name-full', text: modelLabelFull }),
-      el('span', { className: 'rc-model-name-short', 'aria-hidden': 'true', text: modelLabelShort })
-    ),
-    effortShortText
-      ? el(
-          'span',
-          { className: 'rc-model-effort-tag' },
-          el('span', { className: 'rc-effort-full', text: effortFullText }),
-          el('span', { className: 'rc-effort-short', 'aria-hidden': 'true', text: effortShortText })
-        )
-      : null,
-    createChevronDownSvg()
+      disabled: !online || !hasModels || modelBusy,
+      title: `${rawBaseName}${effortLabelRaw ? ` · ${effortLabelRaw}` : ''}${canWrite ? '（点击切换模型与思考深度）' : '（只读模式）'}`,
+    }
   );
-  if (capsuleBtn.style?.setProperty) {
-    capsuleBtn.style.setProperty('--rc-model-accent', accent);
-  }
+  capsuleBtn.style?.setProperty?.('--rc-model-accent', resolveModelAccent(accentSource));
   leftCluster.appendChild(capsuleBtn);
 
-  // 3. Context Occupancy Ring (clicking opens secondary popover with usage details & /compact)
+  // 3. Context Occupancy Ring
   const showContextPill = footerVis?.context !== false;
   const showSpeedPill = footerVis?.speed !== false;
   const showQuotaPill = footerVis?.quota !== false;
@@ -951,64 +751,44 @@ export function renderComposerFooterBar(
   if (hasSelection && showContextPill) {
     const hasMetrics = Boolean(metrics && metrics.ctxLimit > 0);
     const ctxPct = hasMetrics ? Math.round(Number(metrics.ctxPct || 0)) : 0;
-    const tone = ctxPct >= 90 ? 'crit' : ctxPct >= 75 ? 'warn' : 'ok';
-    const ctxTitle = hasMetrics
-      ? `上下文 ${metrics.ctxRatioStr || ''} (${ctxPct}%) · 本轮缓存 ${Number(metrics.lastCacheRate || 0).toFixed(1)}%（点击查看详情与 /compact）`
-      : '查看上下文窗口与 /compact';
-
+    const tone = hasMetrics ? (ctxPct >= 90 ? 'crit' : ctxPct >= 75 ? 'warn' : 'ok') : 'neutral';
     leftCluster.appendChild(
-      el(
-        'button',
+      mkFooterPill(
+        'rc-ctx-pill',
+        [createSvgContextRing(ctxPct, tone), el('span', compactBusy ? '压缩中…' : hasMetrics ? `${ctxPct}%` : '--%'), createChevronDownSvg()],
+        onToggleContextPopover,
         {
-          type: 'button',
-          className: 'rc-footer-pill rc-ctx-pill',
-          'data-tone': hasMetrics ? tone : 'neutral',
+          'data-tone': tone,
           'aria-expanded': contextPopoverOpen ? 'true' : 'false',
-          title: ctxTitle,
-          onClick: (ev) => {
-            ev?.stopPropagation?.();
-            onToggleContextPopover?.();
-          },
-        },
-        createSvgContextRing(ctxPct, hasMetrics ? tone : 'neutral'),
-        el('span', { text: compactBusy ? '压缩中…' : hasMetrics ? `${ctxPct}%` : '--%' }),
-        createChevronDownSvg()
+          title: hasMetrics
+            ? `上下文 ${metrics.ctxRatioStr || ''} (${ctxPct}%) · 本轮缓存 ${Number(metrics.lastCacheRate || 0).toFixed(1)}%（点击查看详情与 /compact）`
+            : '查看上下文窗口与 /compact',
+        }
       )
     );
   }
 
-  // 4. Token speed micro-pill (shown alongside quota whenever current session has speed/latency metrics)
+  // 4. Token speed micro-pill
   if (hasSelection && showSpeedPill && metrics && (Number(metrics.displayTps) > 0 || Number(metrics.ttft) > 0)) {
     const tpsVal = Number(metrics.displayTps || 0);
     const hasTps = tpsVal > 0;
     const tpsText = hasTps ? `${Math.round(tpsVal)} tok/s` : '';
-    const durLabel = metrics.useStream ? 'TTFT' : 'Hold';
-    const durText = Number(metrics.ttft) > 0 ? `${durLabel} ${Number(metrics.ttft).toFixed(1)}s` : '';
+    const durText = Number(metrics.ttft) > 0 ? `${metrics.useStream ? 'TTFT' : 'Hold'} ${Number(metrics.ttft).toFixed(1)}s` : '';
     if (tpsText || durText) {
-      const speedTone = !hasTps ? 'neutral' : tpsVal >= 40 ? 'fast' : tpsVal >= 15 ? 'mid' : 'slow';
-      const mTitle = `输出速度 ${tpsText || '--'}${durText ? ` · ${durText}` : ''} · 累计 ${metrics.turns || 0} 轮 / ${metrics.calls || 0} 次调用 · 会话缓存 ${Number(metrics.sessionCacheRate || 0).toFixed(1)}%`;
       leftCluster.appendChild(
-        el(
-          'button',
+        mkFooterPill(
+          'rc-metrics-pill',
+          [
+            hasTps ? el('span.rc-metrics-dot', { 'aria-hidden': 'true' }) : null,
+            tpsText ? el('span.rc-metrics-tps', tpsText) : null,
+            durText ? el('span.rc-metrics-ttft', tpsText ? ` · ${durText}` : durText) : null,
+          ],
+          onToggleContextPopover,
           {
-            type: 'button',
-            className: 'rc-footer-pill rc-metrics-pill',
             'data-has-tps': hasTps ? 'true' : 'false',
-            'data-tone': speedTone,
-            title: mTitle,
-            onClick: (ev) => {
-              ev?.stopPropagation?.();
-              onToggleContextPopover?.();
-            },
-          },
-          hasTps ? el('span', { className: 'rc-metrics-dot', 'aria-hidden': 'true' }) : null,
-          tpsText ? el('span', { className: 'rc-metrics-tps', text: tpsText }) : null,
-          durText
-            ? el('span', {
-                className: 'rc-metrics-ttft',
-                text: tpsText ? ` · ${durText}` : durText,
-              })
-            : null
+            'data-tone': !hasTps ? 'neutral' : tpsVal >= 40 ? 'fast' : tpsVal >= 15 ? 'mid' : 'slow',
+            title: `输出速度 ${tpsText || '--'}${durText ? ` · ${durText}` : ''} · 累计 ${metrics.turns || 0} 轮 / ${metrics.calls || 0} 次调用 · 会话缓存 ${Number(metrics.sessionCacheRate || 0).toFixed(1)}%`,
+          }
         )
       );
     }
@@ -1017,55 +797,25 @@ export function renderComposerFooterBar(
   // 5. Quota micro-pill
   const preferCodex = /\bgpt\b|\bcodex\b|\bo[134]\b/i.test(accentSource);
   const preferClaude = !preferCodex && /claude|opus|sonnet|haiku/i.test(accentSource);
-  const claudeQuota = formatQuotaShort(quota?.claude);
-  const geminiQuota = formatQuotaShort(quota?.gemini);
-  const codexQuota = formatQuotaShort(quota?.codex);
-  const activeQuota = preferCodex
-    ? codexQuota || geminiQuota || claudeQuota
-    : preferClaude
-      ? claudeQuota || geminiQuota || codexQuota
-      : geminiQuota || claudeQuota || codexQuota;
-  const codexName = formatCodexLabel(quota);
-  const activePoolTag = activeQuota
-    ? activeQuota === codexQuota
-      ? 'GPT'
-      : activeQuota === claudeQuota
-        ? 'C'
-        : 'G'
-    : '';
-  const activePoolName = activeQuota
-    ? activeQuota === codexQuota
-      ? codexName
-      : activeQuota === claudeQuota
-        ? 'Claude'
-        : 'Gemini'
-    : '';
+  const pools = {
+    codex: { q: formatQuotaShort(quota?.codex), tag: 'GPT', name: formatCodexLabel(quota) },
+    claude: { q: formatQuotaShort(quota?.claude), tag: 'C', name: 'Claude' },
+    gemini: { q: formatQuotaShort(quota?.gemini), tag: 'G', name: 'Gemini' },
+  };
+  const order = preferCodex ? ['codex', 'gemini', 'claude'] : preferClaude ? ['claude', 'gemini', 'codex'] : ['gemini', 'claude', 'codex'];
+  const picked = order.map((k) => pools[k]).find((p) => p.q) || null;
 
-  if (showQuotaPill && activeQuota) {
-    const primaryText =
-      activeQuota.h5Pct !== null
-        ? `${activePoolTag} 5h ${activeQuota.h5Pct}%`
-        : `${activePoolTag} 周 ${activeQuota.wkPct}%`;
-    const weeklyExtra =
-      activeQuota.h5Pct !== null && activeQuota.wkPct !== null
-        ? ` · 周 ${activeQuota.wkPct}%`
-        : '';
-    const qTitle = `${activePoolName} 剩余限额：${activeQuota.h5Pct !== null ? `5h ${activeQuota.h5Pct}%` : ''}${activeQuota.h5Pct !== null && activeQuota.wkPct !== null ? ' · ' : ''}${activeQuota.wkPct !== null ? `周 ${activeQuota.wkPct}%` : ''}（点击查看详情）`;
+  if (showQuotaPill && picked) {
+    const { q: aq, tag, name } = picked;
+    const primaryText = aq.h5Pct !== null ? `${tag} 5h ${aq.h5Pct}%` : `${tag} 周 ${aq.wkPct}%`;
+    const weeklyExtra = aq.h5Pct !== null && aq.wkPct !== null ? ` · 周 ${aq.wkPct}%` : '';
+    const detail = [aq.h5Pct !== null ? `5h ${aq.h5Pct}%` : '', aq.wkPct !== null ? `周 ${aq.wkPct}%` : ''].filter(Boolean).join(' · ');
     leftCluster.appendChild(
-      el(
-        'button',
-        {
-          type: 'button',
-          className: 'rc-footer-pill rc-quota-pill',
-          'data-tone': activeQuota.tone,
-          title: qTitle,
-          onClick: (ev) => {
-            ev?.stopPropagation?.();
-            onToggleContextPopover?.();
-          },
-        },
-        el('span', { className: 'rc-quota-primary', text: primaryText }),
-        weeklyExtra ? el('span', { className: 'rc-quota-weekly', text: weeklyExtra }) : null
+      mkFooterPill(
+        'rc-quota-pill',
+        [el('span.rc-quota-primary', primaryText), weeklyExtra ? el('span.rc-quota-weekly', weeklyExtra) : null],
+        onToggleContextPopover,
+        { 'data-tone': aq.tone, title: `${name} 剩余限额：${detail}（点击查看详情）` }
       )
     );
   }
@@ -1159,83 +909,57 @@ export function renderStepPlanBar(container, { plan = null, expanded = false, on
         ? `待执行：${plan.activeTitle}`
         : '步骤计划';
 
-  const progressFill = el('span', { className: 'rc-step-plan-progress-fill', 'data-tone': tone });
+  const progressFill = el('span.rc-step-plan-progress-fill', { 'data-tone': tone });
   progressFill.style.width = `${pct}%`;
 
-  const headEl = el(
-    'div',
-    {
-      className: 'rc-step-plan-head',
-      onClick: (ev) => {
-        if (ev?.target?.closest?.('.rc-step-plan-dismiss')) return;
-        onToggle?.(!expanded);
-      },
-    },
+  container.appendChild(
     el(
-      'span',
+      'div.rc-step-plan-head',
       {
-        className: 'rc-step-plan-left',
-        role: 'button',
-        tabindex: '0',
-        'aria-expanded': expanded ? 'true' : 'false',
-        onKeydown: (ev) => {
-          if (ev.key === 'Enter' || ev.key === ' ') {
-            ev.preventDefault();
-            onToggle?.(!expanded);
-          }
+        onClick: (ev) => {
+          if (ev?.target?.closest?.('.rc-step-plan-dismiss')) return;
+          onToggle?.(!expanded);
         },
       },
-      plan.inProgress > 0
-        ? el('span', { className: 'rc-pulse rc-step-plan-pulse' })
-        : el('span', {
-            className: 'rc-step-plan-glyph',
-            'data-tone': tone,
-            text: plan.allDone ? '✓' : plan.failed > 0 ? '!' : '☰',
-          }),
-      el('span', { className: 'rc-step-plan-tag', text: '步骤计划' }),
-      el('span', { className: 'rc-step-plan-headline', text: headline })
-    ),
-    el(
-      'span',
-      { className: 'rc-step-plan-right' },
-      el('span', { className: 'rc-pill rc-step-plan-count', 'data-tone': tone, text: `${plan.done}/${plan.total}` }),
-      el('span', { className: 'rc-step-plan-chevron', text: expanded ? '▾' : '▸' }),
-      plan.allDone && onDismiss
-        ? el('button', {
-            type: 'button',
-            className: 'rc-step-plan-dismiss',
-            title: '关闭已完成计划',
-            'aria-label': '关闭已完成计划',
-            text: '×',
-            onClick: (ev) => {
-              ev?.stopPropagation?.();
-              onDismiss(plan);
-            },
-          })
-        : null
-    ),
-    el(
-      'span',
-      { className: 'rc-step-plan-progress', 'aria-hidden': 'true' },
-      progressFill
+      el(
+        'span.rc-step-plan-left',
+        {
+          role: 'button',
+          tabindex: '0',
+          'aria-expanded': expanded ? 'true' : 'false',
+          onKeydown: (ev) => {
+            if (ev.key === 'Enter' || ev.key === ' ') {
+              ev.preventDefault();
+              onToggle?.(!expanded);
+            }
+          },
+        },
+        plan.inProgress > 0
+          ? el('span.rc-pulse.rc-step-plan-pulse')
+          : el('span.rc-step-plan-glyph', { 'data-tone': tone }, plan.allDone ? '✓' : plan.failed > 0 ? '!' : '☰'),
+        el('span.rc-step-plan-tag', '步骤计划'),
+        el('span.rc-step-plan-headline', headline)
+      ),
+      el(
+        'span.rc-step-plan-right',
+        el('span.rc-pill.rc-step-plan-count', { 'data-tone': tone }, `${plan.done}/${plan.total}`),
+        el('span.rc-step-plan-chevron', expanded ? '▾' : '▸'),
+        plan.allDone && onDismiss
+          ? btn('rc-step-plan-dismiss', '×', stopClick(() => onDismiss(plan)), { title: '关闭已完成计划', 'aria-label': '关闭已完成计划' })
+          : null
+      ),
+      el('span.rc-step-plan-progress', { 'aria-hidden': 'true' }, progressFill)
     )
   );
 
-  container.appendChild(headEl);
-
   if (expanded) {
-    const listEl = el(
-      'div',
-      { className: 'rc-step-plan-body' },
-      ...plan.items.map((item) =>
-        el(
-          'div',
-          { className: 'rc-step-plan-item', 'data-status': item.status },
-          el('span', { className: 'rc-step-plan-icon', text: getChecklistStatusIcon(item.status) }),
-          el('span', { className: 'rc-step-plan-text', text: item.title })
+    container.appendChild(
+      el(
+        'div.rc-step-plan-body',
+        ...plan.items.map((item) =>
+          el('div.rc-step-plan-item', { 'data-status': item.status }, el('span.rc-step-plan-icon', getChecklistStatusIcon(item.status)), el('span.rc-step-plan-text', item.title))
         )
       )
     );
-    container.appendChild(listEl);
   }
 }

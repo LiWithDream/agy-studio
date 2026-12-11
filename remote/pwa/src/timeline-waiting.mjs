@@ -2,7 +2,7 @@
  * AGY Studio Remote PWA — Waiting Approval, AskQuestion & Error Group Cards
  * Strict invariant: NEVER use unsafe HTML injection APIs; build DOM with createElement + textContent only.
  */
-import { el, formatTime } from './ui-helpers.mjs';
+import { btn, el, formatTime } from './ui-helpers.mjs';
 import { makeTrackedDetails } from './timeline-tools.mjs';
 
 const askQuestionDrafts = new Map(); // key -> Array<{ selectedIds: Set<string>, writeIn: string }>
@@ -43,28 +43,13 @@ function renderAskQuestionCard(w, { canWrite = false, hostAttached = false, isBu
   const hasAnyAnswer = () =>
     draft.some((d) => (d.selectedIds && d.selectedIds.size > 0) || Boolean(String(d.writeIn || '').trim()));
 
-  const submitBtn = el('button', {
-    type: 'button',
-    className: 'rc-btn is-sm is-primary rc-ask-submit',
-    disabled: !interactive || !hasAnyAnswer(),
-    text: isBusy ? '提交中…' : '提交回答',
-    onClick: () => {
-      if (!interactive || !hasAnyAnswer()) return;
-      onApprove?.(w, 'answer_question', { answers: buildAnswersPayload() });
-    },
-  });
-
-  const cancelBtn = el('button', {
-    type: 'button',
-    className: 'rc-btn is-sm',
-    disabled: !interactive,
-    text: '取消',
-    onClick: () => {
-      if (!interactive) return;
-      onApprove?.(w, 'cancel_question');
-    },
-  });
-
+  const submitBtn = btn(
+    'rc-btn is-sm is-primary rc-ask-submit',
+    isBusy ? '提交中…' : '提交回答',
+    () => interactive && hasAnyAnswer() && onApprove?.(w, 'answer_question', { answers: buildAnswersPayload() }),
+    { disabled: !interactive || !hasAnyAnswer() }
+  );
+  const cancelBtn = btn('rc-btn is-sm', '取消', () => interactive && onApprove?.(w, 'cancel_question'), { disabled: !interactive });
   const syncSubmitState = () => {
     submitBtn.disabled = !interactive || !hasAnyAnswer();
   };
@@ -72,9 +57,8 @@ function renderAskQuestionCard(w, { canWrite = false, hostAttached = false, isBu
   const questionNodes = questions.map((q, qIdx) => {
     const qDraft = draft[qIdx];
     const optButtons = [];
-    const writeInInput = el('input', {
+    const writeInInput = el('input.rc-ask-writein', {
       type: 'text',
-      className: 'rc-ask-writein',
       placeholder: '其他（输入自定义回答…）',
       value: qDraft.writeIn || '',
       disabled: !interactive,
@@ -92,102 +76,72 @@ function renderAskQuestionCard(w, { canWrite = false, hostAttached = false, isBu
       },
     });
 
-    const opts = Array.isArray(q.options) ? q.options : [];
-    for (const opt of opts) {
+    for (const opt of Array.isArray(q.options) ? q.options : []) {
       const optId = String(opt.id || '');
       const rawText = String(opt.text || '');
       const isRec = /^\(Recommended\)\s*/i.test(rawText);
       const displayText = isRec ? rawText.replace(/^\(Recommended\)\s*/i, '') : rawText;
       const selected = qDraft.selectedIds.has(optId);
-      const btn = el(
-        'button',
-        {
-          type: 'button',
-          className: `rc-ask-option${selected ? ' is-selected' : ''}`,
-          'data-option-id': optId,
-          'aria-pressed': selected ? 'true' : 'false',
-          disabled: !interactive,
-          onClick: () => {
-            if (!interactive) return;
-            if (q.isMultiSelect) {
-              if (qDraft.selectedIds.has(optId)) qDraft.selectedIds.delete(optId);
-              else qDraft.selectedIds.add(optId);
-              const nowSel = qDraft.selectedIds.has(optId);
-              btn.classList.toggle('is-selected', nowSel);
-              btn.setAttribute('aria-pressed', nowSel ? 'true' : 'false');
-            } else {
-              qDraft.selectedIds.clear();
-              qDraft.selectedIds.add(optId);
-              qDraft.writeIn = '';
-              writeInInput.value = '';
-              for (const b of optButtons) {
-                const match = b === btn;
-                b.classList.toggle('is-selected', match);
-                b.setAttribute('aria-pressed', match ? 'true' : 'false');
-              }
+      const optBtn = btn(
+        `rc-ask-option${selected ? ' is-selected' : ''}`,
+        [
+          el(`span.rc-ask-indicator${q.isMultiSelect ? '.is-multi' : ''}`),
+          el('span.rc-ask-option-text', isRec ? el('span.rc-ask-rec-badge', '推荐') : null, displayText),
+        ],
+        () => {
+          if (!interactive) return;
+          if (q.isMultiSelect) {
+            if (qDraft.selectedIds.has(optId)) qDraft.selectedIds.delete(optId);
+            else qDraft.selectedIds.add(optId);
+            const nowSel = qDraft.selectedIds.has(optId);
+            optBtn.classList.toggle('is-selected', nowSel);
+            optBtn.setAttribute('aria-pressed', nowSel ? 'true' : 'false');
+          } else {
+            qDraft.selectedIds.clear();
+            qDraft.selectedIds.add(optId);
+            qDraft.writeIn = '';
+            writeInInput.value = '';
+            for (const b of optButtons) {
+              const match = b === optBtn;
+              b.classList.toggle('is-selected', match);
+              b.setAttribute('aria-pressed', match ? 'true' : 'false');
             }
-            syncSubmitState();
-          },
+          }
+          syncSubmitState();
         },
-        el('span', { className: `rc-ask-indicator${q.isMultiSelect ? ' is-multi' : ''}` }),
-        el(
-          'span',
-          { className: 'rc-ask-option-text' },
-          isRec ? el('span', { className: 'rc-ask-rec-badge', text: '推荐' }) : null,
-          displayText
-        )
+        { 'data-option-id': optId, 'aria-pressed': selected ? 'true' : 'false', disabled: !interactive }
       );
-      optButtons.push(btn);
+      optButtons.push(optBtn);
     }
 
     return el(
-      'div',
-      { className: 'rc-ask-q' },
+      'div.rc-ask-q',
       el(
-        'div',
-        { className: 'rc-ask-q-head' },
-        el('span', { className: 'rc-ask-q-title', text: `${questions.length > 1 ? `${qIdx + 1}. ` : ''}${q.question}` }),
-        el('span', {
-          className: 'rc-pill',
-          'data-tone': q.isMultiSelect ? 'info' : 'neutral',
-          text: q.isMultiSelect ? '多选' : '单选',
-        })
+        'div.rc-ask-q-head',
+        el('span.rc-ask-q-title', `${questions.length > 1 ? `${qIdx + 1}. ` : ''}${q.question}`),
+        el('span.rc-pill', { 'data-tone': q.isMultiSelect ? 'info' : 'neutral' }, q.isMultiSelect ? '多选' : '单选')
       ),
-      el('div', { className: 'rc-ask-options' }, ...optButtons),
+      el('div.rc-ask-options', ...optButtons),
       writeInInput
     );
   });
 
-  let footerEl;
-  if (!canWrite) {
-    footerEl = el('div', {
-      className: 'rc-convo-meta',
-      text: '只读观察模式 (observe)：如需直接在手机端选择提交，请在电脑桌面端将此设备升为协作 (steer)。',
-    });
-  } else if (!hostAttached) {
-    footerEl = el('div', { className: 'rc-convo-meta', text: '宿主离线，暂无法提交回答' });
-  } else {
-    footerEl = el('div', { className: 'rc-waiting-actions' }, submitBtn, cancelBtn);
-  }
+  const footerEl = !canWrite
+    ? el('div.rc-convo-meta', '只读观察模式 (observe)：如需直接在手机端选择提交，请在电脑桌面端将此设备升为协作 (steer)。')
+    : !hostAttached
+      ? el('div.rc-convo-meta', '宿主离线，暂无法提交回答')
+      : el('div.rc-waiting-actions', submitBtn, cancelBtn);
 
   return el(
-    'div',
-    { className: 'rc-waiting-card rc-ask-card', 'data-waiting-hash': hash },
-    el(
-      'div',
-      { className: 'rc-waiting-head' },
-      el('span', { text: `❓ 请选择方案（${questions.length} 题）` }),
-      el('span', { className: 'rc-pill', 'data-tone': 'info', text: `step #${w.stepIndex ?? '?'}` })
-    ),
+    'div.rc-waiting-card.rc-ask-card',
+    { 'data-waiting-hash': hash },
+    el('div.rc-waiting-head', el('span', `❓ 请选择方案（${questions.length} 题）`), el('span.rc-pill', { 'data-tone': 'info' }, `step #${w.stepIndex ?? '?'}`)),
     ...questionNodes,
     footerEl
   );
 }
 
-export function renderWaitingCards(
-  waitingSteps,
-  { canWrite = false, hostAttached = false, busyHash = '', onApprove = null } = {}
-) {
+export function renderWaitingCards(waitingSteps, { canWrite = false, hostAttached = false, busyHash = '', onApprove = null } = {}) {
   if (!Array.isArray(waitingSteps) || waitingSteps.length === 0) return [];
   return waitingSteps.map((w) => {
     const hash = String(w.waitingStepHash || '');
@@ -196,63 +150,33 @@ export function renderWaitingCards(
       return renderAskQuestionCard(w, { canWrite, hostAttached, isBusy, onApprove });
     }
     const isPermission = !w.interactionCase || w.interactionCase === 'permission';
+    const hashTail = hash ? ` · hash:${hash.slice(0, 8)}` : '';
+    const dis = !hostAttached || isBusy || !hash;
 
-    let footerEl;
-    if (!canWrite) {
-      footerEl = el('div', {
-        className: 'rc-convo-meta',
-        text: `只读观察模式 (observe)：请在电脑桌面端点击 Allow Once / Deny，或在「AGY Studio 设置 → 远程控制」中一键升为协作 (steer) / 重新配对${hash ? ` · hash:${hash.slice(0, 8)}` : ''}`,
-      });
-    } else if (!isPermission) {
-      footerEl = el('div', {
-        className: 'rc-convo-meta',
-        text: `该交互类型 (${w.interactionCase}) 暂请在桌面端完成${hash ? ` · hash:${hash.slice(0, 8)}` : ''}`,
-      });
-    } else if (!hostAttached) {
-      footerEl = el(
-        'div',
-        { className: 'rc-waiting-actions' },
-        el('button', { type: 'button', className: 'rc-btn is-sm is-primary', disabled: true, text: '仅本次允许 (Allow Once)' }),
-        el('button', { type: 'button', className: 'rc-btn is-sm is-danger', disabled: true, text: '拒绝 (Deny)' }),
-        el('span', { className: 'rc-convo-meta', text: '宿主离线，无法提交审批' })
-      );
-    } else {
-      footerEl = el(
-        'div',
-        { className: 'rc-waiting-actions' },
-        el('button', {
-          type: 'button',
-          className: 'rc-btn is-sm is-primary',
-          disabled: isBusy || !hash,
-          text: isBusy ? '提交中…' : '仅本次允许 (Allow Once)',
-          onClick: () => onApprove?.(w, 'allow_once'),
-        }),
-        el('button', {
-          type: 'button',
-          className: 'rc-btn is-sm is-danger',
-          disabled: isBusy || !hash,
-          text: '拒绝 (Deny)',
-          onClick: () => onApprove?.(w, 'deny'),
-        }),
-        hash ? el('span', { className: 'rc-mono', text: `hash:${hash.slice(0, 8)}` }) : null
-      );
-    }
+    const footerEl = !canWrite
+      ? el('div.rc-convo-meta', `只读观察模式 (observe)：请在电脑桌面端点击 Allow Once / Deny，或在「AGY Studio 设置 → 远程控制」中一键升为协作 (steer) / 重新配对${hashTail}`)
+      : !isPermission
+        ? el('div.rc-convo-meta', `该交互类型 (${w.interactionCase}) 暂请在桌面端完成${hashTail}`)
+        : el(
+            'div.rc-waiting-actions',
+            btn('rc-btn is-sm is-primary', hostAttached && isBusy ? '提交中…' : '仅本次允许 (Allow Once)', hostAttached ? () => onApprove?.(w, 'allow_once') : null, { disabled: dis }),
+            btn('rc-btn is-sm is-danger', '拒绝 (Deny)', hostAttached ? () => onApprove?.(w, 'deny') : null, { disabled: dis }),
+            !hostAttached
+              ? el('span.rc-convo-meta', '宿主离线，无法提交审批')
+              : hash
+                ? el('span.rc-mono', `hash:${hash.slice(0, 8)}`)
+                : null
+          );
 
     return el(
-      'div',
-      { className: 'rc-waiting-card' },
+      'div.rc-waiting-card',
       el(
-        'div',
-        { className: 'rc-waiting-head' },
-        el('span', { text: `⏳ 等待审批 · ${w.toolName || w.interactionCase || '操作确认'}` }),
-        el('span', {
-          className: 'rc-pill',
-          'data-tone': 'warn',
-          text: `step #${w.stepIndex ?? '?'}`,
-        })
+        'div.rc-waiting-head',
+        el('span', `⏳ 等待审批 · ${w.toolName || w.interactionCase || '操作确认'}`),
+        el('span.rc-pill', { 'data-tone': 'warn' }, `step #${w.stepIndex ?? '?'}`)
       ),
-      w.commandLine ? el('pre', { className: 'rc-pre', text: String(w.commandLine) }) : null,
-      w.action ? el('div', { className: 'rc-mono', text: `动作: ${w.action}` }) : null,
+      w.commandLine ? el('pre.rc-pre', String(w.commandLine)) : null,
+      w.action ? el('div.rc-mono', `动作: ${w.action}`) : null,
       footerEl
     );
   });
@@ -324,34 +248,21 @@ export function renderErrorGroup(errBatch, { cid = '', groupKey = '' } = {}) {
     groupKey || `err:${firstIdx ?? 'x'}`,
     cid,
     el(
-      'summary',
-      { className: 'rc-error-group-sum' },
-      el(
-        'span',
-        { className: 'rc-error-sum-main' },
-        el('span', { className: 'rc-error-sum-text', text: headline }),
-        attempt ? el('span', { className: 'rc-pill rc-error-attempt', 'data-tone': 'danger', text: attempt }) : null
-      ),
-      el(
-        'span',
-        { className: 'rc-error-sum-meta' },
-        timeSpan ? el('span', { className: 'rc-error-sum-time', text: timeSpan }) : null,
-        el('span', { className: 'rc-error-chevron', text: '▸' })
-      )
+      'summary.rc-error-group-sum',
+      el('span.rc-error-sum-main', el('span.rc-error-sum-text', headline), attempt ? el('span.rc-pill.rc-error-attempt', { 'data-tone': 'danger' }, attempt) : null),
+      el('span.rc-error-sum-meta', timeSpan ? el('span.rc-error-sum-time', timeSpan) : null, el('span.rc-error-chevron', '▸'))
     ),
-    () => {
-      const body = el('div', { className: 'rc-error-group-body' });
-      for (const s of errBatch) {
-        const ts = formatTime(s?.createdAt);
-        const raw = extractErrorStepText(s) || '（错误详情未记录，无可用堆栈或消息文本）';
-        body.appendChild(
-          el('div', { className: 'rc-error-entry' },
-            el('div', { className: 'rc-error-entry-meta' }, el('span', { text: `#${s?.idx ?? '?'}` }), ts ? el('span', { text: ts }) : null),
-            el('pre', { className: 'rc-pre', text: raw })
-          )
-        );
-      }
-      return body;
-    }
+    () =>
+      el(
+        'div.rc-error-group-body',
+        ...errBatch.map((s) => {
+          const ts = formatTime(s?.createdAt);
+          return el(
+            'div.rc-error-entry',
+            el('div.rc-error-entry-meta', el('span', `#${s?.idx ?? '?'}`), ts ? el('span', ts) : null),
+            el('pre.rc-pre', extractErrorStepText(s) || '（错误详情未记录，无可用堆栈或消息文本）')
+          );
+        })
+      )
   );
 }

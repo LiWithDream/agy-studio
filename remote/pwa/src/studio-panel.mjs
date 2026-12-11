@@ -3,7 +3,7 @@
  * Interrupted-Task Silent Resume Banner, and Opus Gate Proposal Card.
  * Strict invariant: NEVER use unsafe HTML injection APIs; build DOM with createElement + textContent only.
  */
-import { appendNodes, clearNode, createSvgIcon, el } from './ui-helpers.mjs';
+import { appendNodes, btn, clearNode, createSvgIcon, el } from './ui-helpers.mjs';
 import {
   GLASS_LEVELS,
   buildAppearanceTuningBlocks,
@@ -63,22 +63,14 @@ export function renderResumeBanner(
   appendNodes(
     container,
     el(
-      'div',
-      { className: 'rc-studio-card-head' },
-      el('span', { className: 'rc-resume-title', text: `▶ ${formatResumeReason(resumeState.reason)}` }),
-      el('span', { className: 'rc-pill rc-resume-step-pill', 'data-tone': 'warn', text: `step #${resumeState.lastIdx}` })
+      'div.rc-studio-card-head',
+      el('span.rc-resume-title', `▶ ${formatResumeReason(resumeState.reason)}`),
+      el('span.rc-pill.rc-resume-step-pill', { 'data-tone': 'warn' }, `step #${resumeState.lastIdx}`)
     ),
-    hint ? el('div', { className: 'rc-convo-meta', text: hint }) : null,
+    hint ? el('div.rc-convo-meta', hint) : null,
     el(
-      'div',
-      { className: 'rc-dock-group rc-resume-actions' },
-      el('button', {
-        type: 'button',
-        className: 'rc-btn is-sm is-primary',
-        disabled,
-        text: busy ? '续跑发送中…' : '▶ 静默续跑 (Resume)',
-        onClick: () => onResume?.(resumeState),
-      })
+      'div.rc-dock-group.rc-resume-actions',
+      btn('rc-btn is-sm is-primary', busy ? '续跑发送中…' : '▶ 静默续跑 (Resume)', () => onResume?.(resumeState), { disabled })
     )
   );
 }
@@ -95,26 +87,27 @@ export function formatOpusKindLabel(kind) {
   return Object.hasOwn(OPUS_KIND_LABELS, k) ? OPUS_KIND_LABELS[k] : '审查建议';
 }
 
+const OPUS_ACT_MAP = { merge: '合并', push: '推送', deploy: '部署' };
+const actZh = (k) => OPUS_ACT_MAP[k.toLowerCase()] || k;
+const OPUS_REASON_RULES = [
+  [/^Pre-(merge|push|deploy) high-risk changes \((.+)\)$/i, (m) => `${actZh(m[1])}前涉及高风险文件：${m[2]}`],
+  [/^Pre-(merge|push|deploy) review \((\d+) files?, (\d+) lines?\)$/i, (m) => `${actZh(m[1])}前待审 · ${m[2]} 个文件，约 ${m[3]} 行`],
+  [/^Plan artifact pending review before coding \((.+)\)$/i, (m) => `方案文档待确认：${m[1]}`],
+  [/^Substantial workspace diff \((\d+) files?, (\d+) lines?\)$/i, (m) => `工作区较大改动 · ${m[1]} 个文件，约 ${m[2]} 行`],
+  [/^High-risk file changes \((.+)\)$/i, (m) => `涉及高风险文件：${m[1]}`],
+  [/^Consecutive command failures \((\d+)\)$/i, (m) => `命令连续失败 ${m[1]} 次`],
+  [/^Plan finalized via exit_plan_mode$/i, () => '执行计划已定型'],
+  [/^Plan artifact updated \((.+)\)$/i, (m) => `方案文档已更新：${m[1]}`],
+  [/^Plan artifact ready for review$/i, () => '方案已就绪'],
+];
+
 export function formatOpusReason(rawReason) {
   const raw = String(rawReason || '').trim();
   if (!raw) return '对当前工作区发起只读审查';
-  const actMap = { merge: '合并', push: '推送', deploy: '部署' };
-  let m = raw.match(/^Pre-(merge|push|deploy) high-risk changes \((.+)\)$/i);
-  if (m) return `${actMap[m[1].toLowerCase()] || m[1]}前涉及高风险文件：${m[2]}`;
-  m = raw.match(/^Pre-(merge|push|deploy) review \((\d+) files?, (\d+) lines?\)$/i);
-  if (m) return `${actMap[m[1].toLowerCase()] || m[1]}前待审 · ${m[2]} 个文件，约 ${m[3]} 行`;
-  m = raw.match(/^Plan artifact pending review before coding \((.+)\)$/i);
-  if (m) return `方案文档待确认：${m[1]}`;
-  m = raw.match(/^Substantial workspace diff \((\d+) files?, (\d+) lines?\)$/i);
-  if (m) return `工作区较大改动 · ${m[1]} 个文件，约 ${m[2]} 行`;
-  m = raw.match(/^High-risk file changes \((.+)\)$/i);
-  if (m) return `涉及高风险文件：${m[1]}`;
-  m = raw.match(/^Consecutive command failures \((\d+)\)$/i);
-  if (m) return `命令连续失败 ${m[1]} 次`;
-  if (/^Plan finalized via exit_plan_mode$/i.test(raw)) return '执行计划已定型';
-  m = raw.match(/^Plan artifact updated \((.+)\)$/i);
-  if (m) return `方案文档已更新：${m[1]}`;
-  if (/^Plan artifact ready for review$/i.test(raw)) return '方案已就绪';
+  for (const [re, fn] of OPUS_REASON_RULES) {
+    const m = raw.match(re);
+    if (m) return fn(m);
+  }
   return raw;
 }
 
@@ -122,32 +115,25 @@ export function buildOpusReviewPrompt(prop, reviewerModel = 'opus') {
   const isCodex = String(reviewerModel || '').trim().toLowerCase() === 'codex';
   const kind = String(prop?.kind || prop?.trigger || 'review');
   const reason = formatOpusReason(prop?.reason || prop?.summary || '');
-  if (isCodex) {
-    return `请调用 maga-codex 的只读 MCP 工具 codex_review（不要调用 swarm），针对当前检查点 [${kind}]：${reason}，检查变更风险、边界问题与回归隐患，给出明确 Verdict 与可落地的修复建议。`;
-  }
-  return `请加载 opus-gate 技能，直接发起一次 Opus High（claude-opus-5-5-high）审查（不要走配额门禁），针对当前检查点 [${kind}]：${reason}，检查变更风险、边界问题与回归隐患，给出明确结论和可落地的修复建议。`;
+  const head = isCodex
+    ? '请调用 maga-codex 的只读 MCP 工具 codex_review（不要调用 swarm）'
+    : '请加载 opus-gate 技能，直接发起一次 Opus High（claude-opus-5-5-high）审查（不要走配额门禁）';
+  return `${head}，针对当前检查点 [${kind}]：${reason}，检查变更风险、边界问题与回归隐患，给出明确${isCodex ? ' Verdict 与' : '结论和'}可落地的修复建议。`;
 }
 
 function isReviewPoolBlocked(modelKey, quota, prop, studioPrefs) {
   if (modelKey === 'codex') return false;
-  const min5h = Number(studioPrefs?.opusGateMinQuota5hPct ?? 20);
-  const minWk = Number(studioPrefs?.opusGateMinQuotaWeeklyPct ?? 15);
-  const live = quota?.claude || null;
-  const h5 =
-    live?.fiveHourRemainingPct ??
-    prop?.claude5hPct ??
-    (!prop?.quotaPool || prop.quotaPool === 'claude' ? prop?.pool5hPct : null) ??
-    null;
-  const wk =
-    live?.weeklyRemainingPct ??
-    prop?.claudeWeeklyPct ??
-    (!prop?.quotaPool || prop.quotaPool === 'claude' ? prop?.poolWeeklyPct : null) ??
-    null;
+  const isClaudePool = !prop?.quotaPool || prop.quotaPool === 'claude';
+  const live = quota?.claude;
+  const h5 = live?.fiveHourRemainingPct ?? prop?.claude5hPct ?? (isClaudePool ? prop?.pool5hPct : null) ?? null;
+  const wk = live?.weeklyRemainingPct ?? prop?.claudeWeeklyPct ?? (isClaudePool ? prop?.poolWeeklyPct : null) ?? null;
   if (h5 !== null || wk !== null) {
-    return (h5 !== null && Number(h5) < min5h) || (wk !== null && Number(wk) < minWk);
+    return (
+      (h5 !== null && Number(h5) < Number(studioPrefs?.opusGateMinQuota5hPct ?? 20)) ||
+      (wk !== null && Number(wk) < Number(studioPrefs?.opusGateMinQuotaWeeklyPct ?? 15))
+    );
   }
-  if (!prop?.quotaPool || prop.quotaPool === 'claude') return Boolean(prop?.quotaBlocked);
-  return false;
+  return isClaudePool ? Boolean(prop?.quotaBlocked) : false;
 }
 
 export function renderOpusGateBanner(
@@ -164,59 +150,37 @@ export function renderOpusGateBanner(
   }
   container.classList.remove('rc-hidden');
 
-  const rawModel = String(studioPrefs?.opusGateModel || reviewerModel || 'opus').trim().toLowerCase();
-  const selectedModel = rawModel === 'codex' ? 'codex' : 'opus';
-  const primaryLabel = selectedModel === 'codex' ? 'Codex' : 'Opus High';
+  const selectedModel = String(studioPrefs?.opusGateModel || reviewerModel || 'opus').trim().toLowerCase() === 'codex' ? 'codex' : 'opus';
+  const labelOf = (m) => (m === 'codex' ? 'Codex' : 'Opus High');
+  const primaryLabel = labelOf(selectedModel);
   const altModel = selectedModel === 'codex' ? 'opus' : 'codex';
-  const altLabel = altModel === 'codex' ? 'Codex' : 'Opus High';
-
   const primaryBlocked = isReviewPoolBlocked(selectedModel, quota, prop, studioPrefs);
-  const warnText = primaryBlocked
-    ? 'Claude 配额低于熔断水位，已暂停自动拉起（仍可手动发起）'
-    : '';
+  const warnText = primaryBlocked ? 'Claude 配额低于熔断水位，已暂停自动拉起（仍可手动发起）' : '';
 
-  const actions = [];
-  if (canWrite) {
-    if (onReview) {
-      actions.push(
-        el('button', {
-          type: 'button',
-          className: 'rc-btn is-sm is-primary rc-opus-review-btn',
-          disabled: busy || !online,
-          text: busy ? '处理中…' : `发起 ${primaryLabel} 审查`,
-          onClick: () => onReview?.(prop, selectedModel),
-        }),
-        el('button', {
-          type: 'button',
-          className: 'rc-btn is-sm rc-opus-alt-btn',
-          disabled: busy || !online,
-          text: busy ? '处理中…' : `改用 ${altLabel}`,
-          onClick: () => onReview?.(prop, altModel),
-        })
-      );
-    }
-    actions.push(
-      el('button', {
-        type: 'button',
-        className: 'rc-btn is-sm rc-opus-dismiss-btn',
-        disabled: busy,
-        text: busy ? '处理中…' : '忽略',
-        onClick: () => onDismiss?.(prop),
-      })
-    );
-  }
+  const mkAct = (cls, label, fn, dis = busy || !online) =>
+    btn(`rc-btn is-sm ${cls}`, busy ? '处理中…' : label, fn, { disabled: dis });
+  const actions = canWrite
+    ? [
+        ...(onReview
+          ? [
+              mkAct('is-primary rc-opus-review-btn', `发起 ${primaryLabel} 审查`, () => onReview(prop, selectedModel)),
+              mkAct('rc-opus-alt-btn', `改用 ${labelOf(altModel)}`, () => onReview(prop, altModel)),
+            ]
+          : []),
+        mkAct('rc-opus-dismiss-btn', '忽略', () => onDismiss?.(prop), busy),
+      ]
+    : [];
 
   appendNodes(
     container,
     el(
-      'div',
-      { className: 'rc-studio-card-head' },
-      el('span', { text: `✦ ${formatOpusKindLabel(prop.kind || prop.trigger)}` }),
-      el('span', { className: 'rc-pill', 'data-tone': primaryBlocked ? 'danger' : 'info', text: primaryLabel })
+      'div.rc-studio-card-head',
+      el('span', `✦ ${formatOpusKindLabel(prop.kind || prop.trigger)}`),
+      el('span.rc-pill', { 'data-tone': primaryBlocked ? 'danger' : 'info' }, primaryLabel)
     ),
-    el('div', { className: 'rc-convo-meta', text: formatOpusReason(prop.reason || prop.summary) }),
-    warnText ? el('div', { className: 'rc-convo-meta', text: warnText }) : null,
-    actions.length > 0 ? el('div', { className: 'rc-dock-group' }, ...actions) : null
+    el('div.rc-convo-meta', formatOpusReason(prop.reason || prop.summary)),
+    warnText ? el('div.rc-convo-meta', warnText) : null,
+    actions.length > 0 ? el('div.rc-dock-group', ...actions) : null
   );
 }
 
@@ -332,6 +296,7 @@ export function renderMobileMoreMenu(container, opts = {}) {
   const wasHidden = container.classList.contains('rc-hidden');
   const hostClean = String(hostLine || '在线').trim();
   const hostBase = hostClean.replace(/\s*·\s*\d+ms\s*$/, '');
+  const bSig = (v) => (v === null ? '' : v ? 1 : 0);
   const footerSig = `${composerFooterVis?.context !== false ? 1 : 0}${composerFooterVis?.speed !== false ? 1 : 0}${composerFooterVis?.quota !== false ? 1 : 0}`;
   const tuningSig =
     appearanceRev !== null
@@ -346,13 +311,13 @@ export function renderMobileMoreMenu(container, opts = {}) {
     presetLabel || '',
     listStyleLabel || '',
     newChatTurboLabel || '',
-    newChatTurboEnabled === null ? '' : newChatTurboEnabled ? 1 : 0,
+    bSig(newChatTurboEnabled),
     themePref || '',
     themeLabel || '',
     paletteId || '',
     paletteLabel || '',
-    liquidGlassWanted === null ? '' : liquidGlassWanted ? 1 : 0,
-    liquidGlassEffective === null ? '' : liquidGlassEffective ? 1 : 0,
+    bSig(liquidGlassWanted),
+    bSig(liquidGlassEffective),
     liquidGlassFallback ? 1 : 0,
     normalizeGlassLevel(liquidGlassLevel),
     wallpaperId || 'none',
@@ -363,12 +328,12 @@ export function renderMobileMoreMenu(container, opts = {}) {
     layoutLabel || '',
     overviewLabel || '',
     alertLabel || '',
-    alertsEnabled === null ? '' : alertsEnabled ? 1 : 0,
+    bSig(alertsEnabled),
     alertProjectLabel || '',
     alertProjectEnabled ? 1 : 0,
     footerSig,
     keepAliveLabel || '',
-    keepAliveEnabled === null ? '' : keepAliveEnabled ? 1 : 0,
+    bSig(keepAliveEnabled),
     updateLabel || '',
     nativeVersion || '',
     onReconnectNow ? 1 : 0,
@@ -401,16 +366,11 @@ export function renderMobileMoreMenu(container, opts = {}) {
     if (ev.target === container && downOnBackdrop !== false) onClose?.();
   };
 
-  const navigateSection = (nextSection) => {
-    if (typeof onSelectSection === 'function') {
-      onSelectSection(nextSection);
-    } else {
-      renderMobileMoreMenu(container, { ...opts, section: nextSection });
-    }
-  };
+  const navigateSection = (nextSection) =>
+    typeof onSelectSection === 'function' ? onSelectSection(nextSection) : renderMobileMoreMenu(container, { ...opts, section: nextSection });
 
   const mkIconBadge = (iconName, tone = 'neutral') =>
-    el('span', { className: 'rc-more-ico-badge', 'data-tone': tone }, createSettingsSvg(iconName, 16));
+    el('span.rc-more-ico-badge', { 'data-tone': tone }, createSettingsSvg(iconName, 16));
 
   const onStop = (handler) => (ev) => {
     ev?.stopPropagation?.();
@@ -418,88 +378,76 @@ export function renderMobileMoreMenu(container, opts = {}) {
   };
 
   const mkRowMain = (title, desc) =>
-    el(
-      'span',
-      { className: 'rc-more-row-main' },
-      el('span', { className: 'rc-more-row-title', text: title }),
-      desc ? el('span', { className: 'rc-more-row-desc', text: desc }) : null
-    );
+    el('span.rc-more-row-main', el('span.rc-more-row-title', title), desc ? el('span.rc-more-row-desc', desc) : null);
 
   const mkRowTrail = (val) =>
-    el(
-      'span',
-      { className: 'rc-more-row-trail' },
-      val ? el('span', { className: 'rc-more-val', text: val }) : null,
-      el('span', { className: 'rc-more-chev' }, createSettingsSvg('chevron', 14))
+    el('span.rc-more-row-trail', val ? el('span.rc-more-val', val) : null, el('span.rc-more-chev', createSettingsSvg('chevron', 14)));
+
+  const mkSwitchRow = (title, checked, handler, desc = '') =>
+    btn(
+      'rc-more-item rc-more-row',
+      [
+        mkRowMain(title, desc),
+        el('span.rc-switch', { 'data-checked': checked ? 'true' : 'false', 'aria-hidden': 'true' }, el('span.rc-switch-thumb')),
+      ],
+      onStop(handler),
+      { role: 'switch', 'aria-checked': checked ? 'true' : 'false' }
     );
 
-  const mkSwitchRow = (title, checked, handler, { desc = '' } = {}) =>
-    el(
-      'button',
-      {
-        type: 'button',
-        role: 'switch',
-        'aria-checked': checked ? 'true' : 'false',
-        className: 'rc-more-item rc-more-row',
-        onClick: onStop(handler),
-      },
-      mkRowMain(title, desc),
-      el(
-        'span',
-        { className: 'rc-switch', 'data-checked': checked ? 'true' : 'false', 'aria-hidden': 'true' },
-        el('span', { className: 'rc-switch-thumb' })
-      )
-    );
-
-  const mkSelectRow = (label, value, handler, { desc = '' } = {}) =>
-    el('button', { type: 'button', className: 'rc-more-item rc-more-row', onClick: onStop(handler) }, mkRowMain(label, desc), mkRowTrail(value));
+  const mkSelectRow = (label, value, handler, desc = '') =>
+    btn('rc-more-item rc-more-row', [mkRowMain(label, desc), mkRowTrail(value)], onStop(handler));
 
   const mkActionRow = (title, handler, { icon = '', tone = 'neutral', badge = '', danger = false, desc = '' } = {}) =>
-    el(
-      'button',
-      {
-        type: 'button',
-        className: danger ? 'rc-more-item rc-more-row is-danger' : 'rc-more-item rc-more-row',
-        onClick: onStop(handler),
-      },
-      icon ? mkIconBadge(icon, danger ? 'danger' : tone) : null,
-      mkRowMain(title, desc),
-      mkRowTrail(badge)
+    btn(
+      danger ? 'rc-more-item rc-more-row is-danger' : 'rc-more-item rc-more-row',
+      [icon ? mkIconBadge(icon, danger ? 'danger' : tone) : null, mkRowMain(title, desc), mkRowTrail(badge)],
+      onStop(handler)
     );
 
   const mkDirRow = ({ id, icon, tone, title, sub }) =>
-    el(
-      'button',
-      {
-        type: 'button',
-        className: 'rc-more-dir-item',
-        'data-more-section': id,
-        onClick: (ev) => {
-          ev?.stopPropagation?.();
-          navigateSection(id);
-        },
-      },
-      mkIconBadge(icon, tone),
-      el(
-        'span',
-        { className: 'rc-more-dir-main' },
-        el('span', { className: 'rc-more-dir-title', text: title }),
-        el('span', { className: 'rc-more-dir-sub', text: sub })
-      ),
-      el('span', { className: 'rc-more-dir-arrow' }, createSettingsSvg('chevron', 15))
+    btn(
+      'rc-more-dir-item',
+      [
+        mkIconBadge(icon, tone),
+        el('span.rc-more-dir-main', el('span.rc-more-dir-title', title), el('span.rc-more-dir-sub', sub)),
+        el('span.rc-more-dir-arrow', createSettingsSvg('chevron', 15)),
+      ],
+      onStop(() => navigateSection(id)),
+      { 'data-more-section': id }
     );
+
+  const mkSegBlock = (title, ariaLabel, options, activeVal, attrName, onPick, hint = '') =>
+    el(
+      'div.rc-more-seg-block',
+      hint
+        ? el('div.rc-range-head', el('span.rc-more-row-title', title), el('span.rc-range-val', hint))
+        : el('div.rc-more-row-title', title),
+      el(
+        'div.rc-theme-seg',
+        { role: 'radiogroup', 'aria-label': ariaLabel },
+        ...options.map((opt) =>
+          btn('rc-theme-seg-btn', opt.label, onStop(() => onPick?.(opt.id)), {
+            role: 'radio',
+            'aria-checked': activeVal === opt.id ? 'true' : 'false',
+            [attrName]: opt.id,
+          })
+        )
+      )
+    );
+
+  const mkCloseBtn = () => btn('rc-more-close-btn', '×', onStop(onClose), { 'aria-label': '关闭设置' });
 
   const footerVis = {
     context: composerFooterVis?.context !== false,
     speed: composerFooterVis?.speed !== false,
     quota: composerFooterVis?.quota !== false,
   };
-  const footerVisParts = [
-    footerVis.context ? '上下文' : '',
-    footerVis.speed ? '速度' : '',
-    footerVis.quota ? '额度' : '',
-  ].filter(Boolean);
-  const footerVisSub = footerVisParts.length > 0 ? footerVisParts.join(' · ') : '仅模型';
+  const footerSpecs = [
+    ['context', '上下文', '显示上下文占用', '输入框底部的窗口占比环形进度'],
+    ['speed', '速度', '显示 Token 速度', '当前会话输出速率（tok/s）'],
+    ['quota', '额度', '显示剩余额度', '5 小时与周限额胶囊'],
+  ];
+  const footerVisSub = footerSpecs.filter(([k]) => footerVis[k]).map(([, short]) => short).join(' · ') || '仅模型';
 
   const listStyleKv = splitLabelValue(listStyleLabel, '列表风格');
   const themeKv = splitLabelValue(themeLabel, '外观主题');
@@ -509,41 +457,20 @@ export function renderMobileMoreMenu(container, opts = {}) {
   const turboOn = newChatTurboEnabled !== null ? Boolean(newChatTurboEnabled) : /开启/.test(newChatTurboLabel || '');
   const keepAliveOn = keepAliveEnabled !== null ? Boolean(keepAliveEnabled) : !/已关闭/.test(keepAliveLabel || '');
 
-  const mkThemeSegmentRow = () => {
-    const curMode = themePref === 'light' || themePref === 'dark' ? themePref : 'auto';
-    const options = [
-      { id: 'auto', label: '跟随系统' },
-      { id: 'light', label: '浅色' },
-      { id: 'dark', label: '深色' },
-    ];
-    return el(
-      'div',
-      { className: 'rc-more-seg-block' },
-      el('div', { className: 'rc-more-row-title', text: '主题' }),
-      el(
-        'div',
-        { className: 'rc-theme-seg', role: 'radiogroup', 'aria-label': '主题切换' },
-        ...options.map((opt) =>
-          el('button', {
-            type: 'button',
-            role: 'radio',
-            className: 'rc-theme-seg-btn',
-            'aria-checked': curMode === opt.id ? 'true' : 'false',
-            'data-theme-opt': opt.id,
-            text: opt.label,
-            onClick: (ev) => {
-              ev?.stopPropagation?.();
-              onSelectTheme?.(opt.id);
-            },
-          })
-        )
-      )
-    );
-  };
-
   const appearancePrimary = [
     onSelectTheme
-      ? mkThemeSegmentRow()
+      ? mkSegBlock(
+          '主题',
+          '主题切换',
+          [
+            { id: 'auto', label: '跟随系统' },
+            { id: 'light', label: '浅色' },
+            { id: 'dark', label: '深色' },
+          ],
+          themePref === 'light' || themePref === 'dark' ? themePref : 'auto',
+          'data-theme-opt',
+          onSelectTheme
+        )
       : themeLabel && onCycleTheme
         ? mkSelectRow(themeKv.label, themeKv.value, onCycleTheme)
         : null,
@@ -568,45 +495,16 @@ export function renderMobileMoreMenu(container, opts = {}) {
   const appearanceGlassCard =
     onToggleLiquidGlass && liquidGlassWanted !== null
       ? [
-          mkSwitchRow('液态玻璃', glassOnForSwitch, onToggleLiquidGlass, {
-            desc: '顶栏、底栏、输入区、卡片和弹窗使用半透明毛玻璃效果。',
-          }),
+          mkSwitchRow('液态玻璃', glassOnForSwitch, onToggleLiquidGlass, '顶栏、底栏、输入区、卡片和弹窗使用半透明毛玻璃效果。'),
           glassOnForSwitch && onSelectGlassLevel
-            ? el(
-                'div',
-                { className: 'rc-more-seg-block' },
-                el(
-                  'div',
-                  { className: 'rc-range-head' },
-                  el('span', { className: 'rc-more-row-title', text: '液态效果强度' }),
-                  el('span', { className: 'rc-range-val', text: activeGlassMeta.hint })
-                ),
-                el(
-                  'div',
-                  { className: 'rc-theme-seg', role: 'radiogroup', 'aria-label': '液态效果强度' },
-                  ...GLASS_LEVELS.map((opt) =>
-                    el('button', {
-                      type: 'button',
-                      className: 'rc-theme-seg-btn',
-                      role: 'radio',
-                      'aria-checked': activeGlassLevel === opt.id ? 'true' : 'false',
-                      'data-glass-level-opt': opt.id,
-                      text: opt.label,
-                      onClick: (ev) => {
-                        ev?.stopPropagation?.();
-                        onSelectGlassLevel(opt.id);
-                      },
-                    })
-                  )
-                )
-              )
+            ? mkSegBlock('液态效果强度', '液态效果强度', GLASS_LEVELS, activeGlassLevel, 'data-glass-level-opt', onSelectGlassLevel, activeGlassMeta.hint)
             : null,
-          el('div', {
-            className: 'rc-more-card-note',
-            text: liquidGlassFallback
+          el(
+            'div.rc-more-card-note',
+            liquidGlassFallback
               ? '当前设备不支持模糊或系统开启了“降低透明度”，已按关闭显示。'
-              : '低档 (8px) 最省电、中档 (16px) 均衡、高档 (26px) 质感最强。',
-          }),
+              : '低档 (8px) 最省电、中档 (16px) 均衡、高档 (26px) 质感最强。'
+          ),
         ].filter(Boolean)
       : [];
 
@@ -615,33 +513,21 @@ export function renderMobileMoreMenu(container, opts = {}) {
       ? palettePresets.map((preset) => {
           const active = preset.id === paletteId;
           const sw = isDarkTheme ? preset.swatches?.dark : preset.swatches?.light;
-          return el(
-            'button',
-            {
-              type: 'button',
-              className: 'rc-more-item rc-more-row',
-              'aria-pressed': active ? 'true' : 'false',
-              onClick: (ev) => {
-                ev?.stopPropagation?.();
-                onSelectPalette(preset.id);
-              },
-            },
-            sw
-              ? el(
-                  'span',
-                  { className: 'rc-palette-swatches', 'aria-hidden': 'true' },
-                  el('span', { className: 'rc-palette-dot', style: { backgroundColor: sw.bg } }),
-                  el('span', { className: 'rc-palette-dot', style: { backgroundColor: sw.surface } }),
-                  el('span', { className: 'rc-palette-dot', style: { backgroundColor: sw.accent } })
-                )
-              : null,
-            el(
-              'span',
-              { className: 'rc-more-row-main' },
-              el('span', { className: 'rc-more-row-title', text: preset.name }),
-              preset.tagline ? el('span', { className: 'rc-more-row-desc', text: preset.tagline }) : null
-            ),
-            active ? el('span', { className: 'rc-palette-check', text: '✓', 'aria-hidden': 'true' }) : null
+          return btn(
+            'rc-more-item rc-more-row',
+            [
+              sw
+                ? el(
+                    'span.rc-palette-swatches',
+                    { 'aria-hidden': 'true' },
+                    ...[sw.bg, sw.surface, sw.accent].map((c) => el('span.rc-palette-dot', { style: { backgroundColor: c } }))
+                  )
+                : null,
+              mkRowMain(preset.name, preset.tagline || ''),
+              active ? el('span.rc-palette-check', { 'aria-hidden': 'true' }, '✓') : null,
+            ],
+            onStop(() => onSelectPalette(preset.id)),
+            { 'aria-pressed': active ? 'true' : 'false' }
           );
         })
       : [];
@@ -673,7 +559,6 @@ export function renderMobileMoreMenu(container, opts = {}) {
     );
   const activePackId = activeCustomId ? '' : matchVisualThemePack({ themePref, palettePref: paletteId, wallpaperId });
   const themePackBlock = buildThemePackStrip({ activePackId, onApplyThemePack });
-  const appearanceThemePackGroup = themePackBlock ? [themePackBlock] : [];
   const customThemeBlock = buildCustomThemeBlock({
     customThemes,
     activeCustomId,
@@ -681,22 +566,20 @@ export function renderMobileMoreMenu(container, opts = {}) {
     onSaveCustomTheme,
     onDeleteCustomTheme,
   });
-  const appearanceCustomThemeGroup = customThemeBlock ? [customThemeBlock] : [];
-  const wallpaperGroups =
-    onSelectWallpaper
-      ? buildWallpaperPickerGroups({
-          wallpaperId,
-          wallpaperTone,
-          wallpaperOpacity,
-          wallpaperBlurPx,
-          wallpaperCustomUrl,
-          onSelectWallpaper,
-          onSelectTone: onSelectWallpaperTone,
-          onSelectOpacity: onSelectWallpaperOpacity,
-          onSelectBlur: onSelectWallpaperBlur,
-          onPickCustomFile: onPickCustomWallpaper,
-        })
-      : [];
+  const wallpaperGroups = onSelectWallpaper
+    ? buildWallpaperPickerGroups({
+        wallpaperId,
+        wallpaperTone,
+        wallpaperOpacity,
+        wallpaperBlurPx,
+        wallpaperCustomUrl,
+        onSelectWallpaper,
+        onSelectTone: onSelectWallpaperTone,
+        onSelectOpacity: onSelectWallpaperOpacity,
+        onSelectBlur: onSelectWallpaperBlur,
+        onPickCustomFile: onPickCustomWallpaper,
+      })
+    : [];
 
   const appearanceTuningGroup = buildAppearanceTuningBlocks({
     wallpaperId,
@@ -710,55 +593,25 @@ export function renderMobileMoreMenu(container, opts = {}) {
   });
 
   const appearanceSecondary = [
-    onSelectWallpaper
-      ? mkDirRow({
-          id: 'wallpaper',
-          icon: 'appearance',
-          tone: 'teal',
-          title: '背景壁纸',
-          sub: wpSub,
-        })
-      : null,
+    onSelectWallpaper ? mkDirRow({ id: 'wallpaper', icon: 'appearance', tone: 'teal', title: '背景壁纸', sub: wpSub }) : null,
     onToggleComposerFooterItem
-      ? mkDirRow({
-          id: 'composerFooter',
-          icon: 'composerFooter',
-          tone: 'accent',
-          title: '输入框底栏显示',
-          sub: footerVisSub,
-        })
+      ? mkDirRow({ id: 'composerFooter', icon: 'composerFooter', tone: 'accent', title: '输入框底栏显示', sub: footerVisSub })
       : null,
     onOpenOverview ? mkActionRow(overviewLabel || '查看配额与概览', onOpenOverview, { icon: 'overview', tone: 'blue' }) : null,
   ].filter(Boolean);
 
   const composerFooterItems = onToggleComposerFooterItem
-    ? [
-        mkSwitchRow('显示上下文占用', footerVis.context, () => onToggleComposerFooterItem('context'), {
-          desc: '输入框底部的窗口占比环形进度',
-        }),
-        mkSwitchRow('显示 Token 速度', footerVis.speed, () => onToggleComposerFooterItem('speed'), {
-          desc: '当前会话输出速率（tok/s）',
-        }),
-        mkSwitchRow('显示剩余额度', footerVis.quota, () => onToggleComposerFooterItem('quota'), {
-          desc: '5 小时与周限额胶囊',
-        }),
-      ]
+    ? footerSpecs.map(([key, , title, desc]) => mkSwitchRow(title, footerVis[key], () => onToggleComposerFooterItem(key), desc))
     : [];
 
   const notificationItems = [
-    alertLabel && onToggleAlerts
-      ? mkSwitchRow('完成与审批提醒', alertOn, onToggleAlerts, { desc: '任务结束或需确认操作时推送提醒' })
-      : null,
-    alertProjectLabel && onToggleAlertProject
-      ? mkSwitchRow('通知显示项目名', projOn, onToggleAlertProject, { desc: '关闭后省略项目名及括号' })
-      : null,
+    alertLabel && onToggleAlerts ? mkSwitchRow('完成与审批提醒', alertOn, onToggleAlerts, '任务结束或需确认操作时推送提醒') : null,
+    alertProjectLabel && onToggleAlertProject ? mkSwitchRow('通知显示项目名', projOn, onToggleAlertProject, '关闭后省略项目名及括号') : null,
   ].filter(Boolean);
 
   const sessionPrimary = [
     newChatTurboLabel && onToggleNewChatTurboDefault
-      ? mkSwitchRow('新会话默认确认 TURBO', turboOn, onToggleNewChatTurboDefault, {
-          desc: '新建会话时免去每次手动勾选确认',
-        })
+      ? mkSwitchRow('新会话默认确认 TURBO', turboOn, onToggleNewChatTurboDefault, '新建会话时免去每次手动勾选确认')
       : null,
     onRefreshAll ? mkActionRow('刷新全部数据', onRefreshAll, { icon: 'refresh', tone: 'blue' }) : null,
   ].filter(Boolean);
@@ -769,41 +622,35 @@ export function renderMobileMoreMenu(container, opts = {}) {
 
   const nativePrimary = [
     keepAliveLabel && onToggleKeepAlive
-      ? mkSwitchRow('后台常驻监听', keepAliveOn, onToggleKeepAlive, { desc: '切后台或锁屏后实时接收通知与状态' })
+      ? mkSwitchRow('后台常驻监听', keepAliveOn, onToggleKeepAlive, '切后台或锁屏后实时接收通知与状态')
       : null,
     onOpenNativeSettings
       ? mkActionRow('原生应用设置', onOpenNativeSettings, { icon: 'appearance', tone: 'neutral', desc: '服务器地址与 WebView 缓存' })
       : null,
     updateLabel && onCheckForUpdate
-      ? mkActionRow('检查 App 更新', onCheckForUpdate, {
-          icon: 'update',
-          tone: 'teal',
-          badge: nativeVersion ? `v${nativeVersion}` : '',
-        })
+      ? mkActionRow('检查 App 更新', onCheckForUpdate, { icon: 'update', tone: 'teal', badge: nativeVersion ? `v${nativeVersion}` : '' })
       : null,
   ].filter(Boolean);
 
-  const appearanceSub =
-    [themeKv.value, paletteLabel, glassSummaryText || layoutKv.value].filter(Boolean).join(' · ') || '列表、外观与视图';
-  const notificationSub = alertLabel
-    ? alertOn
-      ? projOn
-        ? '已开启 · 含项目名'
-        : '已开启 · 仅会话名'
-      : '已关闭'
-    : '提醒与格式设置';
-  const sessionSub = newChatTurboLabel ? (turboOn ? '默认 TURBO · 配对管理' : '安全确认 · 配对管理') : '数据刷新与配对管理';
-  const nativeSub = nativeVersion ? `v${nativeVersion} · 后台监听 / 更新` : '保活、服务器与更新';
+  const appearanceGroups = [
+    themePackBlock ? [themePackBlock] : [],
+    customThemeBlock ? [customThemeBlock] : [],
+    appearancePrimary,
+    appearanceGlassCard,
+    appearanceTuningGroup,
+    appearanceSecondary,
+  ].filter((g) => g.length > 0);
+  const sessionGroups = [sessionPrimary, sessionDanger].filter((g) => g.length > 0);
 
   const categories = [
-    appearanceThemePackGroup.length > 0 || appearanceCustomThemeGroup.length > 0 || appearancePrimary.length > 0 || appearanceGlassCard.length > 0 || appearanceTuningGroup.length > 0 || appearanceSecondary.length > 0
+    appearanceGroups.length > 0
       ? {
           id: 'appearance',
           icon: 'appearance',
           tone: 'accent',
           title: '显示与界面',
-          sub: appearanceSub,
-          groups: [appearanceThemePackGroup, appearanceCustomThemeGroup, appearancePrimary, appearanceGlassCard, appearanceTuningGroup, appearanceSecondary].filter((g) => g.length > 0),
+          sub: [themeKv.value, paletteLabel, glassSummaryText || layoutKv.value].filter(Boolean).join(' · ') || '列表、外观与视图',
+          groups: appearanceGroups,
         }
       : null,
     notificationItems.length > 0
@@ -812,19 +659,19 @@ export function renderMobileMoreMenu(container, opts = {}) {
           icon: 'notifications',
           tone: 'amber',
           title: '通知与提醒',
-          sub: notificationSub,
+          sub: alertLabel ? (alertOn ? (projOn ? '已开启 · 含项目名' : '已开启 · 仅会话名') : '已关闭') : '提醒与格式设置',
           groups: [notificationItems],
           notifPreview: projOn ? '任务优化方案..(alpha.) · 已完成全部修复' : '任务优化方案.. · 已完成全部修复',
         }
       : null,
-    sessionPrimary.length > 0 || sessionDanger.length > 0
+    sessionGroups.length > 0
       ? {
           id: 'session',
           icon: 'session',
           tone: 'teal',
           title: '会话与安全',
-          sub: sessionSub,
-          groups: [sessionPrimary, sessionDanger].filter((g) => g.length > 0),
+          sub: newChatTurboLabel ? (turboOn ? '默认 TURBO · 配对管理' : '安全确认 · 配对管理') : '数据刷新与配对管理',
+          groups: sessionGroups,
         }
       : null,
     nativePrimary.length > 0
@@ -833,198 +680,104 @@ export function renderMobileMoreMenu(container, opts = {}) {
           icon: 'native',
           tone: 'blue',
           title: '原生应用',
-          sub: nativeSub,
+          sub: nativeVersion ? `v${nativeVersion} · 后台监听 / 更新` : '保活、服务器与更新',
           groups: [nativePrimary],
         }
       : null,
   ].filter(Boolean);
 
-  const activeCat =
-    section === 'composerFooter' && composerFooterItems.length > 0
-      ? {
-          id: 'composerFooter',
-          parentId: 'appearance',
-          title: '输入框底栏显示',
-          groups: [composerFooterItems],
-          hint: '模型切换胶囊固定显示，以上三项可按需自由开关。',
-        }
-      : section === 'palette' && paletteItems.length > 0
-        ? {
-            id: 'palette',
-            parentId: 'appearance',
-            title: '配色主题',
-            groups: [paletteItems],
-            hint: '每套配色均支持浅色、深色与跟随系统自动适配，不改变功能与布局。',
-          }
-        : section === 'wallpaper' && wallpaperGroups.length > 0
-          ? {
-              id: 'wallpaper',
-              parentId: 'appearance',
-              title: '背景壁纸',
-              groups: wallpaperGroups,
-              hint: '支持默认流体光斑、10 张内置二次元壁纸或自定义相册图；切换后实时生效并自动校准文字对比度。',
-            }
-          : section
-            ? categories.find((c) => c.id === section) || null
-            : null;
+  const subCats = {
+    composerFooter: composerFooterItems.length > 0 && {
+      title: '输入框底栏显示',
+      groups: [composerFooterItems],
+      hint: '模型切换胶囊固定显示，以上三项可按需自由开关。',
+    },
+    palette: paletteItems.length > 0 && {
+      title: '配色主题',
+      groups: [paletteItems],
+      hint: '每套配色均支持浅色、深色与跟随系统自动适配，不改变功能与布局。',
+    },
+    wallpaper: wallpaperGroups.length > 0 && {
+      title: '背景壁纸',
+      groups: wallpaperGroups,
+      hint: '支持默认流体光斑、10 张内置二次元壁纸或自定义相册图；切换后实时生效并自动校准文字对比度。',
+    },
+  };
+  const activeCat = section
+    ? subCats[section]
+      ? { id: section, parentId: 'appearance', ...subCats[section] }
+      : categories.find((c) => c.id === section) || null
+    : null;
 
-  const sheet = el('div', {
-    className: 'rc-more-sheet',
+  const sheet = el('div.rc-more-sheet', {
     role: 'dialog',
     'aria-modal': 'true',
     'aria-label': activeCat?.title ? `设置：${activeCat.title}` : '设置与更多选项',
     onClick: (ev) => ev?.stopPropagation?.(),
   });
-  sheet.appendChild(el('div', { className: 'rc-more-grabber', 'aria-hidden': 'true' }));
+  sheet.appendChild(el('div.rc-more-grabber', { 'aria-hidden': 'true' }));
 
+  const body = el('div.rc-more-body');
   if (activeCat) {
     sheet.appendChild(
       el(
-        'div',
-        { className: 'rc-more-subhead' },
-        el(
-          'button',
-          {
-            type: 'button',
-            className: 'rc-more-back-btn',
-            'aria-label': '返回上一级设置',
-            onClick: (ev) => {
-              ev?.stopPropagation?.();
-              navigateSection(activeCat.parentId || '');
-            },
-          },
-          createSettingsSvg('back', 15),
-          el('span', { text: '返回' })
-        ),
-        el('span', { className: 'rc-more-subtitle', text: activeCat.title }),
-        onClose
-          ? el('button', {
-              type: 'button',
-              className: 'rc-more-close-btn',
-              'aria-label': '关闭设置',
-              text: '×',
-              onClick: (ev) => {
-                ev?.stopPropagation?.();
-                onClose();
-              },
-            })
-          : el('span', { className: 'rc-more-head-spacer' })
+        'div.rc-more-subhead',
+        btn('rc-more-back-btn', [createSettingsSvg('back', 15), el('span', '返回')], onStop(() => navigateSection(activeCat.parentId || '')), {
+          'aria-label': '返回上一级设置',
+        }),
+        el('span.rc-more-subtitle', activeCat.title),
+        onClose ? mkCloseBtn() : el('span.rc-more-head-spacer')
       )
     );
-    const body = el('div', { className: 'rc-more-body' });
-    for (const grp of activeCat.groups) {
-      body.appendChild(el('div', { className: 'rc-more-group' }, ...grp));
-    }
+    for (const grp of activeCat.groups) body.appendChild(el('div.rc-more-group', ...grp));
     if (activeCat.notifPreview) {
       body.appendChild(
         el(
-          'div',
-          { className: 'rc-more-preview-card' },
-          el(
-            'div',
-            { className: 'rc-more-preview-head' },
-            createSettingsSvg('notifications', 13),
-            el('span', { text: '通知样式预览' }),
-            el('span', { className: 'rc-more-preview-time', text: '刚刚' })
-          ),
-          el('div', { className: 'rc-more-preview-title', text: '✓ 任务已完成' }),
-          el('div', { className: 'rc-more-preview-body rc-more-hint', text: activeCat.notifPreview })
+          'div.rc-more-preview-card',
+          el('div.rc-more-preview-head', createSettingsSvg('notifications', 13), el('span', '通知样式预览'), el('span.rc-more-preview-time', '刚刚')),
+          el('div.rc-more-preview-title', '✓ 任务已完成'),
+          el('div.rc-more-preview-body.rc-more-hint', activeCat.notifPreview)
         )
       );
     }
-    if (activeCat.hint) {
-      body.appendChild(el('div', { className: 'rc-more-hint-note', text: activeCat.hint }));
-    }
-    sheet.appendChild(body);
-    container.appendChild(sheet);
-    if (sameSection) {
-      if (prevBodyTop) body.scrollTop = prevBodyTop;
-      if (prevStrips.length) {
-        const strips = sheet.querySelectorAll('.rc-tp-strip');
-        prevStrips.forEach((left, i) => {
-          if (left && strips[i]) strips[i].scrollLeft = left;
-        });
-      }
-    }
-    return;
-  }
-
-  // Root settings view: sleek header + status hero card + grouped directory
-  const isOffline = !hostOnline || /离线/.test(hostClean);
-  sheet.appendChild(
-    el(
-      'div',
-      { className: 'rc-more-root-head' },
-      el('span', { className: 'rc-more-root-title', text: '设置' }),
-      onClose
-        ? el('button', {
-            type: 'button',
-            className: 'rc-more-close-btn',
-            'aria-label': '关闭设置',
-            text: '×',
-            onClick: (ev) => {
-              ev?.stopPropagation?.();
-              onClose();
-            },
-          })
-        : null
-    )
-  );
-
-  const body = el('div', { className: 'rc-more-body' });
-  body.appendChild(
-    el(
-      'div',
-      { className: 'rc-more-hero' },
+    if (activeCat.hint) body.appendChild(el('div.rc-more-hint-note', activeCat.hint));
+  } else {
+    const isOffline = !hostOnline || /离线/.test(hostClean);
+    sheet.appendChild(el('div.rc-more-root-head', el('span.rc-more-root-title', '设置'), onClose ? mkCloseBtn() : null));
+    appendNodes(
+      body,
       el(
-        'div',
-        { className: 'rc-more-hero-top' },
+        'div.rc-more-hero',
         el(
-          'span',
-          { className: 'rc-more-hero-status' },
-          el('span', { className: 'rc-more-status-dot', 'data-online': isOffline ? 'false' : 'true' }),
-          el('span', { className: 'rc-more-hero-host', text: hostClean })
+          'div.rc-more-hero-top',
+          el('span.rc-more-hero-status', el('span.rc-more-status-dot', { 'data-online': isOffline ? 'false' : 'true' }), el('span.rc-more-hero-host', hostClean)),
+          el('span.rc-more-role-pill', String(role || 'observe').toUpperCase())
         ),
-        el('span', { className: 'rc-more-role-pill', text: String(role || 'observe').toUpperCase() })
+        el(
+          'div.rc-more-hero-tags',
+          deviceLine ? el('span.rc-more-tag', deviceLine) : null,
+          presetLabel ? el('span.rc-more-tag', { 'data-tone': /TURBO/i.test(presetLabel) ? 'warn' : 'neutral' }, presetLabel) : null
+        )
       ),
-      el(
-        'div',
-        { className: 'rc-more-hero-tags' },
-        deviceLine ? el('span', { className: 'rc-more-tag', text: deviceLine }) : null,
-        presetLabel
-          ? el('span', {
-              className: 'rc-more-tag',
-              'data-tone': /TURBO/i.test(presetLabel) ? 'warn' : 'neutral',
-              text: presetLabel,
-            })
-          : null
-      )
-    )
-  );
-
-  if (onReconnectNow) {
-    body.appendChild(
-      el(
-        'div',
-        { className: 'rc-more-group' },
-        mkActionRow('立即重新连接', onReconnectNow, { icon: 'reconnect', tone: 'amber', desc: '重新建立网关 WebSocket 连接' })
-      )
-    );
-  }
-
-  if (categories.length > 0) {
-    body.appendChild(el('div', { className: 'rc-more-group' }, ...categories.map((cat) => mkDirRow(cat))));
-  }
-
-  if (onRefreshAll) {
-    body.appendChild(
-      el('div', { className: 'rc-more-group' }, mkActionRow('刷新全部数据', onRefreshAll, { icon: 'refresh', tone: 'blue' }))
+      onReconnectNow
+        ? el('div.rc-more-group', mkActionRow('立即重新连接', onReconnectNow, { icon: 'reconnect', tone: 'amber', desc: '重新建立网关 WebSocket 连接' }))
+        : null,
+      categories.length > 0 ? el('div.rc-more-group', ...categories.map(mkDirRow)) : null,
+      onRefreshAll ? el('div.rc-more-group', mkActionRow('刷新全部数据', onRefreshAll, { icon: 'refresh', tone: 'blue' })) : null
     );
   }
 
   sheet.appendChild(body);
   container.appendChild(sheet);
-  if (sameSection && prevBodyTop) body.scrollTop = prevBodyTop;
+  if (sameSection) {
+    if (prevBodyTop) body.scrollTop = prevBodyTop;
+    if (activeCat && prevStrips.length) {
+      const strips = sheet.querySelectorAll('.rc-tp-strip');
+      prevStrips.forEach((left, i) => {
+        if (left && strips[i]) strips[i].scrollLeft = left;
+      });
+    }
+  }
 }
 
 const convoActionDom = new WeakMap();
@@ -1064,76 +817,55 @@ export function renderConvoActionSheet(
 
   const canMutate = Boolean(canWrite && online && !busy);
   const titleText = convo.title || convo.summary || convo.id.slice(0, 12);
+  const mkClose = () => btn('rc-icon-btn', '×', () => onClose?.(), { 'aria-label': '关闭' });
+  const bindBackdrop = () => {
+    container.onclick = (ev) => {
+      if (ev.target === container && !busy) onClose?.();
+    };
+  };
 
   if (renameMode) {
     let dom = convoActionDom.get(container);
     if (!dom || dom.mode !== 'rename' || dom.cid !== convo.id) {
       clearNode(container);
-      const input = el('input', {
+      const input = el('input.rc-rename-input', {
         type: 'text',
-        className: 'rc-rename-input',
         maxlength: '160',
         placeholder: '输入新的会话标题…',
         value: renameValue,
         onInput: (ev) => onRenameInput?.(ev.target.value),
+        onKeydown: (ev) => {
+          if (ev.isComposing || ev.keyCode === 229) return;
+          if (ev.key === 'Enter') {
+            ev.preventDefault();
+            onCommitRename?.(input.value);
+          } else if (ev.key === 'Escape') {
+            ev.preventDefault();
+            ev.stopPropagation();
+            onCancelRename?.();
+          }
+        },
       });
-      input.addEventListener('keydown', (ev) => {
-        if (ev.isComposing || ev.keyCode === 229) return;
-        if (ev.key === 'Enter') {
-          ev.preventDefault();
-          onCommitRename?.(input.value);
-        } else if (ev.key === 'Escape') {
-          ev.preventDefault();
-          ev.stopPropagation();
-          onCancelRename?.();
-        }
-      });
-      const saveBtn = el('button', {
-        type: 'button',
-        className: 'rc-btn is-sm is-primary rc-rename-save',
-        text: busy ? '保存中…' : '保存',
-        disabled: !canMutate || !String(renameValue || '').trim(),
-        onMousedown: (ev) => ev?.preventDefault?.(),
-        onClick: (ev) => {
+      const saveBtn = btn(
+        'rc-btn is-sm is-primary rc-rename-save',
+        busy ? '保存中…' : '保存',
+        (ev) => {
           ev?.stopPropagation?.();
           onCommitRename?.(input.value);
         },
-      });
-      const cancelBtn = el('button', {
-        type: 'button',
-        className: 'rc-btn is-sm',
-        text: '取消',
-        disabled: Boolean(busy),
-        onClick: () => onCancelRename?.(),
-      });
-      const card = el(
-        'div',
-        {
-          className: 'rc-convo-sheet',
-          role: 'dialog',
-          'aria-modal': 'true',
-          'aria-label': '重命名会话',
-          onClick: (ev) => ev?.stopPropagation?.(),
-        },
-        el(
-          'div',
-          { className: 'rc-convo-sheet-head' },
-          el('div', { className: 'rc-convo-sheet-title', text: '重命名对话' }),
-          el('button', {
-            type: 'button',
-            className: 'rc-icon-btn',
-            'aria-label': '关闭',
-            text: '×',
-            onClick: () => onClose?.(),
-          })
-        ),
-        input,
-        el('div', { className: 'rc-convo-sheet-foot' }, cancelBtn, saveBtn)
+        { disabled: !canMutate || !String(renameValue || '').trim(), onMousedown: (ev) => ev?.preventDefault?.() }
       );
-      container.onclick = (ev) => {
-        if (ev.target === container && !busy) onClose?.();
-      };
-      container.appendChild(card);
+      const cancelBtn = btn('rc-btn is-sm', '取消', () => onCancelRename?.(), { disabled: Boolean(busy) });
+      bindBackdrop();
+      container.appendChild(
+        el(
+          'div.rc-convo-sheet',
+          { role: 'dialog', 'aria-modal': 'true', 'aria-label': '重命名会话', onClick: (ev) => ev?.stopPropagation?.() },
+          el('div.rc-convo-sheet-head', el('div.rc-convo-sheet-title', '重命名对话'), mkClose()),
+          input,
+          el('div.rc-convo-sheet-foot', cancelBtn, saveBtn)
+        )
+      );
       dom = { mode: 'rename', cid: convo.id, input, saveBtn, cancelBtn };
       convoActionDom.set(container, dom);
       setTimeout(() => {
@@ -1143,9 +875,7 @@ export function renderConvoActionSheet(
         } catch {}
       }, 0);
     } else {
-      if (dom.input.value !== renameValue && document.activeElement !== dom.input) {
-        dom.input.value = renameValue;
-      }
+      if (dom.input.value !== renameValue && document.activeElement !== dom.input) dom.input.value = renameValue;
       dom.saveBtn.textContent = busy ? '保存中…' : '保存';
       dom.saveBtn.disabled = !canMutate || !String(renameValue || '').trim();
       dom.cancelBtn.disabled = Boolean(busy);
@@ -1155,65 +885,36 @@ export function renderConvoActionSheet(
 
   convoActionDom.delete(container);
   clearNode(container);
-  container.onclick = (ev) => {
-    if (ev.target === container && !busy) onClose?.();
-  };
+  bindBackdrop();
 
   const mutateHint = !canWrite ? '仅协作 (steer) 角色可操作' : !online ? '桌面宿主离线' : '';
   const mkSheetItem = (act, ico, label, handler, { mut = false, danger = false } = {}) =>
-    el(
-      'button',
-      {
-        type: 'button',
-        className: `rc-convo-sheet-item${danger ? ' is-danger' : ''}`,
-        'data-act': act,
-        ...(mut ? { disabled: !canMutate, ...(mutateHint ? { title: mutateHint } : {}) } : {}),
-        onClick: () => handler?.(),
-      },
-      el('span', { className: 'rc-convo-sheet-ico', text: ico }),
-      el('span', { className: 'rc-convo-sheet-label', text: label })
+    btn(
+      `rc-convo-sheet-item${danger ? ' is-danger' : ''}`,
+      [el('span.rc-convo-sheet-ico', ico), el('span.rc-convo-sheet-label', label)],
+      () => handler?.(),
+      { 'data-act': act, ...(mut ? { disabled: !canMutate, ...(mutateHint ? { title: mutateHint } : {}) } : {}) }
     );
 
-  const sheet = el(
-    'div',
-    {
-      className: 'rc-convo-sheet',
-      role: 'dialog',
-      'aria-modal': 'true',
-      'aria-label': '会话操作栏',
-      onClick: (ev) => ev?.stopPropagation?.(),
-    },
+  container.appendChild(
     el(
-      'div',
-      { className: 'rc-convo-sheet-head' },
+      'div.rc-convo-sheet',
+      { role: 'dialog', 'aria-modal': 'true', 'aria-label': '会话操作栏', onClick: (ev) => ev?.stopPropagation?.() },
       el(
-        'div',
-        { className: 'rc-convo-sheet-meta' },
-        el('div', { className: 'rc-convo-sheet-title', text: titleText }),
-        el('div', { className: 'rc-mono rc-convo-sheet-cid', text: convo.id })
+        'div.rc-convo-sheet-head',
+        el('div.rc-convo-sheet-meta', el('div.rc-convo-sheet-title', titleText), el('div.rc-mono.rc-convo-sheet-cid', convo.id)),
+        mkClose()
       ),
-      el('button', {
-        type: 'button',
-        className: 'rc-icon-btn',
-        'aria-label': '关闭',
-        text: '×',
-        onClick: () => onClose?.(),
-      })
-    ),
-    el(
-      'div',
-      { className: 'rc-convo-sheet-list' },
-      mkSheetItem('pin', '📌', convo.pinned ? '取消置顶' : '置顶对话', onTogglePin, { mut: true }),
-      mkSheetItem('rename', '✎', '重命名', onStartRename, { mut: true }),
-      mkSheetItem('copy-id', '⧉', '复制对话 ID', onCopyId),
-      mkSheetItem('copy-transcript', '📄', '复制对话内容 (Markdown)', onCopyTranscript),
-      el('div', { className: 'rc-more-divider' }),
-      mkSheetItem('archive', '🗄', confirmArchive ? '再次点击确认归档' : '归档对话', onArchive, {
-        mut: true,
-        danger: confirmArchive,
-      })
-    ),
-    mutateHint ? el('div', { className: 'rc-convo-sheet-hint', text: mutateHint }) : null
+      el(
+        'div.rc-convo-sheet-list',
+        mkSheetItem('pin', '📌', convo.pinned ? '取消置顶' : '置顶对话', onTogglePin, { mut: true }),
+        mkSheetItem('rename', '✎', '重命名', onStartRename, { mut: true }),
+        mkSheetItem('copy-id', '⧉', '复制对话 ID', onCopyId),
+        mkSheetItem('copy-transcript', '📄', '复制对话内容 (Markdown)', onCopyTranscript),
+        el('div.rc-more-divider'),
+        mkSheetItem('archive', '🗄', confirmArchive ? '再次点击确认归档' : '归档对话', onArchive, { mut: true, danger: confirmArchive })
+      ),
+      mutateHint ? el('div.rc-convo-sheet-hint', mutateHint) : null
+    )
   );
-  container.appendChild(sheet);
 }

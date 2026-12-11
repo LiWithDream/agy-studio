@@ -607,19 +607,94 @@ test('appearance runtime: Pure-DOM mount/update/race-guard/preview/upload/clear/
   assert.ok(appearanceCss.includes('.agy-ms-btn.is-primary'));
   assert.ok(appearanceCss.includes('color: var(--agy-accent-fg, #FFFFFF);'));
 
-  // Every backdrop-filter blur rule must exclude win32, and win32 must explicitly disable backdrop-filter
+  // Every backdrop-filter blur rule must exclude win32 on every selector branch, and win32 must explicitly disable backdrop-filter
   const blurBlocks = [...appearanceCss.matchAll(/([^{}]+)\{[^}]*backdrop-filter\s*:\s*blur\([^}]*\}/g)];
   assert.ok(blurBlocks.length >= 1, 'expected non-Windows backdrop-filter blur rule in appearance.css');
   for (const [, selector] of blurBlocks) {
-    assert.ok(
-      selector.includes(':not([data-agy-platform="win32"])'),
-      `backdrop-filter blur selector must exclude win32: ${selector.trim()}`
-    );
+    const topBranches = selector.split(/,\s*(?=html)/);
+    for (const branch of topBranches) {
+      assert.ok(
+        branch.includes(':not([data-agy-platform="win32"])'),
+        `every backdrop-filter blur selector branch must exclude win32: ${branch.trim()}`
+      );
+    }
   }
   assert.match(
     appearanceCss,
-    /html\[data-agy-platform="win32"\][^{]*\{[^}]*backdrop-filter\s*:\s*none\s*;/,
-    'appearance.css must explicitly set backdrop-filter: none on win32'
+    /html\[data-agy-platform="win32"\][^{]*\.bg-sidebar[\s\S]*?\[data-testid="overview-panel-host-sibling"\][\s\S]*?\[data-testid="overview-panel"\][\s\S]*?#agy-maga-settings-drawer\s*\{[^}]*backdrop-filter\s*:\s*none\s*;/,
+    'appearance.css must explicitly set backdrop-filter: none on win32 across all blurred surfaces'
+  );
+
+  // Regression (True-Glass v2): intermediate structural shells & nested sidebar/overview layers stay transparent under data-agy-wallpaper="on"
+  assert.match(
+    appearanceCss,
+    /html\[data-agy-wallpaper="on"\][^{]*\.agy-shell,[\s\S]*?\.agy-inset-shell,[\s\S]*?\.agy-sheet\[data-sheet-inset\]\s*\{[^}]*--shell-canvas\s*:\s*transparent\s*;[^}]*background-color\s*:\s*transparent\s*;/,
+    'intermediate structural shells (.agy-shell, .agy-inset-shell, .agy-sheet[data-sheet-inset]) must neutralize --shell-canvas and background-color to transparent'
+  );
+  assert.match(
+    appearanceCss,
+    /html\[data-agy-wallpaper="on"\][^{]*\.bg-sidebar:not\(\[data-has-browser-hole="true"\]\)\s*\{[^}]*background-color\s*:\s*var\(--agy-wp-sidebar\)\s*!important\s*;/,
+    'outer .bg-sidebar must bind directly to --agy-wp-sidebar (immune to host --sidebar: var(--shell-canvas) re-binding)'
+  );
+  assert.match(
+    appearanceCss,
+    /html\[data-agy-wallpaper="on"\][^{]*\.bg-sidebar\s+\.bg-sidebar[^{]*\{[^}]*background-color\s*:\s*transparent\s*!important\s*;[^}]*backdrop-filter\s*:\s*none\s*;/,
+    'nested .bg-sidebar section/project headers must stay transparent with backdrop-filter: none so opacity/blur never stack'
+  );
+  assert.match(
+    appearanceCss,
+    /html\[data-agy-wallpaper="on"\][^{]*\[data-main-content-header\]\s*\{[^}]*background-color\s*:\s*var\(--agy-wp-header\)\s*;/,
+    'topbar [data-main-content-header] must receive its own non-overlapping single-layer tint'
+  );
+  assert.match(
+    appearanceCss,
+    /html\[data-agy-wallpaper="on"\]\s+\[data-testid="overview-panel-host-sibling"\]\s*\{[^}]*background-color\s*:\s*var\(--agy-wp-panel\)\s*;/,
+    'Overview panel outer host-sibling must paint single translucent wash'
+  );
+  assert.match(
+    appearanceCss,
+    /\[data-testid="overview-panel"\]\[data-ag-ov-enhanced="1"\]\s*\{[^}]*background-color\s*:\s*transparent\s*;[^}]*backdrop-filter\s*:\s*none\s*;/,
+    'inner enhanced overview-panel must stay transparent with backdrop-filter: none to avoid double-layer compounding'
+  );
+  assert.match(
+    appearanceCss,
+    /html\[data-agy-wallpaper="on"\]\s+:is\(\[data-ag-code-wrap="true"\][^{]*\)\s*\{[^}]*background-color\s*:\s*var\(--agy-wp-code\)\s*;/,
+    'code blocks must maintain a crisp high-contrast surface over translucent chat canvas'
+  );
+
+  // Regression (True-Glass v2): floating dialogs, menus, listboxes & Radix poppers stay high-opacity (>= 0.94)
+  assert.match(
+    appearanceCss,
+    /html\[data-agy-wallpaper="on"\]\s+:is\(\[role="dialog"\]:not\(#agy-maga-settings-drawer\)[^)]*\[role="menu"\][^)]*\[role="listbox"\][^)]*\[data-radix-popper-content-wrapper\][^)]*\)\s*\{[^}]*--background\s*:\s*var\(--agy-wp-floating\)\s*;[^}]*--color-background\s*:\s*var\(--agy-wp-floating\)\s*;[^}]*--card\s*:\s*var\(--agy-wp-floating\)\s*;[^}]*--color-card\s*:\s*var\(--agy-wp-floating\)\s*;[^}]*--popover\s*:\s*var\(--agy-wp-floating\)\s*;/,
+    'floating dialogs/menus/listboxes/poppers must re-scope --background/--color-background/--card/--color-card/--popover to --agy-wp-floating'
+  );
+
+  // Regression (True-Glass v2): calibrated single-layer region alphas stay truly translucent while floating overlays stay opaque-like
+  const parseTokenAlphas = (token) =>
+    [...appearanceCss.matchAll(new RegExp(`${token}\\s*:\\s*rgba\\([^,]+,[^,]+,[^,]+,\\s*([0-9.]+)\\s*\\)`, 'g'))].map((m) => Number(m[1]));
+  const bgAlphas = parseTokenAlphas('--agy-wp-bg');
+  const sbAlphas = parseTokenAlphas('--agy-wp-sidebar');
+  const floatingAlphas = parseTokenAlphas('--agy-wp-floating');
+  const codeAlphas = parseTokenAlphas('--agy-wp-code');
+  assert.equal(bgAlphas.length, 2, 'expected Light and Dark --agy-wp-bg alpha definitions');
+  assert.equal(sbAlphas.length, 2, 'expected Light and Dark --agy-wp-sidebar alpha definitions');
+  assert.equal(floatingAlphas.length, 2, 'expected Light and Dark --agy-wp-floating alpha definitions');
+  assert.equal(codeAlphas.length, 2, 'expected Light and Dark --agy-wp-code alpha definitions');
+  for (const a of bgAlphas) assert.ok(a > 0 && a <= 0.45, `--agy-wp-bg alpha (${a}) must remain calibrated single-layer translucent (<= 0.45)`);
+  for (const a of sbAlphas) assert.ok(a > 0 && a <= 0.45, `--agy-wp-sidebar alpha (${a}) must remain calibrated single-layer translucent (<= 0.45)`);
+  for (const a of floatingAlphas) assert.ok(a >= 0.94 && a <= 0.99, `--agy-wp-floating alpha (${a}) must remain crisp high-opacity (0.94..0.99)`);
+  for (const a of codeAlphas) assert.ok(a >= 0.88, `--agy-wp-code alpha (${a}) must remain high-contrast (>= 0.88)`);
+
+  // Regression (True-Glass v2): wallpaper <img> overrides Tailwind max-width: 100% so blur overdraw fills full viewport width
+  assert.match(
+    appearanceCss,
+    /#agy-appearance-bg-img\s*\{[^}]*max-width\s*:\s*none\s*;[^}]*max-height\s*:\s*none\s*;/,
+    '#agy-appearance-bg-img must disable max-width/max-height caps so calc(100% + 72px) fills edge-to-edge'
+  );
+  assert.match(
+    appearanceCss,
+    /\.agy-ap-preview-img\s*\{[^}]*max-width\s*:\s*none\s*;[^}]*max-height\s*:\s*none\s*;/,
+    '.agy-ap-preview-img must disable max-width/max-height caps'
   );
 
   // All radius scales & accent palettes defined in 00-tokens.css

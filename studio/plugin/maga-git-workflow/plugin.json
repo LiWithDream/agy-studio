@@ -1,5 +1,12 @@
 {
   "name": "maga-git-workflow",
   "displayName": "AGY Studio · Git Workflow",
-  "description": "Zero-pollution tiered branch protection, parallel worktree management & per-conversation attribution across all Antigravity Git repositories."
+  "description": "Zero-pollution tiered branch protection, parallel worktree management & per-conversation attribution across all Antigravity Git repositories.",
+  "extensions": {
+    "dev.agy-studio": {
+      "pulse": {
+        "mode": "stateless"
+      }
+    }
+  }
 }

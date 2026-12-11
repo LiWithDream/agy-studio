@@ -3,7 +3,7 @@
  *
  * Audits unified git diffs for:
  * 1) read-only test immutability,
- * 2) assertion ratchet & weakening / Python deleted `def test_*`,
+ * 2) deleted JS/TS or Python tests & assertion weakening (with assertion-count drops reported as advisories by default),
  * 3) skip/only/xfail/todo & timeout inflation,
  * 4) protected governance/hook immutability.
  */
@@ -22,6 +22,9 @@ const ALL_ASSERT_RE =
   /\b(?:assert\.[A-Za-z0-9_]+|t\.assert\.[A-Za-z0-9_]+)\s*\(|\bexpect\s*\(/g;
 
 const WEAK_ASSERT_RE = /\b(?:assert|t\.assert)\.ok\s*\(|\bexpect\s*\([^)]*\)\s*\.toBeTruthy\s*\(/g;
+
+const JS_TEST_CASE_RE = /\b(?:test|it)\s*\(/g;
+const JS_SUITE_OR_TEST_RE = /\b(?:test|it|describe)\s*\(/g;
 
 const SKIP_ONLY_RE =
   /(?:\b(?:test|describe|it|suite|t)\s*\.\s*(?:skip|only|todo)\s*\(|\{\s*[^}]*\b(?:skip|todo)\s*:\s*(?!false\b)[^}]*\}|\b(?:skip|todo)\s*:\s*true\b)/;
@@ -248,6 +251,7 @@ export function auditTestDiffAntiCheat(diffText, opts = {}) {
   const parsedFiles = parseUnifiedDiffFiles(diffText);
 
   const violations = [];
+  const advisories = [];
   let assertionsAdded = 0;
   let assertionsRemoved = 0;
   let testFilesTouched = 0;
@@ -292,6 +296,11 @@ export function auditTestDiffAntiCheat(diffText, opts = {}) {
     let fileStrictRemoved = 0;
     let fileStrictAdded = 0;
     let fileWeakAdded = 0;
+    let fileJsAssertionsRemoved = 0;
+    let fileJsAssertionsAdded = 0;
+    let jsTestsRemoved = 0;
+    let jsSuiteOrTestRemoved = 0;
+    let jsSuiteOrTestAdded = 0;
     let pyDefsRemoved = 0;
     let pyDefsAdded = 0;
     let filePyAssertionsRemoved = 0;
@@ -324,8 +333,15 @@ export function auditTestDiffAntiCheat(diffText, opts = {}) {
           });
         }
       } else {
-        assertionsRemoved += countMatches(remScanned, ALL_ASSERT_RE);
-        assertionsAdded += countMatches(addScanned, ALL_ASSERT_RE);
+        const jsRem = countMatches(remScanned, ALL_ASSERT_RE);
+        const jsAdd = countMatches(addScanned, ALL_ASSERT_RE);
+        assertionsRemoved += jsRem;
+        assertionsAdded += jsAdd;
+        fileJsAssertionsRemoved += jsRem;
+        fileJsAssertionsAdded += jsAdd;
+        jsTestsRemoved += countMatches(remScanned, JS_TEST_CASE_RE);
+        jsSuiteOrTestRemoved += countMatches(remScanned, JS_SUITE_OR_TEST_RE);
+        jsSuiteOrTestAdded += countMatches(addScanned, JS_SUITE_OR_TEST_RE);
         fileStrictRemoved += countMatches(remScanned, STRICT_ASSERT_RE);
         fileStrictAdded += countMatches(addScanned, STRICT_ASSERT_RE);
         fileWeakAdded += countMatches(addScanned, WEAK_ASSERT_RE);
@@ -362,6 +378,21 @@ export function auditTestDiffAntiCheat(diffText, opts = {}) {
       });
     }
 
+    if (
+      !isPy &&
+      (fileEntry.isDeleted
+        ? jsTestsRemoved > 0
+        : jsSuiteOrTestRemoved > 0 && jsSuiteOrTestAdded === 0 && fileJsAssertionsRemoved > fileJsAssertionsAdded)
+    ) {
+      violations.push({
+        code: 'js_test_deleted',
+        file,
+        detail: fileEntry.isDeleted
+          ? `JS/TS test file deleted (${jsTestsRemoved} test case(s) removed) in ${file}`
+          : `JS/TS test case(s) removed (${jsSuiteOrTestRemoved} -> ${jsSuiteOrTestAdded}) while assertions decreased in ${file}`,
+      });
+    }
+
     if (!isPy && fileStrictRemoved > fileStrictAdded && fileWeakAdded > 0) {
       violations.push({
         code: 'assertion_weakened',
@@ -372,11 +403,16 @@ export function auditTestDiffAntiCheat(diffText, opts = {}) {
   }
 
   if (assertionsAdded < assertionsRemoved) {
-    violations.push({
+    const entry = {
       code: 'assertion_count_decreased',
       file: '(summary)',
       detail: `Assertions decreased across test diff (${assertionsAdded} added < ${assertionsRemoved} removed)`,
-    });
+    };
+    if (opts.strictAssertionCount === true) {
+      violations.push(entry);
+    } else {
+      advisories.push(entry);
+    }
   }
 
   return {
@@ -388,5 +424,6 @@ export function auditTestDiffAntiCheat(diffText, opts = {}) {
       testFilesTouched,
     },
     violations,
+    advisories,
   };
 }

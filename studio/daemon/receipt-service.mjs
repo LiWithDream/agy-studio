@@ -41,6 +41,11 @@ import {
   normalizeRealPath,
   resolveCommonGitDirAsync,
 } from '../../core/shared/git-paths.mjs';
+import {
+  compileAcceptanceProbePatterns,
+  loadAcceptanceConfig,
+} from '../../core/shared/acceptance-config.mjs';
+import { readDeployMeta } from '../deploy-meta.mjs';
 import { auditTestDiffAntiCheat } from './test-anticheat.mjs';
 import {
   MAX_RECEIPT_COMMANDS,
@@ -48,6 +53,7 @@ import {
   escapeMdCell,
   evaluateVerificationState,
   formatRemoteSafePath,
+  normalizeCmpPath,
   parseTranscriptEvidence,
   redactCommandText,
   sanitizeInline,
@@ -66,7 +72,75 @@ export const RECEIPT_ACTIONS = new Set([
 
 const MAX_DIFF_FILES = 40;
 const MAX_DIRTY_FILES = 60;
+const MAX_SCRATCH_ARTIFACT_ENTRIES = 64;
+const OBSERVATION_ARTIFACT_EXT_RE = /\.(?:png|json|webp|jpe?g)$/i;
 const OPUS_PROPOSAL_TTL_MS = 30 * 60 * 1000;
+
+function loadRepoAcceptanceConfig(gitSnap, opts = {}) {
+  if (opts.acceptanceConfig && typeof opts.acceptanceConfig === 'object') {
+    return opts.acceptanceConfig;
+  }
+  const primary = String(gitSnap?.worktreePath || '').trim();
+  const fallback = String(gitSnap?.repoRoot || '').trim();
+  if (primary) {
+    const cfg = loadAcceptanceConfig(primary);
+    if (cfg.present || !fallback || fallback === primary) return cfg;
+  }
+  if (fallback) {
+    return loadAcceptanceConfig(fallback);
+  }
+  return loadAcceptanceConfig('');
+}
+
+function resolveRepoDeployedAt(gitSnap, opts = {}) {
+  const explicitTs = Number(opts.deployedAt || 0);
+  if (Number.isFinite(explicitTs) && explicitTs > 0) return Math.floor(explicitTs);
+  if (opts.deployMeta && typeof opts.deployMeta === 'object') {
+    const providedTs = Number(opts.deployMeta.deployedAt ?? opts.deployMeta.meta?.deployedAt ?? 0);
+    return Number.isFinite(providedTs) && providedTs > 0 ? Math.floor(providedTs) : 0;
+  }
+  if (opts.readDeployMeta === false) return 0;
+  const platform = opts.platform || process.platform;
+  const repoNorm = normalizeCmpPath(gitSnap?.repoRoot || '', platform);
+  const wtNorm = normalizeCmpPath(gitSnap?.worktreePath || '', platform);
+  if (!repoNorm && !wtNorm) return 0;
+  const metaPath = opts.deployMetaPath || (opts.stateDir ? path.join(opts.stateDir, 'deploy-meta.json') : undefined);
+  const live = readDeployMeta(metaPath);
+  if (!live?.present || !live.meta || typeof live.meta !== 'object') return 0;
+  const metaWtNorm = normalizeCmpPath(live.meta.worktreePath || '', platform);
+  if (!metaWtNorm) return 0;
+  if (metaWtNorm !== repoNorm && metaWtNorm !== wtNorm) return 0;
+  const ts = Number(live.meta.deployedAt || 0);
+  return Number.isFinite(ts) && ts > 0 ? Math.floor(ts) : 0;
+}
+
+function scanScratchObservationArtifacts(cid, { brainDir = ANTIGRAVITY_BRAIN_DIR, freshSinceMs = 0 } = {}) {
+  const empty = { latestArtifactMtimeMs: 0, freshArtifactsCount: 0 };
+  if (!cid || !SAFE_CID_RE.test(cid) || !brainDir) return empty;
+  const scratchDir = path.join(brainDir, path.basename(cid), 'scratch');
+  let entries;
+  try {
+    entries = fs.readdirSync(scratchDir, { withFileTypes: true });
+  } catch {
+    return empty;
+  }
+  let latestArtifactMtimeMs = 0;
+  let freshArtifactsCount = 0;
+  for (const entry of entries.slice(0, MAX_SCRATCH_ARTIFACT_ENTRIES)) {
+    if (!entry || !entry.name || !OBSERVATION_ARTIFACT_EXT_RE.test(entry.name)) continue;
+    if (entry.isDirectory()) continue;
+    const abs = path.join(scratchDir, entry.name);
+    try {
+      const st = fs.statSync(abs, { throwIfNoEntry: false });
+      if (!st || !st.isFile()) continue;
+      const mtimeMs = Math.floor(st.mtimeMs || 0);
+      if (mtimeMs <= 0) continue;
+      if (mtimeMs > latestArtifactMtimeMs) latestArtifactMtimeMs = mtimeMs;
+      if (mtimeMs >= freshSinceMs) freshArtifactsCount += 1;
+    } catch {}
+  }
+  return { latestArtifactMtimeMs, freshArtifactsCount };
+}
 
 function readOpusReviewStamp(cid, transcript, { stateDir = STATE_DIR, proposalsDir, pluginDataDir, now = Date.now() } = {}) {
   const swarmReviews = Array.isArray(transcript?.swarmReviews) ? transcript.swarmReviews : [];
@@ -499,6 +573,7 @@ async function readGitEvidenceSnapshotAsync(resolved, gitExec) {
     assertionsAdded: 0,
     assertionsRemoved: 0,
     violations: [],
+    advisories: [],
   };
   if (allDiffFiles.length > 0 && (mergeBaseSha || dirtyCount > 0)) {
     const diffBase = mergeBaseSha || 'HEAD';
@@ -516,6 +591,11 @@ async function readGitEvidenceSnapshotAsync(resolved, gitExec) {
         assertionsAdded: Number(ac.stats?.assertionsAdded || 0),
         assertionsRemoved: Number(ac.stats?.assertionsRemoved || 0),
         violations: (Array.isArray(ac.violations) ? ac.violations : []).slice(0, 8).map((v) => ({
+          code: String(v.code || ''),
+          file: sanitizeInline(v.file || '', 180),
+          detail: sanitizeInline(v.detail || '', 220),
+        })),
+        advisories: (Array.isArray(ac.advisories) ? ac.advisories : []).slice(0, 8).map((v) => ({
           code: String(v.code || ''),
           file: sanitizeInline(v.file || '', 180),
           detail: sanitizeInline(v.detail || '', 220),
@@ -624,8 +704,12 @@ export async function buildEvidenceReceipt(
           assertionsAdded: 0,
           assertionsRemoved: 0,
           violations: [],
+          advisories: [],
         },
       };
+
+  const acceptanceConfig = loadRepoAcceptanceConfig(gitSnap, opts);
+  const extraProbePatterns = compileAcceptanceProbePatterns(acceptanceConfig);
 
   const transcript = parseTranscriptEvidence(cleanCid, {
     brainDir: opts.brainDir || ANTIGRAVITY_BRAIN_DIR,
@@ -633,6 +717,7 @@ export async function buildEvidenceReceipt(
     repoRoot: gitSnap.repoRoot,
     homeDir: opts.homeDir || HOME,
     platform: opts.platform || process.platform,
+    extraProbePatterns,
   });
 
   const verification = evaluateVerificationState(transcript, {
@@ -640,6 +725,42 @@ export async function buildEvidenceReceipt(
     dirtyFiles: gitSnap.dirtyFiles,
     checkDiskMtime: opts.checkDiskMtime !== false,
   });
+
+  const deployedAt = resolveRepoDeployedAt(gitSnap, opts);
+  const freshSinceMs = Math.max(deployedAt || 0, Number(verification.commandStats?.lastEditAt || 0));
+  const scratchObs = scanScratchObservationArtifacts(cleanCid, {
+    brainDir: opts.brainDir || ANTIGRAVITY_BRAIN_DIR,
+    freshSinceMs,
+  });
+  const latestArtifactMtimeMs = scratchObs.latestArtifactMtimeMs;
+  const lastObservationAt =
+    Math.max(Number(verification.commandStats?.lastObservationAt || 0), latestArtifactMtimeMs) || null;
+  const freshSinceDeploy =
+    deployedAt > 0 ? Boolean(lastObservationAt && lastObservationAt >= deployedAt) : null;
+  const staleAfterEdit = Boolean(
+    lastObservationAt &&
+      verification.commandStats?.lastEditAt &&
+      verification.commandStats.lastEditAt > lastObservationAt + 1500
+  );
+  let obsStatus = 'unobserved';
+  if (lastObservationAt) {
+    if (deployedAt > 0 && !freshSinceDeploy) obsStatus = 'stale_pre_deploy';
+    else if (staleAfterEdit) obsStatus = 'stale_after_edit';
+    else obsStatus = 'fresh_observed';
+  }
+  const observation = {
+    acceptanceConfigPresent: Boolean(acceptanceConfig?.present),
+    probeCount: Array.isArray(acceptanceConfig?.probes) ? acceptanceConfig.probes.length : 0,
+    probeRuns: Number(verification.commandStats?.probeRuns || 0),
+    passedProbeRuns: Number(verification.commandStats?.passedProbeRuns || 0),
+    lastObservationAt,
+    lastObservationCommand: String(verification.commandStats?.lastObservationCommand || ''),
+    freshArtifactsCount: scratchObs.freshArtifactsCount,
+    deployedAt: deployedAt || null,
+    freshSinceDeploy,
+    staleAfterEdit,
+    status: obsStatus,
+  };
 
   const costSnap = readCostSnapshot(cleanCid, {
     conversationsDir: opts.conversationsDir,
@@ -660,10 +781,14 @@ export async function buildEvidenceReceipt(
     assertionsAdded: 0,
     assertionsRemoved: 0,
     violations: [],
+    advisories: [],
   };
   const warnings = Array.isArray(verification.warnings) ? [...verification.warnings] : [];
   if (antiCheat.available && !antiCheat.passed && !warnings.includes('anti_cheat_violations')) {
     warnings.push('anti_cheat_violations');
+  }
+  if (obsStatus === 'stale_pre_deploy' && !warnings.includes('observation_stale_before_deploy')) {
+    warnings.push('observation_stale_before_deploy');
   }
 
   const compactionGen = Math.max(Number(costSnap.compactionCount || 0), Number(transcript.checkpointCount || 0));
@@ -684,6 +809,8 @@ export async function buildEvidenceReceipt(
     transcriptBytes: transcript.transcriptBytes,
     reviewStatus: reviewVerdict.status,
     antiCheatPassed: antiCheat.available ? antiCheat.passed : null,
+    observationStatus: obsStatus,
+    freshSinceDeploy,
     compactionGen,
   });
 
@@ -701,6 +828,8 @@ export async function buildEvidenceReceipt(
     editedAfterLastTest: verification.editedAfterLastTest,
     reviewStatus: reviewVerdict.status,
     antiCheatPassed: antiCheat.available ? antiCheat.passed : null,
+    observationStatus: obsStatus,
+    freshSinceDeploy,
     compactionGen,
     totalTokens: cost.self.totalTokens,
     canLand: gitSnap.landEligibility.canLand,
@@ -734,6 +863,7 @@ export async function buildEvidenceReceipt(
     verificationReasons: verification.verificationReasons,
     warnings,
     antiCheat,
+    observation,
     ...(verification.diskMtimeWarningFiles.length > 0
       ? { diskMtimeWarningFiles: verification.diskMtimeWarningFiles }
       : {}),
@@ -773,6 +903,26 @@ export function sanitizeReceiptForRemote(receipt, { homeDir = HOME } = {}) {
     };
   };
 
+  const redactAntiCheatItems = (items, fallbackLabel) =>
+    (Array.isArray(items) ? items : []).slice(0, 8).map((v) => {
+      const rawFile = String(v?.file || '');
+      const sensitive = Boolean(rawFile && isSensitiveRepoPath(rawFile));
+      const isAbsPath = path.isAbsolute(rawFile) || /^[A-Za-z]:[\\/]/.test(rawFile);
+      const safeFile = sensitive
+        ? `[sensitive:${path.basename(rawFile.replace(/\\/g, '/'))}]`
+        : isAbsPath
+          ? formatRemoteSafePath(rawFile, homeDir)
+          : sanitizeInline(rawFile, 180);
+      const safeDetail = sensitive
+        ? sanitizeInline(`${String(v?.code || fallbackLabel)} in ${safeFile}`, 220)
+        : redactCommandText(v?.detail || '', 220);
+      return {
+        code: String(v?.code || ''),
+        file: safeFile,
+        detail: safeDetail,
+      };
+    });
+
   return {
     ok: true,
     schema: RECEIPT_SCHEMA_VERSION,
@@ -810,6 +960,7 @@ export function sanitizeReceiptForRemote(receipt, { homeDir = HOME } = {}) {
       exitCode: c.exitCode === null || c.exitCode === undefined ? null : Number(c.exitCode),
       status: String(c.status || 'unknown'),
       isTestCommand: Boolean(c.isTestCommand),
+      isObservationCommand: Boolean(c.isObservationCommand),
       scopedToWorktree: c.scopedToWorktree !== false,
       ...(c.maskedExitCode ? { maskedExitCode: true, maskedReason: String(c.maskedReason || '') } : {}),
       startedAt: Number(c.startedAt || 0),
@@ -831,6 +982,10 @@ export function sanitizeReceiptForRemote(receipt, { homeDir = HOME } = {}) {
       lastEditPath: isSensitiveRepoPath(receipt.commandStats?.lastEditPath || '')
         ? '[sensitive]'
         : sanitizeInline(receipt.commandStats?.lastEditPath || '', 180),
+      probeRuns: Number(receipt.commandStats?.probeRuns || 0),
+      passedProbeRuns: Number(receipt.commandStats?.passedProbeRuns || 0),
+      lastObservationAt: receipt.commandStats?.lastObservationAt ?? null,
+      lastObservationCommand: redactCommandText(receipt.commandStats?.lastObservationCommand || '', 160),
     },
     verificationState: String(receipt.verificationState || 'no_tests'),
     editedAfterLastTest: Boolean(receipt.editedAfterLastTest),
@@ -842,19 +997,27 @@ export function sanitizeReceiptForRemote(receipt, { homeDir = HOME } = {}) {
       testFilesTouched: Number(receipt.antiCheat?.testFilesTouched || 0),
       assertionsAdded: Number(receipt.antiCheat?.assertionsAdded || 0),
       assertionsRemoved: Number(receipt.antiCheat?.assertionsRemoved || 0),
-      violations: (Array.isArray(receipt.antiCheat?.violations) ? receipt.antiCheat.violations : []).slice(0, 8).map((v) => {
-        const sensitive = Boolean(v?.file && isSensitiveRepoPath(v.file));
-        const safeFile = sensitive ? `[sensitive:${path.basename(String(v.file || ''))}]` : sanitizeInline(v?.file || '', 180);
-        const safeDetail = sensitive
-          ? sanitizeInline(`${String(v?.code || 'violation')} in ${safeFile}`, 220)
-          : sanitizeInline(v?.detail || '', 220);
-        return {
-          code: String(v?.code || ''),
-          file: safeFile,
-          detail: safeDetail,
-        };
-      }),
+      violations: redactAntiCheatItems(receipt.antiCheat?.violations, 'violation'),
+      advisories: redactAntiCheatItems(receipt.antiCheat?.advisories, 'advisory'),
     },
+    observation: receipt.observation
+      ? {
+          acceptanceConfigPresent: Boolean(receipt.observation.acceptanceConfigPresent),
+          probeCount: Number(receipt.observation.probeCount || 0),
+          probeRuns: Number(receipt.observation.probeRuns || 0),
+          passedProbeRuns: Number(receipt.observation.passedProbeRuns || 0),
+          lastObservationAt: receipt.observation.lastObservationAt ?? null,
+          lastObservationCommand: redactCommandText(receipt.observation.lastObservationCommand || '', 160),
+          freshArtifactsCount: Number(receipt.observation.freshArtifactsCount || 0),
+          deployedAt: receipt.observation.deployedAt ?? null,
+          freshSinceDeploy:
+            typeof receipt.observation.freshSinceDeploy === 'boolean'
+              ? receipt.observation.freshSinceDeploy
+              : null,
+          staleAfterEdit: Boolean(receipt.observation.staleAfterEdit),
+          status: String(receipt.observation.status || 'unobserved'),
+        }
+      : null,
     cost: {
       available: Boolean(receipt.cost?.available),
       self: {
@@ -963,14 +1126,44 @@ export function formatReceiptMarkdown(receipt, { lang = 'en' } = {}) {
   }
   if (receipt.antiCheat?.available) {
     const ac = receipt.antiCheat;
+    const advisoryCount = Array.isArray(ac.advisories) ? ac.advisories.length : 0;
     const acText = ac.passed
       ? zh
-        ? `✅ 通过 (+${ac.assertionsAdded}/-${ac.assertionsRemoved} 断言)`
-        : `✅ Passed (+${ac.assertionsAdded}/-${ac.assertionsRemoved} assertions)`
+        ? advisoryCount > 0
+          ? `✅ 通过 (${advisoryCount} 项提示)`
+          : '✅ 通过'
+        : advisoryCount > 0
+          ? `✅ Passed (${advisoryCount} advisory)`
+          : '✅ Passed'
       : zh
         ? `❌ 发现 ${ac.violations?.length || 0} 项告警 (${ac.violations.map((v) => v.code).join(', ')})`
         : `❌ ${ac.violations?.length || 0} alert(s) (${ac.violations.map((v) => v.code).join(', ')})`;
     lines.push(`- **${zh ? '测试防作弊' : 'Test Anti-Cheat'}**: ${acText}`);
+  }
+  if (receipt.observation && typeof receipt.observation === 'object') {
+    const obs = receipt.observation;
+    const obsLabels = {
+      fresh_observed: zh ? '✅ 已实测 (`fresh_observed`)' : '✅ Fresh Observed (`fresh_observed`)',
+      stale_pre_deploy: zh ? '⚠️ 部署前旧观测 (`stale_pre_deploy`)' : '⚠️ Stale Pre-Deploy (`stale_pre_deploy`)',
+      stale_after_edit: zh ? '⚠️ 改后旧观测 (`stale_after_edit`)' : '⚠️ Stale After Edit (`stale_after_edit`)',
+      unobserved: zh ? '⚪ 未观测 (`unobserved`)' : '⚪ Unobserved (`unobserved`)',
+    };
+    const obsBase = obsLabels[obs.status] || obsLabels.unobserved;
+    const deployNote =
+      obs.freshSinceDeploy === true
+        ? zh
+          ? ' · 部署后有效'
+          : ' · fresh since deploy'
+        : obs.freshSinceDeploy === false
+          ? obs.lastObservationAt
+            ? zh
+              ? ' · 需部署后复测'
+              : ' · stale before deploy'
+            : zh
+              ? ' · 待部署后实测'
+              : ' · awaiting post-deploy observation'
+          : '';
+    lines.push(`- **${zh ? '实测观测' : 'Observation'}**: ${obsBase}${deployNote}`);
   }
 
   if (receipt.cost?.available) {
@@ -989,7 +1182,7 @@ export function formatReceiptMarkdown(receipt, { lang = 'en' } = {}) {
   }
 
   const cmds = Array.isArray(receipt.commands) ? receipt.commands : [];
-  const testCmds = cmds.filter((c) => c.isTestCommand && c.scopedToWorktree !== false);
+  const testCmds = cmds.filter((c) => (c.isTestCommand || c.isObservationCommand) && c.scopedToWorktree !== false);
   const displayCmds = (testCmds.length > 0 ? testCmds : cmds).slice(-8);
   if (displayCmds.length > 0) {
     lines.push('', zh ? '### 实跑命令证据' : '### Executed Commands', '');

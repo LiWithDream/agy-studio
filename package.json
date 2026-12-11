@@ -23,6 +23,8 @@
     "learn": "node studio/cli.mjs learn",
     "smoke:live": "node studio/smoke-live.mjs",
     "probe:live": "node studio/probe-live.mjs",
+    "probe:shadow": "node studio/shadow-e2e.mjs",
+    "probe:organic": "node studio/probe-organic-trigger.mjs",
     "studio:off": "node studio/cli.mjs off",
     "studio:on": "node studio/cli.mjs on",
     "rollback": "node studio/cli.mjs rollback",

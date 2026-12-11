@@ -79,6 +79,8 @@ import { evaluateDeployGuard, readDeployMeta } from './deploy-meta.mjs';
 import { readDaemonControlState, setPausedState, setSafeModeState } from './daemon/host-tripwire.mjs';
 import { VERIFIED_HOST_BASELINES, isHostVersionAboveBaseline } from './host/contracts.mjs';
 import { collectRemoteControlDiagnostics, handleRemoteCommand } from './remote-cli.mjs';
+import { inspectPluginPulses } from './plugin-pulse.mjs';
+import { loadAcceptanceConfig } from '../core/shared/acceptance-config.mjs';
 
 export { collectRemoteControlDiagnostics } from './remote-cli.mjs';
 
@@ -290,6 +292,19 @@ export async function runDoctor() {
   const codexPluginInstalled = codexStatus.pluginInstalled;
   const usage = await collectUsageStatsAsync({ force: true });
   const deployMeta = readDeployMeta();
+  const pluginPulses = inspectPluginPulses({
+    deployedAt: Number(deployMeta.meta?.deployedAt || 0),
+    requireFreshSinceDeploy: false,
+  });
+  const acceptanceCfg = loadAcceptanceConfig(REPO_ROOT);
+  const acceptanceProbes = Array.isArray(acceptanceCfg?.probes) ? acceptanceCfg.probes : [];
+  const acceptanceConfig = {
+    present: Boolean(acceptanceCfg?.present),
+    path: acceptanceCfg?.present ? '.agents/acceptance.json' : null,
+    probeCount: acceptanceProbes.length,
+    probeIds: acceptanceProbes.map((p) => p?.id).filter(Boolean),
+    ...(acceptanceCfg?.error ? { error: acceptanceCfg.error } : {}),
+  };
   const remoteControl = collectRemoteControlDiagnostics();
   const controlState = readDaemonControlState();
   const installedHostVersion = baseDoctor?.antigravityAppVersion || 'unknown';
@@ -340,7 +355,8 @@ export async function runDoctor() {
       hasCssMarker &&
       usage?.ok &&
       remoteControl.ok &&
-      !controlState.safeMode?.active
+      !controlState.safeMode?.active &&
+      pluginPulses.ok
     ),
     paused: controlState.paused,
     ...(pausedHint ? { pausedHint } : {}),
@@ -377,6 +393,8 @@ export async function runDoctor() {
     gitWorkflowHookNode: verifyGitWorkflowHookNodeRuntime(),
     anchorsPluginInstalled: isAnchorsPluginInstalled(),
     anchorsHookNode: verifyAnchorsHookNodeRuntime(),
+    pluginPulses,
+    acceptanceConfig,
     fleetPluginInstalled: isFleetPluginInstalled(),
     codexPluginInstalled,
     codexPlugin: {

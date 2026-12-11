@@ -5,8 +5,7 @@
  *   zero empty placeholder boxes, zero external-LLM distillation copy.
  * - Renders only non-empty, high-SNR sections:
  *   1. Escort Receipt (latest compaction re-anchor or repo pitfall escort)
- *   2. Verified Session Anchors (v4 `user_veto` / `verified_dead_end` / `quant_anchor`,
- *      plus read-only legacy schema-1 fallback)
+ *   2. Verified Session Anchors (v4 `user_veto` / `verified_dead_end` / `quant_anchor`)
  *   3. Repo Verified Dead-Ends Radar (72h cross-session pitfalls with 1-click escort/dismiss)
  *   4. Lineage Path & Workspace Truth (hops > 1 and honest branch/worktree/dirty status)
  * - Strictly Pure-DOM (`createElement` + `textContent` + `markOwn`, zero `.append(&&)`).
@@ -26,43 +25,14 @@ export function getHardFactCounts(summary) {
     return { vetoCount: 0, deadEndCount: 0, quantCount: 0, total: 0 };
   }
   const c = summary.v4Counts || summary.counts || null;
-  const isV4 =
-    summary.v4ItemCount !== undefined ||
-    Number(summary.schema || 0) >= 4 ||
-    Boolean(summary.storageKey);
-  const vetoCount = Math.max(
-    0,
-    Number(
-      isV4
-        ? summary.vetoCount ?? summary.userVetoCount ?? c?.user_veto ?? c?.veto ?? 0
-        : summary.vetoCount ?? summary.userVetoCount ?? c?.user_veto ?? c?.veto ?? summary.guardrailCount ?? 0
-    ) || 0
-  );
+  const vetoCount = Math.max(0, Number(summary.vetoCount ?? summary.userVetoCount ?? c?.user_veto ?? c?.veto ?? 0) || 0);
   const deadEndCount = Math.max(
     0,
-    Number(
-      isV4
-        ? summary.deadEndCount ?? summary.verifiedDeadEndCount ?? c?.verified_dead_end ?? c?.deadEnd ?? 0
-        : summary.deadEndCount ??
-            summary.verifiedDeadEndCount ??
-            c?.verified_dead_end ??
-            c?.deadEnd ??
-            summary.tombstoneCount ??
-            0
-    ) || 0
+    Number(summary.deadEndCount ?? summary.verifiedDeadEndCount ?? c?.verified_dead_end ?? c?.deadEnd ?? 0) || 0
   );
   const quantCount = Math.max(
     0,
-    Number(
-      isV4
-        ? summary.quantAnchorCount ?? summary.anchorCount ?? c?.quant_anchor ?? c?.quant ?? 0
-        : summary.quantAnchorCount ??
-            summary.anchorCount ??
-            c?.quant_anchor ??
-            c?.quant ??
-            summary.pinnedTargetCount ??
-            0
-    ) || 0
+    Number(summary.quantAnchorCount ?? summary.anchorCount ?? c?.quant_anchor ?? c?.quant ?? 0) || 0
   );
   return { vetoCount, deadEndCount, quantCount, total: vetoCount + deadEndCount + quantCount };
 }
@@ -441,16 +411,6 @@ export function createLineageCharterCardView({
         });
         actions.append(resBtn, rmBtn);
       }
-    } else if (mode === 'legacy' && item.id) {
-      const rmBtn = makeEl('button', 'agy-hlb-v4-act is-dismiss', tr('× 划掉', '× Dismiss'));
-      rmBtn.type = 'button';
-      rmBtn.title = tr('划掉此项', 'Dismiss item');
-      rmBtn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        runActionButton(rmBtn, () => onMutate?.({ op: item.legacyDismissOp || 'dismiss', id: item.id }));
-      });
-      actions.appendChild(rmBtn);
     }
 
     row.append(badge, body);
@@ -526,32 +486,6 @@ export function createLineageCharterCardView({
         : [];
     const activeV4 = rawV4.filter((it) => it && it.status !== 'dismissed' && it.status !== 'resolved');
 
-    const isLegacySchema1 = Number(view?.schema || 0) === 1 || view?.isLegacyReadOnly === true;
-    const legacyItems = [];
-    if (isLegacySchema1 && activeV4.length === 0 && view) {
-      for (const g of Array.isArray(view.guardrails) ? view.guardrails : []) {
-        if (g?.rule) {
-          legacyItems.push({ id: g.id, kind: 'user_veto', text: g.rule, legacyDismissOp: 'removeGuardrail' });
-        }
-      }
-      for (const t of Array.isArray(view.tombstones) ? view.tombstones : []) {
-        if (t?.text) {
-          legacyItems.push({ id: t.id, kind: 'verified_dead_end', text: t.text, legacyDismissOp: 'removeTombstone' });
-        }
-      }
-      for (const p of Array.isArray(view.pinnedTargets) ? view.pinnedTargets : []) {
-        if (p?.text) {
-          legacyItems.push({
-            id: p.id,
-            kind: 'quant_anchor',
-            text: p.text,
-            hopIndex: p.hopIndex,
-            legacyDismissOp: 'dismiss',
-          });
-        }
-      }
-    }
-
     const receipt = normalizeEscortReceipt(view?.latestReceipt || null, rawV4);
     const goalText = String(view?.userGoalOverride || '').trim();
     const hopNodes = Array.isArray(view?.hopNodes) ? view.hopNodes : [];
@@ -579,7 +513,6 @@ export function createLineageCharterCardView({
         (x) =>
           `${x.id || ''}:${x.kind || ''}:${x.text || ''}:${x.statement || ''}:${x.tried || ''}:${x.whyFailed || ''}:${x.reopenIf || ''}:${x.metricOrKey || ''}:${x.value ?? ''}:${x.evidenceRef || ''}:${x.stepIndex ?? ''}`
       ),
-      legacy: legacyItems.map((x) => `${x.id || ''}:${x.kind}:${x.text}`),
       pitfalls: activePitfalls.map(
         (p) =>
           `${p.id || ''}:${p.tried || ''}:${p.whyFailed || ''}:${p.escorted ? 1 : 0}:${p.status || ''}:${formatAgeHours(p)}:${p.sourceCid || p.cid || ''}`
@@ -614,21 +547,12 @@ export function createLineageCharterCardView({
 
     // 2. Verified Session Anchors
     anchorsList.replaceChildren();
-    const showV4 = activeV4.length > 0;
-    const showLegacy = !showV4 && legacyItems.length > 0;
-    if (showV4 || showLegacy) {
+    if (activeV4.length > 0) {
       secAnchors.hidden = false;
       setLeafText(anchorsTitle, tr('活跃硬事实', 'Verified Session Anchors'));
-      if (showV4) {
-        for (const item of activeV4) {
-          const row = renderV4Row(item, { tr, mode: 'anchor' });
-          if (row) anchorsList.appendChild(row);
-        }
-      } else {
-        for (const item of legacyItems) {
-          const row = renderV4Row(item, { tr, mode: 'legacy' });
-          if (row) anchorsList.appendChild(row);
-        }
+      for (const item of activeV4) {
+        const row = renderV4Row(item, { tr, mode: 'anchor' });
+        if (row) anchorsList.appendChild(row);
       }
       if (anchorsList.childNodes.length === 0) secAnchors.hidden = true;
     } else {
@@ -767,8 +691,7 @@ export function createLineageCharterCardView({
       secLineage.hidden = true;
     }
 
-    const noVerifiedFacts =
-      !receipt && activeV4.length === 0 && legacyItems.length === 0 && activePitfalls.length === 0;
+    const noVerifiedFacts = !receipt && activeV4.length === 0 && activePitfalls.length === 0;
     const anyVisible = !secGoal.hidden || !secReceipt.hidden || !secAnchors.hidden || !secPitfalls.hidden || !secLineage.hidden;
     const showEmptyNote = noVerifiedFacts || !anyVisible;
     emptyNoteEl.hidden = !showEmptyNote;

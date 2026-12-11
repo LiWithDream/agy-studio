@@ -90,3 +90,40 @@ export const RPC_CONTRACT = Object.freeze({
   'maintenance.item.dismiss': action('dismissMaintenanceItem'),
   'maintenance.receipt.record': action('recordMaintenanceArchiveReceipt'),
 });
+
+const LEGACY_TO_CANONICAL = new Map();
+for (const [canonical, spec] of Object.entries(RPC_CONTRACT)) {
+  for (const alias of spec.legacy) {
+    if (typeof alias === 'string' && alias) {
+      LEGACY_TO_CANONICAL.set(alias, canonical);
+    }
+  }
+}
+
+/** Resolves a legacy Desktop RPC alias once at a compatibility boundary to its canonical `domain.noun.verb` key. */
+export function resolveCanonicalRpcAction(actionName) {
+  const raw = typeof actionName === 'string' ? actionName.trim() : '';
+  if (!raw) return '';
+  if (Object.prototype.hasOwnProperty.call(RPC_CONTRACT, raw)) return raw;
+  return LEGACY_TO_CANONICAL.get(raw) || raw;
+}
+
+/** SemVer target release by which Desktop RPC legacy boundary aliases and client unknown_action retry must be removed. */
+export const RPC_LEGACY_ALIAS_REMOVE_IN = '2.7.0';
+
+/**
+ * Machine-enforced compatibility shim expiry registry (checked by `test/architecture.invariants.test.mjs`).
+ * Every shim must declare a strict SemVer `removeIn` greater than current `package.json` version.
+ */
+export const COMPAT_SHIMS = Object.freeze([
+  Object.freeze({
+    id: 'rpc-legacy-boundary-aliases',
+    removeIn: RPC_LEGACY_ALIAS_REMOVE_IN,
+    locations: Object.freeze([
+      'studio/shared/rpc-contract.mjs',
+      'core/daemon/rpc/registry.mjs',
+      'studio/shared/rpc-client.mjs',
+    ]),
+    note: 'Mixed-version preview compatibility: legacy Desktop RPC boundary alias registration and single unknown_action retry.',
+  }),
+]);

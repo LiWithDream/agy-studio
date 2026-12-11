@@ -18,6 +18,7 @@ import {
   writeAtomicUtf8,
 } from '../../core/daemon/env.mjs';
 import { checkOpusBudget } from './opus-budget.mjs';
+import { resolveCanonicalRpcAction } from '../shared/rpc-contract.mjs';
 import { auditTestDiffAntiCheat } from './test-anticheat.mjs';
 import { parseProtoFieldsLast as parseProtoFields } from './lib/proto-wire.mjs';
 import {
@@ -349,7 +350,6 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
       gemini5hPct: quotaState?.gemini?.fiveHourRemainingPct ?? rawProp.gemini5hPct ?? null,
       geminiWeeklyPct: quotaState?.gemini?.weeklyRemainingPct ?? rawProp.geminiWeeklyPct ?? null,
       quotaBlocked,
-      carbonSelfBlocked: false,
       useFallback: false,
       fallbackAvailable: false,
       fallbackModel: null,
@@ -682,11 +682,14 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
     } catch {}
   }
 
+  const falsificationBullet =
+    `- Prioritize: (a) what real-environment observation would falsify the riskiest boundary assumption, (b) silent outside-diff host/data omissions, and (c) inspecting live probe/screenshot/pulse evidence when present rather than relying only on diff and unit-test counts.`;
   const swarmPrompt =
     spec.key === 'codex'
       ? [
           `[MAGA Review Gate · ${sanitizeInlineText(kind, 32)}] Please invoke the read-only \`codex_review\` MCP tool from \`maga-codex\` (NOT \`swarm\`) to perform a ${spec.label} checkpoint review.`,
           `- Pass concise goal/diff context, keep the review strictly read-only, and verify findings directly against raw diff & test output.`,
+          falsificationBullet,
           `- Summarize the returned Verdict (\`APPROVE\` / \`REVISE\` / \`HOLD\`) and P0/P1/P2 findings (\`file:line\`).`,
           '',
           '### Gate Context',
@@ -699,6 +702,7 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
           `[MAGA Review Gate · ${sanitizeInlineText(kind, 32)}] Please load the \`opus-gate\` skill and delegate a compact, read-only ${spec.label} checkpoint review via \`swarm\` using worker \`${spec.workerName}\` with \`model: "${spec.modelId}"\`.`,
           `- Only use \`fork: "coordinator"\` if \`${sanitizeInlineText(kind, 32)}\` is \`debug\` escalation; otherwise omit \`fork\` to keep context compact.`,
           `- Instruct \`${spec.workerName}\` to inspect read-only using batched parallel reads/checks within **<= 3 turns**, keep output under **500 words**, verify directly against raw diff & test output (Escape Valve: read at most <= 2 extra files ONLY if claims contradict raw diff), and post \`@coordinator [done]\` with Verdict (\`APPROVE\` / \`REVISE\` / \`HOLD\`) and P0/P1/P2 findings (\`file:line\`).`,
+          falsificationBullet,
           '',
           '### Gate Context',
           scopeBlock,
@@ -763,6 +767,63 @@ function resolveLineageRootFromStore(lineage, cid) {
   return rootCid;
 }
 
+function readLatestLineageV4Docs(stateDir, candidateCids) {
+  if (!stateDir || !Array.isArray(candidateCids) || candidateCids.length === 0) return [];
+  const targets = [];
+  for (const raw of candidateCids) {
+    const safe = typeof raw === 'string' && SAFE_CID_RE.test(raw.trim()) ? path.basename(raw.trim()) : '';
+    if (safe && !targets.includes(safe)) targets.push(safe);
+  }
+  if (targets.length === 0) return [];
+  const v4Dir = path.join(stateDir, 'lineage-v4');
+  let entries;
+  try {
+    entries = fs.readdirSync(v4Dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const docs = [];
+  for (const targetId of targets) {
+    const exact = `${targetId}.json`;
+    const prefix = `${targetId}--`;
+    const names = entries
+      .filter((ent) => ent.isFile() && (ent.name === exact || (ent.name.startsWith(prefix) && ent.name.endsWith('.json'))))
+      .map((ent) => ent.name)
+      .slice(0, 32);
+    if (names.length === 0) continue;
+    const files =
+      names.length === 1
+        ? [{ fp: path.join(v4Dir, names[0]), mtimeMs: 0 }]
+        : names
+            .map((name) => {
+              const fp = path.join(v4Dir, name);
+              return { fp, mtimeMs: fs.statSync(fp, { throwIfNoEntry: false })?.mtimeMs || 0 };
+            })
+            .sort((a, b) => b.mtimeMs - a.mtimeMs || b.fp.localeCompare(a.fp));
+    let best = null;
+    for (const { fp, mtimeMs } of files) {
+      if (best && mtimeMs < best.mtimeMs) break;
+      const doc = readJsonOrFallback(fp, null);
+      if (!doc || typeof doc !== 'object' || Array.isArray(doc)) continue;
+      if (doc.schema !== undefined && doc.schema !== 4) continue;
+      const docCid = typeof doc.cid === 'string' && SAFE_CID_RE.test(doc.cid.trim()) ? path.basename(doc.cid.trim()) : '';
+      if (docCid && docCid !== targetId) continue;
+      const stamp = Number(doc.updatedAtMs) || 0;
+      const rev = Number(doc.revision) || 0;
+      const ver = Number(doc.version) || 0;
+      if (
+        !best ||
+        mtimeMs > best.mtimeMs ||
+        (mtimeMs === best.mtimeMs && (stamp > best.stamp || (stamp === best.stamp && (rev > best.rev || ver > best.ver))))
+      ) {
+        best = { doc, mtimeMs, stamp, rev, ver };
+      }
+    }
+    if (best) docs.push(best.doc);
+  }
+  return docs;
+}
+
 /**
  * Distills a clean, zero-CoT `/boost` handoff brief from active failure signature,
  * Lineage Charter goals/guardrails, and bounded workspace diff stat.
@@ -792,29 +853,36 @@ export async function buildBoostHandoffBrief(payload = {}, opts = {}) {
   if (cid && stateDir) {
     const lineage = readJsonOrFallback(path.join(stateDir, 'handoff-lineage.json'), null);
     const rootCid = resolveLineageRootFromStore(lineage, cid);
-    const charter = readJsonOrFallback(path.join(stateDir, 'lineage-charter', `${path.basename(rootCid)}.json`), null);
-    if (charter && typeof charter === 'object') {
-      rootGoal = sanitizeInlineText(
-        charter.derivedSummary?.goal ||
-          charter.userGoalOverride ||
-          charter.rootUserGoal ||
-          charter.rootGoal ||
-          charter.goal ||
-          '',
-        220
-      );
-      const rawGuardrails =
-        Array.isArray(charter.derivedSummary?.guardrails) && charter.derivedSummary.guardrails.length > 0
-          ? charter.derivedSummary.guardrails
-          : Array.isArray(charter.guardrails) && charter.guardrails.length > 0
-            ? charter.guardrails
-            : Array.isArray(charter.userGuardrails)
-              ? charter.userGuardrails
-              : [];
-      guardrails = rawGuardrails
-        .map((g) => sanitizeInlineText(typeof g === 'string' ? g : g?.rule || g?.text || '', 120))
-        .filter(Boolean)
-        .slice(0, 3);
+    for (const v4Doc of readLatestLineageV4Docs(stateDir, [cid, rootCid])) {
+      if (!rootGoal) {
+        rootGoal = sanitizeInlineText(
+          v4Doc.derivedSummary?.goal ||
+            v4Doc.userGoalOverride ||
+            v4Doc.rootUserGoal ||
+            v4Doc.rootGoal ||
+            v4Doc.goal ||
+            v4Doc.cachedStatusPreview?.summary?.goal ||
+            '',
+          220
+        );
+      }
+      if (guardrails.length === 0) {
+        const rawGuardrails =
+          Array.isArray(v4Doc.derivedSummary?.guardrails) && v4Doc.derivedSummary.guardrails.length > 0
+            ? v4Doc.derivedSummary.guardrails
+            : Array.isArray(v4Doc.guardrails) && v4Doc.guardrails.length > 0
+              ? v4Doc.guardrails
+              : Array.isArray(v4Doc.userGuardrails) && v4Doc.userGuardrails.length > 0
+                ? v4Doc.userGuardrails
+                : Array.isArray(v4Doc.v4Items)
+                  ? v4Doc.v4Items.filter((it) => it && it.kind === 'user_veto')
+                  : [];
+        guardrails = rawGuardrails
+          .map((g) => sanitizeInlineText(typeof g === 'string' ? g : g?.rule || g?.text || g?.statement || '', 120))
+          .filter(Boolean)
+          .slice(0, 3);
+      }
+      if (rootGoal && guardrails.length > 0) break;
     }
   }
 
@@ -861,18 +929,18 @@ export async function buildBoostHandoffBrief(payload = {}, opts = {}) {
 }
 
 export async function handleOpusGateRpc(action, payload = {}, opts = {}) {
-  switch (action) {
-    case 'saveQuotaState':
+  switch (resolveCanonicalRpcAction(action)) {
+    case 'opus.quota.save':
       return saveQuotaState(payload, opts);
-    case 'getOpusGateStatus':
+    case 'opus.status.get':
       return getOpusGateStatus(payload, opts);
-    case 'dismissOpusGateProposal':
+    case 'opus.proposal.dismiss':
       return dismissOpusGateProposal(payload, opts);
-    case 'buildOpusHandoffBrief':
+    case 'opus.handoff.build':
       return buildOpusHandoffBrief(payload, opts);
-    case 'buildBoostHandoffBrief':
+    case 'opus.boostHandoff.build':
       return buildBoostHandoffBrief(payload, opts);
-    case 'syncOpusGatePlugin':
+    case 'opus.plugin.sync':
       return syncOpusGatePlugin(payload, opts);
     default:
       return { ok: false, error: 'unknown_opus_gate_action' };

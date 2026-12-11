@@ -170,6 +170,40 @@ test('registration rejects duplicate names and parity reports missing and extra 
   assert.throws(registry.assertContractParity, /Missing: \[test.second.get, test.third.get, test.fourth.get\].*Extra: \[test.extra.get\]/);
 });
 
+test('defineServiceRpc forwards canonical action names directly without legacy back-translation', async () => {
+  const seen = [];
+  const registry = createRpcRegistry({
+    'sample.item.get': { legacy: ['getSampleItem'], timeoutMs: 5000 },
+  });
+  registry.defineServiceRpc('sample.item.get', (action, payload) => {
+    seen.push({ action, payload });
+    return { ok: true, action };
+  });
+  const dispatch = createRpcDispatcher({ resolve: registry.resolveRpc });
+  assert.deepEqual(await dispatch({ reqId: 'c1', action: 'sample.item.get', payload: { id: 1 } }), {
+    reqId: 'c1',
+    result: { ok: true, action: 'sample.item.get' },
+  });
+  assert.deepEqual(await dispatch({ reqId: 'l1', action: 'getSampleItem', payload: { id: 2 } }), {
+    reqId: 'l1',
+    result: { ok: true, action: 'sample.item.get' },
+  });
+  assert.deepEqual(seen, [
+    { action: 'sample.item.get', payload: { id: 1 } },
+    { action: 'sample.item.get', payload: { id: 2 } },
+  ]);
+
+  // Verify real service-backed handlers accept canonical dispatch cleanly (no disk mutation / pickers).
+  const badReceipt = await dispatchRpc({ reqId: 'r1', action: 'git.receipt.export', payload: { cid: '../bad' } });
+  assert.deepEqual(badReceipt, { reqId: 'r1', result: { ok: false, error: 'invalid_cascade_id' } });
+  const badOpus = await dispatchRpc({ reqId: 'o1', action: 'opus.proposal.dismiss', payload: { cascadeId: '../bad' } });
+  assert.deepEqual(badOpus, { reqId: 'o1', result: { ok: false, error: 'invalid_cascade_id' } });
+  const badCompact = await dispatchRpc({ reqId: 'a1', action: 'compact.request.dismiss', payload: { cascadeId: '../bad' } });
+  assert.equal(badCompact.result.ok, false);
+  const badAnchorCleanup = await dispatchRpc({ reqId: 'n1', action: 'anchors.retiredFiles.cleanup', payload: {} });
+  assert.deepEqual(badAnchorCleanup, { reqId: 'n1', result: { ok: false, error: 'missing_repo_root', removed: [] } });
+});
+
 test('dispatch preserves handler envelopes and normalizes coded and uncoded errors', async () => {
   const registry = createRpcRegistry({});
   const actual = { ok: true, value: 13, warnings: ['probe'] };

@@ -19,6 +19,7 @@ import {
 } from '../../core/daemon/env.mjs';
 import { execGitAsync } from '../../core/daemon/git-exec.mjs';
 import { resolveLocalProjectDir } from '../../core/daemon/projects.mjs';
+import { resolveCanonicalRpcAction } from '../shared/rpc-contract.mjs';
 import {
   CONV_WORKTREES_DIR,
   listRepoWorktreesAsync,
@@ -966,9 +967,10 @@ export async function getProjectSuggestions(
 }
 
 export async function handleProjectSuggestionsRpc(action, payload = {}, opts = {}) {
-  if (action === 'getProjectSuggestionsConfig') return getPublicProjectSuggestionsConfig(opts);
-  if (action === 'saveProjectSuggestionsConfig') return saveProjectSuggestionsConfig(payload, opts);
-  if (action === 'testProjectSuggestionsConfig') return testProjectSuggestionsConfig(payload, opts);
-  if (action === 'getProjectSuggestions') return getProjectSuggestions(payload, opts);
+  const canonicalAction = resolveCanonicalRpcAction(action);
+  if (canonicalAction === 'project.suggestionsConfig.get') return getPublicProjectSuggestionsConfig(opts);
+  if (canonicalAction === 'project.suggestionsConfig.save') return saveProjectSuggestionsConfig(payload, opts);
+  if (canonicalAction === 'project.suggestionsConfig.test') return testProjectSuggestionsConfig(payload, opts);
+  if (canonicalAction === 'project.suggestions.get') return getProjectSuggestions(payload, opts);
   return { ok: false, error: `unknown_action:${action}` };
 }

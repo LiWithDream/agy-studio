@@ -379,12 +379,17 @@ export function evaluateCompactHookEvent(payload = {}, opts = {}) {
   if (String(payload.hookEventName || '') !== 'Stop') return {};
   if (String(payload.terminationReason || '') !== 'NO_TOOL_CALL') return {};
 
+  const cid = getSafeCid(payload.conversationId);
+  if (!cid) return {};
+  if (opts.ctxSnapshot === undefined) {
+    if (payload.isSubagent === true) return {};
+    const rawParent = String(payload.parentConversationId || payload.parent_conversation_id || '').trim();
+    if (rawParent && rawParent !== cid) return {};
+  }
+
   const { prefsFile, requestsDir, pluginDataDir } = resolvePaths(opts);
   const prefs = loadPrefs(prefsFile);
   if (prefs.autoCompactMode === 'off') return {};
-
-  const cid = getSafeCid(payload.conversationId);
-  if (!cid) return {};
 
   const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
   const { convFile, conv } = loadConvState(pluginDataDir, cid);

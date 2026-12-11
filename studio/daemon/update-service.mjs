@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { HOME, PID_FILE, REPO_ROOT, STATE_DIR, STOP_SIGNAL_FILE } from '../../core/daemon/env.mjs';
 import { WIN_TASK_NAME } from '../../core/daemon/win-service.mjs';
 import { readDeployMeta } from '../deploy-meta.mjs';
+import { resolveCanonicalRpcAction } from '../shared/rpc-contract.mjs';
 import { isAllowedDownloadUrl, writeStatusAtomic } from './update-worker.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -815,14 +816,14 @@ export async function getStudioUpdateStatus(opts = {}) {
 }
 
 export async function handleStudioUpdateRpc(action, payload = {}, opts = {}) {
-  switch (action) {
-    case 'getStudioVersionInfo':
+  switch (resolveCanonicalRpcAction(action)) {
+    case 'studio.version.get':
       return getStudioVersionInfo(opts);
-    case 'checkStudioUpdate':
+    case 'studio.update.check':
       return checkStudioUpdate(payload, opts);
-    case 'startStudioUpdate':
+    case 'studio.update.start':
       return startStudioUpdate(payload, opts);
-    case 'getStudioUpdateStatus':
+    case 'studio.update.get':
       return getStudioUpdateStatus(opts);
     default:
       return { ok: false, error: 'unknown_studio_update_action' };

@@ -7,6 +7,7 @@ import { signChallengePayload } from './crypto-store.mjs';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PING_INTERVAL_MS = 30_000;
+const INBOUND_LIVENESS_GRACE_MS = 25_000;
 const STALE_TIMEOUT_MS = 75_000;
 const HANDSHAKE_TIMEOUT_MS = 10_000;
 const RESUME_PROBE_MS = 2_500;
@@ -101,17 +102,35 @@ function normalizeDelta(raw) {
 }
 
 export function createRemoteWsClient(identity, handlers = {}) {
+  const pingIntervalMs =
+    Number.isFinite(Number(handlers.pingIntervalMs)) && Number(handlers.pingIntervalMs) > 0
+      ? Number(handlers.pingIntervalMs)
+      : PING_INTERVAL_MS;
+  const inboundGraceMs =
+    Number.isFinite(Number(handlers.inboundGraceMs)) && Number(handlers.inboundGraceMs) >= 0
+      ? Number(handlers.inboundGraceMs)
+      : INBOUND_LIVENESS_GRACE_MS;
+  const staleTimeoutMs =
+    Number.isFinite(Number(handlers.staleTimeoutMs)) && Number(handlers.staleTimeoutMs) > 0
+      ? Number(handlers.staleTimeoutMs)
+      : STALE_TIMEOUT_MS;
+  const resumeProbeMs =
+    Number.isFinite(Number(handlers.resumeProbeMs)) && Number(handlers.resumeProbeMs) > 0
+      ? Number(handlers.resumeProbeMs)
+      : RESUME_PROBE_MS;
+
   let ws = null;
   let connectInFlight = false;
   let disposed = false;
   let reconnectTimer = null;
   let pingTimer = null;
   let handshakeTimer = null;
-  let resumeProbeTimer = null;
+  let activeProbe = null;
   let attempt = 0;
   let lastSeq = 0;
   let lastEpoch = '';
   let lastActivityAt = 0;
+  let lastInboundAt = 0;
   let lastPingSentAt = 0;
   let lastRttMs = null;
   let networkOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
@@ -119,6 +138,14 @@ export function createRemoteWsClient(identity, handlers = {}) {
   let connected = false;
   let desiredWatchId = null;
   let activeWatchId = null;
+  let connectionGeneration = 0;
+  let selectionGeneration =
+    Number.isInteger(handlers.initialSelectionGeneration) && handlers.initialSelectionGeneration >= 0
+      ? handlers.initialSelectionGeneration
+      : 0;
+  let snapshotRequestSerial = 0;
+  let resyncDispatchedForGen = -1;
+  const acceptedHeadSerialByCid = new Map();
   let reqSeq = 0;
   const pending = new Map();
 
@@ -142,11 +169,11 @@ export function createRemoteWsClient(identity, handlers = {}) {
     }
   };
 
-  const clearResumeProbeTimer = () => {
-    if (resumeProbeTimer) {
-      clearTimeout(resumeProbeTimer);
-      resumeProbeTimer = null;
-    }
+  const clearActiveProbe = (expectedGeneration = null) => {
+    if (!activeProbe) return;
+    if (expectedGeneration !== null && activeProbe.generation !== expectedGeneration) return;
+    clearTimeout(activeProbe.timer);
+    activeProbe = null;
   };
 
   const clearTimers = () => {
@@ -159,7 +186,7 @@ export function createRemoteWsClient(identity, handlers = {}) {
       pingTimer = null;
     }
     clearHandshakeTimer();
-    clearResumeProbeTimer();
+    clearActiveProbe();
   };
 
   const rejectAllPending = (reason) => {
@@ -182,20 +209,67 @@ export function createRemoteWsClient(identity, handlers = {}) {
     return sendJson({ type: 'ping', ts: now });
   };
 
-  const startHeartbeat = () => {
+  const ensureLivenessProbe = ({ closeReason = 'resume_probe_timeout' } = {}) => {
+    if (disposed || !ws || ws.readyState !== WebSocket.OPEN) return false;
+    const targetSocket = ws;
+    const targetGen = connectionGeneration;
+    if (activeProbe && activeProbe.generation === targetGen && activeProbe.socket === targetSocket) {
+      if (closeReason === 'network_lost' || closeReason === 'network_switch') {
+        activeProbe.closeReason = closeReason;
+      }
+      return false;
+    }
+    clearActiveProbe();
+    if (!sendPing()) return false;
+    const probe = {
+      generation: targetGen,
+      socket: targetSocket,
+      closeReason,
+      timer: null,
+    };
+    probe.timer = setTimeout(() => {
+      if (
+        disposed ||
+        activeProbe !== probe ||
+        probe.generation !== connectionGeneration ||
+        ws !== probe.socket ||
+        probe.socket.readyState !== WebSocket.OPEN
+      ) {
+        return;
+      }
+      activeProbe = null;
+      try {
+        probe.socket.close(4000, probe.closeReason);
+      } catch {}
+    }, resumeProbeMs);
+    activeProbe = probe;
+    return true;
+  };
+
+  const startHeartbeat = (socketGeneration = connectionGeneration) => {
     if (pingTimer) clearInterval(pingTimer);
     lastActivityAt = Date.now();
     pingTimer = setInterval(() => {
-      if (disposed || !ws || ws.readyState !== WebSocket.OPEN) return;
+      if (
+        disposed ||
+        !ws ||
+        ws.readyState !== WebSocket.OPEN ||
+        socketGeneration !== connectionGeneration
+      ) {
+        return;
+      }
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      if (Date.now() - lastActivityAt > STALE_TIMEOUT_MS) {
+      const nowMs = Date.now();
+      if (nowMs - lastActivityAt > staleTimeoutMs) {
         try {
           ws.close(4000, 'heartbeat_timeout');
         } catch {}
         return;
       }
+      if (activeProbe && activeProbe.generation === socketGeneration) return;
+      if (lastInboundAt > 0 && nowMs - lastInboundAt < inboundGraceMs) return;
       sendPing();
-    }, PING_INTERVAL_MS);
+    }, pingIntervalMs);
   };
 
   const scheduleReconnect = (overrideDelayMs = null, detail = '') => {
@@ -241,22 +315,100 @@ export function createRemoteWsClient(identity, handlers = {}) {
     });
   };
 
-  const syncWatchOnServer = async () => {
-    if (!desiredWatchId || !UUID_RE.test(desiredWatchId) || !connected) return;
-    activeWatchId = desiredWatchId;
-    const snapPromise = request('convo.snapshot', { cascadeId: desiredWatchId, limit: INITIAL_SNAPSHOT_LIMIT });
-    request('convo.watch', { cascadeId: desiredWatchId, watch: true }).catch(() => {});
-    try {
-      const snap = await snapPromise;
-      handlers.onSnapshot?.(desiredWatchId, snap);
-    } catch (err) {
-      handlers.onError?.(err);
+  const isSnapshotCascadeMatching = (requestedCid, snap) => {
+    if (!snap || typeof snap !== 'object') return false;
+    if (typeof snap.cascadeId === 'string' && snap.cascadeId.trim() && snap.cascadeId.trim() !== requestedCid) {
+      return false;
+    }
+    return true;
+  };
+
+  const nextHeadSnapshotMeta = (cid, selGen = selectionGeneration) => {
+    snapshotRequestSerial += 1;
+    return {
+      connectionGeneration,
+      selectionGeneration: selGen,
+      requestSerial: snapshotRequestSerial,
+      requestedCid: cid,
+    };
+  };
+
+  const isHeadSnapshotValid = (meta, snap, { requireDesiredWatch = false } = {}) => {
+    if (disposed) return false;
+    if (!isSnapshotCascadeMatching(meta.requestedCid, snap)) return false;
+    if (meta.connectionGeneration !== connectionGeneration) return false;
+    if (meta.selectionGeneration !== selectionGeneration) return false;
+    if (requireDesiredWatch && desiredWatchId !== meta.requestedCid) return false;
+    const prevSerial = acceptedHeadSerialByCid.get(meta.requestedCid) || 0;
+    if (meta.requestSerial <= prevSerial) return false;
+    return true;
+  };
+
+  const triggerBoundedResync = (msg, source) => {
+    if (disposed || !connected) return;
+    const gen = connectionGeneration;
+    if (resyncDispatchedForGen === gen) return;
+    resyncDispatchedForGen = gen;
+    const info = {
+      reason: 'welcome_buffer_overflow',
+      source,
+      epoch: lastEpoch,
+      seq: lastSeq,
+      droppedFrames: Number(msg?.droppedFrames || 0),
+      connectionGeneration: gen,
+    };
+    if (typeof handlers.onResyncRequired === 'function') {
+      try {
+        handlers.onResyncRequired(info);
+      } catch {}
+    } else if (typeof handlers.onEpochReset === 'function') {
+      try {
+        handlers.onEpochReset(lastEpoch);
+      } catch {}
     }
   };
 
-  const handleMessage = (rawData) => {
-    lastActivityAt = Date.now();
-    clearResumeProbeTimer();
+  const syncWatchOnServer = async () => {
+    if (!desiredWatchId || !UUID_RE.test(desiredWatchId) || !connected) return;
+    const cid = desiredWatchId;
+    const meta = nextHeadSnapshotMeta(cid, selectionGeneration);
+    activeWatchId = cid;
+    const snapPromise = request('convo.snapshot', { cascadeId: cid, limit: INITIAL_SNAPSHOT_LIMIT });
+    request('convo.watch', { cascadeId: cid, watch: true }).catch(() => {});
+    let applied = false;
+    let error = null;
+    try {
+      const snap = await snapPromise;
+      if (!isHeadSnapshotValid(meta, snap, { requireDesiredWatch: true })) {
+        return;
+      }
+      acceptedHeadSerialByCid.set(cid, meta.requestSerial);
+      applied = true;
+      handlers.onSnapshot?.(cid, snap, meta);
+    } catch (err) {
+      error = err;
+      if (
+        disposed ||
+        meta.connectionGeneration !== connectionGeneration ||
+        meta.selectionGeneration !== selectionGeneration ||
+        desiredWatchId !== cid
+      ) {
+        return;
+      }
+      handlers.onError?.(err);
+    } finally {
+      try {
+        handlers.onWatchSyncSettled?.(cid, meta, { applied, error });
+      } catch {}
+    }
+  };
+
+  const handleMessage = (rawData, socketGeneration = connectionGeneration) => {
+    if (disposed || socketGeneration !== connectionGeneration) return;
+    const nowMs = Date.now();
+    lastInboundAt = nowMs;
+    lastActivityAt = nowMs;
+    clearActiveProbe(socketGeneration);
     let msg = null;
     try {
       msg = JSON.parse(String(rawData || ''));
@@ -309,12 +461,15 @@ export function createRemoteWsClient(identity, handlers = {}) {
       }
       connected = true;
       attempt = 0;
-      startHeartbeat();
+      startHeartbeat(socketGeneration);
       sendPing();
       emitStatus('connected', '');
       handlers.onWelcome?.(msg);
       if (desiredWatchId) {
         syncWatchOnServer();
+      }
+      if (msg.overflow || msg.resyncRequired) {
+        triggerBoundedResync(msg, 'welcome');
       }
       return;
     }
@@ -333,10 +488,11 @@ export function createRemoteWsClient(identity, handlers = {}) {
           lastSeq = Number(msg.seq);
         }
       }
+      const wasConnected = connected;
       if (!connected) {
         connected = true;
         attempt = 0;
-        startHeartbeat();
+        startHeartbeat(socketGeneration);
         emitStatus('connected', '');
         if (desiredWatchId) {
           syncWatchOnServer();
@@ -352,6 +508,12 @@ export function createRemoteWsClient(identity, handlers = {}) {
           if (norm.seq !== null && norm.seq > lastSeq) lastSeq = norm.seq;
           handlers.onDelta?.(norm);
         }
+      }
+      if (msg.overflow || msg.resyncRequired) {
+        if (wasConnected && desiredWatchId) {
+          syncWatchOnServer();
+        }
+        triggerBoundedResync(msg, 'deltas');
       }
       return;
     }
@@ -480,19 +642,23 @@ export function createRemoteWsClient(identity, handlers = {}) {
       if (disposed) return;
 
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      connectionGeneration += 1;
+      const socketGeneration = connectionGeneration;
+      clearActiveProbe();
+      lastInboundAt = 0;
       const socket = new WebSocket(`${proto}//${window.location.host}/ws`);
       ws = socket;
       clearHandshakeTimer();
       handshakeTimer = setTimeout(() => {
         handshakeTimer = null;
-        if (disposed || ws !== socket || connected) return;
+        if (disposed || ws !== socket || socketGeneration !== connectionGeneration || connected) return;
         try {
           socket.close(4000, 'handshake_timeout');
         } catch {}
       }, HANDSHAKE_TIMEOUT_MS);
 
       socket.addEventListener('open', () => {
-        if (ws !== socket || disposed) return;
+        if (ws !== socket || socketGeneration !== connectionGeneration || disposed) return;
         lastActivityAt = Date.now();
         sendJson({
           type: 'hello',
@@ -506,12 +672,13 @@ export function createRemoteWsClient(identity, handlers = {}) {
       });
 
       socket.addEventListener('message', (ev) => {
-        if (ws !== socket || disposed) return;
-        handleMessage(ev.data);
+        if (ws !== socket || socketGeneration !== connectionGeneration || disposed) return;
+        handleMessage(ev.data, socketGeneration);
       });
 
       socket.addEventListener('close', (ev) => {
-        if (ws !== socket) return;
+        if (ws !== socket || socketGeneration !== connectionGeneration) return;
+        connectionGeneration += 1;
         ws = null;
         connected = false;
         activeWatchId = null;
@@ -520,7 +687,7 @@ export function createRemoteWsClient(identity, handlers = {}) {
           pingTimer = null;
         }
         clearHandshakeTimer();
-        clearResumeProbeTimer();
+        clearActiveProbe();
         rejectAllPending('connection_closed');
         if (disposed) return;
 
@@ -588,16 +755,7 @@ export function createRemoteWsClient(identity, handlers = {}) {
       return;
     }
     if (ws.readyState === WebSocket.OPEN && connected) {
-      sendPing();
-      if (!resumeProbeTimer) {
-        resumeProbeTimer = setTimeout(() => {
-          resumeProbeTimer = null;
-          if (disposed || !ws || ws.readyState !== WebSocket.OPEN) return;
-          try {
-            ws.close(4000, closeReason);
-          } catch {}
-        }, RESUME_PROBE_MS);
-      }
+      ensureLivenessProbe({ closeReason });
     }
   };
 
@@ -625,16 +783,7 @@ export function createRemoteWsClient(identity, handlers = {}) {
       if (!connected) {
         emitStatus('offline', '网络已断开，等待恢复');
       } else if (ws && ws.readyState === WebSocket.OPEN) {
-        sendPing();
-        if (!resumeProbeTimer) {
-          resumeProbeTimer = setTimeout(() => {
-            resumeProbeTimer = null;
-            if (disposed || !ws || ws.readyState !== WebSocket.OPEN) return;
-            try {
-              ws.close(4000, 'network_lost');
-            } catch {}
-          }, RESUME_PROBE_MS);
-        }
+        ensureLivenessProbe({ closeReason: 'network_lost' });
       }
       return;
     }
@@ -664,9 +813,15 @@ export function createRemoteWsClient(identity, handlers = {}) {
     document.addEventListener('visibilitychange', onVisibilityOrOnline);
   }
 
-  async function watchConversation(cascadeId) {
+  async function watchConversation(cascadeId, opts = {}) {
     const nextId = cascadeId && UUID_RE.test(cascadeId) ? cascadeId : null;
     const prevId = activeWatchId;
+    const explicitSelGen = Number.isInteger(opts?.selectionGeneration) ? opts.selectionGeneration : null;
+    selectionGeneration =
+      explicitSelGen !== null && explicitSelGen > selectionGeneration
+        ? explicitSelGen
+        : selectionGeneration + 1;
+    const selGen = selectionGeneration;
     desiredWatchId = nextId;
 
     if (prevId && prevId !== nextId && connected) {
@@ -677,28 +832,71 @@ export function createRemoteWsClient(identity, handlers = {}) {
     if (!nextId) return null;
     if (!connected) return null;
 
+    const meta = nextHeadSnapshotMeta(nextId, selGen);
+    if (typeof opts?.onMeta === 'function') {
+      try {
+        opts.onMeta(meta);
+      } catch {}
+    }
     activeWatchId = nextId;
     const snapPromise = request('convo.snapshot', { cascadeId: nextId, limit: INITIAL_SNAPSHOT_LIMIT });
     request('convo.watch', { cascadeId: nextId, watch: true }).catch(() => {});
-    return snapPromise;
+    const snap = await snapPromise;
+    if (!isHeadSnapshotValid(meta, snap, { requireDesiredWatch: true })) {
+      return null;
+    }
+    acceptedHeadSerialByCid.set(nextId, meta.requestSerial);
+    return snap;
   }
 
   function refreshList(includeSubagents = false) {
     return request('convo.list', { includeSubagents: Boolean(includeSubagents) });
   }
 
-  function fetchSnapshot(cascadeId, opts = {}) {
+  async function fetchSnapshot(cascadeId, opts = {}) {
     if (!cascadeId || !UUID_RE.test(cascadeId)) {
-      return Promise.reject(new Error('invalid_cascade_id'));
+      throw new Error('invalid_cascade_id');
     }
+    const isPagination = Number.isInteger(opts?.beforeIdx) && opts.beforeIdx >= 0;
     const params = { cascadeId };
-    if (Number.isInteger(opts?.beforeIdx) && opts.beforeIdx >= 0) {
+    if (isPagination) {
       params.beforeIdx = opts.beforeIdx;
     }
     if (Number.isInteger(opts?.limit) && opts.limit >= 10 && opts.limit <= 200) {
       params.limit = opts.limit;
     }
-    return request('convo.snapshot', params);
+    const meta = isPagination
+      ? {
+          connectionGeneration,
+          selectionGeneration,
+          requestSerial: null,
+          requestedCid: cascadeId,
+          isPagination: true,
+        }
+      : nextHeadSnapshotMeta(cascadeId, selectionGeneration);
+    if (typeof opts?.onMeta === 'function') {
+      try {
+        opts.onMeta(meta);
+      } catch {}
+    }
+    const snap = await request('convo.snapshot', params);
+    if (disposed || meta.connectionGeneration !== connectionGeneration) {
+      return null;
+    }
+    if (!isSnapshotCascadeMatching(cascadeId, snap)) {
+      return null;
+    }
+    if (!isPagination && opts?.trackHead) {
+      if (meta.selectionGeneration !== selectionGeneration) {
+        return null;
+      }
+      const prevSerial = acceptedHeadSerialByCid.get(cascadeId) || 0;
+      if (meta.requestSerial <= prevSerial) {
+        return null;
+      }
+      acceptedHeadSerialByCid.set(cascadeId, meta.requestSerial);
+    }
+    return snap;
   }
 
   function sendMessage(
@@ -973,6 +1171,7 @@ export function createRemoteWsClient(identity, handlers = {}) {
 
   function dispose() {
     disposed = true;
+    connectionGeneration += 1;
     clearTimers();
     rejectAllPending('disposed');
     if (typeof window !== 'undefined') {
@@ -1052,9 +1251,14 @@ export function createRemoteWsClient(identity, handlers = {}) {
       connected,
       lastRttMs,
       lastSeq,
+      lastInboundAt,
       attempt,
       networkOnline,
       lastTransport,
+      connectionGeneration,
+      selectionGeneration,
+      snapshotRequestSerial,
+      probeInFlight: Boolean(activeProbe && activeProbe.generation === connectionGeneration),
     }),
     reconnectNow: () => {
       if (!disposed) {

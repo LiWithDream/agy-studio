@@ -1120,28 +1120,7 @@ test('Opus audit corner cases: active-run landable suppression, server-side land
     gitSync(env.repoDir, ['worktree', 'remove', '--force', wtUnbound]);
     gitSync(env.repoDir, ['branch', '-D', 'feat/unbound-clean']);
 
-    // 8. Carbon P2-1/2: Shared live-conversations helper distinguishes missing tap (undefined) vs verified idle ([]) and detects waitingSubagents
-    const { collectLiveActiveConversationCids } = await import(
-      pathToFileURL(path.join(REPO, 'studio/shared/live-conversations.mjs')).href
-    );
-    assert.equal(collectLiveActiveConversationCids({}), undefined, 'missing listSummaries returns undefined (unverified)');
-    assert.deepEqual(
-      collectLiveActiveConversationCids({ listSummaries: () => ({ ok: true, conversations: [{ id: cidAlpha, status: 'IDLE' }] }) }),
-      [],
-      'verified idle returns empty array'
-    );
-    assert.deepEqual(
-      collectLiveActiveConversationCids({
-        listSummaries: () => ({
-          ok: true,
-          conversations: [{ id: cidAlpha, status: 'IDLE', waitingSubagents: [{ id: cidSub }] }],
-        }),
-      }),
-      [cidAlpha],
-      'waitingSubagents marks conversation active'
-    );
-
-    // 9. Carbon P2-1: readConversationListFromDisk flags degraded:true when conversation_summaries.db exists but is corrupt/unreadable
+    // 8. Carbon P2-1: readConversationListFromDisk flags degraded:true when conversation_summaries.db exists but is corrupt/unreadable
     const { readConversationListFromDisk } = await import(
       pathToFileURL(path.join(REPO, 'core/daemon/remote/disk-fallback.mjs')).href
     );

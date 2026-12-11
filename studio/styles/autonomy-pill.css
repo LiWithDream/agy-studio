@@ -515,7 +515,7 @@ html[data-agy-motion="off"] #agy-autonomy-menu .agy-am-handed-chev {
 
 :is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-menu#agy-autonomy-menu {
   --agy-am-accent: #80C4FF;
-  --agy-am-rev: #F9B99F;
+  --agy-am-rev: #FDC9B4;
   background: var(--popover, var(--card, #232321));
   color: var(--foreground, #F0EFEA);
 }
@@ -524,7 +524,7 @@ html[data-agy-motion="off"] #agy-autonomy-menu .agy-am-handed-chev {
   --agy-am-rev: #6D28D9;
 }
 :is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-menu#agy-autonomy-menu[data-reviewer-model="codex"] {
-  --agy-am-rev: #A78BFA;
+  --agy-am-rev: #D4C8FE;
 }
 
 #agy-autonomy-menu#agy-autonomy-menu[data-open="true"] {
@@ -1020,7 +1020,7 @@ html[data-agy-motion="off"] #agy-autonomy-menu .agy-am-handed-chev {
   transition: background-color 120ms ease, color 120ms ease;
 }
 :is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-menu .agy-am-seg-btn {
-  color: #B4B3AC;
+  color: #D5D4CD;
 }
 #agy-autonomy-menu .agy-am-seg-btn[data-agy-auto-profile="solo"] {
   --agy-am-prof-accent: #4E4C47;

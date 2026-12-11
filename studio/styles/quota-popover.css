@@ -116,11 +116,11 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-claude-quota-popover .
 }
 
 html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-claude-quota-popover .ag-qp-reset {
-  color: #787774;
+  color: #686764;
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-quota-popover .ag-qp-reset {
-  color: #8E8D88;
+  color: #A5A49E;
 }
 
 #ag-claude-quota-popover .ag-qp-track {

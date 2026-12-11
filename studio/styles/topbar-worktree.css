@@ -2,6 +2,10 @@
  * Active Conversation Topbar Project Capsule (`#agy-conv-project-bar`)
  * ========================================================================== */
 
+[data-main-content-header] {
+  container-type: inline-size;
+}
+
 #agy-conv-project-bar {
   display: inline-flex !important;
   align-items: center !important;
@@ -234,6 +238,19 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #agy-conv-project-bar .ag-
   #agy-conv-project-bar .ag-cpb-new {
     padding: 0 5.5px !important;
   }
+}
+
+@container (max-width: 480px) {
+  #agy-conv-project-bar { gap: 4px !important; max-width: 100% !important; }
+  #agy-conv-project-bar .ag-cpb-proj-capsule { flex-shrink: 0 !important; }
+  #agy-conv-project-bar .ag-cpb-proj { padding: 0 6px !important; }
+  #agy-conv-project-bar :is(.ag-cpb-proj-name, .ag-cpb-new-label) { display: none !important; }
+  #agy-conv-project-bar .ag-cpb-new { padding: 0 5.5px !important; }
+  #agy-conv-project-bar .ag-cpb-git { min-width: 64px !important; max-width: 150px !important; }
+}
+@container (max-width: 340px) {
+  #agy-conv-project-bar .ag-cpb-git { min-width: 0 !important; padding: 0 5.5px !important; flex-shrink: 0 !important; }
+  #agy-conv-project-bar :is(.ag-cpb-git > span:not(.ag-cpb-dot), .ag-cpb-draft-tag, .ag-cpb-gov-lbl) { display: none !important; }
 }
 
 /* Portal Project Switcher Dropdown (`#agy-conv-project-menu`) */

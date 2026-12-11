@@ -73,9 +73,10 @@
   position: relative;
   z-index: 1;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 4px 8px;
   width: calc(100% - 24px);
   min-height: 30px;
   box-sizing: border-box;
@@ -134,11 +135,12 @@
 
 #agy-handoff-lineage-bar .agy-hlb-left {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 7px;
-  min-width: 0;
-  flex: 1 1 auto;
-  overflow: hidden;
+  gap: 4px 6px;
+  min-width: min(100%, 120px);
+  flex: 1 1 140px;
+  max-width: 100%;
 }
 
 #agy-handoff-lineage-bar .agy-hlb-ico {
@@ -161,15 +163,17 @@
 
 #agy-handoff-lineage-bar .agy-hlb-text {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
-  min-width: 0;
-  flex: 1 1 auto;
+  gap: 3px 5px;
+  min-width: min(100%, 110px);
+  flex: 1 1 120px;
+  max-width: 100%;
   overflow: hidden;
 }
 
 #agy-handoff-lineage-bar .agy-hlb-text.is-compact {
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   min-width: 0;
 }
 
@@ -194,7 +198,8 @@
 }
 
 #agy-handoff-lineage-bar .agy-hlb-target {
-  min-width: 0;
+  flex: 1 1 72px;
+  min-width: min(100%, 72px);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -208,10 +213,13 @@
 
 #agy-handoff-lineage-bar .agy-hlb-actions {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 4px;
   flex-shrink: 0;
   margin-left: auto;
+  max-width: 100%;
   position: relative;
   z-index: 1;
 }
@@ -303,12 +311,12 @@
 
 #agy-handoff-lineage-bar .agy-hlb-top {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 4px 8px;
   width: 100%;
   min-width: 0;
-  overflow: hidden;
 }
 
 #agy-handoff-lineage-bar .agy-hlb-top[hidden],
@@ -321,8 +329,8 @@
   display: inline-block;
   vertical-align: middle;
   flex: 0 1 auto;
-  min-width: 0;
-  max-width: 240px;
+  min-width: min(100%, 64px);
+  max-width: min(100%, 240px);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -332,7 +340,7 @@
   border-radius: 5px;
   border: 1px solid rgba(217, 119, 6, 0.34);
   background: rgba(245, 158, 11, 0.14);
-  color: #b45309;
+  color: #9A3412;
   font-family: inherit;
   font-size: 10.5px;
   font-weight: 600;
@@ -367,11 +375,13 @@
 
 #agy-handoff-lineage-bar .agy-hlb-chips {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   flex: 0 1 auto;
   min-width: 0;
-  overflow: hidden;
+  max-width: 100%;
+  overflow: visible;
 }
 
 #agy-handoff-lineage-bar .agy-hlb-chips[hidden] {
@@ -396,7 +406,7 @@
 }
 
 #agy-handoff-lineage-bar .agy-hlb-chip-veto {
-  color: #b45309;
+  color: #9A3412;
   background: rgba(245, 158, 11, 0.14);
 }
 
@@ -426,7 +436,7 @@
 }
 
 #agy-handoff-lineage-bar .agy-hlb-chip-phase.is-discuss {
-  color: #b45309;
+  color: #9A3412;
   background: rgba(245, 158, 11, 0.16);
 }
 
@@ -435,12 +445,13 @@
   background: rgba(245, 158, 11, 0.2);
 }
 
-/* Stage 2 Repo Pitfall Radar compact 1-line strip */
+/* Stage 2 Repo Pitfall Radar compact strip (wraps cleanly on narrow split panes) */
 #agy-handoff-lineage-bar .agy-hlb-radar-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 4px 8px;
   width: 100%;
   min-width: 0;
   padding: 3px 6px 3px 7px;
@@ -460,8 +471,8 @@
 }
 
 #agy-handoff-lineage-bar .agy-hlb-radar-text {
-  min-width: 0;
-  flex: 1 1 auto;
+  min-width: min(100%, 96px);
+  flex: 1 1 110px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -476,9 +487,13 @@
 
 #agy-handoff-lineage-bar .agy-hlb-radar-actions {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 4px;
   flex-shrink: 0;
+  margin-left: auto;
+  max-width: 100%;
 }
 
 #agy-handoff-lineage-bar .agy-hlb-radar-btn {
@@ -649,7 +664,7 @@
 }
 
 #agy-handoff-lineage-bar .agy-hlb-receipt-title {
-  color: #b45309;
+  color: #9A3412;
 }
 
 :is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-handoff-lineage-bar .agy-hlb-receipt-title {
@@ -715,7 +730,7 @@
 }
 
 #agy-handoff-lineage-bar .agy-hlb-kind-badge--veto {
-  color: #b45309;
+  color: #9A3412;
   background: rgba(245, 158, 11, 0.16);
 }
 
@@ -779,12 +794,16 @@
   font-size: 9.5px;
   font-weight: 550;
   white-space: nowrap;
-  color: var(--muted-foreground, #6E6D68);
+  color: #55544F;
   background: color-mix(in srgb, currentColor 8%, transparent);
 }
 
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-handoff-lineage-bar .agy-hlb-v4-chip {
+  color: #C2C1BA;
+}
+
 #agy-handoff-lineage-bar .agy-hlb-v4-chip.is-escorted {
-  color: #15803d;
+  color: #166534;
   background: rgba(34, 197, 94, 0.14);
 }
 

@@ -482,58 +482,25 @@ export function reconcilePreservedOlderSteps(olderSteps, { nextMin = null, activ
 }
 
 export function buildTimelineLoadingSkeleton(label = '正在加载会话') {
-  const mkBar = (cls) => el('span', { className: `rc-skel-bar ${cls}` });
+  const bar = (cls) => el('span', { className: `rc-skel-bar ${cls}` });
+  const row = (cls, child) => el('div', { className: `rc-skel-row ${cls}` }, child);
   return el(
     'div',
-    {
-      className: 'rc-loading-shell',
-      role: 'status',
-      'aria-live': 'polite',
-      'aria-busy': 'true',
-    },
+    { className: 'rc-loading-shell', role: 'status', 'aria-live': 'polite', 'aria-busy': 'true' },
     el(
       'div',
       { className: 'rc-loading-banner' },
       el('span', { className: 'rc-loading-orbit', 'aria-hidden': 'true' }),
       el('span', { className: 'rc-loading-label', text: label }),
-      el(
-        'span',
-        { className: 'rc-loading-dots', 'aria-hidden': 'true' },
-        el('span', { className: 'rc-loading-dot' }),
-        el('span', { className: 'rc-loading-dot' }),
-        el('span', { className: 'rc-loading-dot' })
-      )
+      el('span', { className: 'rc-loading-dots', 'aria-hidden': 'true' }, ...[0, 1, 2].map(() => el('span', { className: 'rc-loading-dot' })))
     ),
     el(
       'div',
       { className: 'rc-loading-skeleton', 'aria-hidden': 'true' },
-      el(
-        'div',
-        { className: 'rc-skel-row is-user' },
-        el('div', { className: 'rc-skel-bubble' }, mkBar('is-w78'), mkBar('is-w46'))
-      ),
-      el(
-        'div',
-        { className: 'rc-skel-row is-assistant is-delay-1' },
-        el(
-          'div',
-          { className: 'rc-skel-card' },
-          el('div', { className: 'rc-skel-chip' }),
-          mkBar('is-w92'),
-          mkBar('is-w78'),
-          mkBar('is-w54')
-        )
-      ),
-      el(
-        'div',
-        { className: 'rc-skel-row is-user is-delay-2' },
-        el('div', { className: 'rc-skel-bubble is-compact' }, mkBar('is-w64'))
-      ),
-      el(
-        'div',
-        { className: 'rc-skel-row is-assistant is-delay-3' },
-        el('div', { className: 'rc-skel-card' }, mkBar('is-w84'), mkBar('is-w60'))
-      )
+      row('is-user', el('div', { className: 'rc-skel-bubble' }, bar('is-w78'), bar('is-w46'))),
+      row('is-assistant is-delay-1', el('div', { className: 'rc-skel-card' }, el('div', { className: 'rc-skel-chip' }), bar('is-w92'), bar('is-w78'), bar('is-w54'))),
+      row('is-user is-delay-2', el('div', { className: 'rc-skel-bubble is-compact' }, bar('is-w64'))),
+      row('is-assistant is-delay-3', el('div', { className: 'rc-skel-card' }, bar('is-w84'), bar('is-w60')))
     )
   );
 }
@@ -705,4 +672,74 @@ export function filterConversations(state) {
       const tb = Number(b.lastModifiedTime || 0) || Date.parse(b.lastModifiedTime || 0) || 0;
       return tb - ta;
     });
+}
+
+const MODAL_FOCUS_SEL = 'button:not([disabled]),[href],input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+const modalTraps = new WeakMap();
+const trapStack = [];
+
+function isVisCtrl(n, hasLayout) {
+  if (!n || n.disabled || n.hidden || n.getAttribute?.('aria-hidden') === 'true' || n.closest?.('.rc-hidden,[hidden]')) return false;
+  if (typeof getComputedStyle === 'function') {
+    const cs = getComputedStyle(n);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return false;
+  }
+  if (hasLayout && n.getBoundingClientRect) {
+    const r = n.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return false;
+  }
+  return true;
+}
+
+function focusSafe(n, ps = true) {
+  if (!n?.focus) return;
+  try { n.focus(ps ? { preventScroll: true } : undefined); } catch { try { n.focus(); } catch {} }
+}
+
+function getFocusables(dlg) {
+  const dr = dlg?.getBoundingClientRect?.();
+  const hasLayout = Boolean(dr && (dr.width > 0 || dr.height > 0));
+  return Array.from(dlg?.querySelectorAll?.(MODAL_FOCUS_SEL) || []).filter((n) => isVisCtrl(n, hasLayout));
+}
+
+export function activateFocusTrap(host, dialog, triggerEl = null, initialFocusEl = null) {
+  const doc = dialog?.ownerDocument || host?.ownerDocument || (typeof document !== 'undefined' ? document : null);
+  if (!host || !dialog || !doc) return;
+  if (!dialog.hasAttribute('tabindex')) dialog.setAttribute('tabindex', '-1');
+  let entry = modalTraps.get(host);
+  if (!entry) {
+    const okTrig = (n) => Boolean(n && n.nodeType === 1 && n !== doc.body && n !== doc.documentElement && !host.contains(n));
+    const onKey = (ev) => {
+      if (ev.key !== 'Tab' || trapStack[trapStack.length - 1] !== entry || !entry.dialog?.isConnected) return;
+      const list = getFocusables(entry.dialog);
+      ev.preventDefault();
+      if (!list.length) return focusSafe(entry.dialog);
+      const idx = doc.activeElement && entry.dialog.contains(doc.activeElement) ? list.indexOf(doc.activeElement) : -1;
+      const next = ev.shiftKey ? (idx <= 0 ? list.length - 1 : idx - 1) : (idx < 0 || idx >= list.length - 1 ? 0 : idx + 1);
+      focusSafe(list[next], false);
+    };
+    entry = { host, dialog, doc, triggerEl: okTrig(triggerEl) ? triggerEl : okTrig(doc.activeElement) ? doc.activeElement : null, onKey };
+    modalTraps.set(host, entry);
+    trapStack.push(entry);
+    doc.addEventListener('keydown', onKey, true);
+  } else {
+    entry.dialog = dialog;
+  }
+  if (!doc.activeElement || !dialog.contains(doc.activeElement)) {
+    const list = getFocusables(dialog);
+    focusSafe(initialFocusEl && list.includes(initialFocusEl) ? initialFocusEl : list[0] || dialog);
+  }
+}
+
+export function releaseFocusTrap(host, restoreFocus = true) {
+  const entry = host && modalTraps.get(host);
+  if (!entry) return;
+  modalTraps.delete(host);
+  const idx = trapStack.indexOf(entry);
+  if (idx >= 0) trapStack.splice(idx, 1);
+  entry.doc?.removeEventListener?.('keydown', entry.onKey, true);
+  const trig = entry.triggerEl;
+  if (!restoreFocus || !trig?.isConnected) return;
+  const br = entry.doc?.body?.getBoundingClientRect?.();
+  if (isVisCtrl(trig, Boolean(br && (br.width > 0 || br.height > 0)))) focusSafe(trig);
 }

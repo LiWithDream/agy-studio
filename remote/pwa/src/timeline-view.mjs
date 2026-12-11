@@ -584,15 +584,22 @@ export function renderDetailTimeline({
       el('span', { className: 'rc-mono rc-detail-cid', text: cid.slice(0, 13) }),
       wtMeta?.branch
         ? onOpenGitDiff
-          ? el('button', {
-              type: 'button',
-              className: 'rc-pill rc-branch-pill is-clickable',
-              'data-tone': 'info',
-              title: '查看当前分支 Git 变更与 Diff',
-              text: `⎇ ${wtMeta.branch}`,
-              onClick: () => cache.callbacks.onOpenGitDiff?.({ cascadeId: cache.cid, projectId: cache.wtProjectId }),
-            })
-          : el('span', { className: 'rc-pill rc-branch-pill', 'data-tone': 'info', text: `⎇ ${wtMeta.branch}` })
+          ? el(
+              'button',
+              {
+                type: 'button',
+                className: 'rc-pill rc-branch-pill is-clickable',
+                'data-tone': 'info',
+                title: '查看当前分支 Git 变更与 Diff',
+                onClick: () => cache.callbacks.onOpenGitDiff?.({ cascadeId: cache.cid, projectId: cache.wtProjectId }),
+              },
+              el('span', { className: 'rc-branch-pill-label', text: `⎇ ${wtMeta.branch}` })
+            )
+          : el(
+              'span',
+              { className: 'rc-pill rc-branch-pill', 'data-tone': 'info' },
+              el('span', { className: 'rc-branch-pill-label', text: `⎇ ${wtMeta.branch}` })
+            )
         : null,
       snap?.source ? el('span', { className: 'rc-detail-source', text: `来源: ${snap.source}` }) : null
     );

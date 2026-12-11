@@ -3,6 +3,7 @@
  * Strict invariant: NEVER use unsafe HTML injection APIs; build DOM with createElement + textContent only.
  */
 import {
+  activateFocusTrap,
   clearNode,
   collectPendingApprovals,
   createSvgIcon,
@@ -13,6 +14,7 @@ import {
   hasBackgroundTasks,
   isRunningStatus,
   normalizeRunStatus,
+  releaseFocusTrap,
 } from './ui-helpers.mjs';
 import { computeRemoteInboxBadgeCount } from './inbox-view.mjs';
 
@@ -347,11 +349,17 @@ function buildRunningBadge(count) {
 function openProjectPickerSheet({ doc, title = '选择项目', items = [], selectedValue = '', onSelect }) {
   const root = doc?.body;
   if (!root) return null;
-  root.querySelector('[data-proj-picker="true"]')?.remove();
+  const prevActiveEl = doc.activeElement || null;
+  const existing = root.querySelector('[data-proj-picker="true"]');
+  if (existing) {
+    releaseFocusTrap(existing, false);
+    existing.remove();
+  }
 
   const close = () => {
     overlay.remove();
     doc.removeEventListener('keydown', onKeydown);
+    releaseFocusTrap(overlay);
   };
   const onKeydown = (ev) => {
     if (ev.key === 'Escape') close();
@@ -428,6 +436,7 @@ function openProjectPickerSheet({ doc, title = '选择项目', items = [], selec
 
   doc.addEventListener('keydown', onKeydown);
   root.appendChild(overlay);
+  activateFocusTrap(overlay, sheet, prevActiveEl);
   return overlay;
 }
 

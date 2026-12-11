@@ -3,7 +3,7 @@
  * Interrupted-Task Silent Resume Banner, and Opus Gate Proposal Card.
  * Strict invariant: NEVER use unsafe HTML injection APIs; build DOM with createElement + textContent only.
  */
-import { appendNodes, clearNode, createSvgIcon, el } from './ui-helpers.mjs';
+import { activateFocusTrap, appendNodes, clearNode, createSvgIcon, el, releaseFocusTrap } from './ui-helpers.mjs';
 import {
   GLASS_LEVELS,
   buildAppearanceTuningBlocks,
@@ -326,9 +326,11 @@ export function renderMobileMoreMenu(container, opts = {}) {
     container.onclick = null;
     container.onpointerdown = null;
     container.__rcDownOnBackdrop = undefined;
+    releaseFocusTrap(container);
     return;
   }
 
+  const prevActiveEl = container.ownerDocument?.activeElement || null;
   const wasHidden = container.classList.contains('rc-hidden');
   const hostClean = String(hostLine || '在线').trim();
   const hostBase = hostClean.replace(/\s*·\s*\d+ms\s*$/, '');
@@ -509,37 +511,51 @@ export function renderMobileMoreMenu(container, opts = {}) {
   const turboOn = newChatTurboEnabled !== null ? Boolean(newChatTurboEnabled) : /开启/.test(newChatTurboLabel || '');
   const keepAliveOn = keepAliveEnabled !== null ? Boolean(keepAliveEnabled) : !/已关闭/.test(keepAliveLabel || '');
 
-  const mkThemeSegmentRow = () => {
-    const curMode = themePref === 'light' || themePref === 'dark' ? themePref : 'auto';
-    const options = [
-      { id: 'auto', label: '跟随系统' },
-      { id: 'light', label: '浅色' },
-      { id: 'dark', label: '深色' },
-    ];
-    return el(
+  const mkCloseBtn = () =>
+    onClose
+      ? el('button', {
+          type: 'button',
+          className: 'rc-more-close-btn',
+          'aria-label': '关闭设置',
+          text: '×',
+          onClick: onStop(onClose),
+        })
+      : null;
+
+  const mkRadioSeg = (ariaLabel, items, activeId, dataAttr, onPick) =>
+    el(
+      'div',
+      { className: 'rc-theme-seg', role: 'radiogroup', 'aria-label': ariaLabel },
+      ...items.map((opt) =>
+        el('button', {
+          type: 'button',
+          role: 'radio',
+          className: 'rc-theme-seg-btn',
+          'aria-checked': activeId === opt.id ? 'true' : 'false',
+          [dataAttr]: opt.id,
+          text: opt.label,
+          onClick: onStop(() => onPick?.(opt.id)),
+        })
+      )
+    );
+
+  const mkThemeSegmentRow = () =>
+    el(
       'div',
       { className: 'rc-more-seg-block' },
       el('div', { className: 'rc-more-row-title', text: '主题' }),
-      el(
-        'div',
-        { className: 'rc-theme-seg', role: 'radiogroup', 'aria-label': '主题切换' },
-        ...options.map((opt) =>
-          el('button', {
-            type: 'button',
-            role: 'radio',
-            className: 'rc-theme-seg-btn',
-            'aria-checked': curMode === opt.id ? 'true' : 'false',
-            'data-theme-opt': opt.id,
-            text: opt.label,
-            onClick: (ev) => {
-              ev?.stopPropagation?.();
-              onSelectTheme?.(opt.id);
-            },
-          })
-        )
+      mkRadioSeg(
+        '主题切换',
+        [
+          { id: 'auto', label: '跟随系统' },
+          { id: 'light', label: '浅色' },
+          { id: 'dark', label: '深色' },
+        ],
+        themePref === 'light' || themePref === 'dark' ? themePref : 'auto',
+        'data-theme-opt',
+        onSelectTheme
       )
     );
-  };
 
   const appearancePrimary = [
     onSelectTheme
@@ -581,24 +597,7 @@ export function renderMobileMoreMenu(container, opts = {}) {
                   el('span', { className: 'rc-more-row-title', text: '液态效果强度' }),
                   el('span', { className: 'rc-range-val', text: activeGlassMeta.hint })
                 ),
-                el(
-                  'div',
-                  { className: 'rc-theme-seg', role: 'radiogroup', 'aria-label': '液态效果强度' },
-                  ...GLASS_LEVELS.map((opt) =>
-                    el('button', {
-                      type: 'button',
-                      className: 'rc-theme-seg-btn',
-                      role: 'radio',
-                      'aria-checked': activeGlassLevel === opt.id ? 'true' : 'false',
-                      'data-glass-level-opt': opt.id,
-                      text: opt.label,
-                      onClick: (ev) => {
-                        ev?.stopPropagation?.();
-                        onSelectGlassLevel(opt.id);
-                      },
-                    })
-                  )
-                )
+                mkRadioSeg('液态效果强度', GLASS_LEVELS, activeGlassLevel, 'data-glass-level-opt', onSelectGlassLevel)
               )
             : null,
           el('div', {
@@ -617,32 +616,24 @@ export function renderMobileMoreMenu(container, opts = {}) {
           const sw = isDarkTheme ? preset.swatches?.dark : preset.swatches?.light;
           return el(
             'button',
-            {
-              type: 'button',
-              className: 'rc-more-item rc-more-row',
-              'aria-pressed': active ? 'true' : 'false',
-              onClick: (ev) => {
-                ev?.stopPropagation?.();
-                onSelectPalette(preset.id);
+              {
+                type: 'button',
+                className: 'rc-more-item rc-more-row',
+                'aria-pressed': active ? 'true' : 'false',
+                onClick: onStop(() => onSelectPalette(preset.id)),
               },
-            },
-            sw
-              ? el(
-                  'span',
-                  { className: 'rc-palette-swatches', 'aria-hidden': 'true' },
-                  el('span', { className: 'rc-palette-dot', style: { backgroundColor: sw.bg } }),
-                  el('span', { className: 'rc-palette-dot', style: { backgroundColor: sw.surface } }),
-                  el('span', { className: 'rc-palette-dot', style: { backgroundColor: sw.accent } })
-                )
-              : null,
-            el(
-              'span',
-              { className: 'rc-more-row-main' },
-              el('span', { className: 'rc-more-row-title', text: preset.name }),
-              preset.tagline ? el('span', { className: 'rc-more-row-desc', text: preset.tagline }) : null
-            ),
-            active ? el('span', { className: 'rc-palette-check', text: '✓', 'aria-hidden': 'true' }) : null
-          );
+              sw
+                ? el(
+                    'span',
+                    { className: 'rc-palette-swatches', 'aria-hidden': 'true' },
+                    ...[sw.bg, sw.surface, sw.accent].map((bg) =>
+                      el('span', { className: 'rc-palette-dot', style: { backgroundColor: bg } })
+                    )
+                  )
+                : null,
+              mkRowMain(preset.name, preset.tagline),
+              active ? el('span', { className: 'rc-palette-check', text: '✓', 'aria-hidden': 'true' }) : null
+            );
         })
       : [];
 
@@ -897,18 +888,7 @@ export function renderMobileMoreMenu(container, opts = {}) {
           el('span', { text: '返回' })
         ),
         el('span', { className: 'rc-more-subtitle', text: activeCat.title }),
-        onClose
-          ? el('button', {
-              type: 'button',
-              className: 'rc-more-close-btn',
-              'aria-label': '关闭设置',
-              text: '×',
-              onClick: (ev) => {
-                ev?.stopPropagation?.();
-                onClose();
-              },
-            })
-          : el('span', { className: 'rc-more-head-spacer' })
+        mkCloseBtn() || el('span', { className: 'rc-more-head-spacer' })
       )
     );
     const body = el('div', { className: 'rc-more-body' });
@@ -946,6 +926,7 @@ export function renderMobileMoreMenu(container, opts = {}) {
         });
       }
     }
+    activateFocusTrap(container, sheet, prevActiveEl);
     return;
   }
 
@@ -956,18 +937,7 @@ export function renderMobileMoreMenu(container, opts = {}) {
       'div',
       { className: 'rc-more-root-head' },
       el('span', { className: 'rc-more-root-title', text: '设置' }),
-      onClose
-        ? el('button', {
-            type: 'button',
-            className: 'rc-more-close-btn',
-            'aria-label': '关闭设置',
-            text: '×',
-            onClick: (ev) => {
-              ev?.stopPropagation?.();
-              onClose();
-            },
-          })
-        : null
+      mkCloseBtn()
     )
   );
 
@@ -1025,6 +995,7 @@ export function renderMobileMoreMenu(container, opts = {}) {
   sheet.appendChild(body);
   container.appendChild(sheet);
   if (sameSection && prevBodyTop) body.scrollTop = prevBodyTop;
+  activateFocusTrap(container, sheet, prevActiveEl);
 }
 
 const convoActionDom = new WeakMap();
@@ -1058,8 +1029,10 @@ export function renderConvoActionSheet(
       convoActionDom.delete(container);
     }
     container.classList.add('rc-hidden');
+    releaseFocusTrap(container);
     return;
   }
+  const prevActiveEl = container.ownerDocument?.activeElement || null;
   container.classList.remove('rc-hidden');
 
   const canMutate = Boolean(canWrite && online && !busy);
@@ -1134,8 +1107,9 @@ export function renderConvoActionSheet(
         if (ev.target === container && !busy) onClose?.();
       };
       container.appendChild(card);
-      dom = { mode: 'rename', cid: convo.id, input, saveBtn, cancelBtn };
+      dom = { mode: 'rename', cid: convo.id, card, input, saveBtn, cancelBtn };
       convoActionDom.set(container, dom);
+      activateFocusTrap(container, card, prevActiveEl, input);
       setTimeout(() => {
         try {
           input.focus();
@@ -1149,6 +1123,7 @@ export function renderConvoActionSheet(
       dom.saveBtn.textContent = busy ? '保存中…' : '保存';
       dom.saveBtn.disabled = !canMutate || !String(renameValue || '').trim();
       dom.cancelBtn.disabled = Boolean(busy);
+      if (dom.card) activateFocusTrap(container, dom.card, prevActiveEl);
     }
     return;
   }
@@ -1216,4 +1191,5 @@ export function renderConvoActionSheet(
     mutateHint ? el('div', { className: 'rc-convo-sheet-hint', text: mutateHint }) : null
   );
   container.appendChild(sheet);
+  activateFocusTrap(container, sheet, prevActiveEl);
 }

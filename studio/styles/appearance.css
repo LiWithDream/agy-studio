@@ -68,7 +68,7 @@ html[data-agy-wallpaper="on"] body > #app {
 
 /* --- 2. Adaptive Light / Dark Single-Layer Glass Tokens for Active Wallpaper --- */
 html[data-agy-wallpaper="on"]:not([data-ag-theme-mode="dark"]):not(.dark),
-html[data-agy-wallpaper="on"]:not([data-ag-theme-mode="dark"]) body:not(.dark) {
+html[data-agy-wallpaper="on"]:not([data-ag-theme-mode="dark"]):not(.dark) body:not(.dark) {
   --agy-wp-base: #FFFFFF;
   --agy-wp-scrim-rgb: 255, 255, 255;
   --agy-wp-bg: rgba(255, 255, 255, 0.24);
@@ -90,6 +90,7 @@ html[data-agy-wallpaper="on"]:not([data-ag-theme-mode="dark"]) body:not(.dark) {
 html[data-agy-wallpaper="on"][data-ag-theme-mode="dark"],
 html[data-agy-wallpaper="on"].dark,
 html[data-agy-wallpaper="on"][data-ag-theme-mode="dark"] body,
+html[data-agy-wallpaper="on"].dark body,
 html[data-agy-wallpaper="on"] body.dark,
 html[data-agy-wallpaper="on"] body.theme-dark,
 html[data-agy-wallpaper="on"] body[data-agy-theme].dark {
@@ -163,18 +164,18 @@ html[data-agy-wallpaper="on"] body[data-agy-theme] :is(.agy-sidebar-row[data-sel
 }
 
 /* Translucent Studio Chrome & Sidebar/Overview/Composer/Code Crispness */
-html[data-agy-wallpaper="on"] #agy-maga-settings-drawer {
-  background-color: var(--agy-wp-drawer);
-  --ms-bg: var(--agy-wp-drawer);
-}
+html[data-agy-wallpaper="on"] #agy-maga-settings-drawer { background-color: var(--agy-wp-drawer); }
+html[data-agy-wallpaper="on"] :is(#agy-maga-settings-drawer, #agy-maga-settings-root) { --ms-bg: var(--agy-wp-drawer); }
+html[data-agy-wallpaper="on"] #agy-maga-settings-root.is-drawer .agy-ms-header { background: transparent; }
 
 /* Overview panel: single translucent glass wash on outer host-sibling; inner panel stays transparent */
 html[data-agy-wallpaper="on"] [data-testid="overview-panel-host-sibling"] {
   background-color: var(--agy-wp-panel);
 }
 
-html[data-agy-wallpaper="on"]:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-panel"][data-ag-ov-enhanced="1"],
+html[data-agy-wallpaper="on"]:not([data-ag-theme-mode="dark"]):not(.dark) body:not(.dark) [data-testid="overview-panel"][data-ag-ov-enhanced="1"],
 html[data-agy-wallpaper="on"][data-ag-theme-mode="dark"] body [data-testid="overview-panel"][data-ag-ov-enhanced="1"],
+html[data-agy-wallpaper="on"].dark body [data-testid="overview-panel"][data-ag-ov-enhanced="1"],
 html[data-agy-wallpaper="on"] body.dark [data-testid="overview-panel"][data-ag-ov-enhanced="1"] {
   background-color: transparent;
   backdrop-filter: none;
@@ -219,20 +220,20 @@ html[data-agy-wallpaper="on"] #ag-claude-recent-section .ag-recent-title {
   white-space: nowrap;
 }
 
-/* Subtle backdrop blur ONLY on non-Windows hosts (macOS/Linux); composer stays blur-free so it never traps position:fixed @// popups */
-html[data-agy-wallpaper="on"]:not([data-agy-platform="win32"]) .bg-sidebar:not([data-has-browser-hole="true"]):not([data-has-drawer-browser-hole="true"]),
-html[data-agy-wallpaper="on"]:not([data-agy-platform="win32"]) [data-testid="overview-panel-host-sibling"],
-html[data-agy-wallpaper="on"]:not([data-agy-platform="win32"]) #agy-maga-settings-drawer {
+/* Subtle backdrop blur ONLY on non-Windows hosts; composer & browser-hole modes stay blur-free */
+html[data-agy-wallpaper="on"]:not([data-agy-platform="win32"]) body:not([data-has-browser-hole="true"]):not([data-has-drawer-browser-hole="true"]) :is(.bg-sidebar:not([data-has-browser-hole="true"]):not([data-has-drawer-browser-hole="true"]), [data-testid="overview-panel-host-sibling"]),
+html[data-agy-wallpaper="on"]:not([data-agy-platform="win32"]) body:not([data-has-browser-hole="true"]):not([data-has-drawer-browser-hole="true"]) #agy-maga-settings-drawer {
   backdrop-filter: blur(12px) saturate(122%);
   -webkit-backdrop-filter: blur(12px) saturate(122%);
 }
 
-/* Neutralize nested .bg-sidebar section/project headers so opacity and blur never stack inside the sidebar */
-html[data-agy-wallpaper="on"] body:not([data-has-browser-hole="true"]):not([data-has-drawer-browser-hole="true"]) .bg-sidebar .bg-sidebar:not([data-has-browser-hole="true"]) {
+/* Neutralize nested .bg-sidebar headers so opacity & blur never stack */
+html[data-agy-wallpaper="on"] body:not([data-has-browser-hole="true"]):not([data-has-drawer-browser-hole="true"]) .bg-sidebar .bg-sidebar:not([data-has-browser-hole="true"]):not([data-has-drawer-browser-hole="true"]) {
   background-color: transparent !important;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
+html[data-agy-wallpaper="on"] .bg-sidebar .bg-sidebar { backdrop-filter: none; -webkit-backdrop-filter: none; }
 
 /* Explicit Windows GPU parity guard (I13): never apply backdrop-filter blur on win32 */
 html[data-agy-platform="win32"] .bg-sidebar,
@@ -268,49 +269,34 @@ html[data-agy-accent]:not([data-agy-accent="default"]) #agy-maga-settings-root {
 
 html[data-agy-accent]:not([data-agy-accent="default"]) #agy-maga-settings-drawer .agy-ms-btn.is-primary,
 html[data-agy-accent]:not([data-agy-accent="default"]) #agy-maga-settings-root .agy-ms-btn.is-primary {
+  background: var(--agy-accent);
+  border-color: var(--agy-accent);
   color: var(--agy-accent-fg, #FFFFFF);
 }
 
-html[data-agy-accent]:not([data-agy-accent="default"]):not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-panel"][data-ag-ov-enhanced="1"],
+html[data-agy-accent]:not([data-agy-accent="default"]):not([data-ag-theme-mode="dark"]):not(.dark) body:not(.dark) [data-testid="overview-panel"][data-ag-ov-enhanced="1"],
 html[data-agy-accent]:not([data-agy-accent="default"])[data-ag-theme-mode="dark"] body [data-testid="overview-panel"][data-ag-ov-enhanced="1"],
+html[data-agy-accent]:not([data-agy-accent="default"]).dark body [data-testid="overview-panel"][data-ag-ov-enhanced="1"],
 html[data-agy-accent]:not([data-agy-accent="default"]) body.dark [data-testid="overview-panel"][data-ag-ov-enhanced="1"] {
   --ag-ov-blue: var(--agy-accent);
   --ag-ov-blue-soft: var(--agy-accent-soft);
 }
 
 /* --- 4. Corner Radius Scale Propagation Across Studio Panels, Cards, Pills & Composer --- */
-html[data-agy-radius="compact"] #agy-maga-settings-drawer,
-html[data-agy-radius="rounded"] #agy-maga-settings-drawer {
+html:is([data-agy-radius="compact"], [data-agy-radius="rounded"]) #agy-maga-settings-drawer {
   border-radius: var(--agy-radius-2xl);
 }
-
-html[data-agy-radius="compact"] .agy-ms-card,
-html[data-agy-radius="rounded"] .agy-ms-card,
-html[data-agy-radius="compact"] #agy-ov-usage-card,
-html[data-agy-radius="rounded"] #agy-ov-usage-card,
-html[data-agy-radius="compact"] #agy-ov-digest-card,
-html[data-agy-radius="rounded"] #agy-ov-digest-card {
+html:is([data-agy-radius="compact"], [data-agy-radius="rounded"]) :is(.agy-ms-card, #agy-ov-usage-card, #agy-ov-digest-card) {
   border-radius: var(--agy-radius-xl);
 }
-
-html[data-agy-radius="compact"] .agy-ms-btn,
-html[data-agy-radius="rounded"] .agy-ms-btn,
-html[data-agy-radius="compact"] .agy-ms-seg,
-html[data-agy-radius="rounded"] .agy-ms-seg,
-html[data-agy-radius="compact"] .agy-ms-opt,
-html[data-agy-radius="rounded"] .agy-ms-opt {
+html:is([data-agy-radius="compact"], [data-agy-radius="rounded"]) :is(.agy-ms-btn, .agy-ms-seg, .agy-ms-opt) {
   border-radius: var(--agy-radius-md);
 }
-
 html[data-agy-radius="compact"] #agy-autonomy-pill#agy-autonomy-pill,
 html[data-agy-radius="rounded"] #agy-autonomy-pill#agy-autonomy-pill {
   border-radius: var(--agy-radius-md) !important;
 }
-
-html[data-agy-radius="compact"] .agy-ms-seg-btn,
-html[data-agy-radius="rounded"] .agy-ms-seg-btn,
-html[data-agy-radius="compact"] .agy-ms-back,
-html[data-agy-radius="rounded"] .agy-ms-back {
+html:is([data-agy-radius="compact"], [data-agy-radius="rounded"]) :is(.agy-ms-seg-btn, .agy-ms-back) {
   border-radius: var(--agy-radius-sm);
 }
 
@@ -401,7 +387,7 @@ html[data-agy-radius="rounded"] :is(#antigravity\.agentSidePanelInputBox, [id="a
   padding: 3px 9px;
   border-radius: var(--agy-radius-md);
   background: var(--ms-accent);
-  color: var(--agy-accent-fg, #FFFFFF);
+  color: var(--ms-accent-fg, var(--agy-accent-fg, #FFFFFF));
   font-size: 11px;
   font-weight: 500;
   width: fit-content;
@@ -469,7 +455,7 @@ html[data-agy-radius="rounded"] :is(#antigravity\.agentSidePanelInputBox, [id="a
   max-width: 100%;
   padding: 2px 6px;
   border-radius: var(--agy-radius-xs);
-  background: rgba(20, 20, 19, 0.64);
+  background: rgba(20, 20, 19, 0.78);
   color: #FFFFFF;
   font-size: 10.5px;
   font-weight: 500;

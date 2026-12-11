@@ -2,7 +2,7 @@
  * AGY Studio Remote PWA — New Chat Modal, Mobile History, Opus Gate Actions, Drafts & Slash Bar
  * Strict invariant: NEVER use unsafe HTML injection APIs; build DOM with createElement + textContent only.
  */
-import { appendNodes, clearNode, el } from './ui-helpers.mjs';
+import { activateFocusTrap, appendNodes, clearNode, el, releaseFocusTrap } from './ui-helpers.mjs';
 
 export function syncTurboConfirmBar(labelEl, checkboxEl, textEl, { writable = false, needTurboConfirm = false, confirmed = false, busy = false } = {}) {
   if (!labelEl || !checkboxEl) return;
@@ -51,8 +51,10 @@ export function renderNewChatModal(
       newChatModalDom.delete(container);
     }
     container.classList.add('rc-hidden');
+    releaseFocusTrap(container);
     return;
   }
+  const prevActiveEl = container.ownerDocument?.activeElement || null;
   container.classList.remove('rc-hidden');
 
   let dom = newChatModalDom.get(container);
@@ -116,6 +118,9 @@ export function renderNewChatModal(
       'div',
       {
         className: 'rc-modal-card',
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-label': '新建会话',
         onClick: (ev) => ev?.stopPropagation?.(),
       },
       el('div', { className: 'rc-model-pop-head' }, el('strong', { text: '新建会话' }), closeBtn),
@@ -142,6 +147,7 @@ export function renderNewChatModal(
     dom = {
       handlers,
       backdrop,
+      card,
       selectEl,
       textareaEl,
       turboRow,
@@ -222,6 +228,7 @@ export function renderNewChatModal(
   if (dom.submitBtn.textContent !== nextSubmitText) {
     dom.submitBtn.textContent = nextSubmitText;
   }
+  activateFocusTrap(container, dom.card, prevActiveEl);
 }
 
 const WRITE_ERROR_MAP = {

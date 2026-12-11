@@ -360,10 +360,10 @@ test('cdp-bootstrap-shared: waitForCdpRelaunchReady & waitPortAndSync cover all 
   let syncCalls = 0;
   runtimeState.syncFn = async () => { syncCalls += 1; };
 
-  // retry path: file appears after first tick
-  waitPortAndSync(portFile, 5, 10);
+  // retry path: file appears after first tick (generous retry budget for loaded Windows CI)
+  waitPortAndSync(portFile, 50, 15);
   setTimeout(() => fs.writeFileSync(portFile, '9222\n/devtools/browser/abc\n', 'utf8'), 15);
-  await waitFor(() => syncCalls >= 1, 1000, 10);
+  await waitFor(() => syncCalls >= 1, 2000, 10);
   assert.equal(syncCalls, 1);
 
   // immediate hit path
@@ -489,8 +489,6 @@ test('cdp-bootstrap-shared Bug #1: startCdpBootstrapLoop recovers busy=false aft
       if (recovered.length === 0) return []; // allow recoverInterruptedRelaunch to run
       step += 1;
       clock += 3000; // avoid 2500ms cooldown between steps
-      // Wake immediately after steps that schedule long backoff delays (10s / 1.2s)
-      setTimeout(() => runtimeState.wakeTestBootstrap?.(), 10);
       if (step === 1) return [{ pid: 101, hasCdp: false, age: 40 }]; // age > 35 -> skip
       if (step === 2) return [{ pid: 102, hasCdp: false, age: 5, hasCustomProfile: true }]; // custom profile
       if (step === 3) return [{ pid: 103, hasCdp: false, age: 1 }]; // young candidate
@@ -524,7 +522,12 @@ test('cdp-bootstrap-shared Bug #1: startCdpBootstrapLoop recovers busy=false aft
   });
   loops.push(loop2);
 
-  await waitFor(() => step >= 8 && relaunchedPids.includes(107), 3000, 10);
+  // Wake repeatedly while waiting so busy ticks (e.g. slower Windows disk I/O) never miss a one-shot wake
+  await waitFor(() => {
+    if (step >= 8 && relaunchedPids.includes(107)) return true;
+    runtimeState.wakeTestBootstrap?.();
+    return false;
+  }, 5000, 15);
   loop2.stop();
   assert.equal(recovered.length, 1);
   assert.deepEqual(recovered[0].extraArgs, ['--flag']);
@@ -1412,20 +1415,24 @@ test('win-service: ensureWinCoreDaemon, disableWinCoreDaemon, inspectWinCoreDaem
   assert.equal(inspectedVbs.nodePath, nodePath);
   assert.equal(inspectedVbs.scriptPath, daemonScript);
 
-  // 6. stopWinDaemonGracefully SIGTERM fallback & disableWinCoreDaemon
+  // 6. stopWinDaemonGracefully SIGTERM fallback & disableWinCoreDaemon (deterministic fake clock, zero busy-spin)
   fsMem.writeFileSync(pidFile, '9090\n');
   let killed = null;
+  let stopClock = 1000;
+  let sleepCalls = 0;
   const stopFallback = winSvc.stopWinDaemonGracefully({
     pidFile,
     stopFile,
-    timeoutMs: 1,
+    timeoutMs: 200,
     fsImpl: fsMem,
     isMatchingPidFn: (p) => p === 9090,
     killFn: (p, sig) => { killed = [p, sig]; },
-    sleepFn: () => {},
+    nowFn: () => stopClock,
+    sleepFn: (ms) => { sleepCalls += 1; stopClock += ms; },
   });
   assert.deepEqual(stopFallback, { stopped: true });
   assert.deepEqual(killed, [9090, 'SIGTERM']);
+  assert.ok(sleepCalls >= 1 && sleepCalls <= 3, `expected bounded deterministic iterations, got ${sleepCalls}`);
 
   const disRes = winSvc.disableWinCoreDaemon({
     pidFile,

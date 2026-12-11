@@ -320,6 +320,7 @@ export function createCompanionRpcBridge({
         if (server === candidate) server = null;
         try {
           candidate.removeAllListeners?.();
+          candidate.on?.('error', () => {});
         } catch {}
         try {
           candidate.close?.();

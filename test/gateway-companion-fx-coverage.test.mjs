@@ -26,14 +26,14 @@ function makeShortSockPath(dir, name) {
   return path.join(dir, name);
 }
 
-function sendRawCompanionLine(sockPath, rawText, { chunkSize = 0 } = {}) {
+function sendRawCompanionLine(sockPath, rawText, { chunkSize = 0, timeoutMs = 5000 } = {}) {
   return new Promise((resolve, reject) => {
     const conn = net.createConnection(sockPath);
     let buf = '';
     const timer = setTimeout(() => {
       conn.destroy();
       reject(new Error('companion_reply_timeout'));
-    }, 3000);
+    }, timeoutMs);
     conn.once('error', (err) => {
       clearTimeout(timer);
       reject(err);
@@ -103,6 +103,8 @@ test('companion-rpc Bug #4: start() resets server on async error & sync listen t
       };
       srv.close = (cb) => {
         closedServers.push(srv._attempt);
+        // Verify P2 guard: emitting a late error during close must never throw unhandled error
+        if (srv._attempt === 1) srv.emit('error', new Error('late_close_error'));
         cb?.();
       };
       return srv;
@@ -206,7 +208,7 @@ test('companion-rpc: full request routing, RBAC/L2 block, chunked framing, limit
   const bridge = createCompanionRpcBridge({
     sockPath,
     getClients: () => clients,
-    requestTimeoutMs: 500,
+    requestTimeoutMs: 10000,
     now: () => now,
     audit: {
       append(kind, data) {
@@ -294,19 +296,41 @@ test('companion-rpc: full request routing, RBAC/L2 block, chunked framing, limit
   bridge.handleClientDisconnect(client1);
   assert.equal((await discP).error_code, 'E_COMPANION_DISCONNECTED');
 
-  // Timeout path (500ms floor)
-  const timeoutP = sendRawCompanionLine(sockPath, `${JSON.stringify({ id: 'to', tool: 'otp.latest' })}\n`);
+  // Timeout path on a dedicated short-timeout bridge (500ms floor) so it never races the 64-pending cap test
+  const timeoutSockPath = makeShortSockPath(dir, 'comp-timeout.sock');
+  const timeoutBridge = createCompanionRpcBridge({
+    sockPath: timeoutSockPath,
+    getClients: () => [client2],
+    requestTimeoutMs: 500,
+    now: () => now,
+  });
+  await timeoutBridge.start();
+  t.after(() => timeoutBridge.close());
+  const timeoutP = sendRawCompanionLine(timeoutSockPath, `${JSON.stringify({ id: 'to', tool: 'otp.latest' })}\n`);
   assert.equal((await timeoutP).error_code, 'E_TIMEOUT');
+  await timeoutBridge.close();
 
-  // Pending cap (64) -> 65th returns E_TOO_MANY_PENDING; bridge.close() settles remaining with E_BRIDGE_UNAVAILABLE
+  // Pending cap (64) -> pace in batches of 4 (Windows Named Pipe pending_instances=4 friendly) with generous timeout
+  const sentBeforeCap = sent2.length;
   const pendingPromises = [];
-  for (let i = 0; i < 64; i += 1) {
-    pendingPromises.push(
-      sendRawCompanionLine(sockPath, `${JSON.stringify({ id: `p-${i}`, tool: 'health.ping' })}\n`)
-    );
+  for (let batchStart = 0; batchStart < 64; batchStart += 4) {
+    const batchEnd = Math.min(64, batchStart + 4);
+    for (let i = batchStart; i < batchEnd; i += 1) {
+      pendingPromises.push(
+        sendRawCompanionLine(
+          sockPath,
+          `${JSON.stringify({ id: `p-${i}`, tool: 'health.ping' })}\n`,
+          { timeoutMs: 10000 }
+        )
+      );
+    }
+    await waitFor(() => sent2.length >= sentBeforeCap + batchEnd, 5000, 5);
   }
-  await waitFor(() => sent2.length >= 64 + 3);
-  const overflowResp = await sendRawCompanionLine(sockPath, `${JSON.stringify({ id: 'p-65', tool: 'health.ping' })}\n`);
+  const overflowResp = await sendRawCompanionLine(
+    sockPath,
+    `${JSON.stringify({ id: 'p-65', tool: 'health.ping' })}\n`,
+    { timeoutMs: 10000 }
+  );
   assert.equal(overflowResp.error_code, 'E_TOO_MANY_PENDING');
 
   await bridge.close();

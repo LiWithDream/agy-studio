@@ -556,6 +556,7 @@ export function stopWinDaemonGracefully({
   isMatchingPidFn = isOwnDaemonProcess,
   killFn = process.kill,
   sleepFn = sleepSync,
+  nowFn = Date.now,
   fsImpl = fs,
 } = {}) {
   let stopped = false;
@@ -570,10 +571,10 @@ export function stopWinDaemonGracefully({
       if (!noKill) {
         try {
           if (fsImpl === fs) requestCooperativeStop(pid, { stopFile });
-          else writeTextViaFs(stopFile, `${JSON.stringify({ targetPid: pid, requestedAt: Date.now() })}\n`, fsImpl);
+          else writeTextViaFs(stopFile, `${JSON.stringify({ targetPid: pid, requestedAt: nowFn() })}\n`, fsImpl);
         } catch {}
-        const deadline = Date.now() + Math.max(200, timeoutMs);
-        while (Date.now() < deadline) {
+        const deadline = nowFn() + Math.max(200, timeoutMs);
+        while (nowFn() < deadline) {
           if (!isMatchingPidFn(pid)) break;
           sleepFn(150);
         }

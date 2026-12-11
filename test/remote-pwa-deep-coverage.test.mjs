@@ -29,6 +29,7 @@ import {
   renderViewerDrawer,
   resolveGitScopeFromState,
 } from '../remote/pwa/src/viewer-drawer.mjs';
+import { btn, el, readFileAsDataUrl, renderScaledCanvas } from '../remote/pwa/src/ui-helpers.mjs';
 
 function installDomEnv(url = 'https://agy.example.test/') {
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url });
@@ -1068,6 +1069,89 @@ test('viewer-drawer: createViewerController full Artifacts, Git, Receipt flows &
     });
     assert.match(hostEl.textContent, /请选择上方文档查看内容/);
   } finally {
+    restore();
+  }
+});
+
+test('ui-helpers: el() class shorthand, btn() overloads, readFileAsDataUrl() & renderScaledCanvas()', async () => {
+  const { dom, restore } = installDomEnv();
+  const savedFR = Object.getOwnPropertyDescriptor(globalThis, 'FileReader');
+  try {
+    // 1. el() tag.cls1.cls2 shorthand + className merge + child-only overload + CSP guard
+    const box = el('div.rc-card.is-open', { className: 'extra-cls', 'data-k': 'v', onclick: 'alert(1)' }, el('span.rc-lbl', 'hi'));
+    assert.equal(box.tagName, 'DIV');
+    assert.equal(box.className, 'rc-card is-open extra-cls');
+    assert.equal(box.getAttribute('data-k'), 'v');
+    assert.equal(box.getAttribute('onclick'), null);
+    assert.equal(box.firstChild.tagName, 'SPAN');
+    assert.equal(box.firstChild.className, 'rc-lbl');
+    assert.equal(box.firstChild.textContent, 'hi');
+
+    const plainTextEl = el('p.rc-note', 'hello ', el('strong', 'world'));
+    assert.equal(plainTextEl.className, 'rc-note');
+    assert.equal(plainTextEl.textContent, 'hello world');
+
+    // 2. btn() with click handler, array content, and attrs-only overload (no handler)
+    let clicks = 0;
+    const actionBtn = btn('rc-btn is-sm', [el('span', 'Go'), ' Now'], () => { clicks += 1; }, { 'aria-label': 'go' });
+    assert.equal(actionBtn.tagName, 'BUTTON');
+    assert.equal(actionBtn.getAttribute('type'), 'button');
+    assert.equal(actionBtn.className, 'rc-btn is-sm');
+    assert.equal(actionBtn.getAttribute('aria-label'), 'go');
+    assert.equal(actionBtn.textContent, 'Go Now');
+    actionBtn.click();
+    assert.equal(clicks, 1);
+
+    const disabledBtn = btn('rc-btn', 'Wait', { disabled: true, 'data-tone': 'warn' });
+    assert.equal(disabledBtn.disabled, true);
+    assert.equal(disabledBtn.getAttribute('data-tone'), 'warn');
+
+    // 3. readFileAsDataUrl(): unavailable, success & error
+    Object.defineProperty(globalThis, 'FileReader', { value: undefined, configurable: true, writable: true });
+    await assert.rejects(() => readFileAsDataUrl({ name: 'a.png' }, { unavailableErr: 'no_reader' }), /no_reader/);
+
+    class FakeFileReader {
+      readAsDataURL(f) {
+        if (f.fail) this.onerror?.();
+        else {
+          this.result = 'data:image/png;base64,AAAA';
+          this.onload?.();
+        }
+      }
+    }
+    Object.defineProperty(globalThis, 'FileReader', { value: FakeFileReader, configurable: true, writable: true });
+    assert.equal(await readFileAsDataUrl({ name: 'ok.png' }), 'data:image/png;base64,AAAA');
+    await assert.rejects(() => readFileAsDataUrl({ fail: true }, { readErr: 'boom_read' }), /boom_read/);
+
+    // 4. renderScaledCanvas(): scaling, dimFactor, no-upscale clamp & null 2d ctx
+    const drawn = [];
+    const origCreate = dom.window.document.createElement.bind(dom.window.document);
+    let returnNullCtx = false;
+    dom.window.document.createElement = (tag) => {
+      const node = origCreate(tag);
+      if (String(tag).toLowerCase() === 'canvas') {
+        node.getContext = () =>
+          returnNullCtx
+            ? null
+            : { drawImage: (src, x, y, w, h) => drawn.push({ src, x, y, w, h }) };
+      }
+      return node;
+    };
+    const fakeImg = { tag: 'img' };
+    const c1 = renderScaledCanvas(fakeImg, 2000, 1000, 1000, 0.5);
+    assert.equal(c1.width, 500);
+    assert.equal(c1.height, 250);
+    assert.deepEqual(drawn.at(-1), { src: fakeImg, x: 0, y: 0, w: 500, h: 250 });
+
+    const c2 = renderScaledCanvas(fakeImg, 400, 300, 1080);
+    assert.equal(c2.width, 400);
+    assert.equal(c2.height, 300);
+
+    returnNullCtx = true;
+    assert.equal(renderScaledCanvas(fakeImg, 100, 100, 100), null);
+  } finally {
+    if (savedFR) Object.defineProperty(globalThis, 'FileReader', savedFR);
+    else delete globalThis.FileReader;
     restore();
   }
 });

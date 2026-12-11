@@ -1,132 +1,139 @@
-<div align="center">
+<p align="center"><img src="./docs/images/icons/hero-emblem.png" width="96" alt="AGY Studio"></p>
 
-<img src="./docs/images/icons/hero-emblem.png" alt="AGY Studio" width="60" height="60" />
+<h1 align="center">AGY Studio</h1>
 
-# AGY Studio
+<p align="center">Google Antigravity Desktop 增强工作台（macOS / Windows）。</p>
 
-**并行开 Agent 很容易，放心合入很难。**  
-给 **Google Antigravity Desktop** 补齐工作树隔离、真实退出码核验合入、并行子代理与手机远程审批 —— 支持 macOS 与 Windows，零改动官方安装包。
-
-[![Latest Release](https://img.shields.io/github/v/release/LiWithDream/agy-studio?style=flat-square&color=4285F4)](https://github.com/LiWithDream/agy-studio/releases)
-[![Platform](https://img.shields.io/badge/macOS%20%7C%20Windows-10%2F11-1f2328?style=flat-square)](#安全边界)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](./LICENSE)
-
-[English](./README.md) · **简体中文** · [文档站](https://liwithdream.github.io/agy-studio/zh/) · [安装说明](./INSTALL.md)
-
-**一句话安装：** 把「`阅读 https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md 并按步骤为我安装 AGY Studio。`」发给 Antigravity · [终端与 Windows ↓](#快速安装)
-
-<br />
-
-<img src="./docs/images/zh/demo-verify-land-v2.webp" alt="AGY Studio 顶栏核验合入拦截被 npm test || true 掩盖的失败退出码与跨工作树冲突，变基复测通过后解锁合入 main" width="100%" />
-
-</div>
+<p align="center">
+  <a href="./README.md">English</a> ·
+  <strong>简体中文</strong> ·
+  <a href="https://liwithdream.github.io/agy-studio/zh/">文档站</a> ·
+  <a href="./INSTALL.md">安装说明</a>
+</p>
 
 ---
 
-## 并行 Agent 的下半场
+Gemini 4 模型本身很强，但官方的 Antigravity 客户端和工程配套明显跟不上。习惯了 Claude Code 或 Codex 之后再切过来，落差非常直接。
 
-工作树解决的是文件不打架；**AGY Studio 解决的是“你敢不敢合入”。**
+AGY Studio 重新设计了 Antigravity 的桌面体验与工程工作流，四个核心亮点：
 
-Antigravity 写代码本身已经很快了，但真正在多仓库并发推进长任务时，翻车往往出在合入之前：共用目录彼此覆盖、`npm test || true` 被当成测试通过、长对话压缩两次后忘记原始约束、一离开工位就被命令审批卡死。
+- **[桌面工作台](#桌面工作台)** — 几十个仓库和对话井井有条，剩余额度、上下文、缓存与生成速度一眼看清，还能按自己的想法自由定制整套界面。
+- **[多分支并行](#多分支并行)** — 同时开多个会话改同一个仓库，各自在独立 worktree 里推进，合入前自动按真实日志完成核验与冲突检查。
+- **[自治与进化](#自治与进化)** — 长任务断线自动续跑，在缓存过期前自动压缩并保留上下文约束，关键节点拉起 Opus 或 Codex 交叉复核，跑过的经验还能沉淀回项目规则。
+- **[远程接管](#远程接管)** — 离开电脑工作流也不中断，用手机或平板随时审批命令、看 diff 与公式、发消息继续推进任务。
 
-> **`Fork`** 隔离分支 → **`Verify`** 真实退出码与冲突核验 → **`Land`** 原子合入 `main`
+![原版与 AGY Studio 对比](./docs/images/zh/compare-vanilla-vs-studio-v2.webp)
 
-### Agent 说测试全绿了？我们直接核对真实退出码。
+## 桌面工作台
 
-分支合入 `main` 之前，顶栏工作树菜单不听模型口头汇报，而是直接解析本机真实执行记录：
+AGY Studio 重新设计了整个主界面：多仓库切换、额度与运行状态、模型菜单和自定义外观自然融在一起，日常重度使用非常顺手。
 
-- **拆穿伪绿灯**：自动识破 `npm test || true`、`cmd; echo ok` 以及管道吞掉前段报错的命令；只要测试通过后又改过代码，立刻标为“测后有新改”。
-- **测试防作弊核验**：合入前扫描测试改动，拦截整段删测、新增 `skip`/`todo`（覆盖 JS/TS 与 Python）或弱化断言的行为。
-- **跨工作树碰撞雷达**：通过无副作用内存 `git merge-tree` 提前扫描其他并行工作树的重叠改动与真实合并冲突；全部通过后才解锁 **合入 `main`**，推送默认关闭，并支持一键复制 Markdown PR 摘要。
+### 多项目统一管理
 
-[查看核验合入与碰撞雷达 →](https://liwithdream.github.io/agy-studio/zh/workflows/verify-and-land)
+不管手上同时挂着几个仓库、几十场对话，全部按项目归类进统一侧栏与总览页。顶栏随时标出当前项目、分支和会话，在多个项目间切换很轻松。
 
----
+![Projects 总览](./docs/images/zh/projects-hub-v2.png)
 
-### 1. 一个仓库并行跑多个 Agent，互不覆盖、也不碰坏 `main`
+### 额度与运行状态
 
-每场对话自动绑定独立 Git Worktree，主干 `main` 始终保持干净。在 Git 工作流设置中为每个仓库选择观察、保护主干或强制工作树。
+5 小时与周剩余额度直接常驻主视图和额度浮窗；当前上下文占比、Prompt Cache 命中率、累计输出、压缩次数、生成速度 `tok/s` 与首字延迟（TTFT）全部实时可见。
 
-<img src="./docs/images/zh/demo-git-worktree-v2.webp" alt="按对话隔离 Git Worktree、查看工作区改动与项目级护栏切换" width="100%" />
+### 精简菜单与快捷操作
 
-[查看工作树与项目规则 →](https://liwithdream.github.io/agy-studio/zh/projects/worktrees-and-governance)
+模型菜单直接集成 Orchestrator 开关与思考强度滑块，可以隐藏用不到的模型，并按模型家族记住思考档位。
 
----
+![精简后的模型菜单](./docs/images/zh/demo-model-menu-v2.webp)
 
-### 2. 并行子代理分派、实证核验与跨模型审查
+对话界面也做了几处改进：步骤计划条固定在输入框上方；正在执行的工具调用和超长代码块自动折叠；发出去的消息支持原地编辑重发。
 
-- **并行子代理（`maga-fleet`）**：只读 `scout` 运行在 `flash`，`worker`、`runner` 与 AC 驱动核验员 `verifier`（`PASS | PARTIAL | FAIL`）统一继承当前旗舰模型，并配备 `300k`/`420k` 两级上下文接力门禁与父级防重复唤醒护栏。
-- **双审查员跨模型门禁（`Opus High | Codex`）**：在 **`Claude Opus 5.5 (High)`** 与可选本地 **`Codex CLI`**（支持只读 `code_review` 与 `analysis` 分析模式、`session_id` 续审、OAuth / API-Key 双槽通道配置及官方 5h/7d 第三额度池）之间按需切换；Opus 配额触底时透明暂停提示，绝不静默替补降级。
-- **实证观测（Observed-Done）探针与真实 Chrome UI 自动化**：支持在本地直接运行实机 DOM/截图探针（`npm run probe:live`）、只读真实语料影子审计（`npm run probe:shadow`）、自然触发自检（`npm run probe:organic`）以及覆盖桌面端、远程 PWA 与文档站的 84 场景并行真实 Chrome UI 套件（`npm run test:ui:chrome`）。
+### 自由定制界面
 
-[查看并行子代理与核验协议 →](https://liwithdream.github.io/agy-studio/zh/workflows/parallel-subagents) · [查看自治、压缩与审查门禁 →](https://liwithdream.github.io/agy-studio/zh/workflows/autonomy-and-gates)
+内置外观工坊，按自己的想法配置整套视觉：内置多套壁纸，也支持直接拖入、粘贴或上传自己的图片，搭配通透质感、多套强调色和圆角方案，随时一键还原。界面同时提供完整中文化，中英文字号也能分开微调。
 
----
+![外观工坊实时定制](./docs/images/zh/demo-appearance-v2.webp)
 
-### 3. 人离开工位，长会话依然不卡死、不跑偏、不堆积噪音
+更多见文档站：[界面与底栏](https://liwithdream.github.io/agy-studio/zh/cockpit/overview-and-dock)
 
-- **趁热自动压缩、绝对 Token 上限与 EOS 泄漏熔断**：断线静默续跑，长等待前趁提示缓存仍热时自动压缩，针对 `512k`/`1M` 窗口支持绝对 Token 上限（`fleet` 预设默认初始化 `300k`），并用可逆隔离条拦截模型越界伪造的 `<SYSTEM_MESSAGE>` 尾串、自动触发压缩阻断上下文传染。
-- **长会话工作记忆 v4 与工作区整理 v2**：通过 `anchor_record` MCP 沉淀经轨迹校验的否决、死胡同与量化锚点，压缩后自动限额重锚并支持可选 72 小时仓库踩坑雷达；桌面 Overview 按仓库收敛展示待清理旧会话、squash-merge 孤立工作树与实时规则失效缓存，提供 24 小时可逆归档撤销（`node studio/cli.mjs maintain --undo`）。
-- **手机远程审批**：遇到阻塞的命令审批或锁定文件确认时，通过 **本地回环 PWA 或原生 Android 客户端** 在手机上一键放行 —— 原始思考链全程剥离，且分支合入严格限定在桌面端确认执行。
+## 多分支并行
 
-<img src="./docs/images/zh/demo-remote-phone-v2.png" alt="AGY Studio 手机远程 PWA 审批收件箱与实时会话确认界面及本地回环安全边界" width="100%" />
+AGY Studio 让你同时推进多个分支，并把合入前的核验自动完成。
 
-[查看工作记忆与工作区整理 →](https://liwithdream.github.io/agy-studio/zh/workflows/lineage-and-learn) · [查看手机远程控制 →](https://liwithdream.github.io/agy-studio/zh/remote/remote-control)
+### 一场对话一个 worktree
 
----
+每开一场对话自动分配独立的 Git worktree，多个任务同时改同一个仓库也互不干扰，`main` 始终保持干净。每个仓库可单独配置保护策略：只观察、保护主干，或强制所有改动走 worktree。
 
-## 核心能力对比
+![每场对话一个 worktree](./docs/images/zh/demo-git-worktree-v2.webp)
 
-| 并行工作树全链路 | 原生 Antigravity Desktop | 常见 Worktree 模式 | Antigravity + AGY Studio |
-| :--- | :---: | :---: | :---: |
-| 按任务隔离独立 Git Worktree | —¹ | ✓ | ✓ |
-| 解析真实退出码（识破 `\|\| true` 掩码） | — | — | ✓ |
-| 测试防作弊检查（拦截删测 / 新增 skip） | — | — | ✓ |
-| 合入前跨 Worktree 合并冲突雷达 | — | — | ✓ |
-| 轨迹校验工作记忆与按仓工作区整理 | — | — | ✓ |
-| 双审查员门禁（`Opus High \| Codex`）与三池额度 | — | — | ✓ |
+### 合入前自动核验
 
-<sub>¹ 基于 Google Antigravity Desktop 2.39.0。</sub>
+合入 `main` 之前，顶栏自动完成三项核验才会解锁合入按钮：
 
-<details>
-<summary><strong>展开查看：多仓库工作区中心、原生 vs Studio 对比与日常驾驶舱体验</strong></summary>
+1. **真实退出码核对**：直接读取本机命令执行日志，核对真实退出状态。
+2. **测试完整度检查**：检查本次改动是否删掉了已有测试，或新增了 `skip`。
+3. **并行冲突扫描**：扫描同仓库其他活跃 worktree，提前标出可能冲突的文件。
 
-<br />
+![合入前核对](./docs/images/zh/demo-verify-land-v2.webp)
 
-除了并行工作树工程链路，AGY Studio 也把多仓库总览与桌面聊天区的高频交互打磨顺手：
+需要提 PR 时可以一键复制整理好的 Markdown 变更摘要；总览页也支持按仓库一键清理陈旧会话和已合入的孤立 worktree。
 
-- **桌面外观工坊（Appearance Studio）**：10 款精选内置壁纸 + 拖拽、剪贴板粘贴或本地选择自定义 PNG/JPEG/WebP 上传（上限 8 MB），True Glass 单层半透明与纯背景图层柔焦（前景正文、代码及输入框 `@`/`/` 浮层保持锐利，Windows 零 `backdrop-filter`），深/浅色预设自适应对比度遮罩、三档圆角比例、统一贯穿侧边栏与输入框的 7 套 WCAG 2.1 AA 校准主题强调色、完整键盘单选组导航与一键重置。
-- **多仓库工作区中心与 Overview 整理**：总览各仓库活跃 Worktree、子代理、后台命令与审批锁，并支持按仓库清理旧会话/孤立工作树及 24 小时可逆归档撤销。
-- **置顶步骤条与运行中工具折叠**：把当前执行计划固定在输入框上方，运行中的工具卡片默认紧凑折叠为单行（始终保留待审批展开与手动点击展开）。
-- **精简两行底栏与三池额度**：顶置 Orchestrator 开关、按模型家族记住思考档位默认值、右侧展示缓存命中率 / `tok/s` / **Gemini、Claude 及可选 Codex** 5h 与周用量刻度，以及不丢失旧回复的原气泡修改重发。
+更多见文档站：[核对与合入](https://liwithdream.github.io/agy-studio/zh/workflows/verify-and-land) · [Worktree 与仓库治理](https://liwithdream.github.io/agy-studio/zh/projects/worktrees-and-governance)
 
-<img src="./docs/images/zh/projects-hub-v2.png" alt="AGY Studio 多仓库工作区中心：总览活跃 Git Worktree 分支、运行中子代理与审批锁" width="100%" />
+## 自治与进化
 
-<br />
+跑复杂重构或过夜任务时，AGY Studio 负责把长会话稳住，把跨模型复核接进来，并让项目越用越懂你的规矩。
 
-<img src="./docs/images/zh/compare-vanilla-vs-studio-v2.webp" alt="原生 Antigravity Desktop 与 AGY Studio 桌面驾驶舱对比" width="100%" />
+### 长任务稳定续跑
 
-<br />
+- **断线自动续跑**：流式生成中断或超时后，自动识别未完成状态并静默接续。
+- **趁热自动压缩**：上下文接近高水位或进入长等待时，在 Prompt Cache 过期前提前压缩。
+- **长期记忆保留**：对话中定下的约束、试错结论和关键指标，多次压缩后依然保留，不用每次重头交代。
 
-<img src="./docs/images/zh/demo-model-menu-v2.webp" alt="模型路由菜单顶置 Orchestrator 开关与按家族思考档位滑条" width="100%" />
+### 跨模型复核与自治档位
 
-[查看完整桌面驾驶舱说明 →](https://liwithdream.github.io/agy-studio/zh/cockpit/overview-and-dock)
+方案定稿、高风险改动或发版前，随时拉起 **Claude Opus 5.5 (High)** 或本地 **Codex CLI** 做交叉复核；接入本地 Codex CLI 后，它的剩余额度也会同步显示在主界面里。
 
-</details>
+底栏一键切换三档自治模式：
 
----
+- `Solo`：只保留基本提示，适合自由探索和写文档。
+- `Guarded`（默认）：日常开发模式，关键节点只提醒、不打断。
+- `Fleet`：面向多仓无人值守，自动压缩并在任务结束时自动核验。
 
-## 快速安装
+![自治档位胶囊](./docs/images/zh/demo-autonomy-capsule-v2.webp)
 
-环境要求：**macOS**（Apple Silicon / Intel）或 **Windows 10/11**（x64 / ARM64）、**Node.js `>= 22`**、**Google Antigravity Desktop 2.0**（契约基线 `2.33–2.39`，macOS `2.39.0` 实测通过）。
+### 子代理分工与经验沉淀
 
-### 把下面这句话发给 Antigravity 或 Claude Code
+复杂任务可以拆给 `scout`（调研）、`worker`（编码）、`runner`（测试循环）和 `verifier`（独立核验）并行推进，搜索和报错输出留在子代理里，不挤占主对话上下文，底栏实时查看各自进度。
+
+平时积累下来的修法和约束，可以通过 `Learn` 跨会话提炼回项目规则。
+
+更多见文档站：[并行子代理](https://liwithdream.github.io/agy-studio/zh/workflows/parallel-subagents) · [谱系继承与 Learn](https://liwithdream.github.io/agy-studio/zh/workflows/lineage-and-learn)
+
+## 远程接管
+
+任务在工位跑着，人可以放心离开电脑。通过手机或平板就能随时审批命令、发消息调整方向、上传文件、查看代码 diff 和提交记录；对话里的数学公式支持原生渲染，看实验结果直观得多。
+
+![手机上的远程接管](./docs/images/zh/demo-remote-phone-v2.png)
+
+提供两个客户端：
+
+- **Web PWA**：桌面和平板宽屏下是三栏远程工作台，手机自动适配。
+- **原生 Android 客户端**：支持后台保活和消息推送。
+
+在设置中开启后，搭配 Tailscale 或 Cloudflare Access 即可在外网访问。
+
+更多见文档站：[远程控制](https://liwithdream.github.io/agy-studio/zh/remote/remote-control)
+
+## 快速开始
+
+环境要求：macOS 或 Windows 10/11（暂不支持 Linux）、Node.js 22+、Google Antigravity Desktop 2.0。
+
+**让 AI 帮你装（推荐）**：把下面这句话发给 Antigravity 或 Claude Code：
 
 ```text
 阅读 https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md 并按步骤为我安装或更新 AGY Studio。
 ```
 
-**或者在终端手动安装：**
+**手动安装**：
 
 ```bash
 # macOS
@@ -134,40 +141,21 @@ curl -fsSL https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install
 ```
 
 ```powershell
-# Windows 10/11 PowerShell
+# Windows PowerShell
 irm https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.ps1 | iex
 ```
 
-随时可用 `npm run studio:off` / `npm run studio:on` 暂停或恢复，在设置面板一键更新，或通过 `bash ./uninstall.sh`（macOS）/ `.\uninstall.ps1`（Windows）完整卸载。离线压缩包与参数详见 [INSTALL.md](./INSTALL.md)。
+临时开关与卸载：
+
+```bash
+npm run studio:off   # 临时切回原版
+npm run studio:on    # 重新启用
+```
+
+卸载在 macOS 运行 `bash ./uninstall.sh`，Windows 运行 `.\uninstall.ps1`。完整步骤见 [INSTALL.md](./INSTALL.md)。
+
+**运行机制与平台现状**：AGY Studio 通过本机后台进程、启动后注入脚本和独立插件运行，不改动 Antigravity 官方安装包，支持随官方版本照常更新。macOS 在 Antigravity `2.39.0` 上日常实测（兼容 `2.33–2.39`）；Windows 目前自动化 CI 全绿，尚未在实机上长期运行。
 
 ---
 
-## 安全边界
-
-| 边界项 | 保障说明 |
-| :--- | :--- |
-| **不改官方程序与个人配置** | 运行时通过本机 CDP 挂载，不改动 `Antigravity.app`、`Antigravity.exe`、`app.asar`、`~/.gemini/AGENTS.md`、`config.json` 或 `antigravity_state.pbtxt`。 |
-| **本地计算与思考链脱敏** | 测试核验、冲突扫描与经验提炼全部在本地完成，无遥测上报，也绝不向移动端传输原始思考链。*（仅可选的冷启动对话建议会使用你自己的 Gemini API Key。）* |
-| **宿主升级自动安全降级** | 若官方大版本改动关键 DOM、React Fiber 或 SQLite 结构，连续两次探测失败即切入只读安全模式，不影响原生客户端继续使用。 |
-| **显式写入与远程隔离** | 分支合入仅限桌面端执行（默认不自动 `git push`）。远程网关默认关闭且仅监听 `127.0.0.1:18791`；若经自有公网反代访问，请在入口配置 Cloudflare Access、Tailscale 或登录鉴权。仅支持 macOS 与 Windows 10/11（不支持 Linux）。 |
-
----
-
-## 常见问题
-
-- **会影响 Antigravity 官方自动更新吗？**  
-  不会。AGY Studio 不修改任何官方磁盘文件；升级后如遇界面契约变更会自动退回安全模式，也可随时用 `npm run studio:off` 停用或完整卸载。
-- **手机上会误点把未测代码合进 `main` 吗？**  
-  不会。手机端仅支持查看 Diff、核验回执以及审批/拒绝阻塞步骤，合并分支与 `git push` 严格锁定在桌面端手动确认执行。
-- **临时写个小脚本也要被迫建 Worktree 吗？**  
-  可以在 **设置 → Git 工作流** 中为该项目选择观察模式。
-
----
-
-## 文档与致谢
-
-- 完整手册（7 个受管插件、工作树护栏、CLI 与配置项对照表、排障指南）：**[官方文档站](https://liwithdream.github.io/agy-studio/zh/)**
-- 参与贡献与本地测试：[CONTRIBUTING.md](./CONTRIBUTING.md)
-
-致谢：本项目在早期设计与部分内置模块上受益于 [hongqi7/Anti-Claude](https://github.com/hongqi7/Anti-Claude)、[Lumidarin/agy-capsule](https://github.com/Lumidarin/agy-capsule)（MIT）、[antigravity-Codex-Claude-effort-slider](https://github.com/LLYSH-HANNARI/antigravity-Codex-Claude-effort-slider)（MIT）与 [oil-oil/agy-fast-io](https://github.com/oil-oil/agy-fast-io)。  
-<sub>独立开源项目（与 Google 无关联）· 早期曾用名 MAGA · MIT License</sub>
+觉得有用的话欢迎点个 Star，遇到问题或建议直接开 Issue。

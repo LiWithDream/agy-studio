@@ -75,6 +75,7 @@ export const STYLE_FILES = [
   'step-plan-bar.css',
   'sidebar-projects.css',
   'projects-overview.css',
+  'appearance.css',
 ];
 
 const DEFAULT_PREFS = DEFAULT_STUDIO_PREFS;

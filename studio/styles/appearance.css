@@ -1,0 +1,478 @@
+/* ==========================================================================
+ * AGY Studio — Desktop Appearance Studio (`appearance.css`)
+ * - Dedicated behind-chrome wallpaper layer (#agy-appearance-bg) with blur strictly
+ *   on #agy-appearance-bg-img (never on text, code, or cards)
+ * - Adaptive Light / Dark translucent surfaces & contrast scrim
+ * - Dual-OS safe: zero backdrop-filter blur on html[data-agy-platform="win32"]
+ * - Radius scale & accent token propagation across Studio controls
+ * - Zero CSS parent-selector rules; disciplined !important budget
+ * ========================================================================== */
+
+/* --- 1. Dedicated Behind-Chrome Wallpaper Layer --- */
+#agy-appearance-bg {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  contain: strict;
+  display: none;
+  background-color: var(--agy-wp-base, #FFFFFF);
+}
+
+html[data-agy-wallpaper="on"] #agy-appearance-bg {
+  display: block;
+}
+
+body[data-has-browser-hole="true"] #agy-appearance-bg,
+body[data-has-drawer-browser-hole="true"] #agy-appearance-bg {
+  opacity: 0;
+}
+
+#agy-appearance-bg-img {
+  position: absolute;
+  inset: -36px;
+  width: calc(100% + 72px);
+  height: calc(100% + 72px);
+  object-fit: cover;
+  object-position: center;
+  opacity: var(--agy-wp-opacity, 0.35);
+  filter: blur(var(--agy-wp-blur, 8px));
+  transform: translateZ(0);
+  pointer-events: none;
+  user-select: none;
+  transition: opacity 160ms ease, filter 160ms ease;
+}
+
+#agy-appearance-bg-scrim {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-color: rgba(var(--agy-wp-scrim-rgb, 255, 255, 255), var(--agy-wp-dim, 0.35));
+  transition: background-color 160ms ease;
+}
+
+html[data-agy-motion="off"] #agy-appearance-bg-img,
+html[data-agy-motion="off"] #agy-appearance-bg-scrim {
+  transition: none;
+}
+
+/* Keep host app root painted above #agy-appearance-bg without creating a new stacking context or clobbering portals */
+html[data-agy-wallpaper="on"] body > #root,
+html[data-agy-wallpaper="on"] body > #app {
+  position: relative;
+}
+
+/* --- 2. Adaptive Light / Dark Surface Tokens for Active Wallpaper --- */
+html[data-agy-wallpaper="on"]:not([data-ag-theme-mode="dark"]):not(.dark),
+html[data-agy-wallpaper="on"]:not([data-ag-theme-mode="dark"]) body:not(.dark) {
+  --agy-wp-base: #FFFFFF;
+  --agy-wp-scrim-rgb: 255, 255, 255;
+  --agy-wp-bg: rgba(255, 255, 255, 0.72);
+  --agy-wp-sidebar: rgba(249, 249, 248, 0.78);
+  --agy-wp-sidebar-secondary: rgba(235, 235, 231, 0.84);
+  --agy-wp-card: rgba(255, 255, 255, 0.88);
+  --agy-wp-drawer: rgba(255, 255, 255, 0.90);
+}
+
+html[data-agy-wallpaper="on"][data-ag-theme-mode="dark"],
+html[data-agy-wallpaper="on"].dark,
+html[data-agy-wallpaper="on"][data-ag-theme-mode="dark"] body,
+html[data-agy-wallpaper="on"] body.dark,
+html[data-agy-wallpaper="on"] body.theme-dark,
+html[data-agy-wallpaper="on"] body[data-agy-theme].dark {
+  --agy-wp-base: #1E1E1D;
+  --agy-wp-scrim-rgb: 20, 20, 19;
+  --agy-wp-bg: rgba(31, 31, 30, 0.74);
+  --agy-wp-sidebar: rgba(24, 24, 23, 0.80);
+  --agy-wp-sidebar-secondary: rgba(50, 50, 47, 0.86);
+  --agy-wp-card: rgba(40, 40, 38, 0.88);
+  --agy-wp-drawer: rgba(30, 30, 29, 0.91);
+}
+
+/* Single consolidated custom-property override beating user/custom.css opaque tokens in Light & Dark */
+html[data-agy-wallpaper="on"]:not([data-ag-theme-mode="dark"]):not(.dark),
+html[data-agy-wallpaper="on"]:not([data-ag-theme-mode="dark"]) body:not(.dark),
+html[data-agy-wallpaper="on"][data-ag-theme-mode="dark"],
+html[data-agy-wallpaper="on"].dark,
+html[data-agy-wallpaper="on"][data-ag-theme-mode="dark"] body,
+html[data-agy-wallpaper="on"] body.dark,
+html[data-agy-wallpaper="on"] body.theme-dark,
+html[data-agy-wallpaper="on"] body[data-agy-theme],
+html[data-agy-wallpaper="on"] body[data-agy-theme].dark {
+  --background: var(--agy-wp-bg) !important;
+  --content: var(--agy-wp-bg) !important;
+  --sidebar: var(--agy-wp-sidebar) !important;
+  --shell: var(--agy-wp-sidebar) !important;
+  --vscode-sideBar-background: var(--agy-wp-sidebar) !important;
+  --sidebar-secondary: var(--agy-wp-sidebar-secondary) !important;
+  --card: var(--agy-wp-card) !important;
+  --glass: var(--agy-wp-card) !important;
+  --onyx-frame: var(--agy-wp-sidebar) !important;
+  --onyx-raised: var(--agy-wp-card) !important;
+  --ag-composer-card-bg: var(--agy-wp-card);
+  --ag-composer-tray-bg: var(--agy-wp-card);
+}
+
+/* Translucent Studio Chrome & Sidebar/Overview/Composer Crispness */
+html[data-agy-wallpaper="on"] #agy-maga-settings-drawer {
+  background-color: var(--agy-wp-drawer);
+  --ms-bg: var(--agy-wp-drawer);
+}
+
+html[data-agy-wallpaper="on"]:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-panel"][data-ag-ov-enhanced="1"],
+html[data-agy-wallpaper="on"][data-ag-theme-mode="dark"] body [data-testid="overview-panel"][data-ag-ov-enhanced="1"],
+html[data-agy-wallpaper="on"] body.dark [data-testid="overview-panel"][data-ag-ov-enhanced="1"] {
+  background-color: var(--agy-wp-sidebar);
+  --ag-ov-card: var(--agy-wp-card);
+}
+
+html[data-agy-wallpaper="on"] :is(#antigravity\.agentSidePanelInputBox, [id="antigravity.agentSidePanelInputBox"], .surface-composer.bg-card-border) {
+  --ag-composer-card-bg: var(--agy-wp-card);
+  --ag-composer-tray-bg: var(--agy-wp-card);
+}
+
+/* Ensure sidebar hover rows truncate cleanly without overlap or height jitter */
+html[data-agy-wallpaper="on"] [data-testid="conversation-row-sidebar"],
+html[data-agy-wallpaper="on"] #ag-claude-recent-section .ag-recent-row {
+  min-height: 32px;
+  overflow: hidden;
+}
+
+html[data-agy-wallpaper="on"] [data-testid="conversation-row-sidebar"] .truncate,
+html[data-agy-wallpaper="on"] #ag-claude-recent-section .ag-recent-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Subtle backdrop blur ONLY on non-Windows hosts (macOS/Linux) */
+html[data-agy-wallpaper="on"]:not([data-agy-platform="win32"]) .bg-sidebar:not([data-has-browser-hole="true"]):not([data-has-drawer-browser-hole="true"]),
+html[data-agy-wallpaper="on"]:not([data-agy-platform="win32"]) [data-testid="overview-panel"],
+html[data-agy-wallpaper="on"]:not([data-agy-platform="win32"]) #agy-maga-settings-drawer {
+  backdrop-filter: blur(10px) saturate(115%);
+  -webkit-backdrop-filter: blur(10px) saturate(115%);
+}
+
+/* Explicit Windows GPU parity guard (I13): never apply backdrop-filter blur on win32 */
+html[data-agy-platform="win32"] .bg-sidebar,
+html[data-agy-platform="win32"] [data-testid="overview-panel"],
+html[data-agy-platform="win32"] #agy-maga-settings-drawer {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* --- 3. Accent Propagation Across Host & Studio Controls --- */
+html[data-agy-accent]:not([data-agy-accent="default"]):not([data-ag-theme-mode="dark"]):not(.dark),
+html[data-agy-accent]:not([data-agy-accent="default"]):not([data-ag-theme-mode="dark"]) body:not(.dark),
+html[data-agy-accent]:not([data-agy-accent="default"])[data-ag-theme-mode="dark"],
+html[data-agy-accent]:not([data-agy-accent="default"]).dark,
+html[data-agy-accent]:not([data-agy-accent="default"])[data-ag-theme-mode="dark"] body,
+html[data-agy-accent]:not([data-agy-accent="default"]) body.dark,
+html[data-agy-accent]:not([data-agy-accent="default"]) body.theme-dark,
+html[data-agy-accent]:not([data-agy-accent="default"]) body[data-agy-theme],
+html[data-agy-accent]:not([data-agy-accent="default"]) body[data-agy-theme].dark {
+  --primary: var(--agy-accent) !important;
+  --primary-foreground: var(--agy-accent-fg, #FFFFFF) !important;
+  --link: var(--agy-accent-link, var(--agy-accent)) !important;
+  --editor-selection-background: var(--agy-accent-selection) !important;
+}
+
+html[data-agy-accent]:not([data-agy-accent="default"]) #agy-maga-settings-drawer,
+html[data-agy-accent]:not([data-agy-accent="default"]) #agy-maga-settings-root {
+  --ms-accent: var(--agy-accent);
+  --ms-accent-fg: var(--agy-accent-fg, #FFFFFF);
+}
+
+html[data-agy-accent]:not([data-agy-accent="default"]) #agy-maga-settings-drawer .agy-ms-btn.is-primary,
+html[data-agy-accent]:not([data-agy-accent="default"]) #agy-maga-settings-root .agy-ms-btn.is-primary {
+  color: var(--agy-accent-fg, #FFFFFF);
+}
+
+html[data-agy-accent]:not([data-agy-accent="default"]):not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-panel"][data-ag-ov-enhanced="1"],
+html[data-agy-accent]:not([data-agy-accent="default"])[data-ag-theme-mode="dark"] body [data-testid="overview-panel"][data-ag-ov-enhanced="1"],
+html[data-agy-accent]:not([data-agy-accent="default"]) body.dark [data-testid="overview-panel"][data-ag-ov-enhanced="1"] {
+  --ag-ov-blue: var(--agy-accent);
+  --ag-ov-blue-soft: var(--agy-accent-soft);
+}
+
+/* --- 4. Corner Radius Scale Propagation Across Studio Panels, Cards, Pills & Composer --- */
+html[data-agy-radius="compact"] #agy-maga-settings-drawer,
+html[data-agy-radius="rounded"] #agy-maga-settings-drawer {
+  border-radius: var(--agy-radius-2xl);
+}
+
+html[data-agy-radius="compact"] .agy-ms-card,
+html[data-agy-radius="rounded"] .agy-ms-card,
+html[data-agy-radius="compact"] #agy-ov-usage-card,
+html[data-agy-radius="rounded"] #agy-ov-usage-card,
+html[data-agy-radius="compact"] #agy-ov-digest-card,
+html[data-agy-radius="rounded"] #agy-ov-digest-card {
+  border-radius: var(--agy-radius-xl);
+}
+
+html[data-agy-radius="compact"] .agy-ms-btn,
+html[data-agy-radius="rounded"] .agy-ms-btn,
+html[data-agy-radius="compact"] .agy-ms-seg,
+html[data-agy-radius="rounded"] .agy-ms-seg,
+html[data-agy-radius="compact"] .agy-ms-opt,
+html[data-agy-radius="rounded"] .agy-ms-opt {
+  border-radius: var(--agy-radius-md);
+}
+
+html[data-agy-radius="compact"] #agy-autonomy-pill#agy-autonomy-pill,
+html[data-agy-radius="rounded"] #agy-autonomy-pill#agy-autonomy-pill {
+  border-radius: var(--agy-radius-md) !important;
+}
+
+html[data-agy-radius="compact"] .agy-ms-seg-btn,
+html[data-agy-radius="rounded"] .agy-ms-seg-btn,
+html[data-agy-radius="compact"] .agy-ms-back,
+html[data-agy-radius="rounded"] .agy-ms-back {
+  border-radius: var(--agy-radius-sm);
+}
+
+html[data-agy-radius="compact"] :is(#antigravity\.agentSidePanelInputBox, [id="antigravity.agentSidePanelInputBox"], .surface-composer.bg-card-border),
+html[data-agy-radius="rounded"] :is(#antigravity\.agentSidePanelInputBox, [id="antigravity.agentSidePanelInputBox"], .surface-composer.bg-card-border) {
+  border-radius: var(--agy-radius-2xl) !important;
+}
+
+/* --- 5. Settings Appearance Studio UI (Pure-DOM .agy-ap-* Controls) --- */
+.agy-ap-preview {
+  position: relative;
+  height: 112px;
+  border-radius: var(--agy-radius-xl);
+  overflow: hidden;
+  border: 1px solid var(--ms-border);
+  background: linear-gradient(135deg, var(--ms-subtle), var(--ms-surface));
+  margin-bottom: 12px;
+}
+
+.agy-ap-preview-img {
+  position: absolute;
+  inset: -16px;
+  width: calc(100% + 32px);
+  height: calc(100% + 32px);
+  object-fit: cover;
+  opacity: var(--agy-ap-pv-opacity, 0.35);
+  filter: blur(var(--agy-ap-pv-blur, 8px));
+  pointer-events: none;
+}
+
+.agy-ap-preview-scrim {
+  position: absolute;
+  inset: 0;
+  background: rgba(255, 255, 255, var(--agy-ap-pv-dim, 0.35));
+  pointer-events: none;
+}
+
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) .agy-ap-preview-scrim {
+  background: rgba(20, 20, 19, var(--agy-ap-pv-dim, 0.35));
+}
+
+.agy-ap-preview-chrome {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: 100%;
+  padding: 12px 14px;
+}
+
+.agy-ap-preview-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 12px;
+  border-radius: var(--agy-radius-lg);
+  background: color-mix(in srgb, var(--ms-surface) 88%, transparent);
+  border: 1px solid var(--ms-border);
+  min-width: 0;
+  max-width: 68%;
+}
+
+.agy-ap-preview-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ms-fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agy-ap-preview-sub {
+  font-size: 11px;
+  color: var(--ms-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agy-ap-preview-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: var(--agy-radius-md);
+  background: var(--ms-accent);
+  color: var(--agy-accent-fg, #FFFFFF);
+  font-size: 11px;
+  font-weight: 500;
+  width: fit-content;
+}
+
+.agy-ap-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.agy-ap-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  height: 68px;
+  padding: 6px;
+  border-radius: var(--agy-radius-lg);
+  border: 1.5px solid var(--ms-border);
+  background: var(--ms-subtle);
+  overflow: hidden;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 140ms ease, transform 140ms ease;
+}
+
+.agy-ap-tile:hover {
+  border-color: color-mix(in srgb, var(--ms-accent) 55%, var(--ms-border));
+}
+
+.agy-ap-tile[aria-checked="true"] {
+  border-color: var(--ms-accent);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--ms-accent) 32%, transparent);
+}
+
+.agy-ap-tile-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+
+.agy-ap-tile-solid {
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--ms-subtle),
+    var(--ms-subtle) 8px,
+    var(--ms-hover) 8px,
+    var(--ms-hover) 16px
+  );
+  opacity: 0.72;
+  pointer-events: none;
+}
+
+.agy-ap-tile-label {
+  position: relative;
+  z-index: 1;
+  display: inline-block;
+  max-width: 100%;
+  padding: 2px 6px;
+  border-radius: var(--agy-radius-xs);
+  background: rgba(20, 20, 19, 0.64);
+  color: #FFFFFF;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agy-ap-tile[data-ms-wp="none"] .agy-ap-tile-label {
+  background: color-mix(in srgb, var(--ms-surface) 92%, transparent);
+  color: var(--ms-fg);
+}
+
+.agy-ap-slider-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--ms-border);
+}
+
+.agy-ap-slider-row:first-child {
+  border-top: none;
+}
+
+.agy-ap-slider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.agy-ap-slider-val {
+  font-family: var(--agy-font-mono);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ms-accent);
+  font-weight: 600;
+}
+
+.agy-ap-range {
+  width: 100%;
+  height: 5px;
+  margin: 2px 0;
+  accent-color: var(--ms-accent);
+  cursor: pointer;
+}
+
+.agy-ap-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--ms-border);
+}
+
+.agy-ap-swatch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 9px 0 7px;
+  border-radius: var(--agy-radius-pill);
+  border: 1.5px solid var(--ms-border);
+  background: var(--ms-subtle);
+  color: var(--ms-fg);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.agy-ap-swatch:hover {
+  background: var(--ms-hover);
+}
+
+.agy-ap-swatch[aria-checked="true"] {
+  border-color: var(--ms-accent);
+  background: color-mix(in srgb, var(--ms-accent) 12%, var(--ms-surface));
+}
+
+.agy-ap-swatch-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14);
+}

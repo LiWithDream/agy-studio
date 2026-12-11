@@ -45,6 +45,7 @@ export const STATE_REGISTRY = Object.freeze([
   def('receipt-locks', 'dir', 'studio/daemon/receipt-landing.mjs', 'receipt-locks@1'),
   def('remote', 'dir', 'core/daemon/remote-bridge.mjs', 'remote-state@1'),
   def('user', 'dir', 'core/daemon/env.mjs', 'user-overrides@1'),
+  def('wallpapers', 'dir', 'studio/daemon/appearance-service.mjs', 'wallpapers@1'),
   def('codex-active-pids.json', 'file', 'core/shared/codex-process.mjs', 'codex-active-pids@1'),
   def('codex-session-bindings.json', 'file', 'core/shared/codex-core.mjs', 'codex-session-bindings@1'),
   def('codex-telemetry.jsonl', 'file', 'core/shared/codex-core.mjs', 'codex-telemetry@1'),

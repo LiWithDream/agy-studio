@@ -40,6 +40,7 @@ import {
   renderL3OpusGate,
 } from './views-autonomy.mjs';
 import { renderL2Workspace, renderL3AiSuggestions, renderL3GitWorkflow } from './views-workspace.mjs';
+import { getAppearanceEntrySummary, renderL3AppearanceStudio } from './views-appearance.mjs';
 
 export {
   renderAutonomyProfileSection,
@@ -47,6 +48,7 @@ export {
   renderDrillRow,
   renderL2Workspace,
   renderL3AiSuggestions,
+  renderL3AppearanceStudio,
   renderL3AutoCompact,
   renderL3Codex,
   renderL3GitWorkflow,
@@ -60,6 +62,7 @@ const PARENT_AGY = ['AGY Studio 设置', 'AGY Studio'];
 const PARENT_MODELS = ['模型与协同', 'Models & Agents'];
 const PARENT_STREAM = ['对话与过程流', 'Conversation & Stream'];
 const PARENT_WORKSPACE = ['工作区与面板', 'Workspace & Panels'];
+const PARENT_APPEARANCE = ['语言与外观', 'Language & Appearance'];
 
 const VIEW_META = {
   l1: ['AGY Studio 设置', 'AGY Studio Settings'],
@@ -76,6 +79,7 @@ const VIEW_META = {
   'workspace-git-workflow': ['Git 并行工作流', 'Git Workflow', ...PARENT_WORKSPACE],
   remote: ['远程控制', 'Remote Control', ...PARENT_AGY],
   appearance: ['语言与外观', 'Language & Appearance', ...PARENT_AGY],
+  'appearance-studio': ['桌面外观定制', 'Desktop Appearance Studio', ...PARENT_APPEARANCE],
 };
 
 export function getHostExecutorSummary(catalog, val, L) {
@@ -110,13 +114,16 @@ export function renderL1(p, base, catalog, { studioPrefs, state, L, doc }) {
         : L('原生分组', 'Native')
   }`;
   const motionLabels = { full: L('完整', 'Full'), reduced: L('精简', 'Reduced'), off: L('关闭', 'Off') };
-  const appSummary = `${base.modules?.i18n ? '中文' : 'EN'} · ${base.cjkFontScale || '95'}% · ${motionLabels[p.motionLevel] || 'Full'}`;
+  const wpSummary = p.appearanceWallpaper && p.appearanceWallpaper !== 'none'
+    ? L('壁纸开', 'Wallpaper')
+    : motionLabels[p.motionLevel] || 'Full';
+  const appSummary = `${base.modules?.i18n ? '中文' : 'EN'} · ${base.cjkFontScale || '95'}% · ${wpSummary}`;
   const cats = [
     ['models', L('模型与协同', 'Models & Agents'), L('跨模型审查、GPT/Codex 渠道、默认档位、执行器与胶囊样式', 'Cross-family review, GPT/Codex channel, tiers, executor & capsule UI'), modelsSummary],
     ['stream', L('对话与过程流', 'Conversation & Stream'), L('思考正文、工具细节收起、置顶步骤计划与代码折叠', 'Thinking prose, tool collapse, pinned step plan & code folding'), streamSummary],
     ['workspace', L('工作区与面板', 'Workspace & Panels'), L('用量统计、子代理胶囊、侧栏与项目增强', 'Usage card, subagents, sidebar & Projects'), wsSummary],
     ['remote', L('远程控制', 'Remote Control'), L('本机网关开关、Cloudflare 域通道、扫码配对与设备吊销', 'Gateway switch, Cloudflare tunnel, QR pairing & devices'), getRemoteL1Summary(state, L)],
-    ['appearance', L('语言与外观', 'Language & Appearance'), L('界面语言、中文字体字高与动效强度', 'UI language, CJK optical scale & motion'), appSummary],
+    ['appearance', L('语言与外观', 'Language & Appearance'), L('桌面壁纸、圆角与强调色、界面语言、中文字高与动效', 'Desktop wallpaper, radius & accent, language, CJK scale & motion'), appSummary],
   ];
 
   const catButtons = cats.map(([id, title, desc, sum]) =>
@@ -634,45 +641,65 @@ export function renderL2Stream(p, base, { studioPrefs, L, doc }) {
 }
 
 export function renderL2Appearance(p, base, { L, doc }) {
-  return renderCard(
-    [
-      renderSwitchRow(
-        'i18n',
-        'base',
-        L('中文界面汉化', 'Chinese UI Localization'),
-        L('将 Antigravity 原生界面与 AGY Studio 面板切换为简体中文', 'Translates Antigravity UI & AGY Studio settings into Simplified Chinese'),
-        Boolean(base.modules?.i18n),
+  return fragmentWithDoc(
+    doc,
+    renderSectionL(
+      L,
+      '桌面外观定制',
+      'Desktop Appearance Studio',
+      renderDrillRow(
+        'appearance-studio',
+        L('壁纸、圆角与强调色', 'Wallpaper, Radius & Accent'),
+        L('10 套精选壁纸与本地图片上传、透明/模糊/遮罩精细调节、圆角尺度与强调色', '10 curated wallpapers & local upload, opacity/blur/scrim tuning, corner radius & accent'),
+        getAppearanceEntrySummary(p, L),
         doc
       ),
-      renderSegRowL(
-        L,
-        'cjkFontScale',
-        '中文字体字高校准',
-        'CJK Optical Font Scale',
-        '校准苹方汉字与西文的视觉高度比例（95% 为均衡默认）',
-        'Calibrates CJK glyph height relative to Latin characters',
-        percentOptions(['94.5', '95', '100']),
-        base.cjkFontScale || '95',
-        'cjk',
-        false,
-        doc
-      ),
-      renderSegRowL(
-        L,
-        'motionLevel',
-        '交互动效强度',
-        'Animation & Motion',
-        '控制侧栏滑入、胶囊切换与 Effort Bar 动画节奏',
-        'Controls panel transitions, capsules & Effort Bar animation pace',
-        [['full', '完整', 'Full'], ['reduced', '精简', 'Reduced'], ['off', '关闭', 'Off']],
-        p.motionLevel,
-        'studio',
-        false,
-        doc
-      ),
-    ],
-    '',
-    doc
+      '',
+      doc
+    ),
+    renderSectionL(
+      L,
+      '语言、排版与动效',
+      'Language, Typography & Motion',
+      [
+        renderSwitchRow(
+          'i18n',
+          'base',
+          L('中文界面汉化', 'Chinese UI Localization'),
+          L('将 Antigravity 原生界面与 AGY Studio 面板切换为简体中文', 'Translates Antigravity UI & AGY Studio settings into Simplified Chinese'),
+          Boolean(base.modules?.i18n),
+          doc
+        ),
+        renderSegRowL(
+          L,
+          'cjkFontScale',
+          '中文字体字高校准',
+          'CJK Optical Font Scale',
+          '校准苹方汉字与西文的视觉高度比例（95% 为均衡默认）',
+          'Calibrates CJK glyph height relative to Latin characters',
+          percentOptions(['94.5', '95', '100']),
+          base.cjkFontScale || '95',
+          'cjk',
+          false,
+          doc
+        ),
+        renderSegRowL(
+          L,
+          'motionLevel',
+          '交互动效强度',
+          'Animation & Motion',
+          '控制侧栏滑入、胶囊切换与 Effort Bar 动画节奏',
+          'Controls panel transitions, capsules & Effort Bar animation pace',
+          [['full', '完整', 'Full'], ['reduced', '精简', 'Reduced'], ['off', '关闭', 'Off']],
+          p.motionLevel,
+          'studio',
+          false,
+          doc
+        ),
+      ],
+      '',
+      doc
+    )
   );
 }
 
@@ -744,6 +771,7 @@ export function renderSettingsViewBody(viewName, { p, base, catalog, state, view
     'workspace-git-workflow': () => renderL3GitWorkflow(state, viewCtx),
     remote: () => renderL2Remote(state, viewCtx),
     appearance: () => renderL2Appearance(p, base, viewCtx),
+    'appearance-studio': () => renderL3AppearanceStudio(p, viewCtx),
   };
   return renderers[viewName] ? renderers[viewName]() : null;
 }

@@ -22,6 +22,7 @@
     "probe:host": "node studio/probe-host.mjs",
     "learn": "node studio/cli.mjs learn",
     "smoke:live": "node studio/smoke-live.mjs",
+    "probe:live": "node studio/probe-live.mjs",
     "studio:off": "node studio/cli.mjs off",
     "studio:on": "node studio/cli.mjs on",
     "rollback": "node studio/cli.mjs rollback",

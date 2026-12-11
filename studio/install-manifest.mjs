@@ -105,6 +105,7 @@ export function buildInstallPlan({
   mode = 'source',
   withRules = false,
   noRules = false,
+  codexPluginEnabled = false,
   noAutoRelaunch = false,
   noShortcut = false,
 } = {}) {
@@ -124,6 +125,16 @@ export function buildInstallPlan({
       purpose: 'Optional fast-io & progress rhythm rules plugin (--with-rules / -WithRules)',
     });
   }
+  if (codexPluginEnabled) {
+    touches.push({
+      id: 'optional-codex-plugin',
+      path:
+        plat === 'win32'
+          ? '%USERPROFILE%\\.gemini\\config\\plugins\\maga-codex\\'
+          : '~/.gemini/config/plugins/maga-codex/',
+      purpose: 'Optional Codex CLI MCP plugin (Settings: codexPluginEnabled; reuses local ~/.codex/ auth without copying secrets)',
+    });
+  }
 
   return {
     schema: INSTALL_MANIFEST.schema,
@@ -134,12 +145,17 @@ export function buildInstallPlan({
     options: {
       withRules: Boolean(withRules && !noRules),
       noRules: Boolean(noRules),
+      codexPlugin: Boolean(codexPluginEnabled),
       autoRelaunch: !noAutoRelaunch,
       createShortcut: plat === 'win32' ? !noShortcut : false,
     },
     plugins: {
       default: [...MANAGED_PLUGINS_DEFAULT],
-      optionalEnabled: withRules && !noRules ? ['maga-fast-io'] : [],
+      optionalAvailable: [...MANAGED_PLUGINS_OPTIONAL],
+      optionalEnabled: [
+        ...(withRules && !noRules ? ['maga-fast-io'] : []),
+        ...(codexPluginEnabled ? ['maga-codex'] : []),
+      ],
     },
     touches,
     neverTouches: INSTALL_MANIFEST.neverTouches.map((item) => ({ ...item })),
@@ -157,13 +173,21 @@ export function formatInstallPlanText(plan) {
   lines.push(`AGY Studio Install Plan (${plan.platform}, channel=${plan.channel}, mode=${plan.mode})`);
   if (plan.installDir) lines.push(`Install directory: ${plan.installDir}`);
   lines.push(
-    `Options: fast-io plugin=${plan.options.withRules ? 'enabled' : 'off (opt-in)'} | auto-relaunch=${plan.options.autoRelaunch ? 'enabled' : 'disabled (shortcut/manual CDP only)'}${plan.platform === 'win32' ? ` | start-menu shortcut=${plan.options.createShortcut ? 'enabled' : 'skipped'}` : ''}`
+    `Options: fast-io plugin=${plan.options.withRules ? 'enabled' : 'off (opt-in)'} | codex plugin=${plan.options.codexPlugin ? 'enabled' : 'off (opt-in)'} | auto-relaunch=${plan.options.autoRelaunch ? 'enabled' : 'disabled (shortcut/manual CDP only)'}${plan.platform === 'win32' ? ` | start-menu shortcut=${plan.options.createShortcut ? 'enabled' : 'skipped'}` : ''}`
   );
   lines.push('');
   lines.push('Will create / manage:');
   for (const item of plan.touches) {
     lines.push(`  + ${item.path} — ${item.purpose}`);
   }
+  lines.push('');
+  lines.push('Optional opt-in plugins (off by default):');
+  lines.push(
+    `  ? ${plan.platform === 'win32' ? '%USERPROFILE%\\.gemini\\config\\plugins\\maga-fast-io\\' : '~/.gemini/config/plugins/maga-fast-io/'} — Opt-in via --with-rules / -WithRules (${plan.options.withRules ? 'enabled' : 'off'})`
+  );
+  lines.push(
+    `  ? ${plan.platform === 'win32' ? '%USERPROFILE%\\.gemini\\config\\plugins\\maga-codex\\' : '~/.gemini/config/plugins/maga-codex/'} — Opt-in via Settings (codexPluginEnabled; reuses ~/.codex/ auth without copying secrets) (${plan.options.codexPlugin ? 'enabled' : 'off'})`
+  );
   lines.push('');
   lines.push('Will NEVER modify:');
   for (const item of plan.neverTouches) {

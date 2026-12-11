@@ -879,6 +879,18 @@ export function syncCodexPlugin({ remove = false } = {}, opts = {}) {
   );
 }
 
+export function reconcileCodexPlugin(studioPrefs = {}, opts = {}) {
+  if (studioPrefs?.codexPluginEnabled === true) {
+    return syncCodexPlugin({ remove: false }, opts);
+  }
+  const targetDir = getPluginTargetDir(CODEX_PLUGIN_NAME, opts);
+  if (isCodexPluginInstalled(opts) || fs.existsSync(targetDir)) {
+    const removed = syncCodexPlugin({ remove: true }, opts);
+    return { ...removed, pruned: true, reason: 'opt_in_disabled' };
+  }
+  return { ok: true, skipped: true, reason: 'opt_in_disabled', installed: false };
+}
+
 function readStudioCodexPrefs(fsMod, opts = {}) {
   let prefs = opts.studioPrefs || null;
   if (!prefs) {

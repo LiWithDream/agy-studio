@@ -8,6 +8,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -43,14 +44,23 @@ import {
   isGitIgnoredUntrackedSlowPath,
   resolveProjectMode,
 } from '../lib/repo-profile.mjs';
-import {
-  formatSecretScanDenyReason,
-  hasCommitNoVerifyFlag,
-  hasPushNoVerifyFlag,
-  scanGitCommitBoundary,
-  scanGitPushBoundary,
-} from '../lib/secret-scanner.mjs';
-import { evaluateT0CommandGuards, recordForceAskTelemetry } from '../lib/t0-guards.mjs';
+
+const req = createRequire(import.meta.url);
+const lazyModCache = new Map();
+const LAZY_MODULES = {
+  'secret-scanner': ['../lib/secret-scanner.mjs', () => import('../lib/secret-scanner.mjs')],
+  't0-guards': ['../lib/t0-guards.mjs', () => import('../lib/t0-guards.mjs')],
+};
+function loadLazyModSync(key) {
+  let mod = lazyModCache.get(key);
+  if (!mod) lazyModCache.set(key, (mod = req(LAZY_MODULES[key][0])));
+  return mod;
+}
+async function loadLazyModAsync(key) {
+  let mod = lazyModCache.get(key);
+  if (!mod) lazyModCache.set(key, (mod = await LAZY_MODULES[key][1]()));
+  return mod;
+}
 
 import {
   findNearestGitCandidateDir,
@@ -83,7 +93,16 @@ export {
 
 const HOOK_RECORD_THROTTLE_MS = 30_000;
 const DENY_EVENTS_MAX = 200;
-const WT_CLI_DISPLAY_PATH = '~/.gemini/config/plugins/maga-git-workflow/bin/wt.mjs';
+const WT_CLI_POSIX_DISPLAY_PATH = '~/.gemini/config/plugins/maga-git-workflow/bin/wt.mjs';
+const WT_CLI_WIN32_DISPLAY_PATH = path.win32.join(
+  '%USERPROFILE%',
+  '.gemini',
+  'config',
+  'plugins',
+  'maga-git-workflow',
+  'bin',
+  'wt.mjs'
+);
 
 const MUTATING_GIT_SUBCOMMANDS = new Set([
   'add',
@@ -524,12 +543,30 @@ function analyzePrimaryBranchSwitch(inv, protectedBranches) {
   return { blocked: true, reason: `switching primary checkout to '${first}'` };
 }
 
-function buildWtCommandHint(ctx, opts = {}) {
+export function formatWtCliDisplayPath(opts = {}) {
+  const platform = opts?.platform || process.platform;
+  if (platform === 'win32') {
+    if (typeof opts?.homeDir === 'string' && opts.homeDir.trim()) {
+      return `"${path.win32.join(opts.homeDir.trim(), '.gemini', 'config', 'plugins', 'maga-git-workflow', 'bin', 'wt.mjs')}"`;
+    }
+    if (process.platform === 'win32') {
+      const home = os.homedir();
+      if (home && /^[A-Za-z]:[\\/]/.test(home)) {
+        return `"${path.win32.join(home, '.gemini', 'config', 'plugins', 'maga-git-workflow', 'bin', 'wt.mjs')}"`;
+      }
+    }
+    return `"${WT_CLI_WIN32_DISPLAY_PATH}"`;
+  }
+  return WT_CLI_POSIX_DISPLAY_PATH;
+}
+
+export function buildWtCommandHint(ctx, opts = {}) {
+  const wtPath = formatWtCliDisplayPath(opts);
   if (opts?.isLocalRepoHook) {
-    return `the repo's documented worktree command (or node ${WT_CLI_DISPLAY_PATH} / git worktree add)`;
+    return `the repo's documented worktree command (or node ${wtPath} / git worktree add)`;
   }
   const repoDir = ctx?.mainRoot || '<repo>';
-  return `node ${WT_CLI_DISPLAY_PATH} new feat/<slug> --repo "${repoDir}"`;
+  return `node ${wtPath} new feat/<slug> --repo "${repoDir}"`;
 }
 
 function makeDeny(reason, { ctx = null, eff = null, tool = '', payload = null, rule = '' } = {}) {
@@ -826,7 +863,7 @@ function evaluateRunCommandDetailed(commandLine, payload, policy, opts = {}) {
   // T0 Irreversible Blast-Radius Guards (run once in global plugin only — skip in repo-local wrappers to prevent double prompt/telemetry)
   if (!opts.skipT0Guards && !opts.isLocalRepoHook) {
     const remoteKillMode = resolveProjectRemoteKillMode(initialCwd, policy, opts);
-    const t0Hit = evaluateT0CommandGuards(commandLine, initialCwd, payload, { ...opts, remoteKillMode });
+    const t0Hit = loadLazyModSync('t0-guards').evaluateT0CommandGuards(commandLine, initialCwd, payload, { ...opts, remoteKillMode });
     if (t0Hit) {
       return {
         result: { decision: t0Hit.decision, reason: t0Hit.reason },
@@ -888,7 +925,8 @@ function evaluateRunCommandDetailed(commandLine, payload, policy, opts = {}) {
 
     if (inv.subcommand === 'push') {
       const { isForce, hasTagsFlag, refspecs } = analyzePushArgs(inv.subArgs);
-      if (process.env.MAGA_ALLOW_NO_VERIFY !== '1' && hasPushNoVerifyFlag(inv.subArgs)) {
+      const scanner = loadLazyModSync('secret-scanner');
+      if (process.env.MAGA_ALLOW_NO_VERIFY !== '1' && scanner.hasPushNoVerifyFlag(inv.subArgs)) {
         return makeDeny(
           "Blocked by AGY Studio Git Guardrail: never pass '--no-verify' to 'git push'. Fix hook/secret issues or ask the user for an explicit override.",
           { ctx, eff, tool: 'run_command', payload }
@@ -914,9 +952,9 @@ function evaluateRunCommandDetailed(commandLine, payload, policy, opts = {}) {
       }
 
       if (!opts.skipSecretScan) {
-        const pushScan = scanGitPushBoundary(ctx, { sanitizeExclude: eff.sanitizeExclude });
+        const pushScan = scanner.scanGitPushBoundary(ctx, { sanitizeExclude: eff.sanitizeExclude });
         if (!pushScan.ok) {
-          return makeDeny(formatSecretScanDenyReason('push', pushScan.findings), {
+          return makeDeny(scanner.formatSecretScanDenyReason('push', pushScan.findings), {
             ctx,
             eff,
             tool: 'run_command',
@@ -929,8 +967,9 @@ function evaluateRunCommandDetailed(commandLine, payload, policy, opts = {}) {
 
     if (inv.subcommand === 'commit') {
       if (!ctx) continue;
+      const scanner = loadLazyModSync('secret-scanner');
 
-      if (process.env.MAGA_ALLOW_NO_VERIFY !== '1' && hasCommitNoVerifyFlag(inv.subArgs)) {
+      if (process.env.MAGA_ALLOW_NO_VERIFY !== '1' && scanner.hasCommitNoVerifyFlag(inv.subArgs)) {
         return makeDeny(
           "Blocked by AGY Studio Git Guardrail: never pass '--no-verify' / '-n' to 'git commit'. Fix hook/secret issues instead.",
           { ctx, eff, tool: 'run_command', payload }
@@ -942,9 +981,9 @@ function evaluateRunCommandDetailed(commandLine, payload, policy, opts = {}) {
           const pCtx = resolveGitContext(p.targetDir);
           return pCtx && pCtx.commonDirKey === ctx.commonDirKey;
         });
-        const commitScan = scanGitCommitBoundary(inv, prevSameRepo, ctx, { sanitizeExclude: eff.sanitizeExclude });
+        const commitScan = scanner.scanGitCommitBoundary(inv, prevSameRepo, ctx, { sanitizeExclude: eff.sanitizeExclude });
         if (!commitScan.ok) {
-          return makeDeny(formatSecretScanDenyReason('commit', commitScan.findings), {
+          return makeDeny(scanner.formatSecretScanDenyReason('commit', commitScan.findings), {
             ctx,
             eff,
             tool: 'run_command',
@@ -1030,8 +1069,20 @@ function evaluateRunCommandDetailed(commandLine, payload, policy, opts = {}) {
 }
 
 export function evaluateHookPayloadDetailed(payload, opts = {}) {
-  if (!payload || typeof payload !== 'object') {
-    return { result: {}, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null };
+  const empty = { result: {}, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null };
+  if (!payload || typeof payload !== 'object') return empty;
+
+  const eventName = String(payload.hookEventName || '');
+  if (eventName && eventName !== 'SessionStart' && eventName !== 'PreToolUse') return empty;
+
+  const allowResult = { decision: 'allow' };
+  const toolName = String(payload.toolCall?.name || '').toLowerCase();
+  if (eventName !== 'SessionStart') {
+    const isPreToolUse = eventName === 'PreToolUse' || Boolean(payload.toolCall);
+    if (!isPreToolUse) return empty;
+    if (!FILE_EDIT_TOOLS.has(toolName) && toolName !== 'run_command') {
+      return { result: allowResult, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null };
+    }
   }
 
   const evalOpts = opts?.isLocalRepoHook
@@ -1040,7 +1091,6 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
   const policy = evalOpts.forcedPolicy
     ? null
     : evalOpts.policyOverride || readWorkflowPolicy({ stateDir: evalOpts.stateDir });
-  const eventName = String(payload.hookEventName || '');
   const args = payload.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
   const baseCwd = resolvePayloadCwd(payload, args, evalOpts);
 
@@ -1088,18 +1138,6 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
       denyEvent: null,
     };
   }
-
-  if (eventName && eventName !== 'PreToolUse') {
-    return { result: {}, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null };
-  }
-
-  const isPreToolUse = eventName === 'PreToolUse' || Boolean(payload.toolCall);
-  if (!isPreToolUse) {
-    return { result: {}, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null };
-  }
-
-  const allowResult = { decision: 'allow' };
-  const toolName = String(payload.toolCall?.name || '').toLowerCase();
 
   if (FILE_EDIT_TOOLS.has(toolName)) {
     const rawPath = args.Path || args.TargetFile || args.path || args.file_path || '';
@@ -1221,7 +1259,7 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
         if (unbornCheck.unborn) {
           return finalizeAllow({ result: allowResult, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null });
         }
-        const wtCmd = buildWtCommandHint(ctx, opts);
+        const wtCmd = buildWtCommandHint(ctx, evalOpts);
         return makeDeny(
           onProtected
             ? `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}) stays on protected branch '${ctx.branch}'. Create a sibling worktree and apply edits there: \`${wtCmd}\` (user-only override: \`MAGA_ALLOW_PRIMARY_CHECKOUT=1\`).`
@@ -1235,7 +1273,7 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
         if (!unbornCheck.error && unbornCheck.unborn) {
           return finalizeAllow({ result: allowResult, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null });
         }
-        const wtCmd = buildWtCommandHint(ctx, opts);
+        const wtCmd = buildWtCommandHint(ctx, evalOpts);
         return makeDeny(
           `[AGY Studio Git Workflow] Linked worktree (${ctx.topLevel}) is on protected branch '${ctx.branch}'. Switch branches or create a worktree first: \`${wtCmd}\`.`,
           { ctx, eff, tool: toolName, payload }
@@ -1267,7 +1305,7 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
         );
       }
       if (!unbornCheck.unborn) {
-        const wtCmd = buildWtCommandHint(ctx, opts);
+        const wtCmd = buildWtCommandHint(ctx, evalOpts);
         return makeDeny(
           `[AGY Studio Git Workflow (protect-main)] Route edits off protected branch '${ctx.branch}' (${ctx.topLevel}) by switching branches or creating a worktree: \`${wtCmd}\`.`,
           { ctx, eff, tool: toolName, payload }
@@ -1300,64 +1338,77 @@ export function evaluateHookPayload(payload, opts = {}) {
   return evaluateHookPayloadDetailed(payload, opts).result;
 }
 
+function emitGuardCliResult(payload, evalOut, opts) {
+  const { result, resolvedCtx, recordCandidateDir, recordProtectedBranches, denyEvent, forceAskEvent } = evalOut;
+  let resolvedMode = 'observe';
+  if (result?.decision === 'deny' && denyEvent) {
+    resolvedMode = denyEvent.mode || 'observe';
+    recordGuardDenyEvent(denyEvent, { stateDir: opts.stateDir });
+  } else if (result?.decision === 'force_ask') {
+    loadLazyModSync('t0-guards').recordForceAskTelemetry(
+      forceAskEvent || { cid: resolveConversationId(payload), ruleId: 'locks_or_guard', tool: String(payload?.toolCall?.name || '') },
+      { stateDir: opts.stateDir }
+    );
+  }
+  process.stdout.write(`${JSON.stringify(result || {})}\n`);
+  if (result?.decision === 'allow') {
+    const ctxToRecord = resolvedCtx || (recordCandidateDir ? resolveGitContext(recordCandidateDir) : null);
+    if (ctxToRecord) {
+      recordConversationWorktree(payload, ctxToRecord, {
+        stateDir: opts.stateDir,
+        protectedBranches: recordProtectedBranches || DEFAULT_PROTECTED_BRANCHES,
+      });
+    }
+  }
+  return resolvedMode;
+}
+
+function writeGuardCliErrorFallback(raw, err, opts, resolvedMode) {
+  const isPre = raw.includes('PreToolUse') || raw.includes('"toolCall"');
+  if (opts?.forcedPolicy?.mode === 'worktree-only' || resolvedMode === 'protect-main' || resolvedMode === 'worktree-only') {
+    const failOut = isPre
+      ? { decision: 'deny', reason: `Blocked by AGY Studio Git Workflow: guardrail evaluation failed (${String(err?.message || 'error')}). Escape hatch: MAGA_ALLOW_MAIN_COMMIT=1.` }
+      : {};
+    process.stdout.write(`${JSON.stringify(failOut)}\n`);
+  } else {
+    process.stdout.write(`${JSON.stringify(isPre ? { decision: 'allow' } : {})}\n`);
+  }
+}
+
 export function runGuardCli(opts = {}) {
   let raw = '';
   let resolvedMode = 'observe';
-  const cliOpts =
-    opts?.isLocalRepoHook && !opts.hookScriptPath && process.argv[1]
-      ? { ...opts, hookScriptPath: process.argv[1] }
-      : opts;
+  const cliOpts = opts?.isLocalRepoHook && !opts.hookScriptPath && process.argv[1] ? { ...opts, hookScriptPath: process.argv[1] } : opts;
   try {
     raw = fs.readFileSync(0, 'utf8').trim();
     const payload = raw ? JSON.parse(raw) : {};
-    const {
-      result,
-      resolvedCtx,
-      recordCandidateDir,
-      recordProtectedBranches,
-      denyEvent,
-      forceAskEvent,
-    } = evaluateHookPayloadDetailed(payload, cliOpts);
-
-    if (result?.decision === 'deny' && denyEvent) {
-      resolvedMode = denyEvent.mode || 'observe';
-      recordGuardDenyEvent(denyEvent, { stateDir: opts.stateDir });
-    } else if (result?.decision === 'force_ask') {
-      recordForceAskTelemetry(
-        forceAskEvent || {
-          cid: resolveConversationId(payload),
-          ruleId: 'locks_or_guard',
-          tool: String(payload?.toolCall?.name || ''),
-        },
-        { stateDir: opts.stateDir }
-      );
-    }
-
-    process.stdout.write(`${JSON.stringify(result || {})}\n`);
-
-    if (result?.decision === 'allow') {
-      const ctxToRecord = resolvedCtx || (recordCandidateDir ? resolveGitContext(recordCandidateDir) : null);
-      if (ctxToRecord) {
-        recordConversationWorktree(payload, ctxToRecord, {
-          stateDir: opts.stateDir,
-          protectedBranches: recordProtectedBranches || DEFAULT_PROTECTED_BRANCHES,
-        });
-      }
-    }
+    resolvedMode = emitGuardCliResult(payload, evaluateHookPayloadDetailed(payload, cliOpts), opts);
   } catch (err) {
-    const isPre = raw.includes('PreToolUse') || raw.includes('"toolCall"');
-    if (opts?.forcedPolicy?.mode === 'worktree-only' || resolvedMode === 'protect-main' || resolvedMode === 'worktree-only') {
-      const failOut = isPre
-        ? {
-            decision: 'deny',
-            reason: `Blocked by AGY Studio Git Workflow: guardrail evaluation failed (${String(err?.message || 'error')}). Escape hatch: MAGA_ALLOW_MAIN_COMMIT=1.`,
-          }
-        : {};
-      process.stdout.write(`${JSON.stringify(failOut)}\n`);
-    } else {
-      const fallback = isPre ? { decision: 'allow' } : {};
-      process.stdout.write(`${JSON.stringify(fallback)}\n`);
+    writeGuardCliErrorFallback(raw, err, opts, resolvedMode);
+  }
+}
+
+export async function runGuardCliAsync(opts = {}) {
+  let raw = '';
+  let resolvedMode = 'observe';
+  const cliOpts = opts?.isLocalRepoHook && !opts.hookScriptPath && process.argv[1] ? { ...opts, hookScriptPath: process.argv[1] } : opts;
+  try {
+    raw = fs.readFileSync(0, 'utf8').trim();
+    const payload = raw ? JSON.parse(raw) : {};
+    const eventName = String(payload?.hookEventName || '');
+    const toolName = String(payload?.toolCall?.name || '').toLowerCase();
+    if (eventName !== 'SessionStart' && (eventName === 'PreToolUse' || (!eventName && payload?.toolCall)) && toolName === 'run_command') {
+      const cmd = String(payload?.toolCall?.args?.CommandLine || payload?.toolCall?.args?.command || '');
+      const loads = [];
+      if (!cliOpts.skipT0Guards && !cliOpts.isLocalRepoHook) loads.push(loadLazyModAsync('t0-guards'));
+      if (/\bgit\b/.test(cmd) && /\b(?:commit|push)\b/.test(cmd)) loads.push(loadLazyModAsync('secret-scanner'));
+      if (loads.length > 0) await Promise.all(loads);
     }
+    const evalOut = evaluateHookPayloadDetailed(payload, cliOpts);
+    if (evalOut.result?.decision === 'force_ask') await loadLazyModAsync('t0-guards');
+    resolvedMode = emitGuardCliResult(payload, evalOut, opts);
+  } catch (err) {
+    writeGuardCliErrorFallback(raw, err, opts, resolvedMode);
   }
 }
 
@@ -1380,5 +1431,5 @@ function isDirectExecution() {
 }
 
 if (isDirectExecution()) {
-  runGuardCli({});
+  void runGuardCliAsync({});
 }

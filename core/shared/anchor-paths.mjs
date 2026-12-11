@@ -6,7 +6,7 @@ import { readJsonSafe, renameWithWinRetry, writeAtomicUtf8, writeJsonAtomic } fr
 import { CASE_INSENSITIVE_FS, findGitRootsNoSpawn } from './git-paths.mjs';
 import { findMatchingProjectEntry, resolveProjectGates } from './repo-profile.mjs';
 import { redactSensitiveText } from './redact.mjs';
-import { DatabaseSync, withReadOnlyDb } from './sqlite.mjs';
+import { getDatabaseSync, withReadOnlyDb } from './sqlite.mjs';
 
 export { CASE_INSENSITIVE_FS, getSafeCid, readJsonSafe, redactSensitiveText, renameWithWinRetry };
 export { writeAtomicUtf8 as writeAtomicText, writeJsonAtomic as writeAtomicJson };
@@ -333,7 +333,7 @@ export function loadConvAnchorState(pluginDataDir, cid, fallbackAnchorsDataDir =
 
 export function readCompactionGenerationCount(cid, opts = {}) {
   const safeCid = getSafeCid(cid);
-  if (!safeCid || !DatabaseSync) return 0;
+  if (!safeCid || !getDatabaseSync()) return 0;
   const { conversationsDir } = resolveAnchorPaths(opts);
   const dbPath = path.join(conversationsDir, `${safeCid}.db`);
   if (!fs.existsSync(dbPath)) return 0;

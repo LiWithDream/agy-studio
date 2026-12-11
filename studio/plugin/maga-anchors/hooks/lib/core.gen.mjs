@@ -1,4 +1,4 @@
-// @generated from core/shared@4cc70ba9784b93562819c2638249b33c2fffb23d DO NOT EDIT
+// @generated from core/shared@bcdb3c0d447896982183520e8867586fd45d733d DO NOT EDIT
 // core/shared/anchor-paths.mjs
 import fs3 from "node:fs";
 import os2 from "node:os";
@@ -329,10 +329,17 @@ function redactSensitiveText(raw) {
 import { statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
-var DatabaseSync;
-try {
-  ({ DatabaseSync } = createRequire(import.meta.url)("node:sqlite"));
-} catch {
+var cachedDatabaseSync;
+var databaseSyncLoaded = false;
+function getDatabaseSync() {
+  if (databaseSyncLoaded) return cachedDatabaseSync;
+  databaseSyncLoaded = true;
+  try {
+    ({ DatabaseSync: cachedDatabaseSync } = createRequire(import.meta.url)("node:sqlite"));
+  } catch {
+    cachedDatabaseSync = void 0;
+  }
+  return cachedDatabaseSync;
 }
 function inspectSqliteFiles(dbPath) {
   let stat;
@@ -357,7 +364,8 @@ function inspectSqliteFiles(dbPath) {
   return { hasSidecars, stamp: stamp.join("|") };
 }
 function withReadOnlyDb(dbPath, fn, { timeoutMs = 150, walTolerant = true } = {}) {
-  if (!DatabaseSync) throw new Error("sqlite_unavailable");
+  const DatabaseSyncImpl = getDatabaseSync();
+  if (!DatabaseSyncImpl) throw new Error("sqlite_unavailable");
   const requestedTimeout = Number(timeoutMs);
   const timeout = Number.isFinite(requestedTimeout) ? Math.max(0, Math.trunc(requestedTimeout)) : 150;
   const options = { readOnly: true, timeout };
@@ -367,7 +375,7 @@ function withReadOnlyDb(dbPath, fn, { timeoutMs = 150, walTolerant = true } = {}
     const location = pathToFileURL(dbPath);
     location.searchParams.set("immutable", "1");
     try {
-      db = new DatabaseSync(location, options);
+      db = new DatabaseSyncImpl(location, options);
     } catch (error) {
       if (!walTolerant) throw error;
     }
@@ -376,7 +384,7 @@ function withReadOnlyDb(dbPath, fn, { timeoutMs = 150, walTolerant = true } = {}
   }
   try {
     if (!db) {
-      db = new DatabaseSync(dbPath, options);
+      db = new DatabaseSyncImpl(dbPath, options);
       db.exec(`PRAGMA busy_timeout = ${timeout}`);
     }
     return fn(db);
@@ -645,7 +653,7 @@ function loadConvAnchorState(pluginDataDir, cid, fallbackAnchorsDataDir = "") {
 }
 function readCompactionGenerationCount(cid, opts = {}) {
   const safeCid = getSafeCid(cid);
-  if (!safeCid || !DatabaseSync) return 0;
+  if (!safeCid || !getDatabaseSync()) return 0;
   const { conversationsDir } = resolveAnchorPaths(opts);
   const dbPath = path3.join(conversationsDir, `${safeCid}.db`);
   if (!fs3.existsSync(dbPath)) return 0;

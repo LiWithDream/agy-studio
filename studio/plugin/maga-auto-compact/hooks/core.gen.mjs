@@ -1,4 +1,4 @@
-// @generated from core/shared@3513d3f695aedfb3fdde43f80d1e251dc177bbd1 DO NOT EDIT
+// @generated from core/shared@6636596f5c01d3ef4db78103789e8a2f7bb3e42e DO NOT EDIT
 // core/shared/auto-compact-core.mjs
 import os from "node:os";
 import path from "node:path";
@@ -235,11 +235,19 @@ function parseProtoFieldsLast(buf) {
 import { statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
-var DatabaseSync;
-try {
-  ({ DatabaseSync } = createRequire(import.meta.url)("node:sqlite"));
-} catch {
+var cachedDatabaseSync;
+var databaseSyncLoaded = false;
+function getDatabaseSync() {
+  if (databaseSyncLoaded) return cachedDatabaseSync;
+  databaseSyncLoaded = true;
+  try {
+    ({ DatabaseSync: cachedDatabaseSync } = createRequire(import.meta.url)("node:sqlite"));
+  } catch {
+    cachedDatabaseSync = void 0;
+  }
+  return cachedDatabaseSync;
 }
+var DatabaseSync = /* @__PURE__ */ getDatabaseSync();
 function inspectSqliteFiles(dbPath) {
   let stat;
   try {
@@ -263,7 +271,8 @@ function inspectSqliteFiles(dbPath) {
   return { hasSidecars, stamp: stamp.join("|") };
 }
 function withReadOnlyDb(dbPath, fn, { timeoutMs = 150, walTolerant = true } = {}) {
-  if (!DatabaseSync) throw new Error("sqlite_unavailable");
+  const DatabaseSyncImpl = getDatabaseSync();
+  if (!DatabaseSyncImpl) throw new Error("sqlite_unavailable");
   const requestedTimeout = Number(timeoutMs);
   const timeout = Number.isFinite(requestedTimeout) ? Math.max(0, Math.trunc(requestedTimeout)) : 150;
   const options = { readOnly: true, timeout };
@@ -273,7 +282,7 @@ function withReadOnlyDb(dbPath, fn, { timeoutMs = 150, walTolerant = true } = {}
     const location = pathToFileURL(dbPath);
     location.searchParams.set("immutable", "1");
     try {
-      db = new DatabaseSync(location, options);
+      db = new DatabaseSyncImpl(location, options);
     } catch (error) {
       if (!walTolerant) throw error;
     }
@@ -282,7 +291,7 @@ function withReadOnlyDb(dbPath, fn, { timeoutMs = 150, walTolerant = true } = {}
   }
   try {
     if (!db) {
-      db = new DatabaseSync(dbPath, options);
+      db = new DatabaseSyncImpl(dbPath, options);
       db.exec(`PRAGMA busy_timeout = ${timeout}`);
     }
     return fn(db);

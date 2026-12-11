@@ -19,11 +19,19 @@ import {
   writeAtomicJson,
 } from './anchor-paths.mjs';
 
-let DatabaseSync = null;
-try {
-  const req = createRequire(import.meta.url);
-  ({ DatabaseSync } = req('node:sqlite'));
-} catch {}
+let cachedDatabaseSync;
+let databaseSyncLoaded = false;
+function getDatabaseSync() {
+  if (databaseSyncLoaded) return cachedDatabaseSync;
+  databaseSyncLoaded = true;
+  try {
+    const req = createRequire(import.meta.url);
+    ({ DatabaseSync: cachedDatabaseSync } = req('node:sqlite'));
+  } catch {
+    cachedDatabaseSync = null;
+  }
+  return cachedDatabaseSync;
+}
 
 const LINEAGE_V4_DIR = 'lineage-v4';
 const REANCHOR_SUBDIR = 'reanchor';
@@ -65,7 +73,8 @@ function hasSqliteSidecars(dbPath) {
 }
 
 function withReadOnlySqlite(dbPath, fn, timeoutMs = 40) {
-  if (!DatabaseSync || !dbPath || !fs.existsSync(dbPath)) return null;
+  const DatabaseSyncImpl = getDatabaseSync();
+  if (!DatabaseSyncImpl || !dbPath || !fs.existsSync(dbPath)) return null;
   const timeout = Math.max(0, Math.trunc(Number(timeoutMs) || 40));
   const options = { readOnly: true, timeout };
   let db = null;
@@ -74,11 +83,11 @@ function withReadOnlySqlite(dbPath, fn, timeoutMs = 40) {
       const location = pathToFileURL(dbPath);
       location.searchParams.set('immutable', '1');
       try {
-        db = new DatabaseSync(location, options);
+        db = new DatabaseSyncImpl(location, options);
       } catch {}
     }
     if (!db) {
-      db = new DatabaseSync(dbPath, options);
+      db = new DatabaseSyncImpl(dbPath, options);
       db.exec(`PRAGMA busy_timeout = ${timeout}`);
     }
     return fn(db);
@@ -256,7 +265,7 @@ export function readCompletedCheckpointState(cid, opts = {}) {
   const paths = resolveAnchorPaths(opts);
   const dbPath = path.join(paths.conversationsDir, `${safeCid}.db`);
 
-  if (DatabaseSync && fs.existsSync(dbPath)) {
+  if (fs.existsSync(dbPath) && getDatabaseSync()) {
     const sqlRes = withReadOnlySqlite(
       dbPath,
       (db) => {
@@ -615,9 +624,9 @@ function readLatestCheckpointTextFromTranscript(transcriptFullPath, targetIdx, m
 }
 
 function readCompletedCheckpointTextFromSqlite(safeCid, paths, targetIdx) {
-  if (!safeCid || !DatabaseSync || !paths?.conversationsDir || !(targetIdx > 0)) return '';
+  if (!safeCid || !paths?.conversationsDir || !(targetIdx > 0)) return '';
   const dbPath = path.join(paths.conversationsDir, `${safeCid}.db`);
-  if (!fs.existsSync(dbPath)) return '';
+  if (!fs.existsSync(dbPath) || !getDatabaseSync()) return '';
   return (
     withReadOnlySqlite(
       dbPath,
@@ -1066,9 +1075,9 @@ function readAutoCompactHighWaterTokens(paths, opts = {}) {
 }
 
 export function readLatestContextUsage(safeCid, paths) {
-  if (!safeCid || !DatabaseSync || !paths?.conversationsDir) return { ctxPct: null, ctxTokens: null };
+  if (!safeCid || !paths?.conversationsDir) return { ctxPct: null, ctxTokens: null };
   const dbPath = path.join(paths.conversationsDir, `${safeCid}.db`);
-  if (!fs.existsSync(dbPath)) return { ctxPct: null, ctxTokens: null };
+  if (!fs.existsSync(dbPath) || !getDatabaseSync()) return { ctxPct: null, ctxTokens: null };
 
   const res = withReadOnlySqlite(
     dbPath,
@@ -1195,7 +1204,7 @@ export function isAnchorRecordToolCall(toolCall) {
     if (!args || typeof args !== 'object') return false;
     const server = String(args.ServerName ?? args.serverName ?? '').trim().toLowerCase();
     const tool = String(args.ToolName ?? args.toolName ?? '').trim().toLowerCase();
-    return server === 'maga-anchors' && tool === 'anchor_record';
+    return (server === 'maga-anchors' || server === 'maga-anchors_maga-anchors') && tool === 'anchor_record';
   }
   return false;
 }

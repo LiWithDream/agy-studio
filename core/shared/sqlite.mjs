@@ -2,10 +2,21 @@ import { statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 
-export let DatabaseSync;
-try {
-  ({ DatabaseSync } = createRequire(import.meta.url)('node:sqlite'));
-} catch {}
+let cachedDatabaseSync;
+let databaseSyncLoaded = false;
+
+export function getDatabaseSync() {
+  if (databaseSyncLoaded) return cachedDatabaseSync;
+  databaseSyncLoaded = true;
+  try {
+    ({ DatabaseSync: cachedDatabaseSync } = createRequire(import.meta.url)('node:sqlite'));
+  } catch {
+    cachedDatabaseSync = undefined;
+  }
+  return cachedDatabaseSync;
+}
+
+export const DatabaseSync = /* @__PURE__ */ getDatabaseSync();
 
 export function inspectSqliteFiles(dbPath) {
   let stat;
@@ -35,7 +46,8 @@ export function inspectSqliteFiles(dbPath) {
  * With walTolerant disabled, refuse sidecars and propagate immutable-open errors.
  */
 export function withReadOnlyDb(dbPath, fn, { timeoutMs = 150, walTolerant = true } = {}) {
-  if (!DatabaseSync) throw new Error('sqlite_unavailable');
+  const DatabaseSyncImpl = getDatabaseSync();
+  if (!DatabaseSyncImpl) throw new Error('sqlite_unavailable');
   const requestedTimeout = Number(timeoutMs);
   const timeout = Number.isFinite(requestedTimeout) ? Math.max(0, Math.trunc(requestedTimeout)) : 150;
   const options = { readOnly: true, timeout };
@@ -45,7 +57,7 @@ export function withReadOnlyDb(dbPath, fn, { timeoutMs = 150, walTolerant = true
     const location = pathToFileURL(dbPath);
     location.searchParams.set('immutable', '1');
     try {
-      db = new DatabaseSync(location, options);
+      db = new DatabaseSyncImpl(location, options);
     } catch (error) {
       if (!walTolerant) throw error;
     }
@@ -54,7 +66,7 @@ export function withReadOnlyDb(dbPath, fn, { timeoutMs = 150, walTolerant = true
   }
   try {
     if (!db) {
-      db = new DatabaseSync(dbPath, options);
+      db = new DatabaseSyncImpl(dbPath, options);
       db.exec(`PRAGMA busy_timeout = ${timeout}`);
     }
     return fn(db);

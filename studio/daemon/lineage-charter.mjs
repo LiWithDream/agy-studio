@@ -1,95 +1,75 @@
 /**
- * Persistent Multi-Hop Lineage Charter & Phase Detector (`studio/daemon/lineage-charter.mjs`).
- *
- * Acyclic leaf service imported by `anchors-service.mjs`:
- * - Walks `handoff-lineage.json` back to `Hop 0` (`rootCid`) so the original user goal and
- *   earlier `brain/<hopCid>/*.md` artifacts never evaporate across 2–8+ handoff hops.
- * - Maintains fork-safe `<stateDir>/lineage-v4/<cid>--<wtHash>.json` (schema v4) incrementally via
- *   per-hop byte watermarks, monotonic versioned single-writer serialization, and a read-only
- *   `schema: 1` legacy adapter (`<stateDir>/lineage-charter/<rootCid>.json`):
- *   - 100% local deterministic extraction with zero external network calls and zero CoT inspection
- *     (Invariant I12): Hop-0 root goal, `(proposalAnchor, userVerdict)` pairs with explicit
- *     `[superseded_by: <cid>#<step>]` pivot tags, active sub-worktree path discovery, and
- *     `DISCUSS_PENDING` vs `EXECUTING` phase classification.
+ * Pure-v4 Lineage Anchor Store, Fork-Tip Topology & Handoff Context Engine
+ * (`studio/daemon/lineage-charter.mjs`):
+ * - Maintains fork-safe `<stateDir>/lineage-v4/<cid>--<wtHash>.json` (schema v4 only)
+ *   with monotonic CAS versioned single-writer serialization and same-cid sibling merging.
+ * - Resolves multi-hop `handoff-lineage.json` chains (`rootCid -> ... -> tipCid`) and
+ *   collects chain-wide `brain/<hopCid>/*.md` artifacts.
+ * - Performs bounded tail scanning (never reading CoT / `thinking` — Invariant I12) for
+ *   `DISCUSS_PENDING` vs `EXECUTING` handoff phase classification and linked sub-worktree discovery.
+ * - Coordinates v4 verified anchors (`user_veto`, `verified_dead_end`, `quant_anchor`),
+ *   72h Repo Pitfall Radar, and post-compaction re-anchor receipts.
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { readJsonOrFallback } from '../../core/daemon/env.mjs';
-import {
-  CHARTER_ID_PREFIXES,
-  sha1Short,
-} from '../../core/shared/anchor-paths.mjs';
+import { readJsonOrFallback, writeAtomicUtf8 } from '../../core/daemon/env.mjs';
 import { resolveGitWorktreeRootFromPath } from '../../core/shared/git-paths.mjs';
+import { getSafeCid } from '../../core/shared/proto-wire.mjs';
+import { redactSensitiveText } from '../../core/shared/redact.mjs';
+import { parseTranscriptLine, transcriptPaths } from '../../core/shared/transcript.mjs';
+import { stripHallucinatedSystemTail } from '../shared/eos-leak-guard.mjs';
+import { resolveHandoffLineageForCid } from './handoff-lineage.mjs';
+import { sanitizeUntrustedSummaryBlock, unwrapHandoffUserRequestLines } from './handoff-transcript.mjs';
 import {
   CHARTER_SCHEMA_VERSION,
-  LEGACY_CHARTER_SCHEMA_VERSION,
-  applyPinnedTargetsToGoal,
-  canAdoptLegacyCharterDoc,
-  computeSameCidSiblingStamp,
-  getLegacyCharterFilePath,
-  isLearnPivotV4Item,
-  loadStoredCharterDoc,
-  mergePinnedTargets,
-  normalizeCharterInlineText,
-  resolveCharterStorageContext,
-  resolveLineageChainTip,
-  runSerializedCharterOp,
-  textJaccard,
-  writeVersionedCharterDocSync,
-} from './charter-evidence.mjs';
-import { resolveHandoffLineageForCid } from './handoff-lineage.mjs';
-import {
-  CHARTER_DISTILL_VERSION,
-  buildCleanFallbackCharter,
-  cleanCharterSnippet,
-  collectChainDistillEvidence,
-} from './charter-distill.mjs';
-
-import { transcriptPaths } from '../../core/shared/transcript.mjs';
-import { SHORT_APPROVAL_RE, scanHopTranscriptSignals } from './charter-scan.mjs';
-import {
+  LINEAGE_V4_DIR_NAME,
+  buildLineageStorageKey,
   buildWorkspaceTruthFast,
   dismissRepoPitfall,
   escortRepoPitfallsForChat,
   formatV4WorkingMemoryLines,
   getEscortReceiptsFilePath,
+  getLineageV4FilePath,
   listActiveRepoPitfalls,
+  normalizeWorktreePathForStorage,
   publishPostCompactionReanchorPacket,
   readEscortReceipts,
+  resolveCharterStorageContext,
   syncRepoPitfalls,
   syncV4AnchorsForCharter,
 } from './lineage-anchors-v4.mjs';
 
 export {
   CHARTER_SCHEMA_VERSION,
-  LEGACY_CHARTER_SCHEMA_VERSION,
+  LINEAGE_V4_DIR_NAME,
   buildLineageStorageKey,
+  getLineageV4FilePath,
   normalizeWorktreePathForStorage,
   resolveCharterStorageContext,
-  runSerializedCharterOp,
-} from './charter-evidence.mjs';
+} from './lineage-anchors-v4.mjs';
 
-const SAFE_CID_RE = /^[A-Za-z0-9_-]{4,128}$/;
-const MAX_STORED_DECISIONS = 24;
-const MAX_RENDERED_DECISIONS = 12;
-const MAX_STORED_GUARDRAILS = 16;
-const MAX_RENDERED_GUARDRAILS = 8;
-const MAX_STORED_MILESTONES = 20;
+const MAX_FORWARD_HOPS = 16;
 const MAX_DISMISSED_IDS = 64;
 const MAX_CHAIN_ARTIFACTS = 12;
 const CHARTER_PREVIEW_CACHE_MAX = 64;
+const HEAD_GOAL_SCAN_BYTES = 96 * 1024;
+const TAIL_HANDOFF_SCAN_BYTES = 256 * 1024;
+const VALID_PHASE_OVERRIDES = new Set(['', 'DISCUSS_PENDING', 'EXECUTING']);
+
+const EDIT_AND_PATH_TOOLS = new Set([
+  'edit_file', 'write_file', 'write_to_file', 'replace_file_content',
+  'multi_replace_file_content', 'read_file', 'run_command',
+]);
+const SYNTHETIC_HANDOFF_HEADER_RE = /^#\s*(?:Milestone Continuation|Fork\s*&\s*Race Contender Assignment)\b/i;
+const SYNTHETIC_SYSTEM_INPUT_RE = /^(?:\[(?:Message|board|plan review|MAGA\b|AGY Studio\b)|The following is a <SYSTEM_MESSAGE>)/i;
+const STATUS_POLL_NOISE_RE = /^(?:\/compact\b|查询进度[。！!？?]*|看下进度[。！!？?]*|看看进度[。！!？?]*|检查进度[。！!？?]*|现在什么进度[？?]*|跑完了吗[？?]*|check\s+(?:progress|status)\.?|status\s*\??)$/i;
 const EXPLICIT_EXEC_APPROVAL_RE =
   /(?:同意|按推荐|选择推荐|开始(?:落地|执行|做|跑|实现)?|直接(?:做|改|跑|合入|部署|落地)|先做|继续(?:执行|推进)?|照这个来|按方案\s*[A-D1-4]|选\s*[A-D1-4]|go ahead|proceed|ship it|approved|let['’]?s do|implement)/i;
-
 const ASSISTANT_PENDING_PROPOSAL_RE =
   /(?:需要你(?:拍板|确认|决定|选择)|请(?:确认|选择|拍板|告知)|是否同意|你更倾向于|等待你(?:确认|拍板|回复)|待(?:你)?拍板|(?:方案|选项)\s*[A-C1-3]\s*[：:·(（]|Wave\s*1[AB]\b|Option\s+[A-C1-3]\b|Which\s+(?:option|approach)|Would\s+you\s+like\s+me\s+to|Please\s+confirm\s+whether)/i;
 
+const charterWriteQueues = new Map();
 const charterPreviewCache = new Map(); // charterFile -> { charterFileStamp, sourceStamp, preview }
-
-function getSafeCid(raw) {
-  const s = typeof raw === 'string' ? raw.trim() : '';
-  return SAFE_CID_RE.test(s) ? path.basename(s) : '';
-}
 
 function readFileStampSync(filePath) {
   if (!filePath) return '';
@@ -101,13 +81,516 @@ function readFileStampSync(filePath) {
   }
 }
 
+function readMtimeMs(filePath) {
+  if (!filePath) return 0;
+  try {
+    const st = fs.statSync(filePath, { throwIfNoEntry: false });
+    return st && st.isFile() ? Number(st.mtimeMs) || 0 : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function isLearnPivotV4Item(it) {
+  return Boolean(
+    it && typeof it === 'object' && (it.source === 'learn_pivot' || (typeof it.id === 'string' && it.id.trim().startsWith('v4:pivot:')))
+  );
+}
+
+/* ---------- Serialization & Versioned CAS Persistence ---------- */
+export function runSerializedCharterOp(storageKey, fn) {
+  const key = String(storageKey || '').trim() || '__default__';
+  const prev = charterWriteQueues.get(key) || Promise.resolve();
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const tail = prev.then(() => gate);
+  charterWriteQueues.set(key, tail);
+  return prev.then(async () => {
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (charterWriteQueues.get(key) === tail) charterWriteQueues.delete(key);
+    }
+  });
+}
+
+export function writeVersionedCharterDocSync(
+  charterFile,
+  nextDoc,
+  { expectedVersion = undefined, expectedRevision = undefined } = {}
+) {
+  const diskRaw = readJsonOrFallback(charterFile, null);
+  const diskValid = Boolean(diskRaw && typeof diskRaw === 'object' && diskRaw.schema === CHARTER_SCHEMA_VERSION);
+  const diskVersion = diskValid && Number.isFinite(Number(diskRaw.version)) ? Math.max(0, Math.floor(Number(diskRaw.version))) : 0;
+  const diskRevision = diskValid && Number.isFinite(Number(diskRaw.revision)) ? Math.max(0, Math.floor(Number(diskRaw.revision))) : 0;
+
+  if (expectedVersion !== undefined && expectedVersion !== null && expectedVersion !== '') {
+    const expV = Number(expectedVersion);
+    if (!Number.isFinite(expV) || Math.floor(expV) !== diskVersion) {
+      return { ok: false, error: 'version_conflict', version: diskVersion, revision: diskRevision };
+    }
+  }
+  if (expectedRevision !== undefined && expectedRevision !== null && expectedRevision !== '') {
+    const expR = Number(expectedRevision);
+    if (!Number.isFinite(expR) || Math.floor(expR) !== diskRevision) {
+      return { ok: false, error: 'version_conflict', version: diskVersion, revision: diskRevision };
+    }
+  }
+
+  const nextVersion = diskVersion + 1;
+  const toPersist = { ...nextDoc, schema: CHARTER_SCHEMA_VERSION, version: nextVersion };
+  fs.mkdirSync(path.dirname(charterFile), { recursive: true });
+  writeAtomicUtf8(charterFile, `${JSON.stringify(toPersist, null, 2)}\n`);
+  return { ok: true, version: nextVersion, revision: Number(toPersist.revision) || 0, doc: toPersist };
+}
+
+/* ---------- Pure-v4 Document Normalization & Same-CID Sibling Merge ---------- */
+function dedupeIds(arr) {
+  const out = [];
+  const seen = new Set();
+  for (const id of Array.isArray(arr) ? arr : []) {
+    const clean = typeof id === 'string' ? id.trim().slice(0, 120) : '';
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return { list: out, set: seen };
+}
+
+function listSameCidV4SiblingFiles(stateDir, cidRaw, currentCharterFile = '') {
+  const cid = getSafeCid(cidRaw);
+  if (!cid || !stateDir) return [];
+  const v4Dir = path.join(stateDir, LINEAGE_V4_DIR_NAME);
+  let entries;
+  try {
+    entries = fs.readdirSync(v4Dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const prefix = `${cid}--`;
+  const cur = currentCharterFile ? path.resolve(currentCharterFile) : '';
+  const files = [];
+  for (const ent of entries) {
+    if (!ent.isFile() || !ent.name.startsWith(prefix) || !ent.name.endsWith('.json')) continue;
+    const suffix = ent.name.slice(prefix.length, -5);
+    if (!suffix || suffix.includes('--')) continue;
+    const fp = path.join(v4Dir, ent.name);
+    if (!cur || path.resolve(fp) !== cur) files.push(fp);
+  }
+  return files.sort();
+}
+
+function computeSameCidSiblingStamp(stateDir, cidRaw, currentCharterFile = '') {
+  const files = listSameCidV4SiblingFiles(stateDir, cidRaw, currentCharterFile);
+  if (files.length === 0) return '';
+  return files
+    .map((fp) => {
+      const stamp = readFileStampSync(fp);
+      return stamp ? `${path.basename(fp)}:${stamp}` : '';
+    })
+    .filter(Boolean)
+    .join(',');
+}
+
+function normalizeStoredV4Doc(stored, { cid = '', rootCid = '', tipCid = '', storageKey = '', worktreePath = '' } = {}) {
+  const valid = Boolean(stored && typeof stored === 'object' && stored.schema === CHARTER_SCHEMA_VERSION);
+  const { list: dismissedIds, set: seenDismissed } = dedupeIds(valid ? stored.dismissedIds : []);
+  const { list: resolvedIds, set: seenResolved } = dedupeIds(valid ? stored.resolvedIds : []);
+  const v4Items = (valid && Array.isArray(stored.v4Items) ? stored.v4Items : [])
+    .filter(
+      (it) =>
+        it &&
+        typeof it === 'object' &&
+        typeof it.id === 'string' &&
+        it.id.trim() &&
+        typeof it.kind === 'string' &&
+        !isLearnPivotV4Item(it) &&
+        !seenDismissed.has(it.id) &&
+        !seenResolved.has(it.id)
+    )
+    .map((it) => ({ ...it }))
+    .slice(-24);
+
+  return {
+    schema: CHARTER_SCHEMA_VERSION,
+    storageKey: storageKey || (valid && typeof stored.storageKey === 'string' ? stored.storageKey : ''),
+    cid: cid || (valid && typeof stored.cid === 'string' ? stored.cid : rootCid),
+    rootCid,
+    tipCid: tipCid || (valid && typeof stored.tipCid === 'string' ? stored.tipCid : cid || rootCid),
+    worktreePath: worktreePath || (valid && typeof stored.worktreePath === 'string' ? stored.worktreePath : ''),
+    version: valid && Number.isFinite(Number(stored.version)) ? Math.max(0, Math.floor(Number(stored.version))) : 0,
+    revision: valid && Number.isFinite(Number(stored.revision)) ? Math.max(0, Math.floor(Number(stored.revision))) : 0,
+    rootUserGoal: valid && typeof stored.rootUserGoal === 'string' ? stored.rootUserGoal : '',
+    userGoalOverride: valid && typeof stored.userGoalOverride === 'string' ? stored.userGoalOverride : '',
+    dismissedIds: dismissedIds.slice(-MAX_DISMISSED_IDS),
+    resolvedIds: resolvedIds.slice(-MAX_DISMISSED_IDS),
+    v4Items,
+    lastAnchorRecordStepIdx:
+      valid && Number.isFinite(Number(stored.lastAnchorRecordStepIdx))
+        ? Math.max(0, Math.floor(Number(stored.lastAnchorRecordStepIdx)))
+        : 0,
+    phaseOverride: valid && VALID_PHASE_OVERRIDES.has(stored.phaseOverride) ? stored.phaseOverride : '',
+    lastUserEditSummary: valid && typeof stored.lastUserEditSummary === 'string' ? stored.lastUserEditSummary.slice(0, 240) : '',
+    cachedStatusPreview: valid && stored.cachedStatusPreview && typeof stored.cachedStatusPreview === 'object' ? stored.cachedStatusPreview : null,
+    updatedAtMs: valid && Number(stored.updatedAtMs) > 0 ? Math.floor(Number(stored.updatedAtMs)) : 0,
+  };
+}
+
+function mergeSameCidV4Siblings(doc, stateDir, { cid, rootCid, tipCid, charterFile, existedOnDisk }) {
+  const files = listSameCidV4SiblingFiles(stateDir, cid, charterFile);
+  if (files.length === 0) return { merged: false, dirty: false };
+  const siblings = [];
+  for (const filePath of files) {
+    const raw = readJsonOrFallback(filePath, null);
+    if (!raw || typeof raw !== 'object' || raw.schema !== CHARTER_SCHEMA_VERSION) continue;
+    if (raw.cid && getSafeCid(raw.cid) !== cid) continue;
+    const updatedAtMs = Number(raw.updatedAtMs) > 0 ? Math.floor(Number(raw.updatedAtMs)) : 0;
+    siblings.push({
+      filePath,
+      updatedAtMs,
+      rankTs: Math.max(updatedAtMs, readMtimeMs(filePath)),
+      doc: normalizeStoredV4Doc(raw, { cid, rootCid, tipCid }),
+    });
+  }
+  if (siblings.length === 0) return { merged: false, dirty: false };
+  siblings.sort((a, b) => a.rankTs - b.rankTs || a.filePath.localeCompare(b.filePath));
+  const snap = () => JSON.stringify([doc.v4Items, doc.dismissedIds, doc.resolvedIds, doc.lastAnchorRecordStepIdx, doc.userGoalOverride]);
+  const before = snap();
+  const dismissedSet = new Set(doc.dismissedIds);
+  const resolvedSet = new Set(doc.resolvedIds);
+  let maxStep = Number(doc.lastAnchorRecordStepIdx) || 0;
+  for (const s of siblings) {
+    for (const id of s.doc.dismissedIds) dismissedSet.add(id);
+    for (const id of s.doc.resolvedIds) resolvedSet.add(id);
+    maxStep = Math.max(maxStep, Number(s.doc.lastAnchorRecordStepIdx) || 0);
+  }
+  const byId = new Map();
+  const upsert = (it, ownerTs) => {
+    if (!it?.id || isLearnPivotV4Item(it) || dismissedSet.has(it.id) || resolvedSet.has(it.id)) return;
+    const prev = byId.get(it.id);
+    const itTs = Number(it.createdAtMs) || 0;
+    if (!prev || itTs > (Number(prev.item.createdAtMs) || 0) || (itTs === (Number(prev.item.createdAtMs) || 0) && ownerTs >= prev.ownerTs)) {
+      byId.set(it.id, { item: { ...it }, ownerTs });
+    }
+  };
+  const docTs = Math.max(Number(doc.updatedAtMs) || 0, readMtimeMs(charterFile));
+  for (const it of doc.v4Items) upsert(it, docTs);
+  for (const s of siblings) for (const it of s.doc.v4Items) upsert(it, s.rankTs);
+  doc.dismissedIds = [...dismissedSet].slice(-MAX_DISMISSED_IDS);
+  doc.resolvedIds = [...resolvedSet].slice(-MAX_DISMISSED_IDS);
+  doc.v4Items = [...byId.values()].map((e) => e.item).slice(-24);
+  doc.lastAnchorRecordStepIdx = maxStep;
+  const newest = siblings[siblings.length - 1];
+  const newestGoalSib = [...siblings].reverse().find((s) => s.doc.userGoalOverride);
+  if (!existedOnDisk) {
+    doc.userGoalOverride = newest.doc.userGoalOverride || (newest.doc.revision === 0 ? newestGoalSib?.doc.userGoalOverride || '' : '');
+    if (!doc.rootUserGoal && newest.doc.rootUserGoal) doc.rootUserGoal = newest.doc.rootUserGoal;
+  } else if (newestGoalSib && ((!doc.userGoalOverride && Number(doc.revision || 0) === 0) || newestGoalSib.updatedAtMs > (Number(doc.updatedAtMs) || 0))) {
+    doc.userGoalOverride = newestGoalSib.doc.userGoalOverride;
+  }
+  return { merged: true, dirty: snap() !== before };
+}
+
+function loadStoredV4Doc(paths, { cid, rootCid, tipCid, storageKey, charterFile, worktreePath, lineage }) {
+  const v4Raw = readJsonOrFallback(charterFile, null);
+  if (v4Raw && typeof v4Raw === 'object' && v4Raw.schema === CHARTER_SCHEMA_VERSION) {
+    const rawHadPivot = Array.isArray(v4Raw.v4Items) && v4Raw.v4Items.some(isLearnPivotV4Item);
+    const doc = normalizeStoredV4Doc(v4Raw, { cid, rootCid, tipCid, storageKey, worktreePath });
+    const sib = mergeSameCidV4Siblings(doc, paths?.stateDir, { cid, rootCid, tipCid, charterFile, existedOnDisk: true });
+    return { doc, source: 'v4', existedOnDisk: true, dirty: rawHadPivot || sib.dirty };
+  }
+  const freshSibDoc = normalizeStoredV4Doc(null, { cid, rootCid, tipCid, storageKey, worktreePath });
+  if (mergeSameCidV4Siblings(freshSibDoc, paths?.stateDir, { cid, rootCid, tipCid, charterFile, existedOnDisk: false }).merged) {
+    return { doc: freshSibDoc, source: 'v4-sibling', existedOnDisk: false, dirty: true };
+  }
+  const freshDoc = normalizeStoredV4Doc(null, { cid, rootCid, tipCid, storageKey, worktreePath });
+  const parentCid = getSafeCid(lineage?.handedOffFrom?.fromCid);
+  if (parentCid && parentCid !== cid) {
+    const parentKey = buildLineageStorageKey(parentCid, worktreePath);
+    const parentRaw = readJsonOrFallback(getLineageV4FilePath(paths.stateDir, parentKey), null);
+    if (parentRaw && typeof parentRaw === 'object' && parentRaw.schema === CHARTER_SCHEMA_VERSION) {
+      const parentDoc = normalizeStoredV4Doc(parentRaw, { cid: parentCid, rootCid, tipCid: parentCid, storageKey: parentKey, worktreePath });
+      freshDoc.rootUserGoal = parentDoc.rootUserGoal;
+      freshDoc.userGoalOverride = parentDoc.userGoalOverride;
+      freshDoc.dismissedIds = [...parentDoc.dismissedIds];
+      freshDoc.resolvedIds = [...parentDoc.resolvedIds];
+      freshDoc.v4Items = parentDoc.v4Items.map((it) => ({ ...it }));
+    }
+  }
+  return { doc: freshDoc, source: 'fresh', existedOnDisk: false, dirty: false };
+}
+
+/* ---------- Fork-Tip Chain Topology & Brain Artifacts ---------- */
+function pickNewestForkedChild(children, visited, { brainDir = '', conversationsDir = '' } = {}) {
+  const valid = [];
+  for (const edge of Array.isArray(children) ? children : []) {
+    const childCid = getSafeCid(edge?.toCid);
+    if (!childCid || visited.has(childCid)) continue;
+    valid.push({ ...edge, toCid: childCid });
+  }
+  if (valid.length === 0) return null;
+  if (valid.length === 1) return valid[0];
+  let best = null;
+  let bestFileMtime = -1;
+  let bestEdgeTs = -1;
+  for (const edge of valid) {
+    const fileMtime = Math.max(
+      conversationsDir ? readMtimeMs(path.join(conversationsDir, `${edge.toCid}.db`)) : 0,
+      conversationsDir ? readMtimeMs(path.join(conversationsDir, `${edge.toCid}.db-wal`)) : 0,
+      brainDir ? readMtimeMs(transcriptPaths(edge.toCid, { brainDir }).full) : 0
+    );
+    const edgeTs = Number(edge.ts) > 0 ? Number(edge.ts) : 0;
+    if (!best || fileMtime > bestFileMtime || (fileMtime === bestFileMtime && edgeTs >= bestEdgeTs)) {
+      best = edge;
+      bestFileMtime = fileMtime;
+      bestEdgeTs = edgeTs;
+    }
+  }
+  return best;
+}
+
+export function resolveLineageChainTip(rawCid, lineage, { brainDir = '', conversationsDir = '', currentTitle = '', opts = {} } = {}) {
+  const cid = getSafeCid(rawCid);
+  const cleanCurrentTitle = typeof currentTitle === 'string' ? currentTitle.trim() : '';
+  if (!cid) return { rootCid: '', tipCid: '', isAncestorView: false, tipHopChainCids: [], tipHopNodes: [], lineage: null };
+  const effOpts = opts && typeof opts === 'object' ? opts : {};
+  const effBrainDir = brainDir || effOpts.brainDir || '';
+  const effConversationsDir = conversationsDir || effOpts.conversationsDir || '';
+  const effLineage = lineage === undefined ? resolveHandoffLineageForCid(cid, effOpts) : lineage;
+  if (!effLineage || typeof effLineage !== 'object') {
+    return {
+      rootCid: cid,
+      tipCid: cid,
+      isAncestorView: false,
+      tipHopChainCids: [cid],
+      tipHopNodes: [{ hopIndex: 0, cid, title: cleanCurrentTitle || cid.slice(0, 8), isCurrent: true }],
+      lineage: null,
+    };
+  }
+  const nodes = [];
+  const visited = new Set();
+  for (const anc of Array.isArray(effLineage.ancestors) ? effLineage.ancestors : []) {
+    const aCid = getSafeCid(anc?.cid);
+    if (!aCid || visited.has(aCid)) continue;
+    visited.add(aCid);
+    const title = typeof anc?.title === 'string' && anc.title.trim() ? anc.title.trim() : aCid.slice(0, 8);
+    nodes.push({ hopIndex: nodes.length, cid: aCid, title, isCurrent: false });
+  }
+  if (!visited.has(cid)) {
+    let selfTitle = cleanCurrentTitle;
+    if (!selfTitle && effLineage.handedOffFrom?.fromCid) {
+      const parentEdge = resolveHandoffLineageForCid(effLineage.handedOffFrom.fromCid, effOpts)?.directChildren?.find?.((e) => e?.toCid === cid);
+      if (parentEdge?.title) selfTitle = String(parentEdge.title).trim();
+    }
+    visited.add(cid);
+    nodes.push({ hopIndex: nodes.length, cid, title: selfTitle || cid.slice(0, 8), isCurrent: false });
+  }
+  const syntheticChain = Array.isArray(effLineage.chain) ? effLineage.chain : [];
+  let cursor = cid;
+  for (let hop = 0; hop < MAX_FORWARD_HOPS; hop += 1) {
+    let children =
+      cursor === cid && Array.isArray(effLineage.directChildren)
+        ? effLineage.directChildren
+        : resolveHandoffLineageForCid(cursor, effOpts)?.directChildren;
+    if ((!Array.isArray(children) || children.length === 0) && syntheticChain.length > 0) {
+      const seq = [cid, ...syntheticChain.map((c) => getSafeCid(c?.cid)).filter(Boolean)];
+      const curIdx = seq.indexOf(cursor);
+      if (curIdx >= 0 && curIdx + 1 < seq.length && syntheticChain[curIdx]?.cid) {
+        const nextSyn = syntheticChain[curIdx];
+        children = [{ toCid: nextSyn.cid, title: nextSyn.title || '', ts: nextSyn.ts || 0 }];
+      }
+    }
+    const winner = pickNewestForkedChild(children, visited, { brainDir: effBrainDir, conversationsDir: effConversationsDir });
+    if (!winner) break;
+    visited.add(winner.toCid);
+    const title = typeof winner.title === 'string' && winner.title.trim() ? winner.title.trim() : winner.toCid.slice(0, 8);
+    nodes.push({ hopIndex: nodes.length, cid: winner.toCid, title, isCurrent: false });
+    cursor = winner.toCid;
+  }
+  if (nodes.length === 0) nodes.push({ hopIndex: 0, cid, title: cleanCurrentTitle || cid.slice(0, 8), isCurrent: true });
+  else nodes[nodes.length - 1].isCurrent = true;
+  const rootCid = nodes[0].cid;
+  const tipCid = nodes[nodes.length - 1].cid;
+  return { rootCid, tipCid, isAncestorView: cid !== tipCid, tipHopChainCids: nodes.map((n) => n.cid), tipHopNodes: nodes, lineage: effLineage };
+}
+
+function collectChainBrainArtifacts(brainDir, hopCids) {
+  if (!brainDir || !Array.isArray(hopCids) || hopCids.length === 0) return [];
+  const byName = new Map();
+  for (let hopIdx = 0; hopIdx < hopCids.length; hopIdx += 1) {
+    const hCid = hopCids[hopIdx];
+    const convDir = path.join(brainDir, hCid);
+    let entries;
+    try {
+      entries = fs.readdirSync(convDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      if (!ent.isFile() || !ent.name.endsWith('.md') || ent.name.startsWith('.')) continue;
+      const fullPath = path.join(convDir, ent.name);
+      try {
+        const st = fs.statSync(fullPath);
+        const prev = byName.get(ent.name);
+        if (!prev || st.mtimeMs >= prev.mtimeMs) {
+          byName.set(ent.name, { name: ent.name, path: fullPath, bytes: st.size, mtimeMs: st.mtimeMs, hopCid: hCid, hopIndex: hopIdx });
+        }
+      } catch {}
+    }
+  }
+  return Array.from(byName.values())
+    .sort((a, b) => b.mtimeMs - a.mtimeMs || a.name.localeCompare(b.name))
+    .slice(0, MAX_CHAIN_ARTIFACTS);
+}
+
+/* ---------- Bounded Transcript Head/Tail Scan (Zero CoT — Invariant I12) ---------- */
+function stripHandoffPromptToUserFocus(rawReq) {
+  const text = String(rawReq || '').trim();
+  if (!text) return '';
+  if (!SYNTHETIC_HANDOFF_HEADER_RE.test(text)) return text;
+  const hdrMatches = [...text.matchAll(/^##\s+Next Instruction\b[^\n]*(?:\n|$)/gim)];
+  if (hdrMatches.length === 0) return '';
+  const afterHdr = text.slice((hdrMatches[hdrMatches.length - 1].index || 0) + hdrMatches[hdrMatches.length - 1][0].length).trim();
+  if (!afterHdr || /continue directly with the unfinished next step|wait for my next instruction|summarize the pending options/i.test(afterHdr)) {
+    return '';
+  }
+  return afterHdr.replace(/^Verify repository ground truth[^\n]*\n?/i, '').trim();
+}
+
+function parseCoalescedJsonlSteps(lines) {
+  const steps = [];
+  const userSlotByStepIdx = new Map();
+  for (const line of lines) {
+    const step = parseTranscriptLine(line);
+    if (!step) continue;
+    if (step.type === 'USER_INPUT' && Number.isInteger(step.step_index) && step.step_index >= 0) {
+      const prevSlot = userSlotByStepIdx.get(step.step_index);
+      if (prevSlot !== undefined) {
+        steps[prevSlot] = step;
+        continue;
+      }
+      userSlotByStepIdx.set(step.step_index, steps.length);
+    }
+    steps.push(step);
+  }
+  return steps;
+}
+
+function readRootHopFirstGoal(rootTranscriptPath) {
+  if (!rootTranscriptPath || !fs.existsSync(rootTranscriptPath)) return '';
+  let st;
+  try {
+    st = fs.statSync(rootTranscriptPath);
+  } catch {
+    return '';
+  }
+  if (!st.isFile() || st.size <= 0) return '';
+  const fd = fs.openSync(rootTranscriptPath, 'r');
+  try {
+    const headLen = Math.min(st.size, HEAD_GOAL_SCAN_BYTES);
+    const buf = Buffer.allocUnsafe(headLen);
+    const n = fs.readSync(fd, buf, 0, headLen, 0);
+    if (n <= 0) return '';
+    for (const step of parseCoalescedJsonlSteps(buf.subarray(0, n).toString('utf8').split(/\r?\n/).filter(Boolean))) {
+      if ((step.source === 'USER_EXPLICIT' || step.source === 'USER') && step.type === 'USER_INPUT') {
+        const raw = unwrapHandoffUserRequestLines(step.content);
+        if (!raw || STATUS_POLL_NOISE_RE.test(raw) || SYNTHETIC_SYSTEM_INPUT_RE.test(raw)) continue;
+        const clean = stripHandoffPromptToUserFocus(raw).replace(/\s+/g, ' ').trim();
+        if (clean) return sanitizeUntrustedSummaryBlock(redactSensitiveText(clean), 900);
+      }
+    }
+  } finally {
+    try {
+      fs.closeSync(fd);
+    } catch {}
+  }
+  return '';
+}
+
+export function scanTailHandoffSignals(transcriptPath) {
+  const result = { lastSubstantiveUser: null, lastSubstantiveAssistant: null, observedPaths: [] };
+  if (!transcriptPath || !fs.existsSync(transcriptPath)) return result;
+  let st;
+  try {
+    st = fs.statSync(transcriptPath);
+  } catch {
+    return result;
+  }
+  if (!st.isFile() || st.size <= 0) return result;
+  const fd = fs.openSync(transcriptPath, 'r');
+  try {
+    const readStart = Math.max(0, st.size - TAIL_HANDOFF_SCAN_BYTES);
+    const buf = Buffer.allocUnsafe(st.size - readStart);
+    const n = fs.readSync(fd, buf, 0, buf.length, readStart);
+    if (n <= 0) return result;
+    const slice = buf.subarray(0, n);
+    const startIdx = readStart > 0 ? slice.indexOf(0x0a) + 1 : 0;
+    if (readStart > 0 && startIdx <= 0) return result;
+    const lines = slice.subarray(startIdx).toString('utf8').split(/\r?\n/).filter(Boolean);
+    for (const step of parseCoalescedJsonlSteps(lines)) {
+      const stepIdx = Number(step.step_index) || 0;
+      if (step.source === 'MODEL' && step.type === 'PLANNER_RESPONSE') {
+        const rawContent = typeof step.content === 'string' ? step.content : '';
+        const content = rawContent ? stripHallucinatedSystemTail(rawContent).trim() : '';
+        if (content) result.lastSubstantiveAssistant = { stepIdx, text: content };
+        if (Array.isArray(step.tool_calls)) {
+          for (const tc of step.tool_calls) {
+            if (!tc || !EDIT_AND_PATH_TOOLS.has(tc.name)) continue;
+            const args = tc.args && typeof tc.args === 'object' ? tc.args : {};
+            const p = args.Path || args.TargetFile || args.path || args.Cwd || args.cwd || '';
+            if (typeof p === 'string' && path.isAbsolute(p)) result.observedPaths.push(p);
+            else if (tc.name === 'run_command') {
+              const cdMatch = String(args.CommandLine || args.command || '').match(/(?:^|\s)cd\s+["']?(\/[^"'\s;&|]+)/);
+              if (cdMatch?.[1]) result.observedPaths.push(cdMatch[1]);
+            }
+          }
+        }
+      } else if ((step.source === 'USER_EXPLICIT' || step.source === 'USER') && step.type === 'USER_INPUT') {
+        const raw = unwrapHandoffUserRequestLines(step.content);
+        if (!raw || STATUS_POLL_NOISE_RE.test(raw) || SYNTHETIC_SYSTEM_INPUT_RE.test(raw)) continue;
+        const cleanReq = stripHandoffPromptToUserFocus(raw).replace(/\s+/g, ' ').trim();
+        if (!cleanReq || STATUS_POLL_NOISE_RE.test(cleanReq)) continue;
+        const redacted = sanitizeUntrustedSummaryBlock(redactSensitiveText(cleanReq), 420);
+        if (redacted) result.lastSubstantiveUser = { stepIdx, text: redacted };
+      }
+    }
+  } finally {
+    try {
+      fs.closeSync(fd);
+    } catch {}
+  }
+  return result;
+}
+
+export function classifyHandoffPhase({ cleanNextStep = '', waitForInput = false, lastUser = null, lastAssistant = null } = {}) {
+  if (waitForInput === true) return 'DISCUSS_PENDING';
+  if (String(cleanNextStep || '').trim()) return 'EXECUTING';
+  if (!lastAssistant?.text) return 'EXECUTING';
+  if (lastUser && Number(lastUser.stepIdx) > Number(lastAssistant.stepIdx)) {
+    if (EXPLICIT_EXEC_APPROVAL_RE.test(lastUser.text) || !/\?|？/.test(lastUser.text)) return 'EXECUTING';
+  }
+  const tail = String(lastAssistant.text).slice(-1600);
+  if (ASSISTANT_PENDING_PROPOSAL_RE.test(tail)) return 'DISCUSS_PENDING';
+  const trimmedLines = tail
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !/^\[Open the Swarm UI\]/i.test(l));
+  const lastLine = trimmedLines[trimmedLines.length - 1] || '';
+  if (/[？?]\s*$/.test(lastLine) && !/^https?:\/\//i.test(lastLine) && lastLine.length >= 8) {
+    return 'DISCUSS_PENDING';
+  }
+  return 'EXECUTING';
+}
+
+/* ---------- Preview Stamp & LRU Cache ---------- */
 export function computeCharterSourceStamp(cidRaw, paths, { gitRoots = null, worktreePath = '', charterFile = '' } = {}) {
   const cid = getSafeCid(cidRaw);
-  if (!cid || !paths?.stateDir || !paths?.brainDir) {
-    return { sourceStamp: '', charterFileStamp: '' };
-  }
-  const resolvedFile =
-    charterFile || resolveCharterStorageContext(cid, paths, { gitRoots, worktreePath }).charterFile;
+  if (!cid || !paths?.stateDir || !paths?.brainDir) return { sourceStamp: '', charterFileStamp: '' };
+  const resolvedFile = charterFile || resolveCharterStorageContext(cid, paths, { gitRoots, worktreePath }).charterFile;
   const txFull = transcriptPaths(cid, { brainDir: paths.brainDir })?.full || '';
   const linFile = path.join(paths.stateDir, 'handoff-lineage.json');
   const wtFile = path.join(paths.stateDir, 'conv-worktrees', `${cid}.json`);
@@ -115,8 +598,7 @@ export function computeCharterSourceStamp(cidRaw, paths, { gitRoots = null, work
   const dbFile = paths.conversationsDir ? path.join(paths.conversationsDir, `${cid}.db`) : '';
   const sibStamp = computeSameCidSiblingStamp(paths.stateDir, cid, resolvedFile);
   const sourceStamp = `${readFileStampSync(txFull)}|${readFileStampSync(linFile)}|${readFileStampSync(wtFile)}|${readFileStampSync(recFile)}|${readFileStampSync(dbFile)}|${readFileStampSync(dbFile ? `${dbFile}-wal` : '')}|${sibStamp}`;
-  const charterFileStamp = readFileStampSync(resolvedFile);
-  return { sourceStamp, charterFileStamp };
+  return { sourceStamp, charterFileStamp: readFileStampSync(resolvedFile) };
 }
 
 function setCachedCharterPreview(charterFile, { charterFileStamp, sourceStamp, preview }) {
@@ -129,24 +611,12 @@ function setCachedCharterPreview(charterFile, { charterFileStamp, sourceStamp, p
   charterPreviewCache.set(charterFile, { charterFileStamp, sourceStamp, preview });
 }
 
-export function hasStoredCharterForCid(cidRaw, paths, { gitRoots = null, worktreePath = '', lineage = undefined, opts = {} } = {}) {
+export function hasStoredCharterForCid(cidRaw, paths, { gitRoots = null, worktreePath = '' } = {}) {
   const cid = getSafeCid(cidRaw);
   if (!cid || !paths?.stateDir) return false;
   const ctx = resolveCharterStorageContext(cid, paths, { gitRoots, worktreePath });
   if (ctx.charterFile && fs.existsSync(ctx.charterFile)) return true;
-  if (computeSameCidSiblingStamp(paths.stateDir, cid, ctx.charterFile)) return true;
-  const lineageOpts = opts?.stateDir ? opts : { ...(opts || {}), stateDir: paths.stateDir };
-  const effLin = lineage === undefined ? resolveHandoffLineageForCid(cid, lineageOpts) : lineage;
-  const rootCid = effLin?.rootCid || cid;
-  const legacyFile = getLegacyCharterFilePath(paths.stateDir, rootCid);
-  if (!fs.existsSync(legacyFile)) return false;
-  const legacyRaw = readJsonOrFallback(legacyFile, null);
-  const hopChainCids = [
-    ...((effLin?.ancestors || []).map((a) => a?.cid).filter(Boolean)),
-    cid,
-    ...((effLin?.chain || []).map((c) => c?.cid).filter(Boolean)),
-  ];
-  return canAdoptLegacyCharterDoc(legacyRaw, { cid, rootCid, hopChainCids });
+  return Boolean(computeSameCidSiblingStamp(paths.stateDir, cid, ctx.charterFile));
 }
 
 export function readCachedLineageCharterPreview(cidRaw, paths, { gitRoots = null, worktreePath = '' } = {}) {
@@ -167,13 +637,7 @@ export function readCachedLineageCharterPreview(cidRaw, paths, { gitRoots = null
   if (cached && cached.charterFileStamp === charterFileStamp) {
     charterPreviewCache.delete(ctx.charterFile);
     charterPreviewCache.set(ctx.charterFile, cached);
-    return {
-      hit: true,
-      fresh: cached.sourceStamp === sourceStamp,
-      preview: cached.preview,
-      ...ctx,
-      sourceStamp,
-    };
+    return { hit: true, fresh: cached.sourceStamp === sourceStamp, preview: cached.preview, ...ctx, sourceStamp };
   }
   const diskDoc = readJsonOrFallback(ctx.charterFile, null);
   if (
@@ -186,304 +650,16 @@ export function readCachedLineageCharterPreview(cidRaw, paths, { gitRoots = null
     const preview = diskDoc.cachedStatusPreview;
     const savedStamp = typeof preview.sourceStamp === 'string' ? preview.sourceStamp : '';
     setCachedCharterPreview(ctx.charterFile, { charterFileStamp, sourceStamp: savedStamp, preview });
-    return {
-      hit: true,
-      fresh: savedStamp === sourceStamp,
-      preview,
-      ...ctx,
-      sourceStamp,
-    };
+    return { hit: true, fresh: savedStamp === sourceStamp, preview, ...ctx, sourceStamp };
   }
   return { hit: false, fresh: false, preview: null, ...ctx, sourceStamp };
 }
 
-function mergeDecisionsWithSupersession(existingDecisions, newDecisions) {
-  const combined = [...existingDecisions];
-  const idxByKey = new Map();
-  combined.forEach((d, idx) => idxByKey.set(`${d.hopCid}:${d.stepIdx}`, idx));
-
-  for (const dec of newDecisions) {
-    const idKey = `${dec.hopCid}:${dec.stepIdx}`;
-    const existingIdx = idxByKey.get(idKey);
-    if (existingIdx !== undefined) {
-      const prevEntry = combined[existingIdx];
-      combined[existingIdx] = {
-        ...dec,
-        proposalAnchor: dec.proposalAnchor || prevEntry.proposalAnchor || '',
-        supersededBy: prevEntry.supersededBy || dec.supersededBy || '',
-      };
-      if (dec.topicKey || dec.isPivot) {
-        for (let i = 0; i < existingIdx; i += 1) {
-          const prev = combined[i];
-          if (!prev.supersededBy && dec.topicKey && prev.topicKey && prev.topicKey === dec.topicKey) {
-            prev.supersededBy = `${dec.hopCid.slice(0, 8)}#${dec.stepIdx}`;
-          }
-        }
-      }
-      continue;
-    }
-    idxByKey.set(idKey, combined.length);
-
-    if (dec.topicKey || dec.isPivot) {
-      for (const prev of combined) {
-        if (prev.supersededBy) continue;
-        if (dec.topicKey && prev.topicKey && prev.topicKey === dec.topicKey) {
-          prev.supersededBy = `${dec.hopCid.slice(0, 8)}#${dec.stepIdx}`;
-        }
-      }
-    }
-    combined.push({ ...dec });
-  }
-
-  return combined.slice(-MAX_STORED_DECISIONS);
-}
-
-function mergeGuardrails(existingGuardrails, newGuardrails) {
-  const combined = [...existingGuardrails];
-  const idxByKey = new Map();
-  combined.forEach((g, idx) => idxByKey.set(`${g.hopCid}:${g.stepIdx}`, idx));
-  for (const g of newGuardrails) {
-    const k = `${g.hopCid}:${g.stepIdx}`;
-    const existingIdx = idxByKey.get(k);
-    if (existingIdx !== undefined) {
-      combined[existingIdx] = { ...g };
-      continue;
-    }
-    idxByKey.set(k, combined.length);
-    combined.push({ ...g });
-  }
-  return combined.slice(-MAX_STORED_GUARDRAILS);
-}
-
-export function classifyHandoffPhase({
-  cleanNextStep = '',
-  waitForInput = false,
-  lastUser = null,
-  lastAssistant = null,
-} = {}) {
-  if (waitForInput === true) return 'DISCUSS_PENDING';
-  if (String(cleanNextStep || '').trim()) return 'EXECUTING';
-  if (!lastAssistant || !lastAssistant.text) return 'EXECUTING';
-
-  // If the user spoke AFTER the last assistant turn with an approval/instruction, phase is EXECUTING
-  if (lastUser && Number(lastUser.stepIdx) > Number(lastAssistant.stepIdx)) {
-    if (EXPLICIT_EXEC_APPROVAL_RE.test(lastUser.text) || !/\?|？/.test(lastUser.text)) {
-      return 'EXECUTING';
-    }
-  }
-
-  const tail = String(lastAssistant.text).slice(-1600);
-  if (ASSISTANT_PENDING_PROPOSAL_RE.test(tail)) {
-    return 'DISCUSS_PENDING';
-  }
-  // Trailing direct question from assistant at the end of reply (excluding URLs or markdown links)
-  const trimmedLines = tail
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l && !/^\[Open the Swarm UI\]/i.test(l));
-  const lastLine = trimmedLines[trimmedLines.length - 1] || '';
-  if ((/[？?]\s*$/.test(lastLine) && !/^https?:\/\//i.test(lastLine)) && lastLine.length >= 8) {
-    return 'DISCUSS_PENDING';
-  }
-  return 'EXECUTING';
-}
-
-function collectChainBrainArtifacts(brainDir, hopCids) {
-  if (!brainDir || !Array.isArray(hopCids) || hopCids.length === 0) return [];
-  const byName = new Map();
-  for (let hopIdx = 0; hopIdx < hopCids.length; hopIdx += 1) {
-    const hCid = hopCids[hopIdx];
-    const convDir = path.join(brainDir, hCid);
-    let entries = [];
-    try {
-      entries = fs.readdirSync(convDir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const ent of entries) {
-      if (!ent.isFile() || !ent.name.endsWith('.md') || ent.name.startsWith('.')) continue;
-      const fullPath = path.join(convDir, ent.name);
-      try {
-        const st = fs.statSync(fullPath);
-        const prev = byName.get(ent.name);
-        if (!prev || st.mtimeMs >= prev.mtimeMs) {
-          byName.set(ent.name, {
-            name: ent.name,
-            path: fullPath,
-            bytes: st.size,
-            mtimeMs: st.mtimeMs,
-            hopCid: hCid,
-            hopIndex: hopIdx,
-          });
-        }
-      } catch {}
-    }
-  }
-  return Array.from(byName.values())
-    .sort((a, b) => b.mtimeMs - a.mtimeMs || a.name.localeCompare(b.name))
-    .slice(0, MAX_CHAIN_ARTIFACTS);
-}
-
-const normalizeCharterText = normalizeCharterInlineText;
-
-function matchesDismissedText(text, dismissedTexts) {
-  if (!text || !Array.isArray(dismissedTexts) || dismissedTexts.length === 0) return false;
-  return dismissedTexts.some((dt) => textJaccard(text, dt) >= 0.6);
-}
-
-function resolveCharterMilestones({ doc, hopNodes, evidence, dismissedSet }) {
-  const hasV3 = doc.derivedSummary?.distillVersion === CHARTER_DISTILL_VERSION;
-  const baseList = hasV3 && Array.isArray(doc.derivedSummary.milestones) && doc.derivedSummary.milestones.length > 0
-    ? doc.derivedSummary.milestones
-    : buildCleanFallbackCharter({
-        hopNodes,
-        evidence,
-        rootUserGoal: doc.userGoalOverride || doc.rootUserGoal,
-        dismissedSet,
-      }).milestones;
-
-  const storedList = Array.isArray(doc.milestones) ? doc.milestones : [];
-  const storedById = new Map();
-  const userCustom = [];
-  for (const m of storedList) {
-    if (!m || dismissedSet.has(m.id)) continue;
-    storedById.set(m.id, m);
-    if (m.source === 'user') {
-      userCustom.push(m);
-    }
-  }
-
-  const ordered = [];
-  const seenIds = new Set();
-  for (const m of baseList) {
-    if (!m || !m.id || dismissedSet.has(m.id) || seenIds.has(m.id)) continue;
-    if (m.source !== 'user' && matchesDismissedText(m.text, doc.dismissedTexts)) continue;
-    seenIds.add(m.id);
-    const override = storedById.get(m.id);
-    ordered.push(
-      override
-        ? {
-            ...m,
-            status: override.status,
-            updatedAtMs: override.updatedAtMs || m.updatedAtMs || 0,
-          }
-        : {
-            ...m,
-            stage: m.stage || `H${m.hopIndex ?? 0}`,
-          }
-    );
-  }
-  for (const u of userCustom) {
-    if (seenIds.has(u.id)) continue;
-    seenIds.add(u.id);
-    ordered.push(u);
-  }
-  return ordered.slice(-MAX_STORED_MILESTONES);
-}
-
-function buildMergedGuardrails(doc, dismissedSet) {
-  const out = [];
-  const seenText = new Set();
-  const pushUnique = (item) => {
-    if (!item?.id || !item?.rule || dismissedSet.has(item.id)) return;
-    if (item.source !== 'user' && matchesDismissedText(item.rule, doc.dismissedTexts)) return;
-    const key = item.rule.toLowerCase();
-    if (seenText.has(key)) return;
-    seenText.add(key);
-    out.push(item);
-  };
-  for (const g of doc.userGuardrails || []) {
-    pushUnique({ id: g.id, rule: g.rule, source: 'user', createdAtMs: g.createdAtMs || 0 });
-  }
-  const hasV3 = doc.derivedSummary?.distillVersion === CHARTER_DISTILL_VERSION;
-  const guardrailIds = doc.derivedSummary?.guardrailIds;
-  if (hasV3) {
-    const v3Guards = Array.isArray(doc.derivedSummary.guardrails)
-      ? doc.derivedSummary.guardrails
-      : doc.derivedSummary.activeInvariants || [];
-    for (const s of v3Guards) {
-      const clean = normalizeCharterText(s, 140);
-      if (!clean) continue;
-      if (dismissedSet.has(`${CHARTER_ID_PREFIXES.legacyInvariant}${sha1Short(s)}`)) continue;
-      const id =
-        guardrailIds?.[clean] ||
-        guardrailIds?.[s] ||
-        `${CHARTER_ID_PREFIXES.distilledGuardrail}${sha1Short(clean)}`;
-      pushUnique({ id, rule: clean, source: 'distilled' });
-    }
-    return out;
-  }
-  for (const s of doc.derivedSummary?.activeInvariants || []) {
-    const clean = normalizeCharterText(s, 160);
-    if (clean) pushUnique({ id: `${CHARTER_ID_PREFIXES.legacyInvariant}${sha1Short(s)}`, rule: clean, source: 'derived' });
-  }
-  for (const g of doc.guardrails || []) {
-    const id = `${CHARTER_ID_PREFIXES.autoGuardrail}${g.hopCid}#${g.stepIdx}`;
-    pushUnique({ id, rule: cleanCharterSnippet(g.rule, 160, { stripUuid: true }), source: 'auto', hopCid: g.hopCid, stepIdx: g.stepIdx });
-  }
-  return out;
-}
-
-function buildMergedTombstones(doc, dismissedSet) {
-  const out = [];
-  const seenText = new Set();
-  const pushUnique = (item) => {
-    if (!item?.id || !item?.text || dismissedSet.has(item.id)) return;
-    if (item.source !== 'user' && matchesDismissedText(item.text, doc.dismissedTexts)) return;
-    const key = item.text.toLowerCase();
-    if (seenText.has(key)) return;
-    seenText.add(key);
-    out.push(item);
-  };
-  for (const t of doc.userTombstones || []) {
-    pushUnique({ id: t.id, text: t.text, source: 'user', createdAtMs: t.createdAtMs || 0 });
-  }
-  const tombstoneIds = doc.derivedSummary?.tombstoneIds;
-  for (const t of doc.derivedSummary?.tombstones || []) {
-    const clean = normalizeCharterText(t, 140);
-    if (!clean) continue;
-    const id =
-      tombstoneIds?.[clean] ||
-      tombstoneIds?.[t] ||
-      `${CHARTER_ID_PREFIXES.distilledTombstone}${sha1Short(clean)}`;
-    pushUnique({ id, text: clean, source: 'distilled' });
-  }
-  const hasV3 = doc.derivedSummary?.distillVersion === CHARTER_DISTILL_VERSION && (doc.derivedSummary?.tombstones?.length || 0) > 0;
-  if (!hasV3) {
-    for (const d of doc.decisions || []) {
-      if (!d?.supersededBy) continue;
-      const id = `${CHARTER_ID_PREFIXES.supersededDecision}${d.hopCid}#${d.stepIdx}`;
-      const txt = normalizeCharterText(`${d.userVerdict} (superseded by ${d.supersededBy})`, 160);
-      pushUnique({ id, text: txt, source: 'auto', hopCid: d.hopCid, stepIdx: d.stepIdx, supersededBy: d.supersededBy });
-    }
-  }
-  return out;
-}
-
-function buildDeterministicDistillSignals(doc) {
-  const dismissedSet = new Set(Array.isArray(doc.dismissedIds) ? doc.dismissedIds : []);
-  return {
-    decisionKeys: (doc.decisions || [])
-      .filter(
-        (d) =>
-          d &&
-          (d.topicKey ||
-            d.isPivot ||
-            d.supersededBy ||
-            (d.proposalAnchor && SHORT_APPROVAL_RE.test(d.userVerdict || '')))
-      )
-      .map((d) => `${d.hopCid}#${d.stepIdx}:${d.supersededBy || ''}`),
-    guardrailKeys: (doc.guardrails || []).map((g) => `${g.hopCid}#${g.stepIdx}`),
-    pinnedTargetKeys: (doc.pinnedTargets || [])
-      .filter((t) => t && !dismissedSet.has(t.id))
-      .map((t) => `${t.id}:${t.text}`),
-  };
-}
-
+/* ---------- Result Projection & ViewModel ---------- */
 function buildCachedPreviewPayload(res, gitRoots, sourceStamp) {
   return {
     phase: res.phase || 'EXECUTING',
-    docDrifts: res.docDrifts || [],
+    docDrifts: [],
     summary: res.summary || null,
     activeSubWorktree: res.activeSubWorktree?.topLevel ? { topLevel: res.activeSubWorktree.topLevel } : null,
     activeWorktreeRoot: res.activeSubWorktree?.topLevel || gitRoots?.topLevel || '',
@@ -492,27 +668,73 @@ function buildCachedPreviewPayload(res, gitRoots, sourceStamp) {
   };
 }
 
+function charterResultToSummaryAndView(cid, c, gitRoots = null) {
+  const rootGoalText = c.effectiveGoal || c.rootUserGoal || '';
+  const v4Items = Array.isArray(c.v4Items) ? c.v4Items : [];
+  const v4ItemCount = v4Items.length;
+  const vetoCount = v4Items.filter((it) => it?.kind === 'user_veto').length;
+  const deadEndCount = v4Items.filter((it) => it?.kind === 'verified_dead_end').length;
+  const quantAnchorCount = v4Items.filter((it) => it?.kind === 'quant_anchor').length;
+  const latestReceipt = c.latestReceipt || null;
+  const repoPitfalls = Array.isArray(c.repoPitfalls) ? c.repoPitfalls : [];
+  const hopCount = c.hopChainCids?.length || 1;
+  const hasSignal = Boolean(v4ItemCount > 0 || latestReceipt || hopCount >= 2 || c.hasUserEdits);
+  const summary = {
+    schema: CHARTER_SCHEMA_VERSION,
+    rootCid: c.rootCid,
+    tipCid: c.tipCid || cid,
+    isAncestorView: Boolean(c.isAncestorView),
+    cid,
+    storageKey: c.storageKey || '',
+    version: Number(c.version) || 0,
+    revision: c.revision || 0,
+    hopIndex: c.hopIndex || 0,
+    hopCount,
+    rootGoal: rootGoalText.length > 140 ? `${rootGoalText.slice(0, 139)}…` : rootGoalText,
+    artifactCount: (c.chainArtifacts || []).length,
+    phase: c.phase || 'EXECUTING',
+    hasUserEdits: Boolean(c.hasUserEdits),
+    v4ItemCount,
+    vetoCount,
+    deadEndCount,
+    quantAnchorCount,
+    latestReceipt,
+    repoPitfallCount: repoPitfalls.length,
+    hasSignal,
+  };
+  const view = {
+    schema: CHARTER_SCHEMA_VERSION,
+    rootCid: c.rootCid,
+    tipCid: c.tipCid || cid,
+    isAncestorView: Boolean(c.isAncestorView),
+    cid,
+    storageKey: c.storageKey || '',
+    worktreePath: c.worktreePath || '',
+    version: Number(c.version) || 0,
+    revision: c.revision || 0,
+    hopIndex: c.hopIndex || 0,
+    hopNodes: c.hopNodes || [],
+    rootGoal: c.rootUserGoal || '',
+    userGoalOverride: c.userGoalOverride || '',
+    effectiveGoal: rootGoalText,
+    phase: c.phase || 'EXECUTING',
+    activeWorktreeRoot: c.activeSubWorktree?.topLevel || gitRoots?.topLevel || '',
+    chainArtifacts: c.chainArtifacts || [],
+    docDrifts: [],
+    lastUserEditSummary: c.lastUserEditSummary || '',
+    v4Items,
+    latestReceipt,
+    receipts: Array.isArray(c.receipts) ? c.receipts : [],
+    repoPitfalls,
+    workspaceTruth: c.workspaceTruth || null,
+  };
+  return { summary, view };
+}
+
 function finalizeCharterResult({
-  cid,
-  rootCid,
-  tipCid,
-  isAncestorView,
-  hopIndex,
-  hopChainCids,
-  hopNodes,
-  tipHopNodes,
-  storageKey,
-  worktreePath,
-  doc,
-  paths,
-  gitRoots,
-  activeSubWorktree,
-  lastUser,
-  lastAssistant,
-  cleanNextStep = '',
-  waitForInput = false,
-  evidence,
-  opts = {},
+  cid, rootCid, tipCid, isAncestorView, hopIndex, hopChainCids, hopNodes, tipHopNodes,
+  storageKey, worktreePath, doc, paths, gitRoots, activeSubWorktree, lastUser, lastAssistant,
+  cleanNextStep = '', waitForInput = false, opts = {},
 }) {
   const dismissedSet = new Set(doc.dismissedIds);
   const resolvedSet = new Set(Array.isArray(doc.resolvedIds) ? doc.resolvedIds : []);
@@ -522,68 +744,23 @@ function finalizeCharterResult({
   const nowMs = Number(opts?.now) > 0 ? Math.floor(Number(opts.now)) : Date.now();
   const escortReceipts = readEscortReceipts(cid, paths);
   const effectiveGitRoots = activeSubWorktree || gitRoots;
-  const effectiveRepoRoot =
-    effectiveGitRoots?.mainRoot || effectiveGitRoots?.topLevel || worktreePath || '';
+  const effectiveRepoRoot = effectiveGitRoots?.mainRoot || effectiveGitRoots?.topLevel || worktreePath || '';
   const repoPitfalls = effectiveRepoRoot
     ? listActiveRepoPitfalls(effectiveRepoRoot, paths, { excludeCid: cid, now: nowMs })
     : [];
   const workspaceTruth = buildWorkspaceTruthFast(effectiveGitRoots, worktreePath, opts?.workspaceTruth || null);
-  const activePinnedTargets = (doc.pinnedTargets || []).filter((t) => !dismissedSet.has(t.id));
-  const hasV3 = doc.derivedSummary?.distillVersion === CHARTER_DISTILL_VERSION;
-  const distillStatus = 'local';
-
-  const fallbackInfo = buildCleanFallbackCharter({
-    hopNodes: tipHopNodes,
-    evidence,
-    rootUserGoal: doc.rootUserGoal,
-    dismissedSet,
-  });
-  const baseGoal =
-    (hasV3 && doc.derivedSummary?.goal) ||
-    fallbackInfo.goal ||
-    cleanCharterSnippet(doc.rootUserGoal, 200, { stripUuid: true });
-  const effectiveGoal = doc.userGoalOverride
-    ? doc.userGoalOverride
-    : applyPinnedTargetsToGoal(baseGoal, activePinnedTargets, { maxLen: 260 });
-  const currentState =
-    (hasV3 && fallbackInfo.liveActiveStepText) ||
-    (hasV3 && doc.derivedSummary?.currentState) ||
-    fallbackInfo.currentState ||
-    '';
-  const activeDecisions = doc.decisions.filter((d) => !dismissedSet.has(`dec:${d.hopCid}#${d.stepIdx}`));
-  const milestones = resolveCharterMilestones({
-    doc,
-    hopNodes: tipHopNodes,
-    evidence,
-    dismissedSet,
-  });
-  const mergedGuardrails = buildMergedGuardrails(doc, dismissedSet);
-  const tombstones = buildMergedTombstones(doc, dismissedSet);
-
+  const effectiveGoal = doc.userGoalOverride || doc.rootUserGoal || '';
   const chainArtifacts = collectChainBrainArtifacts(paths.brainDir, hopChainCids);
   const phase =
     doc.phaseOverride && !cleanNextStep && waitForInput !== true
       ? doc.phaseOverride
       : classifyHandoffPhase({ cleanNextStep, waitForInput, lastUser, lastAssistant });
-  const hasUserEdits = Boolean(
-    doc.revision > 0 ||
-      doc.userGoalOverride ||
-      doc.phaseOverride ||
-      doc.userGuardrails.length > 0 ||
-      doc.userTombstones.length > 0 ||
-      doc.milestones.some((m) => m.source === 'user')
-  );
+  const hasUserEdits = Boolean(doc.revision > 0 || doc.userGoalOverride || doc.phaseOverride);
 
   const charterSections = [];
   if (effectiveGoal) {
     const goalLabel = doc.userGoalOverride ? 'Authoritative Root Goal (User-Edited, ' : 'Original Root Goal (';
-    charterSections.push(`- **${goalLabel}Hop 0 \`${rootCid.slice(0, 8)}\`)**: ${effectiveGoal}`);
-  }
-  if (!doc.userGoalOverride && activePinnedTargets.length > 0) {
-    const tgtList = activePinnedTargets
-      .map((t) => `${t.text}${t.hopCid ? ` (\`${t.hopCid.slice(0, 8)}#${t.stepIdx}\`)` : ''}`)
-      .join(' · ');
-    charterSections.push(`- **Pinned Quantitative Targets**: ${tgtList}`);
+    charterSections.push(`- **${goalLabel}Hop 0 \`${rootCid.slice(0, 8)}\`)**: ${effectiveGoal.slice(0, 260)}`);
   }
   if (hopIndex > 0) {
     charterSections.push(`- **Lineage Depth**: Hop ${hopIndex + 1} (Root \`${rootCid.slice(0, 8)}\` -> Current \`${cid.slice(0, 8)}\`)`);
@@ -596,35 +773,6 @@ function finalizeCharterResult({
     charterSections.push(
       `- **Verified Working Memory (Advisory — Explicit User Instructions Take Precedence)**:\n${v4Lines.map((l) => `  ${l}`).join('\n')}`
     );
-  }
-  if (milestones.length > 0) {
-    const msGlyph = { done: '✓', active: '▶', pending: '○' };
-    const msLines = milestones.slice(-10).map((m) => {
-      const stagePrefix = m.stage ? `[${m.stage}] ` : '';
-      return `  - [${msGlyph[m.status] || '○'}] ${stagePrefix}${m.text}`;
-    });
-    charterSections.push(`- **Execution Path / Milestones**:\n${msLines.join('\n')}`);
-  }
-  if (currentState) {
-    charterSections.push(`- **Current State**: ${currentState}`);
-  }
-  if (mergedGuardrails.length > 0 || tombstones.length > 0) {
-    const items = [
-      ...tombstones.slice(-6).map((t) => `  - [Tombstone] ${t.text}`),
-      ...mergedGuardrails.slice(-MAX_RENDERED_GUARDRAILS).map((g) => {
-        const tag = g.hopCid ? `${g.hopCid.slice(0, 8)}#${g.stepIdx}` : g.source === 'user' ? 'User' : 'Distilled';
-        return `  - [${tag}] ${g.rule}`;
-      }),
-    ];
-    charterSections.push(`- **Explicit User Guardrails, Taste & Negative Knowledge**:\n${items.join('\n')}`);
-  }
-  if (activeDecisions.length > 0) {
-    const decLines = activeDecisions.slice(-MAX_RENDERED_DECISIONS).map((d) => {
-      const sup = d.supersededBy ? ` *(SUPERSEDED by ${d.supersededBy} — do NOT revert to this)*` : '';
-      const anchor = d.proposalAnchor ? ` [Context: ${d.proposalAnchor}] ->` : '';
-      return `  - \`${d.hopCid.slice(0, 8)}#${d.stepIdx}\`${anchor} **User**: ${d.userVerdict}${sup}`;
-    });
-    charterSections.push(`- **Lineage Decision Ledger (Proposal -> Explicit User Verdict)**:\n${decLines.join('\n')}`);
   }
 
   const res = {
@@ -642,24 +790,14 @@ function finalizeCharterResult({
     rootUserGoal: doc.rootUserGoal,
     userGoalOverride: doc.userGoalOverride || '',
     effectiveGoal,
-    isLegacyReadOnly: Boolean(doc.isLegacyReadOnly),
     version: Number(doc.version) || 0,
     revision: doc.revision,
-    decisions: activeDecisions,
-    guardrails: doc.guardrails.filter((g) => !dismissedSet.has(`grd:${g.hopCid}#${g.stepIdx}`)),
-    pinnedTargets: activePinnedTargets,
-    milestones,
-    mergedGuardrails,
-    tombstones,
     phase,
     activeSubWorktree,
     chainArtifacts,
     docDrifts: [],
     lastUserEditSummary: doc.lastUserEditSummary,
     hasUserEdits,
-    currentState,
-    distillStatus,
-    distilledAtMs: Number(doc.derivedSummary?.derivedAtMs || 0),
     v4Items,
     latestReceipt: escortReceipts.latestReceipt,
     receipts: escortReceipts.receipts,
@@ -674,60 +812,28 @@ function finalizeCharterResult({
 function buildLineageCharterInternal(
   cidRaw,
   paths,
-  {
-    gitRoots = null,
-    cleanNextStep = '',
-    waitForInput = false,
-    persist = true,
-    currentTitle = '',
-    opts = {},
-  } = {}
+  { gitRoots = null, cleanNextStep = '', waitForInput = false, persist = true, currentTitle = '', opts = {} } = {}
 ) {
   const cid = getSafeCid(cidRaw);
   if (!cid || !paths?.stateDir || !paths?.brainDir) {
     const emptyNodes = cid ? [{ hopIndex: 0, cid, title: cid.slice(0, 8), isCurrent: true }] : [];
-    const emptyRes = {
-      schema: CHARTER_SCHEMA_VERSION,
-      storageKey: '',
-      worktreePath: '',
-      cid: cid || '',
-      rootCid: cid || '',
-      tipCid: cid || '',
-      isAncestorView: false,
-      hopIndex: 0,
-      hopChainCids: cid ? [cid] : [],
-      hopNodes: emptyNodes,
-      tipHopNodes: emptyNodes,
-      rootUserGoal: '',
-      userGoalOverride: '',
-      effectiveGoal: '',
-      isLegacyReadOnly: false,
-      version: 0,
-      revision: 0,
-      decisions: [],
-      guardrails: [],
-      pinnedTargets: [],
-      milestones: [],
-      mergedGuardrails: [],
-      tombstones: [],
-      phase: waitForInput ? 'DISCUSS_PENDING' : 'EXECUTING',
-      activeSubWorktree: null,
-      chainArtifacts: [],
-      docDrifts: [],
-      lastUserEditSummary: '',
-      hasUserEdits: false,
-      currentState: '',
-      distillStatus: 'local',
-      distilledAtMs: 0,
-      charterMarkdown: '',
+    return {
+      res: {
+        schema: CHARTER_SCHEMA_VERSION,
+        storageKey: '', worktreePath: '', cid: cid || '', rootCid: cid || '', tipCid: cid || '',
+        isAncestorView: false, hopIndex: 0, hopChainCids: cid ? [cid] : [], hopNodes: emptyNodes, tipHopNodes: emptyNodes,
+        rootUserGoal: '', userGoalOverride: '', effectiveGoal: '', version: 0, revision: 0,
+        phase: waitForInput ? 'DISCUSS_PENDING' : 'EXECUTING', activeSubWorktree: null, chainArtifacts: [], docDrifts: [],
+        lastUserEditSummary: '', hasUserEdits: false, v4Items: [], latestReceipt: null, receipts: [], repoPitfalls: [],
+        workspaceTruth: null, charterMarkdown: '',
+      },
+      internal: null,
     };
-    return { res: emptyRes, internal: null };
   }
 
   const baseOpts = opts && typeof opts === 'object' ? opts : {};
   const lineageOpts = baseOpts.stateDir ? baseOpts : { ...baseOpts, stateDir: paths.stateDir };
-  const lineage =
-    baseOpts.lineageChain !== undefined ? baseOpts.lineageChain : resolveHandoffLineageForCid(cid, lineageOpts);
+  const lineage = baseOpts.lineageChain !== undefined ? baseOpts.lineageChain : resolveHandoffLineageForCid(cid, lineageOpts);
   const chainTip = resolveLineageChainTip(cid, lineage, {
     brainDir: paths.brainDir,
     conversationsDir: paths.conversationsDir || baseOpts.conversationsDir || '',
@@ -737,166 +843,42 @@ function buildLineageCharterInternal(
   const rootCid = chainTip.rootCid || cid;
   const tipCid = chainTip.tipCid || cid;
   const isAncestorView = Boolean(chainTip.isAncestorView);
-  const tipHopChainCids = chainTip.tipHopChainCids?.length > 0 ? chainTip.tipHopChainCids : [cid];
+  const hopChainCids = chainTip.tipHopChainCids?.length > 0 ? chainTip.tipHopChainCids : [cid];
   const tipHopNodes =
     chainTip.tipHopNodes?.length > 0
       ? chainTip.tipHopNodes
       : [{ hopIndex: 0, cid, title: currentTitle || cid.slice(0, 8), isCurrent: true }];
-  const hopChainCids = tipHopChainCids;
-  const hopNodes = tipHopNodes.map((n) => ({
-    ...n,
-    isCurrent: n.cid === cid,
-    isTip: n.cid === tipCid,
-  }));
+  const hopNodes = tipHopNodes.map((n) => ({ ...n, isCurrent: n.cid === cid, isTip: n.cid === tipCid }));
   const viewedIdx = tipHopNodes.findIndex((n) => n.cid === cid);
   const hopIndex = viewedIdx >= 0 ? viewedIdx : Math.max(0, (lineage?.ancestors || []).length);
 
-  const storage = resolveCharterStorageContext(cid, paths, {
-    gitRoots,
-    worktreePath: baseOpts.worktreePath || '',
-  });
-  const loaded = loadStoredCharterDoc(paths, {
-    cid,
-    rootCid,
-    tipCid,
-    hopChainCids,
-    storageKey: storage.storageKey,
-    charterFile: storage.charterFile,
-    worktreePath: storage.worktreePath,
-    lineage,
+  const storage = resolveCharterStorageContext(cid, paths, { gitRoots, worktreePath: baseOpts.worktreePath || '' });
+  const loaded = loadStoredV4Doc(paths, {
+    cid, rootCid, tipCid, storageKey: storage.storageKey, charterFile: storage.charterFile, worktreePath: storage.worktreePath, lineage,
   });
   const doc = loaded.doc;
   let dirty = Boolean(loaded.dirty);
-  if (baseOpts.resetWatermarks === true) {
-    doc.hopWatermarks = {};
-    doc.hopEvidenceCache = {};
-    doc.decisions = [];
-    doc.guardrails = [];
-    doc.pinnedTargets = [];
-    doc.derivedSummary = null;
-    dirty = true;
-  }
 
-  const needsTargetBackfill = loaded.needsTargetBackfill;
-  const dismissedSet = new Set(doc.dismissedIds);
-  const hopOrderMap = new Map(
-    tipHopNodes.map((n, idx) => [n.cid, Number.isFinite(Number(n.hopIndex)) ? Number(n.hopIndex) : idx])
-  );
-
-  let lastUser = null;
-  let lastAssistant = null;
-  const recentObservedPaths = [];
-  const scannedPinnedTargets = [];
-
-  for (let i = 0; i < tipHopChainCids.length; i += 1) {
-    const hCid = tipHopChainCids[i];
-    const tfPath = transcriptPaths(hCid, { brainDir: paths.brainDir })?.full;
-    const prevWm = doc.hopWatermarks[hCid] || { offset: 0, size: 0 };
-    const isViewedHop = hCid === cid && !isAncestorView;
-    let curSize = 0;
-    try {
-      curSize = fs.statSync(tfPath).size;
-    } catch {
-      curSize = 0;
-    }
-
-    const watermarkFresh = !isViewedHop && curSize > 0 && prevWm.size === curSize && prevWm.offset === curSize && (i > 0 || doc.rootUserGoal);
-    const targetBackfillOnly = watermarkFresh && needsTargetBackfill;
-    if (watermarkFresh && !targetBackfillOnly) {
-      continue;
-    }
-
-    const startOffset = targetBackfillOnly
-      ? 0
-      : isViewedHop
-        ? Math.max(0, Math.min(prevWm.offset || 0, Math.max(0, curSize - 256 * 1024)))
-        : prevWm.size <= curSize
-          ? prevWm.offset || 0
-          : 0;
-
-    if (needsTargetBackfill && isViewedHop && curSize > 256 * 1024) {
-      const backfillTipScan = scanHopTranscriptSignals(hCid, tfPath, { startOffset: 0, isRootHop: false });
-      if (backfillTipScan.pinnedTargets.length > 0) {
-        scannedPinnedTargets.push(...backfillTipScan.pinnedTargets);
-      }
-    }
-
-    const scanned = scanHopTranscriptSignals(hCid, tfPath, {
-      startOffset,
-      isRootHop: i === 0 && !doc.rootUserGoal,
-    });
-
-    if (scanned.pinnedTargets.length > 0) {
-      scannedPinnedTargets.push(...scanned.pinnedTargets);
-    }
-    if (targetBackfillOnly) {
-      continue;
-    }
-
-    if (i === 0 && scanned.hopFirstGoal && !doc.rootUserGoal) {
-      doc.rootUserGoal = scanned.hopFirstGoal;
-      dirty = true;
-    }
-    if (scanned.decisions.length > 0) {
-      doc.decisions = mergeDecisionsWithSupersession(doc.decisions, scanned.decisions);
-      dirty = true;
-    }
-    if (scanned.guardrails.length > 0) {
-      doc.guardrails = mergeGuardrails(doc.guardrails, scanned.guardrails);
-      dirty = true;
-    }
-    if (isViewedHop) {
-      lastUser = scanned.lastSubstantiveUser;
-      lastAssistant = scanned.lastSubstantiveAssistant;
-      recentObservedPaths.push(...scanned.observedPaths.slice(-16));
-    }
-    if (scanned.fileSize > 0 && (prevWm.offset !== scanned.nextOffset || prevWm.size !== scanned.fileSize)) {
-      doc.hopWatermarks[hCid] = { offset: scanned.nextOffset, size: scanned.fileSize };
+  if (!doc.rootUserGoal) {
+    const rootGoal = readRootHopFirstGoal(transcriptPaths(rootCid, { brainDir: paths.brainDir })?.full);
+    if (rootGoal) {
+      doc.rootUserGoal = rootGoal;
       dirty = true;
     }
   }
 
-  const nextPinnedTargets = mergePinnedTargets(doc.pinnedTargets, scannedPinnedTargets, {
-    dismissedSet,
-    hopOrderMap,
-    maxTargets: 4,
-  });
-  if (needsTargetBackfill || JSON.stringify(nextPinnedTargets) !== JSON.stringify(doc.pinnedTargets)) {
-    doc.pinnedTargets = nextPinnedTargets;
-    dirty = true;
-  }
-
-  const deterministicSignals = buildDeterministicDistillSignals(doc);
-  const evidence = collectChainDistillEvidence(tipHopNodes, paths, {
-    cachedDigests: doc.hopEvidenceCache,
-    deterministicSignals,
-  });
-  if (evidence.updatedDigests && Object.keys(evidence.updatedDigests).length > 0) {
-    for (const [dCid, entry] of Object.entries(evidence.updatedDigests)) {
-      doc.hopEvidenceCache[dCid] = entry;
-    }
-    const cacheKeys = Object.keys(doc.hopEvidenceCache);
-    if (cacheKeys.length > 32) {
-      const keep = new Set(tipHopChainCids);
-      for (const k of cacheKeys) {
-        if (!keep.has(k) && Object.keys(doc.hopEvidenceCache).length > 32) {
-          delete doc.hopEvidenceCache[k];
-        }
-      }
-    }
-    dirty = true;
-  }
-
-  // Discover real active sub-worktree (conv-worktrees binding OR recent tool paths inside a linked worktree)
+  const tail = !isAncestorView ? scanTailHandoffSignals(transcriptPaths(cid, { brainDir: paths.brainDir })?.full) : {
+    lastSubstantiveUser: null, lastSubstantiveAssistant: null, observedPaths: [],
+  };
   let activeSubWorktree = null;
   const convWt = readJsonOrFallback(path.join(paths.stateDir, 'conv-worktrees', `${cid}.json`), null);
   if (convWt?.worktreePath && fs.existsSync(convWt.worktreePath)) {
     const wtInfo = resolveGitWorktreeRootFromPath(convWt.worktreePath);
     if (wtInfo?.isLinkedWorktree) activeSubWorktree = wtInfo;
   }
-  if (!activeSubWorktree && recentObservedPaths.length > 0) {
-    for (let i = recentObservedPaths.length - 1; i >= 0; i -= 1) {
-      const wtInfo = resolveGitWorktreeRootFromPath(recentObservedPaths[i]);
+  if (!activeSubWorktree && tail.observedPaths.length > 0) {
+    for (let i = tail.observedPaths.length - 1; i >= 0; i -= 1) {
+      const wtInfo = resolveGitWorktreeRootFromPath(tail.observedPaths[i]);
       if (wtInfo?.isLinkedWorktree) {
         activeSubWorktree = wtInfo;
         break;
@@ -905,60 +887,30 @@ function buildLineageCharterInternal(
   }
 
   const v4Sync = syncV4AnchorsForCharter(cid, doc, paths, {
-    gitRoots,
-    activeSubWorktree,
-    worktreePath: storage.worktreePath,
-    persist: false,
-    opts: baseOpts,
+    gitRoots, activeSubWorktree, worktreePath: storage.worktreePath, persist: false, opts: baseOpts,
   });
   if (v4Sync.dirty) dirty = true;
 
   const res = finalizeCharterResult({
-    cid,
-    rootCid,
-    tipCid,
-    isAncestorView,
-    hopIndex,
-    hopChainCids,
-    hopNodes,
-    tipHopNodes,
-    storageKey: storage.storageKey,
-    worktreePath: storage.worktreePath,
-    doc,
-    paths,
-    gitRoots,
-    activeSubWorktree,
-    lastUser,
-    lastAssistant,
-    cleanNextStep,
-    waitForInput,
-    evidence,
-    opts: baseOpts,
+    cid, rootCid, tipCid, isAncestorView, hopIndex, hopChainCids, hopNodes, tipHopNodes,
+    storageKey: storage.storageKey, worktreePath: storage.worktreePath, doc, paths, gitRoots,
+    activeSubWorktree, lastUser: tail.lastSubstantiveUser, lastAssistant: tail.lastSubstantiveAssistant,
+    cleanNextStep, waitForInput, opts: baseOpts,
   });
 
   const nowMs = Number(baseOpts.now) > 0 ? Math.floor(Number(baseOpts.now)) : Date.now();
   const { sourceStamp } = computeCharterSourceStamp(cid, paths, {
-    gitRoots,
-    worktreePath: storage.worktreePath,
-    charterFile: storage.charterFile,
+    gitRoots, worktreePath: storage.worktreePath, charterFile: storage.charterFile,
   });
   const shouldWrite =
-    persist &&
-    (dirty ||
-      !loaded.existedOnDisk ||
-      Boolean(baseOpts.forceWrite) ||
-      doc.cachedStatusPreview?.sourceStamp !== sourceStamp);
+    persist && (dirty || !loaded.existedOnDisk || Boolean(baseOpts.forceWrite) || doc.cachedStatusPreview?.sourceStamp !== sourceStamp);
 
   if (shouldWrite) {
     try {
       const nextVer = (Number(doc.version) || 0) + 1;
       doc.tipCid = tipCid;
       doc.updatedAtMs = nowMs;
-      const preview = buildCachedPreviewPayload(
-        { ...res, version: nextVer, summary: { ...res.summary, version: nextVer } },
-        gitRoots,
-        sourceStamp
-      );
+      const preview = buildCachedPreviewPayload({ ...res, version: nextVer, summary: { ...res.summary, version: nextVer } }, gitRoots, sourceStamp);
       doc.cachedStatusPreview = preview;
       const writeRes = writeVersionedCharterDocSync(storage.charterFile, doc);
       if (writeRes.ok) {
@@ -966,18 +918,13 @@ function buildLineageCharterInternal(
         res.version = writeRes.version;
         res.summary.version = writeRes.version;
         preview.summary.version = writeRes.version;
-        const charterFileStamp = readFileStampSync(storage.charterFile);
-        setCachedCharterPreview(storage.charterFile, { charterFileStamp, sourceStamp, preview });
+        setCachedCharterPreview(storage.charterFile, { charterFileStamp: readFileStampSync(storage.charterFile), sourceStamp, preview });
       }
     } catch {}
   } else if (loaded.existedOnDisk) {
     const charterFileStamp = readFileStampSync(storage.charterFile);
     if (charterFileStamp) {
-      setCachedCharterPreview(storage.charterFile, {
-        charterFileStamp,
-        sourceStamp,
-        preview: buildCachedPreviewPayload(res, gitRoots, sourceStamp),
-      });
+      setCachedCharterPreview(storage.charterFile, { charterFileStamp, sourceStamp, preview: buildCachedPreviewPayload(res, gitRoots, sourceStamp) });
     }
   }
   if (persist) {
@@ -993,22 +940,8 @@ function buildLineageCharterInternal(
   return {
     res,
     internal: {
-      cid,
-      rootCid,
-      tipCid,
-      isAncestorView,
-      hopIndex,
-      hopChainCids,
-      hopNodes,
-      tipHopNodes,
-      storage,
-      loaded,
-      doc,
-      activeSubWorktree,
-      lastUser,
-      lastAssistant,
-      evidence,
-      sourceStamp,
+      cid, rootCid, tipCid, isAncestorView, hopIndex, hopChainCids, hopNodes, tipHopNodes,
+      storage, loaded, doc, activeSubWorktree, lastUser: tail.lastSubstantiveUser, lastAssistant: tail.lastSubstantiveAssistant, sourceStamp,
     },
   };
 }
@@ -1017,130 +950,32 @@ export function syncAndBuildLineageCharter(cidRaw, paths, options = {}) {
   return buildLineageCharterInternal(cidRaw, paths, options).res;
 }
 
-function charterResultToSummaryAndView(cid, c, gitRoots = null) {
-  const milestoneDone = c.milestones.filter((m) => m.status === 'done').length;
-  const activeMs = c.milestones.find((m) => m.status === 'active') || c.milestones.find((m) => m.status === 'pending');
-  const rootGoalText = c.effectiveGoal || c.rootUserGoal || '';
-  const v4Items = Array.isArray(c.v4Items) ? c.v4Items : [];
-  const v4ItemCount = v4Items.length;
-  const vetoCount = v4Items.filter((it) => it?.kind === 'user_veto').length;
-  const deadEndCount = v4Items.filter((it) => it?.kind === 'verified_dead_end').length;
-  const quantAnchorCount = v4Items.filter((it) => it?.kind === 'quant_anchor').length;
-  const latestReceipt = c.latestReceipt || null;
-  const repoPitfalls = Array.isArray(c.repoPitfalls) ? c.repoPitfalls : [];
-  const repoPitfallCount = repoPitfalls.length;
-  const hopCount = c.hopChainCids?.length || 1;
-  const hasSignal = Boolean(v4ItemCount > 0 || latestReceipt || hopCount >= 2 || c.hasUserEdits);
-  const summary = {
-    schema: Number(c.schema || 4),
-    rootCid: c.rootCid,
-    tipCid: c.tipCid || cid,
-    isAncestorView: Boolean(c.isAncestorView),
-    cid,
-    storageKey: c.storageKey || '',
-    version: Number(c.version) || 0,
-    revision: c.revision || 0,
-    hopIndex: c.hopIndex || 0,
-    hopCount,
-    rootGoal: rootGoalText.length > 140 ? `${rootGoalText.slice(0, 139)}…` : rootGoalText,
-    milestoneDone,
-    milestoneTotal: c.milestones.length,
-    activeMilestone: activeMs?.text || '',
-    guardrailCount: c.mergedGuardrails.length,
-    tombstoneCount: c.tombstones.length,
-    pinnedTargetCount: (c.pinnedTargets || []).length,
-    artifactCount: c.chainArtifacts.length,
-    phase: c.phase || 'EXECUTING',
-    hasUserEdits: Boolean(c.hasUserEdits),
-    currentState: c.currentState || '',
-    distillStatus: c.distillStatus || 'local',
-    distilledAtMs: Number(c.distilledAtMs || 0),
-    v4ItemCount,
-    vetoCount,
-    deadEndCount,
-    quantAnchorCount,
-    latestReceipt,
-    repoPitfallCount,
-    hasSignal,
-  };
-  const view = {
-    schema: Number(c.schema || 4),
-    isLegacyReadOnly: Boolean(c.isLegacyReadOnly),
-    rootCid: c.rootCid,
-    tipCid: c.tipCid || cid,
-    isAncestorView: Boolean(c.isAncestorView),
-    cid,
-    storageKey: c.storageKey || '',
-    worktreePath: c.worktreePath || '',
-    version: Number(c.version) || 0,
-    revision: c.revision || 0,
-    hopIndex: c.hopIndex || 0,
-    hopNodes: c.hopNodes || [],
-    rootGoal: c.rootUserGoal || '',
-    userGoalOverride: c.userGoalOverride || '',
-    effectiveGoal: rootGoalText,
-    currentState: c.currentState || '',
-    distillStatus: c.distillStatus || 'local',
-    distilledAtMs: Number(c.distilledAtMs || 0),
-    phase: c.phase || 'EXECUTING',
-    activeWorktreeRoot: c.activeSubWorktree?.topLevel || gitRoots?.topLevel || '',
-    milestones: c.milestones,
-    guardrails: c.mergedGuardrails,
-    tombstones: c.tombstones,
-    pinnedTargets: c.pinnedTargets || [],
-    decisions: (c.decisions || []).slice(-MAX_RENDERED_DECISIONS),
-    chainArtifacts: c.chainArtifacts,
-    docDrifts: c.docDrifts || [],
-    lastUserEditSummary: c.lastUserEditSummary || '',
-    v4Items,
-    latestReceipt,
-    receipts: Array.isArray(c.receipts) ? c.receipts : [],
-    repoPitfalls,
-    workspaceTruth: c.workspaceTruth || null,
-  };
-  return { summary, view };
-}
-
 export function buildCharterViewModel(cidRaw, paths, { gitRoots = null, currentTitle = '', opts = {} } = {}) {
   const cid = getSafeCid(cidRaw);
-  const built = syncAndBuildLineageCharter(cid, paths, {
-    gitRoots,
-    persist: opts.persist !== false,
-    currentTitle,
-    opts,
-  });
+  const built = syncAndBuildLineageCharter(cid, paths, { gitRoots, persist: opts.persist !== false, currentTitle, opts });
   return charterResultToSummaryAndView(cid, built, gitRoots);
 }
 
-function appendDismissedId(doc, rawId) {
+/* ---------- Pure-v4 Mutations & Refresh ---------- */
+function appendIdBounded(list, rawId) {
   const id = typeof rawId === 'string' ? rawId.trim().slice(0, 120) : '';
-  if (!id) return;
-  if (!doc.dismissedIds.includes(id)) {
-    doc.dismissedIds = [...doc.dismissedIds, id].slice(-MAX_DISMISSED_IDS);
-  }
+  if (!id) return list;
+  return list.includes(id) ? list : [...list, id].slice(-MAX_DISMISSED_IDS);
 }
 
 export function updateLineageCharter(payload = {}, paths, opts = {}) {
   const cid = getSafeCid(payload.cascadeId || payload.cid);
-  if (!cid || !paths?.stateDir || !paths?.brainDir) {
-    return { ok: false, error: 'invalid_charter_context' };
-  }
+  if (!cid || !paths?.stateDir || !paths?.brainDir) return { ok: false, error: 'invalid_charter_context' };
   const op = typeof payload.op === 'string' ? payload.op.trim() : '';
   const gitRoots = opts.gitRoots || null;
   const { internal } = buildLineageCharterInternal(cid, paths, {
-    gitRoots,
-    persist: false,
-    currentTitle: payload.currentTitle || '',
-    opts,
+    gitRoots, persist: false, currentTitle: payload.currentTitle || '', opts,
   });
-  if (!internal) {
-    return { ok: false, error: 'invalid_charter_context' };
-  }
+  if (!internal) return { ok: false, error: 'invalid_charter_context' };
 
   const { storage, loaded, doc, rootCid, sourceStamp } = internal;
   const currentVersion = loaded.existedOnDisk ? Number(doc.version) || 0 : 0;
   const currentRevision = Number(doc.revision) || 0;
-
   if (payload.expectedVersion !== undefined && payload.expectedVersion !== null && payload.expectedVersion !== '') {
     const expV = Number(payload.expectedVersion);
     if (!Number.isFinite(expV) || Math.floor(expV) !== currentVersion) {
@@ -1156,43 +991,27 @@ export function updateLineageCharter(payload = {}, paths, opts = {}) {
 
   const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
   let editSummary = '';
-  let isV4Op = false;
   let republishReanchor = false;
   const extraOpFields = {};
   const effectiveRepoRoot =
     internal.activeSubWorktree?.mainRoot || gitRoots?.mainRoot || internal.activeSubWorktree?.topLevel || gitRoots?.topLevel || storage.worktreePath || '';
 
   switch (op) {
-    case 'removeGuardrail':
-    case 'removeTombstone':
-    case 'dismiss': {
-      const targetId = typeof payload.id === 'string' ? payload.id.trim().slice(0, 120) : '';
-      if (!targetId) return { ok: false, error: 'missing_target_id' };
-      doc.userGuardrails = doc.userGuardrails.filter((g) => g.id !== targetId);
-      doc.userTombstones = doc.userTombstones.filter((t) => t.id !== targetId);
-      doc.pinnedTargets = (doc.pinnedTargets || []).filter((t) => t.id !== targetId);
-      appendDismissedId(doc, targetId);
-      editSummary = `Dismissed ${targetId.slice(0, 32)}`;
-      break;
-    }
     case 'dismiss_v4_item': {
       const targetId = typeof payload.id === 'string' ? payload.id.trim().slice(0, 120) : '';
       if (!targetId) return { ok: false, error: 'missing_v4_item_id' };
-      appendDismissedId(doc, targetId);
-      doc.v4Items = (Array.isArray(doc.v4Items) ? doc.v4Items : []).filter((it) => it && it.id !== targetId);
+      doc.dismissedIds = appendIdBounded(doc.dismissedIds, targetId);
+      doc.v4Items = doc.v4Items.filter((it) => it && it.id !== targetId);
       editSummary = `Dismissed anchor ${targetId.slice(0, 32)}`;
-      isV4Op = true;
       republishReanchor = true;
       break;
     }
     case 'resolve_v4_item': {
       const targetId = typeof payload.id === 'string' ? payload.id.trim().slice(0, 120) : '';
       if (!targetId) return { ok: false, error: 'missing_v4_item_id' };
-      if (!Array.isArray(doc.resolvedIds)) doc.resolvedIds = [];
-      if (!doc.resolvedIds.includes(targetId)) doc.resolvedIds = [...doc.resolvedIds, targetId].slice(-MAX_DISMISSED_IDS);
-      doc.v4Items = (Array.isArray(doc.v4Items) ? doc.v4Items : []).filter((it) => it && it.id !== targetId);
+      doc.resolvedIds = appendIdBounded(doc.resolvedIds, targetId);
+      doc.v4Items = doc.v4Items.filter((it) => it && it.id !== targetId);
       editSummary = `Resolved anchor ${targetId.slice(0, 32)}`;
-      isV4Op = true;
       republishReanchor = true;
       break;
     }
@@ -1203,7 +1022,6 @@ export function updateLineageCharter(payload = {}, paths, opts = {}) {
       if (!dRes.ok) return dRes;
       extraOpFields.remainingCount = dRes.remainingCount;
       editSummary = `Dismissed repo pitfall ${targetId.slice(0, 32)}`;
-      isV4Op = true;
       break;
     }
     case 'escort_repo_pitfalls': {
@@ -1214,18 +1032,15 @@ export function updateLineageCharter(payload = {}, paths, opts = {}) {
       extraOpFields.escortedCount = eRes.count;
       extraOpFields.escortRevision = eRes.escortRevision;
       editSummary = `Escorted ${eRes.count} repo pitfall(s)`;
-      isV4Op = true;
       break;
     }
     default:
       return { ok: false, error: 'unsupported_charter_op' };
   }
 
-  if (!isV4Op) doc.revision = currentRevision + 1;
   doc.lastUserEditSummary = editSummary.slice(0, 240);
   doc.updatedAtMs = now;
-  const predictedVersion = currentVersion + 1;
-  doc.version = predictedVersion;
+  doc.version = currentVersion + 1;
   if (republishReanchor) {
     publishPostCompactionReanchorPacket(cid, doc, paths, {
       verifiedWorktree: internal.activeSubWorktree?.topLevel || gitRoots?.topLevel || storage.worktreePath || '',
@@ -1236,81 +1051,43 @@ export function updateLineageCharter(payload = {}, paths, opts = {}) {
   }
 
   const updatedRes = finalizeCharterResult({
-    cid,
-    rootCid,
-    tipCid: internal.tipCid,
-    isAncestorView: internal.isAncestorView,
-    hopIndex: internal.hopIndex,
-    hopChainCids: internal.hopChainCids,
-    hopNodes: internal.hopNodes,
-    tipHopNodes: internal.tipHopNodes,
-    storageKey: storage.storageKey,
-    worktreePath: storage.worktreePath,
-    doc,
-    paths,
-    gitRoots,
-    activeSubWorktree: internal.activeSubWorktree,
-    lastUser: internal.lastUser,
-    lastAssistant: internal.lastAssistant,
-    evidence: internal.evidence,
-    opts,
+    cid, rootCid, tipCid: internal.tipCid, isAncestorView: internal.isAncestorView,
+    hopIndex: internal.hopIndex, hopChainCids: internal.hopChainCids, hopNodes: internal.hopNodes, tipHopNodes: internal.tipHopNodes,
+    storageKey: storage.storageKey, worktreePath: storage.worktreePath, doc, paths, gitRoots,
+    activeSubWorktree: internal.activeSubWorktree, lastUser: internal.lastUser, lastAssistant: internal.lastAssistant, opts,
   });
   const preview = buildCachedPreviewPayload(updatedRes, gitRoots, sourceStamp);
   doc.cachedStatusPreview = preview;
   doc.version = currentVersion;
 
   const writeRes = writeVersionedCharterDocSync(storage.charterFile, doc, { expectedVersion: currentVersion });
-  if (!writeRes.ok) {
-    return writeRes;
-  }
+  if (!writeRes.ok) return writeRes;
   doc.version = writeRes.version;
   updatedRes.version = writeRes.version;
   const { summary, view } = charterResultToSummaryAndView(cid, updatedRes, gitRoots);
   preview.summary = summary;
-  const charterFileStamp = readFileStampSync(storage.charterFile);
-  setCachedCharterPreview(storage.charterFile, { charterFileStamp, sourceStamp, preview });
+  setCachedCharterPreview(storage.charterFile, { charterFileStamp: readFileStampSync(storage.charterFile), sourceStamp, preview });
 
   return { ok: true, version: writeRes.version, revision: doc.revision, summary, view, repoPitfalls: view.repoPitfalls, ...extraOpFields };
 }
 
 export async function updateLineageCharterSerialized(payload = {}, paths, opts = {}) {
   const cid = getSafeCid(payload.cascadeId || payload.cid);
-  if (!cid || !paths?.stateDir || !paths?.brainDir) {
-    return { ok: false, error: 'invalid_charter_context' };
-  }
-  const storage = resolveCharterStorageContext(cid, paths, {
-    gitRoots: opts.gitRoots || null,
-    worktreePath: opts.worktreePath || '',
-  });
+  if (!cid || !paths?.stateDir || !paths?.brainDir) return { ok: false, error: 'invalid_charter_context' };
+  const storage = resolveCharterStorageContext(cid, paths, { gitRoots: opts.gitRoots || null, worktreePath: opts.worktreePath || '' });
   return runSerializedCharterOp(storage.charterFile, () => updateLineageCharter(payload, paths, opts));
 }
 
 export async function redistillLineageCharter(payload = {}, paths, opts = {}) {
   const cid = getSafeCid(payload.cascadeId || payload.cid);
-  if (!cid || !paths?.stateDir || !paths?.brainDir) {
-    return { ok: false, error: 'invalid_charter_context' };
-  }
+  if (!cid || !paths?.stateDir || !paths?.brainDir) return { ok: false, error: 'invalid_charter_context' };
   const gitRoots = opts.gitRoots || null;
-  const storage = resolveCharterStorageContext(cid, paths, {
-    gitRoots,
-    worktreePath: opts.worktreePath || '',
-  });
+  const storage = resolveCharterStorageContext(cid, paths, { gitRoots, worktreePath: opts.worktreePath || '' });
   return runSerializedCharterOp(storage.charterFile, () => {
     const built = syncAndBuildLineageCharter(cid, paths, {
-      gitRoots,
-      persist: true,
-      currentTitle: payload.currentTitle || '',
-      opts: { ...opts, resetWatermarks: true, forceWrite: true },
+      gitRoots, persist: true, currentTitle: payload.currentTitle || '', opts: { ...opts, forceWrite: true },
     });
     const { summary, view } = charterResultToSummaryAndView(cid, built, gitRoots);
-    return {
-      ok: true,
-      distilled: true,
-      version: summary.version || 0,
-      revision: summary.revision || 0,
-      distillStatus: 'local',
-      summary,
-      view,
-    };
+    return { ok: true, distilled: true, version: summary.version || 0, revision: summary.revision || 0, summary, view };
   });
 }

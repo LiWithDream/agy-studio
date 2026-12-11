@@ -25,7 +25,7 @@ import {
   readConversationContextSnapshot,
 } from '../studio/plugin/maga-auto-compact/hooks/compact-check.mjs';
 import { evaluateHighWaterCaptureNudge } from '../studio/plugin/maga-anchors/hooks/lib/reanchor.mjs';
-import { scanHopTranscriptSignals } from '../studio/daemon/charter-scan.mjs';
+import { scanTailHandoffSignals } from '../studio/daemon/lineage-charter.mjs';
 import { createEosLeakQuarantine } from '../user/src/modules/eos-leak-quarantine.mjs';
 import { extractStepRecord } from '../user/src/modules/remote-tap-helpers.mjs';
 import { renderL3AutoCompact } from '../studio/modules/settings/views-autonomy.mjs';
@@ -409,10 +409,9 @@ test('reanchor high-water capture nudge fires at 85% of autoCompactHighWaterToke
   }
 });
 
-test('charter-scan strips hallucinated <SYSTEM_MESSAGE> tails from PLANNER_RESPONSE before storing assistant anchor', () => {
+test('scanTailHandoffSignals strips hallucinated <SYSTEM_MESSAGE> tails from PLANNER_RESPONSE before storing assistant anchor', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-charter-eos-'));
   try {
-    const cid = '33333333-4444-5555-6666-777777777777';
     const transcriptPath = path.join(tmp, 'transcript.jsonl');
     const lines = [
       JSON.stringify({
@@ -429,14 +428,13 @@ test('charter-scan strips hallucinated <SYSTEM_MESSAGE> tails from PLANNER_RESPO
       }),
     ];
     fs.writeFileSync(transcriptPath, `${lines.join('\n')}\n`, 'utf8');
-    const res = scanHopTranscriptSignals(cid, transcriptPath, { startOffset: 0 });
+    const res = scanTailHandoffSignals(transcriptPath);
     assert.ok(res.lastSubstantiveAssistant);
     assert.equal(res.lastSubstantiveAssistant.text.includes('<SYSTEM_MESSAGE>'), false);
     assert.equal(res.lastSubstantiveAssistant.text.includes('17357'), false);
     assert.match(res.lastSubstantiveAssistant.text, /主干合并、推送、部署与守护进程重启已成功/);
-    if (res.decisions.length > 0) {
-      assert.equal(res.decisions[0].proposalAnchor.includes('<SYSTEM_MESSAGE>'), false);
-    }
+    assert.equal(res.lastSubstantiveUser?.text, '确认');
+    assert.equal('decisions' in res, false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

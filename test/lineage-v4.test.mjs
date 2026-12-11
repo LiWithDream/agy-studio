@@ -15,7 +15,8 @@ import {
 } from '../studio/daemon/lineage-anchors-v4.mjs';
 import {
   buildCharterViewModel, computeCharterSourceStamp, redistillLineageCharter,
-  resolveCharterStorageContext, syncAndBuildLineageCharter, updateLineageCharterSerialized,
+  resolveCharterStorageContext, scanTailHandoffSignals, syncAndBuildLineageCharter,
+  updateLineageCharterSerialized,
 } from '../studio/daemon/lineage-charter.mjs';
 import { buildOpusHandoffBrief, writeOpusGateProposal } from '../studio/daemon/opus-gate-service.mjs';
 import { evaluateActionLoopPostToolUse, evaluatePreInvocationCharterSync, evaluateStopBoundary } from '../studio/plugin/maga-anchors/hooks/anchor-guard.mjs';
@@ -23,7 +24,6 @@ import {
   evaluateHighWaterCaptureNudge, evaluatePostCompactionReanchor, hasRecordedNominationInEpoch,
   isAnchorRecordToolCall, readLatestContextUsage,
 } from '../studio/plugin/maga-anchors/hooks/lib/reanchor.mjs';
-import { scanHopTranscriptSignals } from '../studio/daemon/charter-scan.mjs';
 import { dispatchJsonRpcMessage, handleAnchorRecordCall } from '../studio/plugin/maga-anchors/mcp/anchors-mcp-server.mjs';
 
 function makeTempEnv(prefix = 'agy-v4-') {
@@ -1305,7 +1305,7 @@ test('Regression P1-D: dismissing radar-only Hop-0 uses radar key without silenc
   }
 });
 
-test('Regression EOS-Cap: token-cap high-water nudge (85% of cap) & charter-scan strips hallucinated system tails', () => {
+test('Regression EOS-Cap: token-cap high-water nudge (85% of cap) & scanTailHandoffSignals strips hallucinated system tails', () => {
   const env = makeTempEnv('agy-v4-eos-cap-');
   const [cidTok, cidCharter] = ['v4-tok-nudge-1', 'v4-charter-eos-1'];
   try {
@@ -1331,7 +1331,7 @@ test('Regression EOS-Cap: token-cap high-water nudge (85% of cap) & charter-scan
     assert.deepEqual(readLatestContextUsage(cidTok, env.paths), { ctxPct: 26, ctxTokens: 260_000 });
     assert.ok(evaluateHighWaterCaptureNudge(cidTok, {}, env.paths, {}, { ...env.opts, completedCheckpointIdx: 0 }).step);
 
-    // 2. charter-scan strips hallucinated <SYSTEM_MESSAGE> tail from PLANNER_RESPONSE before proposalAnchor & lastSubstantiveAssistant
+    // 2. scanTailHandoffSignals strips hallucinated <SYSTEM_MESSAGE> tail from PLANNER_RESPONSE before lastSubstantiveAssistant
     const tf = writeTranscript(env.brainDir, cidCharter, [
       { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'Review deployment plan' },
       {
@@ -1342,10 +1342,11 @@ test('Regression EOS-Cap: token-cap high-water nudge (85% of cap) & charter-scan
       },
       { step_index: 3, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'Use Option 1 for canary' },
     ]);
-    const scanned = scanHopTranscriptSignals(cidCharter, tf, { isRootHop: true });
+    const scanned = scanTailHandoffSignals(tf);
     assert.equal(scanned.lastSubstantiveAssistant?.text, 'Option 1: deploy canary first.');
     assert.equal(scanned.lastSubstantiveAssistant?.text.includes('<SYSTEM_MESSAGE>'), false);
-    assert.equal(scanned.decisions[1]?.proposalAnchor, 'Option 1: deploy canary first.');
+    assert.equal(scanned.lastSubstantiveUser?.text, 'Use Option 1 for canary');
+    assert.equal('decisions' in scanned, false);
   } finally {
     fs.rmSync(env.root, { recursive: true, force: true });
   }
@@ -1381,7 +1382,7 @@ test('Regression Live-Hooks & SNR: no learn_pivot promotion, legacy v4:pivot pur
     const pivotVm = buildCharterViewModel(cidPivot, env.paths, { opts: { ...env.opts, worktreePath: git.mainRoot } });
     assert.equal(pivotVm.summary.schema, 4);
     assert.equal(pivotVm.view.schema, 4);
-    assert.equal(pivotVm.view.isLegacyReadOnly, false);
+    assert.equal('isLegacyReadOnly' in pivotVm.view, false);
     assert.deepEqual(pivotVm.view.v4Items.map((x) => x.id), ['v4:user_veto:keep01']);
     const purgedDisk = JSON.parse(fs.readFileSync(pivotCtx.charterFile, 'utf8'));
     assert.deepEqual(purgedDisk.v4Items.map((x) => x.id), ['v4:user_veto:keep01'], 'legacy learn_pivot must be purged from disk');

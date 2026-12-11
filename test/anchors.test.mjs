@@ -24,16 +24,13 @@ const {
 } = await import(
   pathToFileURL(path.join(REPO_ROOT, 'studio', 'plugin', 'maga-anchors', 'hooks', 'anchor-guard.mjs')).href
 );
-const { CHARTER_ID_PREFIXES: DISTILL_CHARTER_ID_PREFIXES } = await import(
-  pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'charter-distill.mjs')).href
+const { CHARTER_ID_PREFIXES: CORE_CHARTER_ID_PREFIXES } = await import(
+  pathToFileURL(path.join(REPO_ROOT, 'core', 'shared', 'anchor-paths.mjs')).href
 );
 const { redactSensitiveText: redactCoreSensitiveText } = await import(
   pathToFileURL(path.join(REPO_ROOT, 'core', 'shared', 'redact.mjs')).href
 );
-const { scanHopTranscriptSignals } = await import(
-  pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'charter-scan.mjs')).href
-);
-const { updateLineageCharter } = await import(
+const { scanTailHandoffSignals, updateLineageCharter } = await import(
   pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'lineage-charter.mjs')).href
 );
 const { recordHandoffLineage, registerPendingHandoffNonce, clearPendingHandoffNonces } = await import(
@@ -1528,7 +1525,7 @@ test('PreInvocation charter sync: injects once per charter revision on lineage h
 });
 
 test('PreInvocation parity & anchors-service conv-worktrees: distilled milestones/guardrails/tombstones, legacy inv dismissal, repoRoot lookup & persist', async () => {
-  assert.deepEqual(GUARD_CHARTER_ID_PREFIXES, DISTILL_CHARTER_ID_PREFIXES);
+  assert.deepEqual(GUARD_CHARTER_ID_PREFIXES, CORE_CHARTER_ID_PREFIXES);
 
   const repo = createTempGitRepo();
   const stateDir = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-anc-parity-')));
@@ -2115,19 +2112,32 @@ test('redactSensitiveText masks Chinese & full-width secret assignments without 
   ]) assert.equal(redactCoreSensitiveText(raw), expected);
 });
 
-test('scanHopTranscriptSignals preserves generic kv extraction without domain-specific branches', () => {
+test('scanTailHandoffSignals extracts neutral tail signals and observedPaths without domain-specific branches', () => {
   const root = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-charter-scan-neutral-')));
   const tx = path.join(root, 'transcript_full.jsonl');
+  const absFile = path.join(root, 'src', 'app.mjs');
+  const absWt = '/tmp/maga-neutral-wt';
   try {
     const rows = [
-      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '切换为 FA2 并检查 Qwen3 与 MME-RW，同时设置 PORT=8080' },
-      { step_index: 2, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '改为 SDPA 且不要用 mmerealworld' },
+      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '切换配置并检查端口，同时设置 PORT=8080' },
+      {
+        step_index: 2,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        content: 'Updated configuration and prepared verification.',
+        tool_calls: [
+          { name: 'edit_file', args: { Path: absFile } },
+          { name: 'run_command', args: { CommandLine: `cd ${absWt} && echo ok` } },
+        ],
+      },
+      { step_index: 3, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '改为备用模式并继续验证' },
     ];
     fs.writeFileSync(tx, rows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
-    const scanned = scanHopTranscriptSignals('cid-neutral-1', tx, { startOffset: 0, isRootHop: true });
-    assert.deepEqual(scanned.kvAssertions.map((a) => ({ kind: a.kind, key: a.key, value: a.value })), [{ kind: 'kv', key: 'PORT', value: '8080' }]);
-    assert.equal(scanned.decisions[0].topicKey, 'kv:port');
-    assert.equal(scanned.decisions[1].topicKey, '');
+    const scanned = scanTailHandoffSignals(tx);
+    assert.deepEqual(scanned.lastSubstantiveUser, { stepIdx: 3, text: '改为备用模式并继续验证' });
+    assert.deepEqual(scanned.lastSubstantiveAssistant, { stepIdx: 2, text: 'Updated configuration and prepared verification.' });
+    assert.deepEqual(scanned.observedPaths, [absFile, absWt]);
+    assert.equal('decisions' in scanned, false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

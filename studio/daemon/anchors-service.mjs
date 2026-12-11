@@ -351,18 +351,9 @@ function buildFastPendingV4Preview(cid, paths, { cached, gitRoots, handoffLineag
       hopIndex,
       hopCount,
       rootGoal: rootGoalRaw.length > 140 ? `${rootGoalRaw.slice(0, 139)}…` : rootGoalRaw,
-      milestoneDone: 0,
-      milestoneTotal: 0,
-      activeMilestone: '',
-      guardrailCount: 0,
-      tombstoneCount: 0,
-      pinnedTargetCount: 0,
       artifactCount: 0,
       phase,
       hasUserEdits: Boolean(revision > 0 || (validV4 && diskDoc.userGoalOverride)),
-      currentState: '',
-      distillStatus: 'local',
-      distilledAtMs: 0,
       v4ItemCount: v4Items.length,
       vetoCount,
       deadEndCount,
@@ -421,9 +412,7 @@ export function getAnchorsStatus(payload = {}, opts = {}) {
     : [];
   const legacyAnchorsFile = canonicalRepo ? inspectLegacyLocalAnchorsFile(canonicalRepo) : '';
   const handoffLineage = cid ? resolveHandoffLineageForCid(cid, opts) : null;
-  const hasStoredCharter = Boolean(
-    cid && hasStoredCharterForCid(cid, paths, { gitRoots, lineage: handoffLineage, opts })
-  );
+  const hasStoredCharter = Boolean(cid && hasStoredCharterForCid(cid, paths, { gitRoots }));
   const hasV4Signal = Boolean(
     cid && (hasV4ArtifactForCid(cid, paths) || convState.lastAnchorRecordEpoch >= 0)
   );

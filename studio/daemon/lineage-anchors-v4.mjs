@@ -9,17 +9,91 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { HOME, readJsonOrFallback, writeAtomicUtf8 } from '../../core/daemon/env.mjs';
-import { sha1Short } from '../../core/shared/anchor-paths.mjs';
+import { CASE_INSENSITIVE_FS, sha1Short } from '../../core/shared/anchor-paths.mjs';
 import { findGitRootsNoSpawn, resolveGitWorktreeRootFromPath } from '../../core/shared/git-paths.mjs';
 import { getSafeCid, parseProtoFields, readUtf8 } from '../../core/shared/proto-wire.mjs';
 import { redactSensitiveText } from '../../core/shared/redact.mjs';
 import { withReadOnlyDb } from '../../core/shared/sqlite.mjs';
 import { parseTranscriptLine, transcriptPaths } from '../../core/shared/transcript.mjs';
-import {
-  LINEAGE_V4_DIR_NAME, computeTextTokenSet, normalizeCharterInlineText,
-  normalizeWorktreePathForStorage, resolveCharterStorageContext,
-} from './charter-evidence.mjs';
-import { unwrapHandoffUserRequestLines } from './handoff-transcript.mjs';
+import { sanitizeUntrustedSummaryBlock, unwrapHandoffUserRequestLines } from './handoff-transcript.mjs';
+
+export const LINEAGE_V4_DIR_NAME = 'lineage-v4';
+export const CHARTER_SCHEMA_VERSION = 4;
+
+const realpathNative = fs.realpathSync.native || fs.realpathSync;
+
+export function normalizeWorktreePathForStorage(rawPath) {
+  const trimmed = typeof rawPath === 'string' ? rawPath.trim() : '';
+  if (!trimmed) return '';
+  let resolved = path.resolve(trimmed);
+  try {
+    if (fs.existsSync(resolved)) resolved = realpathNative(resolved);
+  } catch {}
+  let norm = resolved.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!norm && resolved.startsWith('/')) norm = '/';
+  if (CASE_INSENSITIVE_FS) norm = norm.toLowerCase();
+  return norm;
+}
+
+export function buildLineageStorageKey(rawCid, worktreePath = '') {
+  const cid = getSafeCid(rawCid);
+  if (!cid) return '';
+  const normWt = normalizeWorktreePathForStorage(worktreePath);
+  return `${cid}--${normWt ? sha1Short(normWt) : 'none'}`;
+}
+
+export function getLineageV4FilePath(stateDir, storageKey) {
+  return path.join(stateDir, LINEAGE_V4_DIR_NAME, `${storageKey}.json`);
+}
+
+export function resolveCharterWorktreePath(cid, paths, { gitRoots = null, worktreePath = '' } = {}) {
+  if (typeof worktreePath === 'string' && worktreePath.trim()) return worktreePath.trim();
+  const convWt = cid && paths?.stateDir
+    ? readJsonOrFallback(path.join(paths.stateDir, 'conv-worktrees', `${cid}.json`), null)
+    : null;
+  if (typeof convWt?.worktreePath === 'string' && convWt.worktreePath.trim()) return convWt.worktreePath.trim();
+  if (typeof gitRoots?.topLevel === 'string' && gitRoots.topLevel.trim()) return gitRoots.topLevel.trim();
+  if (typeof gitRoots?.mainRoot === 'string' && gitRoots.mainRoot.trim()) return gitRoots.mainRoot.trim();
+  if (typeof convWt?.repoRoot === 'string' && convWt.repoRoot.trim()) return convWt.repoRoot.trim();
+  if (typeof convWt?.mainRoot === 'string' && convWt.mainRoot.trim()) return convWt.mainRoot.trim();
+  return '';
+}
+
+export function resolveCharterStorageContext(cidRaw, paths, { gitRoots = null, worktreePath = '' } = {}) {
+  const cid = getSafeCid(cidRaw);
+  if (!cid || !paths?.stateDir) {
+    return { cid: cid || '', worktreePath: '', storageKey: '', charterFile: '' };
+  }
+  const normWt = normalizeWorktreePathForStorage(resolveCharterWorktreePath(cid, paths, { gitRoots, worktreePath }));
+  const storageKey = buildLineageStorageKey(cid, normWt);
+  return { cid, worktreePath: normWt, storageKey, charterFile: getLineageV4FilePath(paths.stateDir, storageKey) };
+}
+
+export function normalizeCharterInlineText(raw, maxLen = 200) {
+  return sanitizeUntrustedSummaryBlock(redactSensitiveText(String(raw || '')), maxLen)
+    .replace(/\r?\n+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function computeTextTokenSet(rawText) {
+  const tokens = new Set();
+  const s = String(rawText || '')
+    .toLowerCase()
+    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, ' ')
+    .replace(/\[chat\]/gi, ' ');
+  if (!s.trim()) return tokens;
+  const asciiMatches = s.match(/[a-z0-9]{2,}/g);
+  if (asciiMatches) for (const tok of asciiMatches) tokens.add(tok);
+  const cjkRuns = s.match(/[\u4e00-\u9fff]+/g);
+  if (cjkRuns) {
+    for (const run of cjkRuns) {
+      if (run.length === 1) tokens.add(run);
+      else for (let i = 0; i < run.length - 1; i += 1) tokens.add(run.slice(i, i + 2));
+    }
+  }
+  return tokens;
+}
 
 export const V4_ANCHOR_KINDS = Object.freeze(['user_veto', 'verified_dead_end', 'quant_anchor']);
 export const REPO_PITFALL_TTL_MS = 72 * 3600 * 1000;

@@ -5,6 +5,7 @@ import test from 'node:test';
 import { build, transformSync } from 'esbuild';
 import { buildHookCore } from '../studio/build-hooks.mjs';
 import * as protocol from '../remote/shared/protocol.mjs';
+import { STATE_REGISTRY } from '../studio/daemon/state-gc.mjs';
 import {
   COMPAT_SHIMS,
   RPC_CONTRACT,
@@ -315,5 +316,15 @@ test('Compat-Expiry Invariant: every compatibility shim declares a future SemVer
     const rpcShim = COMPAT_SHIMS.find((s) => s.id === 'rpc-legacy-boundary-aliases');
     assert.ok(rpcShim, 'RPC_CONTRACT contains legacy aliases without a tracked rpc-legacy-boundary-aliases COMPAT_SHIMS entry');
     assert.equal(rpcShim.removeIn, RPC_LEGACY_ALIAS_REMOVE_IN, 'rpc-legacy-boundary-aliases removeIn must match RPC_LEGACY_ALIAS_REMOVE_IN');
+  }
+
+  assert.ok(Array.isArray(STATE_REGISTRY), 'STATE_REGISTRY must be an array');
+  for (const entry of STATE_REGISTRY) {
+    if (!entry || typeof entry !== 'object' || !('removeIn' in entry) || entry.removeIn === undefined) continue;
+    const removeTuple = parseTuple(entry.removeIn, strictRe, `STATE_REGISTRY[${entry.name}].removeIn`);
+    assert.ok(
+      compareTuple(removeTuple, currentTuple) > 0,
+      `Transitional STATE_REGISTRY entry '${entry.name}' expired (removeIn=${entry.removeIn} <= package.json=${pkgVersion}). Retire or remove it in studio/daemon/state-gc.mjs (${entry.owner}).`
+    );
   }
 });

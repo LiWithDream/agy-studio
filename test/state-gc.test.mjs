@@ -52,13 +52,13 @@ test('STATE_REGISTRY has unique names, existing owners, valid metadata, and zero
   assert.equal(byName.get('ui-prefs.json')?.status, 'active');
   assert.equal(byName.get('ui-prefs.json')?.removeIn, '2.7.0');
   assert.equal(byName.get('opus-gate-state.json')?.status, 'retired');
-  assert.equal(byName.get('lineage-charter')?.status, 'active');
-  assert.equal(byName.get('lineage-charter')?.removeIn, '2.7.0');
+  assert.equal(byName.get('lineage-charter')?.status, 'retired');
+  assert.equal(byName.get('lineage-charter')?.removeIn, undefined);
 });
 
 test('archives retired entries reversibly into .archive/<YYYY-MM-DD>/ while leaving all active entries untouched', () => {
   withTempStateDir((stateDir) => {
-    // Seed every active entry from STATE_REGISTRY (including transitional read-only lineage-charter/)
+    // Seed every active entry from STATE_REGISTRY (lineage-v4/, ui-prefs.json, handoff-lineage.json, base/, local-saves/, receipt-locks/, etc.)
     const activeEntries = STATE_REGISTRY.filter((e) => e.status === 'active');
     for (const item of activeEntries) {
       const target = path.join(stateDir, item.name);
@@ -69,13 +69,13 @@ test('archives retired entries reversibly into .archive/<YYYY-MM-DD>/ while leav
         fs.writeFileSync(target, `active:${item.name}`, 'utf8');
       }
     }
+
+    // Seed retired entries: opus-gate-state.json and lineage-charter/ (with nested files)
+    const retiredFilePayload = JSON.stringify({ legacyState: true, count: 42 });
+    fs.writeFileSync(path.join(stateDir, 'opus-gate-state.json'), retiredFilePayload, 'utf8');
     fs.mkdirSync(path.join(stateDir, 'lineage-charter', 'nested'), { recursive: true });
     fs.writeFileSync(path.join(stateDir, 'lineage-charter', 'cid-1.json'), '{"schema":1}', 'utf8');
     fs.writeFileSync(path.join(stateDir, 'lineage-charter', 'nested', 'note.txt'), 'preserved', 'utf8');
-
-    // Seed retired entries
-    const retiredFilePayload = JSON.stringify({ legacyState: true, count: 42 });
-    fs.writeFileSync(path.join(stateDir, 'opus-gate-state.json'), retiredFilePayload, 'utf8');
 
     const res = runReversibleStartupStateGc({ stateDir, now: FIXED_NOW });
     assert.equal(res.ok, true);
@@ -83,26 +83,26 @@ test('archives retired entries reversibly into .archive/<YYYY-MM-DD>/ while leav
     assert.deepEqual(res.errors, []);
     assert.deepEqual(
       res.archived.map((e) => e.name),
-      ['opus-gate-state.json']
+      ['opus-gate-state.json', 'lineage-charter']
     );
 
     // Retired entries moved out of top-level stateDir into .archive/<YYYY-MM-DD>/ with full contents intact
     assert.equal(fs.existsSync(path.join(stateDir, 'opus-gate-state.json')), false);
+    assert.equal(fs.existsSync(path.join(stateDir, 'lineage-charter')), false);
     const archivedFile = path.join(stateDir, '.archive', FIXED_DAY, 'opus-gate-state.json');
     assert.equal(fs.readFileSync(archivedFile, 'utf8'), retiredFilePayload);
-
-    // Transitional lineage-charter/ stays untouched for read-only legacy v1 adapter
-    assert.equal(fs.readFileSync(path.join(stateDir, 'lineage-charter', 'cid-1.json'), 'utf8'), '{"schema":1}');
-    assert.equal(fs.readFileSync(path.join(stateDir, 'lineage-charter', 'nested', 'note.txt'), 'utf8'), 'preserved');
+    const archivedCharterDir = path.join(stateDir, '.archive', FIXED_DAY, 'lineage-charter');
+    assert.equal(fs.readFileSync(path.join(archivedCharterDir, 'cid-1.json'), 'utf8'), '{"schema":1}');
+    assert.equal(fs.readFileSync(path.join(archivedCharterDir, 'nested', 'note.txt'), 'utf8'), 'preserved');
 
     // Manifest written atomically
     const manifestPath = path.join(stateDir, '.archive', 'manifest.json');
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     assert.equal(manifest.schema, 1);
-    assert.equal(manifest.entries.length, 1);
+    assert.equal(manifest.entries.length, 2);
     assert.deepEqual(
       manifest.entries.map((e) => e.name),
-      ['opus-gate-state.json']
+      ['opus-gate-state.json', 'lineage-charter']
     );
 
     // Every single active entry remains 100% untouched
@@ -249,46 +249,91 @@ test('fails soft on EACCES and supports EXDEV fallback copy+rm without data loss
   });
 });
 
-test('two consecutive GC boots archive opus-gate-state.json, stay 0-write on boot 2, and preserve legacy v1 lineage-charter for getAnchorsStatus', () => {
+test('two consecutive GC boots archive opus-gate-state.json and lineage-charter/, stay 0-write on boot 2, and preserve v4 getAnchorsStatus', () => {
   withTempStateDir((rootDir) => {
     const stateDir = path.join(rootDir, 'anti-claude');
     const brainDir = path.join(rootDir, 'brain');
     const conversationsDir = path.join(rootDir, 'conversations');
     const legacyCid = 'legacy-v1-conv-2026';
-    const legacyGoal = 'Preserve legacy v1 conversation goal across startup GC';
+    const v4Cid = 'active-v4-conv-2026';
+    const v4Goal = 'Preserve active v4 session state across startup GC';
 
-    fs.mkdirSync(path.join(stateDir, 'lineage-charter'), { recursive: true });
+    fs.mkdirSync(path.join(stateDir, 'lineage-charter', 'nested'), { recursive: true });
+    fs.mkdirSync(path.join(stateDir, 'lineage-v4'), { recursive: true });
+    fs.mkdirSync(path.join(stateDir, 'base'), { recursive: true });
+    fs.mkdirSync(path.join(stateDir, 'local-saves'), { recursive: true });
+    fs.mkdirSync(path.join(stateDir, 'receipt-locks'), { recursive: true });
     fs.mkdirSync(brainDir, { recursive: true });
     fs.mkdirSync(conversationsDir, { recursive: true });
 
+    // Seed retired entries
     const retiredPayload = JSON.stringify({ legacyGate: true, round: 3 });
     fs.writeFileSync(path.join(stateDir, 'opus-gate-state.json'), retiredPayload, 'utf8');
-
-    const legacyDoc = {
-      schema: 1,
-      rootCid: legacyCid,
-      rootUserGoal: legacyGoal,
-      userGoalOverride: legacyGoal,
-      guardrails: [{ id: 'grd:legacy-1', text: 'Do not archive active migration sources' }],
-      updatedAtMs: FIXED_NOW,
-    };
+    const legacyDoc = { schema: 1, rootCid: legacyCid, rootUserGoal: 'Retired v1 goal', updatedAtMs: FIXED_NOW };
     const legacyPath = path.join(stateDir, 'lineage-charter', `${legacyCid}.json`);
     fs.writeFileSync(legacyPath, JSON.stringify(legacyDoc, null, 2), 'utf8');
+    fs.writeFileSync(path.join(stateDir, 'lineage-charter', 'nested', 'note.txt'), 'archived-reversibly', 'utf8');
 
-    // (a) Boot 1 archives retired opus-gate-state.json and preserves transitional lineage-charter/
+    // Seed active entries (including lineage-v4/, ui-prefs.json, handoff-lineage.json, base/, local-saves/, receipt-locks/)
+    fs.writeFileSync(path.join(stateDir, 'ui-prefs.json'), '{"legacyUi":true}', 'utf8');
+    fs.writeFileSync(path.join(stateDir, 'handoff-lineage.json'), '{"schema":1,"edges":[]}', 'utf8');
+    fs.writeFileSync(path.join(stateDir, 'base', 'keep.txt'), 'base-ok', 'utf8');
+    fs.writeFileSync(path.join(stateDir, 'local-saves', 'keep.txt'), 'saves-ok', 'utf8');
+    fs.writeFileSync(path.join(stateDir, 'receipt-locks', 'keep.txt'), 'locks-ok', 'utf8');
+    const v4File = path.join(stateDir, 'lineage-v4', `${v4Cid}--none.json`);
+    const v4Doc = {
+      schema: 4,
+      storageKey: `${v4Cid}--none`,
+      cid: v4Cid,
+      rootCid: v4Cid,
+      tipCid: v4Cid,
+      version: 1,
+      revision: 0,
+      rootUserGoal: v4Goal,
+      v4Items: [
+        {
+          id: 'v4:user_veto:gc-1',
+          kind: 'user_veto',
+          scope: 'session',
+          source: 'anchor_record',
+          cid: v4Cid,
+          statement: 'Never archive active lineage-v4 state',
+          evidenceRef: 'turn#1',
+          createdAtMs: FIXED_NOW,
+        },
+      ],
+      updatedAtMs: FIXED_NOW,
+    };
+    fs.writeFileSync(v4File, JSON.stringify(v4Doc, null, 2), 'utf8');
+
+    // (a) Boot 1 reversibly archives BOTH opus-gate-state.json AND lineage-charter/ while leaving active entries untouched
     const boot1 = runReversibleStartupStateGc({ stateDir, now: FIXED_NOW });
     assert.equal(boot1.ok, true);
     assert.deepEqual(boot1.errors, []);
     assert.deepEqual(
       boot1.archived.map((e) => e.name),
-      ['opus-gate-state.json']
+      ['opus-gate-state.json', 'lineage-charter']
     );
     assert.equal(fs.existsSync(path.join(stateDir, 'opus-gate-state.json')), false);
+    assert.equal(fs.existsSync(path.join(stateDir, 'lineage-charter')), false);
     assert.equal(
       fs.readFileSync(path.join(stateDir, '.archive', FIXED_DAY, 'opus-gate-state.json'), 'utf8'),
       retiredPayload
     );
-    assert.equal(fs.existsSync(legacyPath), true, 'legacy lineage-charter/<cid>.json must survive boot 1 GC');
+    assert.deepEqual(
+      JSON.parse(fs.readFileSync(path.join(stateDir, '.archive', FIXED_DAY, 'lineage-charter', `${legacyCid}.json`), 'utf8')),
+      legacyDoc
+    );
+    assert.equal(
+      fs.readFileSync(path.join(stateDir, '.archive', FIXED_DAY, 'lineage-charter', 'nested', 'note.txt'), 'utf8'),
+      'archived-reversibly'
+    );
+    assert.equal(fs.existsSync(v4File), true, 'active lineage-v4/<cid>--none.json must survive boot 1 GC');
+    assert.equal(fs.readFileSync(path.join(stateDir, 'ui-prefs.json'), 'utf8'), '{"legacyUi":true}');
+    assert.equal(fs.readFileSync(path.join(stateDir, 'handoff-lineage.json'), 'utf8'), '{"schema":1,"edges":[]}');
+    assert.equal(fs.readFileSync(path.join(stateDir, 'base', 'keep.txt'), 'utf8'), 'base-ok');
+    assert.equal(fs.readFileSync(path.join(stateDir, 'local-saves', 'keep.txt'), 'utf8'), 'saves-ok');
+    assert.equal(fs.readFileSync(path.join(stateDir, 'receipt-locks', 'keep.txt'), 'utf8'), 'locks-ok');
 
     // (b) Boot 2 archives nothing and performs zero filesystem writes
     const boot2Writes = [];
@@ -307,30 +352,36 @@ test('two consecutive GC boots archive opus-gate-state.json, stay 0-write on boo
     assert.deepEqual(boot2.archived, []);
     assert.deepEqual(boot2.errors, []);
     assert.deepEqual(boot2Writes, []);
-    assert.equal(fs.existsSync(legacyPath), true, 'legacy lineage-charter/<cid>.json must survive boot 2 GC');
+    assert.equal(fs.existsSync(v4File), true, 'active lineage-v4/<cid>--none.json must survive boot 2 GC');
 
-    // (c) getAnchorsStatus succeeds with valid v4 result without losing the legacy conversation
+    // (c) getAnchorsStatus returns cleanly for v4 sessions (and fails soft for archived v1 cid) after lineage-charter/ is archived
     const coldStatus = getAnchorsStatus(
-      { cascadeId: legacyCid },
+      { cascadeId: v4Cid },
       { antigravityDir: rootDir, stateDir, brainDir, conversationsDir, persist: false }
     );
     assert.equal(coldStatus.ok, true);
-    assert.equal(coldStatus.cascadeId, legacyCid);
-    assert.ok(coldStatus.charterSummary, 'cold getAnchorsStatus must still recognize legacy v1-only conversation');
+    assert.equal(coldStatus.cascadeId, v4Cid);
+    assert.ok(coldStatus.charterSummary, 'cold getAnchorsStatus must recognize active v4 session');
     assert.equal(coldStatus.charterSummary.schema, 4);
-    assert.equal(coldStatus.charterSummary.rootCid, legacyCid);
+    assert.equal(coldStatus.charterSummary.rootCid, v4Cid);
 
     const syncedStatus = getAnchorsStatus(
-      { cascadeId: legacyCid },
+      { cascadeId: v4Cid },
       { antigravityDir: rootDir, stateDir, brainDir, conversationsDir, syncImmediate: true }
     );
     assert.equal(syncedStatus.ok, true);
     assert.ok(syncedStatus.charterSummary);
     assert.equal(syncedStatus.charterSummary.schema, 4);
-    assert.equal(syncedStatus.charterSummary.rootCid, legacyCid);
-    assert.equal(syncedStatus.charterSummary.rootGoal, legacyGoal);
-    const v4File = path.join(stateDir, 'lineage-v4', `${legacyCid}--none.json`);
-    assert.equal(fs.existsSync(v4File), true, 'v1 legacy charter should adopt cleanly into lineage-v4/');
-    assert.equal(JSON.parse(fs.readFileSync(v4File, 'utf8')).schema, 4);
+    assert.equal(syncedStatus.charterSummary.rootCid, v4Cid);
+    assert.equal(syncedStatus.charterSummary.rootGoal, v4Goal);
+    assert.equal(syncedStatus.charterSummary.v4ItemCount, 1);
+
+    const archivedLegacyStatus = getAnchorsStatus(
+      { cascadeId: legacyCid },
+      { antigravityDir: rootDir, stateDir, brainDir, conversationsDir, persist: false }
+    );
+    assert.equal(archivedLegacyStatus.ok, true);
+    assert.equal(archivedLegacyStatus.charterSummary, null);
+    assert.equal(fs.existsSync(path.join(stateDir, 'lineage-charter')), false);
   });
 });

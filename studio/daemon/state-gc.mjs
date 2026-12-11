@@ -22,8 +22,6 @@ export const STATE_REGISTRY = Object.freeze([
   def('local-saves', 'dir', 'core/install/paths.mjs', 'local-saves@1'),
   def('handoff-lineage.json', 'file', 'studio/daemon/handoff-lineage.mjs', 'handoff-lineage@1'),
   def('lineage-v4', 'dir', 'studio/daemon/lineage-charter.mjs', 'lineage-charter@4'),
-  // Transitional read-only v1 migration source — skipped by boot GC while charter-evidence.mjs legacy adapter exists
-  def('lineage-charter', 'dir', 'studio/daemon/lineage-charter.mjs', 'lineage-charter@1', 'active', '2.7.0'),
   def('opus-gate-data', 'dir', 'studio/daemon/opus-gate-service.mjs', 'opus-gate-data@1'),
   def('opus-gate-proposals', 'dir', 'studio/daemon/opus-gate-service.mjs', 'opus-gate-proposals@1'),
   def('anchors-data', 'dir', 'studio/daemon/anchors-service.mjs', 'anchors-data@1'),
@@ -53,6 +51,7 @@ export const STATE_REGISTRY = Object.freeze([
 
   // Retired entries (reversibly archived into .archive/<YYYY-MM-DD>/ on daemon boot)
   def('opus-gate-state.json', 'file', 'studio/daemon/opus-gate-service.mjs', 'opus-gate-state@legacy', 'retired'),
+  def('lineage-charter', 'dir', 'studio/daemon/lineage-charter.mjs', 'lineage-charter@1', 'retired'),
 ]);
 
 const RETIRED_ENTRIES = Object.freeze(STATE_REGISTRY.filter((item) => item.status === 'retired'));

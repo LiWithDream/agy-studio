@@ -12,11 +12,11 @@
 - Getting Started & Install: `/guide/getting-started` (`/zh/guide/getting-started`)
 - Topbar Verify & Land, Collision Radar & Evidence Receipts: `/workflows/verify-and-land`
 - Per-Chat Worktrees, Repository Guardrails & `.agents/locks.json`: `/projects/worktrees-and-governance`
-- Parallel Subagents (`maga-fleet`) & `/boost` Escalation: `/workflows/parallel-subagents`
-- Autonomy Profiles (`Solo`/`Guarded`/`Fleet`), Silent Resume, Auto-Compact & Opus/Carbon/Plan Review Gates: `/workflows/autonomy-and-gates`
-- Long-Session Relay (`Lineage Charter v2`, `G >= 2`, `Doc-Drift`) & Cross-Session `Learn` Pack (`Distill`): `/workflows/lineage-and-learn`
+- Parallel Subagents (`maga-fleet`, `300k`/`420k` Relay Handoff, AC Verifier & Observed-Done Probes): `/workflows/parallel-subagents`
+- Autonomy Profiles (`Solo`/`Guarded`/`Fleet`), Silent Resume, Auto-Compact (EOS Leak Guard & Token Cap) & 2-Reviewer (`Opus High | Codex`) Review Gates: `/workflows/autonomy-and-gates`
+- Lineage Working Memory v4 (`anchor_record` MCP, Post-Compaction Re-Anchor, 72h Repo Pitfall Radar), Workspace Hygiene v2 & Cross-Session `Learn` Pack (`Distill`): `/workflows/lineage-and-learn`
 - Remote Control (Loopback Gateway `127.0.0.1:18791`, PWA, Native Android Watcher, Reverse Proxy, File Transfer, Companion RPC): `/remote/remote-control`
-- Desktop Cockpit (Step Plan Bar, Tool Auto-Collapse, 2-Row Dock, Sidebar, Windows Lite Mode & Context/Dual-Pool Quotas): `/cockpit/overview-and-dock`
+- Desktop Cockpit (Appearance Studio, 3-Pool Quotas, Step Plan Bar, Tool Auto-Collapse, 2-Row Dock, Sidebar & Windows Lite Mode): `/cockpit/overview-and-dock`
 - Managed Plugins Matrix (`maga-opus-gate`, `maga-auto-compact`, `maga-git-workflow`, `maga-anchors`, `maga-fleet`, optional `maga-fast-io` and `maga-codex`): `/reference/managed-plugins`
 - CLI Commands, Shortcuts & Studio Prefs Schema: `/reference/cli-shortcuts-and-prefs`
 - Architecture Boundaries, Known Limitations, Host-Drift Safe-Mode & Troubleshooting: `/reference/architecture-and-troubleshooting`

@@ -34,7 +34,7 @@ export default defineConfig({
               { text: 'Verify & Land', link: '/workflows/verify-and-land' },
               { text: 'Parallel Subagents', link: '/workflows/parallel-subagents' },
               { text: 'Autonomy & Review Gates', link: '/workflows/autonomy-and-gates' },
-              { text: 'Lineage Charter & Learn', link: '/workflows/lineage-and-learn' },
+              { text: 'Working Memory & Hygiene', link: '/workflows/lineage-and-learn' },
             ],
           },
           { text: 'Projects', link: '/projects/worktrees-and-governance', activeMatch: '/projects/' },
@@ -43,7 +43,7 @@ export default defineConfig({
             text: 'Reference',
             activeMatch: '/reference/',
             items: [
-              { text: 'Managed Plugins (6)', link: '/reference/managed-plugins' },
+              { text: 'Managed Plugins (7)', link: '/reference/managed-plugins' },
               { text: 'CLI, Shortcuts & Prefs', link: '/reference/cli-shortcuts-and-prefs' },
               { text: 'Architecture & Troubleshooting', link: '/reference/architecture-and-troubleshooting' },
             ],
@@ -60,7 +60,7 @@ export default defineConfig({
           {
             text: 'Desktop Cockpit',
             items: [
-              { text: 'Overview, Quotas, Step Dock & Sidebar', link: '/cockpit/overview-and-dock' },
+              { text: 'Overview, Appearance Studio, Quotas & Dock', link: '/cockpit/overview-and-dock' },
             ],
           },
           {
@@ -69,7 +69,7 @@ export default defineConfig({
               { text: 'Topbar Verify & Land + Receipts', link: '/workflows/verify-and-land' },
               { text: 'maga-fleet Subagents', link: '/workflows/parallel-subagents' },
               { text: 'Autonomy, Auto-Compact & Review Gates', link: '/workflows/autonomy-and-gates' },
-              { text: 'Lineage Charter v2 & Rule Distillation', link: '/workflows/lineage-and-learn' },
+              { text: 'Working Memory v4, Hygiene & Learn', link: '/workflows/lineage-and-learn' },
             ],
           },
           {
@@ -117,7 +117,7 @@ export default defineConfig({
               { text: '顶栏核验与合入', link: '/zh/workflows/verify-and-land' },
               { text: '并行子代理', link: '/zh/workflows/parallel-subagents' },
               { text: '自治、压缩与审查门禁', link: '/zh/workflows/autonomy-and-gates' },
-              { text: '长会话接力与经验提炼', link: '/zh/workflows/lineage-and-learn' },
+              { text: '工作记忆、工作区整理与提炼', link: '/zh/workflows/lineage-and-learn' },
             ],
           },
           { text: '项目与隔离', link: '/zh/projects/worktrees-and-governance', activeMatch: '/zh/projects/' },
@@ -126,7 +126,7 @@ export default defineConfig({
             text: '插件与参考',
             activeMatch: '/zh/reference/',
             items: [
-              { text: '6 个受管插件矩阵', link: '/zh/reference/managed-plugins' },
+              { text: '7 个受管插件矩阵', link: '/zh/reference/managed-plugins' },
               { text: 'CLI、快捷键与配置项', link: '/zh/reference/cli-shortcuts-and-prefs' },
               { text: '架构边界与故障排查', link: '/zh/reference/architecture-and-troubleshooting' },
             ],
@@ -143,7 +143,7 @@ export default defineConfig({
           {
             text: '桌面界面',
             items: [
-              { text: '概览、双池额度、步骤条与侧栏', link: '/zh/cockpit/overview-and-dock' },
+              { text: '概览、外观工坊、三池额度与底栏', link: '/zh/cockpit/overview-and-dock' },
             ],
           },
           {
@@ -152,7 +152,7 @@ export default defineConfig({
               { text: '顶栏核验合入与碰撞雷达', link: '/zh/workflows/verify-and-land' },
               { text: '并行子代理与升级', link: '/zh/workflows/parallel-subagents' },
               { text: '自治档位、趁热压缩与审查门禁', link: '/zh/workflows/autonomy-and-gates' },
-              { text: '长会话接力与经验提炼', link: '/zh/workflows/lineage-and-learn' },
+              { text: '工作记忆、工作区整理与提炼', link: '/zh/workflows/lineage-and-learn' },
             ],
           },
           {
@@ -165,7 +165,7 @@ export default defineConfig({
           {
             text: '参考与运维',
             items: [
-              { text: '6 个内置受管插件矩阵', link: '/zh/reference/managed-plugins' },
+              { text: '7 个受管插件矩阵', link: '/zh/reference/managed-plugins' },
               { text: 'CLI、快捷键与配置项参考', link: '/zh/reference/cli-shortcuts-and-prefs' },
               { text: '架构边界、已知限制与排障', link: '/zh/reference/architecture-and-troubleshooting' },
             ],

@@ -3,7 +3,7 @@
 ## 运行时边界（管什么 / 不碰什么）
 
 - **仅管理的路径**：
-  - `~/.gemini/antigravity/anti-claude/`（编译产物、配置项、本地统计缓存、Lineage 档案与仓库策略）
+  - `~/.gemini/antigravity/anti-claude/`（编译产物、配置项、本地统计缓存、`lineage-v4/` 工作记忆、`wallpapers/` 自定义壁纸与仓库策略）
   - 用户级后台守护进程（macOS LaunchAgent `com.antigravity.anti-claude.daemon.plist` / Windows 计划任务 `AGYStudioDaemon`）
   - `~/.gemini/config/plugins/` 下的受管插件（5 个默认，以及可选的 `maga-fast-io` 和 `maga-codex`）
 - **严格只读与零改动**：

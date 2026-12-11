@@ -28,12 +28,12 @@ features:
     details: Bind each chat to its own Git worktree, and choose the Git workflow policy for each repository.
     link: /projects/worktrees-and-governance
     linkText: Worktrees & Rules
-  - title: Parallel Subagents
-    details: Delegate to read-only scouts, workers with disjoint file scopes, runners, and independent verifiers.
+  - title: Parallel Subagents & Review Gates
+    details: Delegate to flash scouts plus inherited workers, runners, and AC verifiers, backed by two-stage 300k/420k relay handoffs and 2-reviewer Opus High | Codex gates.
     link: /workflows/parallel-subagents
     linkText: Parallel Subagents
-  - title: Continuity & Mobile Approvals
-    details: Resume dropped runs, compact on a warm prompt cache, pin goals across compactions, and approve blocked prompts from a loopback PWA or Android app.
+  - title: Working Memory, Appearance & Mobile
+    details: Re-anchor verified facts across compactions, keep repos tidy with Workspace Hygiene, customize Desktop Appearance Studio, and approve prompts over PWA or Android.
     link: /remote/remote-control
     linkText: Remote Control
 ---

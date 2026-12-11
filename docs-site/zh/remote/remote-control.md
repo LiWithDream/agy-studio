@@ -20,7 +20,7 @@ node studio/cli.mjs remote devices
 node studio/cli.mjs remote revoke <device-id>
 ```
 
-PWA 端内置 6 套明暗主题、多级分类设置弹窗（支持定制底部 `context / tok/s / quota` 指标）、实时同步桌面端项目与排序模式、向后 4 页回溯恢复步骤计划条，以及 **远程浏览目录创建项目**（`fs.listDirs` / `project.create`）与带票据鉴权的 **沙箱文件上传/下载**（支持拍照、相册与文件三合一入口）。
+PWA 端内置 6 套明暗主题、纯 DOM 原生 MathML 数学公式渲染、可逆 EOS 泄漏隔离条、三池额度显示（Gemini / Claude 及可选 Codex）、多级分类设置弹窗（支持定制底部 `context / tok/s / quota` 指标）、实时同步桌面端项目与排序模式、向后 4 页回溯恢复步骤计划条，以及 **远程浏览目录创建项目**（`fs.listDirs` / `project.create`）与带票据鉴权的 **沙箱文件上传/下载**（支持拍照、相册与文件三合一入口）。
 
 ---
 
@@ -44,7 +44,7 @@ npm run build:android
 严禁在无边界鉴权的情况下把本地端口直接暴露到公网。推荐以下三种安全接入方式：
 
 - **Tailscale Serve**：通过 `tailscale serve --bg 18791` 走私人内网 HTTPS，仅限个人设备访问。
-- **Cloudflare Tunnel + Access**：将域名隧道指向 `http://127.0.0.1:18791` 并在入口挂 Cloudflare Access 身份策略；Android 端内置 OAuth 鉴权回调已做好协议隔离。
+- **Cloudflare Tunnel + Access**：将域名隧道指向 `http://127.0.0.1:18791` 并在入口挂 Cloudflare Access 身份策略；内置有界 `cloudflared` 自愈看门狗可在断网或睡眠唤醒后自动恢复隧道，Android 端内置 OAuth 鉴权回调已做好协议隔离。
 - **自有 Lucky / Nginx HTTPS 反代（`trusted-proxy` 模式）**：前置开启基础认证或鉴权插件后反代至 `127.0.0.1:18791`，并透传 WebSocket 头：
 
 ```nginx

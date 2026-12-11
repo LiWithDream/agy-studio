@@ -13,7 +13,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { readJsonOrFallback, writeAtomicUtf8 } from '../../core/daemon/env.mjs';
-import { resolveGitWorktreeRootFromPath } from '../../core/shared/git-paths.mjs';
+import { findGitRootsNoSpawn, resolveGitWorktreeRootFromPath } from '../../core/shared/git-paths.mjs';
 import { getSafeCid } from '../../core/shared/proto-wire.mjs';
 import { redactSensitiveText } from '../../core/shared/redact.mjs';
 import { parseTranscriptLine, transcriptPaths } from '../../core/shared/transcript.mjs';
@@ -23,17 +23,23 @@ import { sanitizeUntrustedSummaryBlock, unwrapHandoffUserRequestLines } from './
 import {
   CHARTER_SCHEMA_VERSION,
   LINEAGE_V4_DIR_NAME,
+  MAX_PASSIVE_MILESTONES,
+  applyPerKindStorageQuotas,
   buildLineageStorageKey,
   buildWorkspaceTruthFast,
   dismissRepoPitfall,
   escortRepoPitfallsForChat,
+  extractPassiveMilestones,
   formatV4WorkingMemoryLines,
   getEscortReceiptsFilePath,
   getLineageV4FilePath,
   listActiveRepoPitfalls,
+  mergePassiveMilestones,
+  normalizeCharterInlineText,
   normalizeWorktreePathForStorage,
   publishPostCompactionReanchorPacket,
   readEscortReceipts,
+  reduceV4ItemsWithRevisions,
   resolveCharterStorageContext,
   syncRepoPitfalls,
   syncV4AnchorsForCharter,
@@ -49,7 +55,8 @@ export {
 } from './lineage-anchors-v4.mjs';
 
 const MAX_FORWARD_HOPS = 16;
-const MAX_DISMISSED_IDS = 64;
+const MAX_DISMISSED_IDS = 128;
+const MAX_DISMISSED_STATEMENTS = 24;
 const MAX_CHAIN_ARTIFACTS = 12;
 const CHARTER_PREVIEW_CACHE_MAX = 64;
 const HEAD_GOAL_SCAN_BYTES = 96 * 1024;
@@ -196,11 +203,40 @@ function computeSameCidSiblingStamp(stateDir, cidRaw, currentCharterFile = '') {
     .join(',');
 }
 
+function normalizeDismissedStatements(rawMap) {
+  if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) return {};
+  const entries = [];
+  for (const [k, v] of Object.entries(rawMap)) {
+    const id = typeof k === 'string' ? k.trim().slice(0, 120) : '';
+    const stmt = normalizeCharterInlineText(v, 240);
+    if (id && stmt && !id.startsWith('ms:')) entries.push([id, stmt]);
+  }
+  return Object.fromEntries(entries.slice(-MAX_DISMISSED_STATEMENTS));
+}
+
+function recordDismissedStatement(doc, item) {
+  if (!doc || !item || typeof item !== 'object') return;
+  const id = typeof item.id === 'string' ? item.id.trim().slice(0, 120) : '';
+  const stmt = normalizeCharterInlineText(item.statement, 240);
+  if (!id || !stmt || id.startsWith('ms:')) return;
+  const cur = doc.dismissedStatements && typeof doc.dismissedStatements === 'object' ? { ...doc.dismissedStatements } : {};
+  cur[id] = stmt;
+  doc.dismissedStatements = normalizeDismissedStatements(cur);
+}
+
+function itemMatchesAnyId(item, idSet) {
+  if (!item || typeof item !== 'object') return false;
+  if (typeof item.id === 'string' && idSet.has(item.id)) return true;
+  if (Array.isArray(item.supersededIds) && item.supersededIds.some((sid) => idSet.has(sid))) return true;
+  return false;
+}
+
 function normalizeStoredV4Doc(stored, { cid = '', rootCid = '', tipCid = '', storageKey = '', worktreePath = '' } = {}) {
   const valid = Boolean(stored && typeof stored === 'object' && stored.schema === CHARTER_SCHEMA_VERSION);
   const { list: dismissedIds, set: seenDismissed } = dedupeIds(valid ? stored.dismissedIds : []);
   const { list: resolvedIds, set: seenResolved } = dedupeIds(valid ? stored.resolvedIds : []);
-  const v4Items = (valid && Array.isArray(stored.v4Items) ? stored.v4Items : [])
+  const blocked = new Set([...seenDismissed, ...seenResolved]);
+  const rawV4Items = (valid && Array.isArray(stored.v4Items) ? stored.v4Items : [])
     .filter(
       (it) =>
         it &&
@@ -209,11 +245,16 @@ function normalizeStoredV4Doc(stored, { cid = '', rootCid = '', tipCid = '', sto
         it.id.trim() &&
         typeof it.kind === 'string' &&
         !isLearnPivotV4Item(it) &&
-        !seenDismissed.has(it.id) &&
-        !seenResolved.has(it.id)
+        !itemMatchesAnyId(it, blocked)
     )
-    .map((it) => ({ ...it }))
-    .slice(-24);
+    .map((it) => ({ ...it }));
+  const v4Items = applyPerKindStorageQuotas(rawV4Items);
+  const milestones = mergePassiveMilestones(
+    [],
+    valid && Array.isArray(stored.milestones) ? stored.milestones : [],
+    seenDismissed,
+    MAX_PASSIVE_MILESTONES
+  );
 
   return {
     schema: CHARTER_SCHEMA_VERSION,
@@ -222,13 +263,17 @@ function normalizeStoredV4Doc(stored, { cid = '', rootCid = '', tipCid = '', sto
     rootCid,
     tipCid: tipCid || (valid && typeof stored.tipCid === 'string' ? stored.tipCid : cid || rootCid),
     worktreePath: worktreePath || (valid && typeof stored.worktreePath === 'string' ? stored.worktreePath : ''),
+    verifiedRepoRoot: valid && typeof stored.verifiedRepoRoot === 'string' ? stored.verifiedRepoRoot : '',
     version: valid && Number.isFinite(Number(stored.version)) ? Math.max(0, Math.floor(Number(stored.version))) : 0,
     revision: valid && Number.isFinite(Number(stored.revision)) ? Math.max(0, Math.floor(Number(stored.revision))) : 0,
     rootUserGoal: valid && typeof stored.rootUserGoal === 'string' ? stored.rootUserGoal : '',
     userGoalOverride: valid && typeof stored.userGoalOverride === 'string' ? stored.userGoalOverride : '',
+    userGoalClearedAt: valid && Number(stored.userGoalClearedAt) > 0 ? Math.floor(Number(stored.userGoalClearedAt)) : 0,
     dismissedIds: dismissedIds.slice(-MAX_DISMISSED_IDS),
     resolvedIds: resolvedIds.slice(-MAX_DISMISSED_IDS),
+    dismissedStatements: valid ? normalizeDismissedStatements(stored.dismissedStatements) : {},
     v4Items,
+    milestones,
     lastAnchorRecordStepIdx:
       valid && Number.isFinite(Number(stored.lastAnchorRecordStepIdx))
         ? Math.max(0, Math.floor(Number(stored.lastAnchorRecordStepIdx)))
@@ -258,38 +303,73 @@ function mergeSameCidV4Siblings(doc, stateDir, { cid, rootCid, tipCid, charterFi
   }
   if (siblings.length === 0) return { merged: false, dirty: false };
   siblings.sort((a, b) => a.rankTs - b.rankTs || a.filePath.localeCompare(b.filePath));
-  const snap = () => JSON.stringify([doc.v4Items, doc.dismissedIds, doc.resolvedIds, doc.lastAnchorRecordStepIdx, doc.userGoalOverride]);
+  const snap = () => JSON.stringify([
+    doc.v4Items, doc.milestones, doc.dismissedIds, doc.resolvedIds, doc.dismissedStatements,
+    doc.lastAnchorRecordStepIdx, doc.userGoalOverride, doc.userGoalClearedAt,
+  ]);
   const before = snap();
   const dismissedSet = new Set(doc.dismissedIds);
   const resolvedSet = new Set(doc.resolvedIds);
+  const mergedDismissedStatements = { ...(doc.dismissedStatements || {}) };
   let maxStep = Number(doc.lastAnchorRecordStepIdx) || 0;
+  const prevDocClearedAt = Number(doc.userGoalClearedAt) || 0;
+  let maxClearedAt = prevDocClearedAt;
+  const siblingMilestones = [];
   for (const s of siblings) {
     for (const id of s.doc.dismissedIds) dismissedSet.add(id);
     for (const id of s.doc.resolvedIds) resolvedSet.add(id);
+    Object.assign(mergedDismissedStatements, s.doc.dismissedStatements || {});
     maxStep = Math.max(maxStep, Number(s.doc.lastAnchorRecordStepIdx) || 0);
+    maxClearedAt = Math.max(maxClearedAt, Number(s.doc.userGoalClearedAt) || 0);
+    if (Array.isArray(s.doc.milestones)) siblingMilestones.push(...s.doc.milestones);
   }
-  const byId = new Map();
-  const upsert = (it, ownerTs) => {
-    if (!it?.id || isLearnPivotV4Item(it) || dismissedSet.has(it.id) || resolvedSet.has(it.id)) return;
-    const prev = byId.get(it.id);
-    const itTs = Number(it.createdAtMs) || 0;
-    if (!prev || itTs > (Number(prev.item.createdAtMs) || 0) || (itTs === (Number(prev.item.createdAtMs) || 0) && ownerTs >= prev.ownerTs)) {
-      byId.set(it.id, { item: { ...it }, ownerTs });
-    }
-  };
-  const docTs = Math.max(Number(doc.updatedAtMs) || 0, readMtimeMs(charterFile));
-  for (const it of doc.v4Items) upsert(it, docTs);
-  for (const s of siblings) for (const it of s.doc.v4Items) upsert(it, s.rankTs);
+  const blocked = new Set([...dismissedSet, ...resolvedSet]);
+  const combinedV4 = [...doc.v4Items];
+  for (const s of siblings) combinedV4.push(...s.doc.v4Items);
+  const hasAllEvidenceRef = combinedV4.every((it) => it && typeof it.evidenceRef === 'string' && it.evidenceRef.trim());
+  if (hasAllEvidenceRef) {
+    doc.v4Items = reduceV4ItemsWithRevisions(combinedV4, { cid, blockedIds: blocked });
+  } else {
+    const byId = new Map();
+    const docTs = Math.max(Number(doc.updatedAtMs) || 0, readMtimeMs(charterFile));
+    const upsert = (it, ownerTs) => {
+      if (!it?.id || isLearnPivotV4Item(it) || itemMatchesAnyId(it, blocked)) return;
+      const prev = byId.get(it.id);
+      const itTs = Number(it.createdAtMs) || 0;
+      if (!prev || itTs > (Number(prev.item.createdAtMs) || 0) || (itTs === (Number(prev.item.createdAtMs) || 0) && ownerTs >= prev.ownerTs)) {
+        byId.set(it.id, { item: { ...it }, ownerTs });
+      }
+    };
+    for (const it of doc.v4Items) upsert(it, docTs);
+    for (const s of siblings) for (const it of s.doc.v4Items) upsert(it, s.rankTs);
+    doc.v4Items = applyPerKindStorageQuotas([...byId.values()].map((e) => e.item));
+  }
   doc.dismissedIds = [...dismissedSet].slice(-MAX_DISMISSED_IDS);
   doc.resolvedIds = [...resolvedSet].slice(-MAX_DISMISSED_IDS);
-  doc.v4Items = [...byId.values()].map((e) => e.item).slice(-24);
+  doc.dismissedStatements = normalizeDismissedStatements(mergedDismissedStatements);
+  doc.milestones = mergePassiveMilestones(doc.milestones, siblingMilestones, dismissedSet, MAX_PASSIVE_MILESTONES);
   doc.lastAnchorRecordStepIdx = maxStep;
+  doc.userGoalClearedAt = maxClearedAt;
   const newest = siblings[siblings.length - 1];
-  const newestGoalSib = [...siblings].reverse().find((s) => s.doc.userGoalOverride);
+  const newestGoalSib = [...siblings]
+    .reverse()
+    .find((s) => s.doc.userGoalOverride && (maxClearedAt === 0 || (Number(s.updatedAtMs) || 0) > maxClearedAt));
   if (!existedOnDisk) {
-    doc.userGoalOverride = newest.doc.userGoalOverride || (newest.doc.revision === 0 ? newestGoalSib?.doc.userGoalOverride || '' : '');
+    if (newest.doc.userGoalOverride && (maxClearedAt === 0 || (Number(newest.updatedAtMs) || 0) > maxClearedAt)) {
+      doc.userGoalOverride = newest.doc.userGoalOverride;
+    } else if (newest.doc.revision === 0 && newestGoalSib) {
+      doc.userGoalOverride = newestGoalSib.doc.userGoalOverride;
+    } else {
+      doc.userGoalOverride = '';
+    }
     if (!doc.rootUserGoal && newest.doc.rootUserGoal) doc.rootUserGoal = newest.doc.rootUserGoal;
-  } else if (newestGoalSib && ((!doc.userGoalOverride && Number(doc.revision || 0) === 0) || newestGoalSib.updatedAtMs > (Number(doc.updatedAtMs) || 0))) {
+  } else if (doc.userGoalOverride && maxClearedAt > prevDocClearedAt && (Number(doc.updatedAtMs) || 0) <= maxClearedAt) {
+    doc.userGoalOverride = '';
+  } else if (
+    newestGoalSib &&
+    ((!doc.userGoalOverride && Number(doc.revision || 0) === 0 && maxClearedAt === 0) ||
+      newestGoalSib.updatedAtMs > Math.max(Number(doc.updatedAtMs) || 0, maxClearedAt))
+  ) {
     doc.userGoalOverride = newestGoalSib.doc.userGoalOverride;
   }
   return { merged: true, dirty: snap() !== before };
@@ -316,8 +396,10 @@ function loadStoredV4Doc(paths, { cid, rootCid, tipCid, storageKey, charterFile,
       const parentDoc = normalizeStoredV4Doc(parentRaw, { cid: parentCid, rootCid, tipCid: parentCid, storageKey: parentKey, worktreePath });
       freshDoc.rootUserGoal = parentDoc.rootUserGoal;
       freshDoc.userGoalOverride = parentDoc.userGoalOverride;
+      freshDoc.userGoalClearedAt = parentDoc.userGoalClearedAt;
       freshDoc.dismissedIds = [...parentDoc.dismissedIds];
       freshDoc.resolvedIds = [...parentDoc.resolvedIds];
+      freshDoc.dismissedStatements = { ...(parentDoc.dismissedStatements || {}) };
       freshDoc.v4Items = parentDoc.v4Items.map((it) => ({ ...it }));
     }
   }
@@ -676,14 +758,18 @@ function buildCachedPreviewPayload(res, gitRoots, sourceStamp) {
 function charterResultToSummaryAndView(cid, c, gitRoots = null) {
   const rootGoalText = c.effectiveGoal || c.rootUserGoal || '';
   const v4Items = Array.isArray(c.v4Items) ? c.v4Items : [];
+  const milestones = Array.isArray(c.milestones) ? c.milestones : [];
   const v4ItemCount = v4Items.length;
   const vetoCount = v4Items.filter((it) => it?.kind === 'user_veto').length;
   const deadEndCount = v4Items.filter((it) => it?.kind === 'verified_dead_end').length;
   const quantAnchorCount = v4Items.filter((it) => it?.kind === 'quant_anchor').length;
+  const agreementCount = vetoCount + quantAnchorCount;
+  const milestoneCount = milestones.length;
+  const milestoneDoneCount = milestones.filter((m) => m?.status === 'done').length;
   const latestReceipt = c.latestReceipt || null;
   const repoPitfalls = Array.isArray(c.repoPitfalls) ? c.repoPitfalls : [];
   const hopCount = c.hopChainCids?.length || 1;
-  const hasSignal = Boolean(v4ItemCount > 0 || latestReceipt || hopCount >= 2 || c.hasUserEdits);
+  const hasSignal = Boolean(v4ItemCount > 0 || milestoneCount > 0 || latestReceipt || hopCount >= 2 || c.hasUserEdits);
   const summary = {
     schema: CHARTER_SCHEMA_VERSION,
     rootCid: c.rootCid,
@@ -703,6 +789,9 @@ function charterResultToSummaryAndView(cid, c, gitRoots = null) {
     vetoCount,
     deadEndCount,
     quantAnchorCount,
+    agreementCount,
+    milestoneCount,
+    milestoneDoneCount,
     latestReceipt,
     repoPitfallCount: repoPitfalls.length,
     hasSignal,
@@ -728,6 +817,7 @@ function charterResultToSummaryAndView(cid, c, gitRoots = null) {
     docDrifts: [],
     lastUserEditSummary: c.lastUserEditSummary || '',
     v4Items,
+    milestones,
     latestReceipt,
     receipts: Array.isArray(c.receipts) ? c.receipts : [],
     repoPitfalls,
@@ -743,8 +833,12 @@ function finalizeCharterResult({
 }) {
   const dismissedSet = new Set(doc.dismissedIds);
   const resolvedSet = new Set(Array.isArray(doc.resolvedIds) ? doc.resolvedIds : []);
+  const blocked = new Set([...dismissedSet, ...resolvedSet]);
   const v4Items = (Array.isArray(doc.v4Items) ? doc.v4Items : []).filter(
-    (it) => it && it.id && !dismissedSet.has(it.id) && !resolvedSet.has(it.id)
+    (it) => it && it.id && !itemMatchesAnyId(it, blocked)
+  );
+  const milestones = (Array.isArray(doc.milestones) ? doc.milestones : []).filter(
+    (m) => m && m.id && !dismissedSet.has(m.id)
   );
   const nowMs = Number(opts?.now) > 0 ? Math.floor(Number(opts.now)) : Date.now();
   const escortReceipts = readEscortReceipts(cid, paths);
@@ -804,6 +898,7 @@ function finalizeCharterResult({
     lastUserEditSummary: doc.lastUserEditSummary,
     hasUserEdits,
     v4Items,
+    milestones,
     latestReceipt: escortReceipts.latestReceipt,
     receipts: escortReceipts.receipts,
     repoPitfalls,
@@ -829,7 +924,7 @@ function buildLineageCharterInternal(
         isAncestorView: false, hopIndex: 0, hopChainCids: cid ? [cid] : [], hopNodes: emptyNodes, tipHopNodes: emptyNodes,
         rootUserGoal: '', userGoalOverride: '', effectiveGoal: '', version: 0, revision: 0,
         phase: waitForInput ? 'DISCUSS_PENDING' : 'EXECUTING', activeSubWorktree: null, chainArtifacts: [], docDrifts: [],
-        lastUserEditSummary: '', hasUserEdits: false, v4Items: [], latestReceipt: null, receipts: [], repoPitfalls: [],
+        lastUserEditSummary: '', hasUserEdits: false, v4Items: [], milestones: [], latestReceipt: null, receipts: [], repoPitfalls: [],
         workspaceTruth: null, charterMarkdown: '',
       },
       internal: null,
@@ -896,6 +991,19 @@ function buildLineageCharterInternal(
   });
   if (v4Sync.dirty) dirty = true;
 
+  const prevMilestonesJson = JSON.stringify(doc.milestones || []);
+  const extractedMilestones = extractPassiveMilestones(cid, paths, baseOpts);
+  doc.milestones = mergePassiveMilestones(doc.milestones, extractedMilestones, doc.dismissedIds, MAX_PASSIVE_MILESTONES);
+  if (JSON.stringify(doc.milestones) !== prevMilestonesJson) dirty = true;
+
+  const gitCheckRoot = v4Sync.verifiedWorktree || storage.worktreePath || gitRoots?.topLevel || '';
+  const discoveredGit = gitCheckRoot ? findGitRootsNoSpawn(gitCheckRoot) : null;
+  const nextVerifiedRepoRoot = discoveredGit?.mainRoot ? normalizeWorktreePathForStorage(discoveredGit.mainRoot) : '';
+  if (nextVerifiedRepoRoot && doc.verifiedRepoRoot !== nextVerifiedRepoRoot) {
+    doc.verifiedRepoRoot = nextVerifiedRepoRoot;
+    dirty = true;
+  }
+
   const res = finalizeCharterResult({
     cid, rootCid, tipCid, isAncestorView, hopIndex, hopChainCids, hopNodes, tipHopNodes,
     storageKey: storage.storageKey, worktreePath: storage.worktreePath, doc, paths, gitRoots,
@@ -910,6 +1018,7 @@ function buildLineageCharterInternal(
   const shouldWrite =
     persist && (dirty || !loaded.existedOnDisk || Boolean(baseOpts.forceWrite) || doc.cachedStatusPreview?.sourceStamp !== sourceStamp);
 
+  let charterCommitted = !shouldWrite;
   if (shouldWrite) {
     try {
       const nextVer = (Number(doc.version) || 0) + 1;
@@ -919,6 +1028,7 @@ function buildLineageCharterInternal(
       doc.cachedStatusPreview = preview;
       const writeRes = writeVersionedCharterDocSync(storage.charterFile, doc);
       if (writeRes.ok) {
+        charterCommitted = true;
         doc.version = writeRes.version;
         res.version = writeRes.version;
         res.summary.version = writeRes.version;
@@ -932,7 +1042,7 @@ function buildLineageCharterInternal(
       setCachedCharterPreview(storage.charterFile, { charterFileStamp, sourceStamp, preview: buildCachedPreviewPayload(res, gitRoots, sourceStamp) });
     }
   }
-  if (persist) {
+  if (persist && charterCommitted) {
     if (v4Sync.repoRoot) syncRepoPitfalls(v4Sync.repoRoot, cid, doc.v4Items, paths, baseOpts);
     publishPostCompactionReanchorPacket(cid, doc, paths, {
       verifiedWorktree: v4Sync.verifiedWorktree,
@@ -1016,20 +1126,62 @@ export function updateLineageCharter(payload = {}, paths, opts = {}) {
     internal.activeSubWorktree?.mainRoot || gitRoots?.mainRoot || internal.activeSubWorktree?.topLevel || gitRoots?.topLevel || storage.worktreePath || '';
 
   switch (op) {
+    case 'set_goal': {
+      if (typeof payload.text !== 'string') return { ok: false, error: 'invalid_goal_text' };
+      const cleanGoal = normalizeCharterInlineText(payload.text, 240);
+      if (!cleanGoal) {
+        doc.userGoalOverride = '';
+        doc.userGoalClearedAt = now;
+        editSummary = 'Cleared custom goal override';
+      } else {
+        doc.userGoalOverride = cleanGoal;
+        editSummary = `Updated goal: ${cleanGoal.slice(0, 80)}`;
+      }
+      doc.revision = currentRevision + 1;
+      break;
+    }
     case 'dismiss_v4_item': {
       const targetId = typeof payload.id === 'string' ? payload.id.trim().slice(0, 120) : '';
       if (!targetId) return { ok: false, error: 'missing_v4_item_id' };
+      const idSet = new Set([targetId]);
+      const matched = doc.v4Items.find((it) => itemMatchesAnyId(it, idSet));
+      if (matched) recordDismissedStatement(doc, matched);
       doc.dismissedIds = appendIdBounded(doc.dismissedIds, targetId);
-      doc.v4Items = doc.v4Items.filter((it) => it && it.id !== targetId);
+      doc.v4Items = doc.v4Items.filter((it) => it && !itemMatchesAnyId(it, idSet));
       editSummary = `Dismissed anchor ${targetId.slice(0, 32)}`;
       republishReanchor = true;
+      break;
+    }
+    case 'dismiss_v4_items': {
+      const rawIds = Array.isArray(payload.ids) ? payload.ids : [];
+      const cleanIds = [...new Set(rawIds.map((x) => (typeof x === 'string' ? x.trim().slice(0, 120) : '')).filter(Boolean))];
+      if (cleanIds.length === 0) return { ok: false, error: 'missing_v4_item_ids' };
+      const idSet = new Set(cleanIds);
+      for (const it of doc.v4Items) {
+        if (itemMatchesAnyId(it, idSet)) recordDismissedStatement(doc, it);
+      }
+      for (const id of cleanIds) doc.dismissedIds = appendIdBounded(doc.dismissedIds, id);
+      doc.v4Items = doc.v4Items.filter((it) => it && !itemMatchesAnyId(it, idSet));
+      doc.milestones = (Array.isArray(doc.milestones) ? doc.milestones : []).filter((m) => m && !idSet.has(m.id));
+      extraOpFields.dismissedCount = cleanIds.length;
+      editSummary = `Dismissed ${cleanIds.length} item(s)`;
+      republishReanchor = true;
+      break;
+    }
+    case 'dismiss_milestone': {
+      const targetId = typeof payload.id === 'string' ? payload.id.trim().slice(0, 120) : '';
+      if (!targetId) return { ok: false, error: 'missing_milestone_id' };
+      doc.dismissedIds = appendIdBounded(doc.dismissedIds, targetId);
+      doc.milestones = (Array.isArray(doc.milestones) ? doc.milestones : []).filter((m) => m && m.id !== targetId);
+      editSummary = `Dismissed milestone ${targetId.slice(0, 32)}`;
       break;
     }
     case 'resolve_v4_item': {
       const targetId = typeof payload.id === 'string' ? payload.id.trim().slice(0, 120) : '';
       if (!targetId) return { ok: false, error: 'missing_v4_item_id' };
+      const idSet = new Set([targetId]);
       doc.resolvedIds = appendIdBounded(doc.resolvedIds, targetId);
-      doc.v4Items = doc.v4Items.filter((it) => it && it.id !== targetId);
+      doc.v4Items = doc.v4Items.filter((it) => it && !itemMatchesAnyId(it, idSet));
       editSummary = `Resolved anchor ${targetId.slice(0, 32)}`;
       republishReanchor = true;
       break;
@@ -1060,14 +1212,6 @@ export function updateLineageCharter(payload = {}, paths, opts = {}) {
   doc.lastUserEditSummary = editSummary.slice(0, 240);
   doc.updatedAtMs = now;
   doc.version = currentVersion + 1;
-  if (republishReanchor) {
-    publishPostCompactionReanchorPacket(cid, doc, paths, {
-      verifiedWorktree: internal.activeSubWorktree?.topLevel || gitRoots?.topLevel || storage.worktreePath || '',
-      activeItems: doc.v4Items,
-      forcePublish: true,
-      ...opts,
-    });
-  }
 
   const updatedRes = finalizeCharterResult({
     cid, rootCid, tipCid: internal.tipCid, isAncestorView: internal.isAncestorView,
@@ -1079,10 +1223,21 @@ export function updateLineageCharter(payload = {}, paths, opts = {}) {
   doc.cachedStatusPreview = preview;
   doc.version = currentVersion;
 
+  // Commit-Before-Publish: commit charter atomically FIRST; publish re-anchor packet ONLY after commit succeeds
   const writeRes = writeVersionedCharterDocSync(storage.charterFile, doc, { expectedVersion: currentVersion });
   if (!writeRes.ok) return writeRes;
   doc.version = writeRes.version;
   updatedRes.version = writeRes.version;
+
+  if (republishReanchor) {
+    publishPostCompactionReanchorPacket(cid, doc, paths, {
+      verifiedWorktree: internal.activeSubWorktree?.topLevel || gitRoots?.topLevel || storage.worktreePath || '',
+      activeItems: doc.v4Items,
+      forcePublish: true,
+      ...opts,
+    });
+  }
+
   const { summary, view } = charterResultToSummaryAndView(cid, updatedRes, gitRoots);
   preview.summary = summary;
   setCachedCharterPreview(storage.charterFile, { charterFileStamp: readFileStampSync(storage.charterFile), sourceStamp, preview });

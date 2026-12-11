@@ -96,15 +96,24 @@ export function computeTextTokenSet(rawText) {
 }
 
 export const V4_ANCHOR_KINDS = Object.freeze(['user_veto', 'verified_dead_end', 'quant_anchor']);
+export const VALID_V4_KINDS = V4_ANCHOR_KINDS;
+export const V4_PER_KIND_STORAGE_CAPS = Object.freeze({
+  user_veto: 10,
+  verified_dead_end: 10,
+  quant_anchor: 10,
+});
+export const MAX_STORED_V4_ITEMS = 30;
+export const MAX_PASSIVE_MILESTONES = 6;
 export const REPO_PITFALL_TTL_MS = 72 * 3600 * 1000;
-export const MAX_REANCHOR_ITEMS = 4;
-export const MAX_REANCHOR_CHARS = 1500;
-export const MAX_REANCHOR_TOKENS = 500;
+export const MAX_REANCHOR_ITEMS = 6;
+export const MAX_REANCHOR_CHARS = 2200;
+export const MAX_REANCHOR_TOKENS = 750;
+export const MAX_ESCORT_ITEMS = 4;
 
 const VALID_V4_KIND_SET = new Set(V4_ANCHOR_KINDS);
 const KIND_PRIORITY = Object.freeze({ user_veto: 0, verified_dead_end: 1, quant_anchor: 2 });
 const [MAX_V4_SCAN_BYTES, HEAD_SCAN_BYTES, TAIL_SCAN_BYTES, MAX_STATIC_RULE_BYTES] = [2 * 1024 * 1024, 128 * 1024, 1536 * 1024, 64 * 1024];
-const [MAX_STORED_V4_ITEMS, MAX_REPO_PITFALLS, MAX_DISMISSED, REANCHOR_OVERHEAD] = [24, 24, 128, 90];
+const [MAX_REPO_PITFALLS, MAX_DISMISSED, MAX_PREV_REVISIONS, REANCHOR_OVERHEAD] = [24, 128, 2, 90];
 
 const SYNTHETIC_HEADER_RE = /^(?:#\s*(?:Milestone Continuation|Fork\s*&\s*Race Contender Assignment)\b|\[(?:Message|board|plan review|MAGA\b|AGY Studio\b)|The following is a <SYSTEM_MESSAGE>)/i;
 const PROHIBITIVE_RE = /\b(?:never|don['’]?t|do\s+not|forbid(?:den)?|must\s+not|cannot|can['’]?t|prohibit(?:ed)?)\b|严禁|禁止|不要|别再|切勿|不准|不得/i;
@@ -197,7 +206,74 @@ function detectStepToolFailure(step) {
   return Boolean(m && Number(m[1]) !== 0);
 }
 
-function normalizeV4Item(raw, fallbackCid = '') {
+function normalizeLogicalPart(raw) {
+  return String(raw || '').trim().toLowerCase().replace(/[\s_]+/g, ' ').trim();
+}
+
+export function computeLogicalAnchorKey(item) {
+  if (!item || typeof item !== 'object') return '';
+  const kind = typeof item.kind === 'string' ? item.kind.trim() : '';
+  if (!VALID_V4_KIND_SET.has(kind)) return '';
+  if (kind === 'quant_anchor') {
+    const k = normalizeLogicalPart(item.metricOrKey || item.metric_or_key);
+    return k ? `quant_anchor:${k}` : '';
+  }
+  if (kind === 'verified_dead_end') {
+    const k = normalizeLogicalPart(item.tried) || normalizeLogicalPart(item.statement);
+    return k ? `verified_dead_end:${k}` : '';
+  }
+  const k = normalizeLogicalPart(item.statement);
+  return k ? `user_veto:${k}` : '';
+}
+
+function normalizeRevisionEntry(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const statement = cleanRedacted(raw.statement, 240);
+  if (!statement) return null;
+  const rev = {
+    statement,
+    evidenceRef: cleanRedacted(raw.evidenceRef || raw.evidence_ref, 160),
+    stepIdx: Number.isFinite(Number(raw.stepIdx)) ? Math.max(0, Math.floor(Number(raw.stepIdx))) : 0,
+    createdAtMs: Number(raw.createdAtMs) > 0 ? Math.floor(Number(raw.createdAtMs)) : 0,
+  };
+  const value = cleanRedacted(raw.value, 96);
+  if (value) rev.value = value;
+  const detail = cleanRedacted(raw.detail, 480);
+  if (detail) rev.detail = detail;
+  return rev;
+}
+
+function makeRevisionSnapshot(item) {
+  return {
+    statement: item.statement,
+    ...(item.value ? { value: item.value } : {}),
+    ...(item.detail ? { detail: item.detail } : {}),
+    evidenceRef: item.evidenceRef || '',
+    stepIdx: Number(item.stepIdx) || 0,
+    createdAtMs: Number(item.createdAtMs) || 0,
+  };
+}
+
+const revEntrySig = (r) => JSON.stringify([r?.statement || '', r?.value || '', r?.detail || '']);
+const itemContentSig = (it) => JSON.stringify([
+  it?.statement || '', it?.value || '', it?.detail || '', it?.tried || '',
+  it?.whyFailed || '', it?.reopenIf || '', it?.scope || 'session',
+]);
+
+function compareV4ItemOrder(a, b) {
+  const stepDiff = (Number(a.stepIdx) || 0) - (Number(b.stepIdx) || 0);
+  if (stepDiff !== 0) return stepDiff;
+  const tsDiff = (Number(a.createdAtMs) || 0) - (Number(b.createdAtMs) || 0);
+  if (tsDiff !== 0) return tsDiff;
+  const callCmp = String(a.callId || '').localeCompare(String(b.callId || ''));
+  if (callCmp !== 0) return callCmp;
+  const revDiff = (Array.isArray(a.previousRevisions) && a.previousRevisions.length > 0 ? 0 : 1)
+    - (Array.isArray(b.previousRevisions) && b.previousRevisions.length > 0 ? 0 : 1);
+  if (revDiff !== 0) return revDiff;
+  return String(a.id || '').localeCompare(String(b.id || ''));
+}
+
+export function normalizeV4Item(raw, fallbackCid = '', { includeRevisions = true } = {}) {
   if (!raw || typeof raw !== 'object') return null;
   if (raw.source === 'learn_pivot' || String(raw.id || '').trim().startsWith('v4:pivot:')) return null;
   const kind = typeof raw.kind === 'string' ? raw.kind.trim() : '';
@@ -206,13 +282,16 @@ function normalizeV4Item(raw, fallbackCid = '') {
   const evidenceRef = cleanRedacted(raw.evidenceRef || raw.evidence_ref, 160);
   if (!statement || !evidenceRef) return null;
   const item = {
-    id: typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim().slice(0, 120) : `v4:${kind}:${sha1Short(`${kind}:${statement.toLowerCase()}`)}`,
+    id: '',
     kind, scope: raw.scope === 'repo' && kind === 'verified_dead_end' ? 'repo' : 'session', source: 'anchor_record',
     cid: getSafeCid(raw.cid) || fallbackCid, statement, evidenceRef,
     stepIdx: Number.isFinite(Number(raw.stepIdx)) ? Math.max(0, Math.floor(Number(raw.stepIdx))) : 0,
     createdAtMs: Number(raw.createdAtMs) > 0 ? Math.floor(Number(raw.createdAtMs)) : 0,
   };
+  const detail = cleanRedacted(raw.detail, 480);
+  if (detail) item.detail = detail;
   if (typeof raw.callId === 'string' && raw.callId.trim()) item.callId = raw.callId.trim().slice(0, 120);
+  if (raw.toolFailureCorroborated === true && kind === 'verified_dead_end') item.toolFailureCorroborated = true;
   if (kind === 'verified_dead_end') {
     const tried = cleanRedacted(raw.tried, 160);
     const whyFailed = cleanRedacted(raw.whyFailed || raw.why_failed, 180);
@@ -228,7 +307,171 @@ function normalizeV4Item(raw, fallbackCid = '') {
     item.metricOrKey = metricOrKey;
     item.value = value;
   }
+  const logicalKey = computeLogicalAnchorKey(item);
+  item.id = typeof raw.id === 'string' && raw.id.trim()
+    ? raw.id.trim().slice(0, 120)
+    : `v4:${kind}:${sha1Short(logicalKey || `${kind}:${statement.toLowerCase()}`)}`;
+  if (includeRevisions !== false) {
+    if (Array.isArray(raw.supersededIds) && raw.supersededIds.length > 0) {
+      const sup = [...new Set(raw.supersededIds.map((x) => (typeof x === 'string' ? x.trim().slice(0, 120) : '')).filter((x) => x && x !== item.id))].slice(0, 8);
+      if (sup.length > 0) item.supersededIds = sup;
+    }
+    if (Array.isArray(raw.previousRevisions) && raw.previousRevisions.length > 0) {
+      const activeSig = revEntrySig(item);
+      const revMap = new Map();
+      for (const r of raw.previousRevisions) {
+        const nr = normalizeRevisionEntry(r);
+        if (!nr) continue;
+        const sig = revEntrySig(nr);
+        if (sig === activeSig) continue;
+        revMap.set(sig, nr);
+      }
+      const revs = [...revMap.values()]
+        .sort((a, b) => (a.stepIdx - b.stepIdx) || (a.createdAtMs - b.createdAtMs) || a.statement.localeCompare(b.statement))
+        .slice(-MAX_PREV_REVISIONS);
+      if (revs.length > 0) item.previousRevisions = revs;
+    }
+  }
   return item;
+}
+
+export function applyPerKindStorageQuotas(items) {
+  const buckets = new Map(V4_ANCHOR_KINDS.map((k) => [k, []]));
+  for (const it of Array.isArray(items) ? items : []) {
+    if (it && VALID_V4_KIND_SET.has(it.kind)) buckets.get(it.kind).push(it);
+  }
+  const kept = [];
+  for (const kind of V4_ANCHOR_KINDS) {
+    const cap = V4_PER_KIND_STORAGE_CAPS[kind] ?? 10;
+    const arr = buckets.get(kind);
+    arr.sort(compareV4ItemOrder);
+    kept.push(...arr.slice(-cap));
+  }
+  kept.sort(compareV4ItemOrder);
+  return kept.slice(-MAX_STORED_V4_ITEMS);
+}
+
+export function reduceV4ItemsWithRevisions(rawItems, { cid = '', blockedIds = null } = {}) {
+  const blocked = blockedIds instanceof Set ? blockedIds : new Set(Array.isArray(blockedIds) ? blockedIds : []);
+  const normalized = (Array.isArray(rawItems) ? rawItems : [])
+    .map((it) => normalizeV4Item(it, cid, { includeRevisions: true }))
+    .filter(Boolean);
+  normalized.sort(compareV4ItemOrder);
+
+  const byKey = new Map();
+  for (const cand of normalized) {
+    const logicalKey = computeLogicalAnchorKey(cand) || cand.id;
+    const existing = byKey.get(logicalKey);
+    if (!existing) {
+      const revMap = new Map();
+      for (const r of Array.isArray(cand.previousRevisions) ? cand.previousRevisions : []) revMap.set(revEntrySig(r), r);
+      const idSet = new Set([cand.id, ...(Array.isArray(cand.supersededIds) ? cand.supersededIds : [])]);
+      const { previousRevisions: _pr, supersededIds: _si, ...activeBase } = cand;
+      byKey.set(logicalKey, { stableId: cand.id, active: activeBase, revMap, idSet });
+      continue;
+    }
+    existing.idSet.add(cand.id);
+    if (Array.isArray(cand.supersededIds)) for (const sid of cand.supersededIds) existing.idSet.add(sid);
+    if (Array.isArray(cand.previousRevisions)) {
+      for (const r of cand.previousRevisions) existing.revMap.set(revEntrySig(r), r);
+    }
+    const { previousRevisions: _pr, supersededIds: _si, ...candBase } = cand;
+    if (itemContentSig(candBase) === itemContentSig(existing.active)) {
+      if (candBase.toolFailureCorroborated) existing.active.toolFailureCorroborated = true;
+      if ((Number(candBase.stepIdx) || 0) > (Number(existing.active.stepIdx) || 0)) existing.active.stepIdx = candBase.stepIdx;
+      if ((Number(candBase.createdAtMs) || 0) > (Number(existing.active.createdAtMs) || 0)) existing.active.createdAtMs = candBase.createdAtMs;
+      if (!existing.active.callId && candBase.callId) existing.active.callId = candBase.callId;
+      continue;
+    }
+    const prevSnap = makeRevisionSnapshot(existing.active);
+    existing.revMap.set(revEntrySig(prevSnap), prevSnap);
+    existing.active = {
+      ...candBase,
+      id: existing.stableId,
+      ...(existing.active.toolFailureCorroborated || candBase.toolFailureCorroborated ? { toolFailureCorroborated: true } : {}),
+    };
+  }
+
+  const reduced = [];
+  for (const entry of byKey.values()) {
+    const allIds = [...entry.idSet];
+    if (allIds.some((id) => blocked.has(id))) continue;
+    const active = { ...entry.active, id: entry.stableId };
+    const supIds = allIds.filter((id) => id !== active.id).sort().slice(0, 8);
+    if (supIds.length > 0) active.supersededIds = supIds;
+    const activeSig = revEntrySig(active);
+    const prevRevs = [...entry.revMap.entries()]
+      .filter(([sig]) => sig !== activeSig)
+      .map(([, rev]) => rev)
+      .sort((a, b) => (a.stepIdx - b.stepIdx) || (a.createdAtMs - b.createdAtMs) || a.statement.localeCompare(b.statement))
+      .slice(-MAX_PREV_REVISIONS);
+    if (prevRevs.length > 0) active.previousRevisions = prevRevs;
+    reduced.push(active);
+  }
+  return applyPerKindStorageQuotas(reduced);
+}
+
+function checkMcpPayloadRejected(raw) {
+  if (raw === null || raw === undefined) return false;
+  if (typeof raw === 'object') {
+    if (Array.isArray(raw)) return raw.some((el) => checkMcpPayloadRejected(el));
+    if (raw.ok === false || raw.received === false || raw.isError === true || raw.is_error === true) return true;
+    if (raw.ok === true && raw.received === true) return false;
+    if (Array.isArray(raw.content)) return raw.content.some((c) => checkMcpPayloadRejected(c?.text ?? c));
+    if (typeof raw.text === 'string') return checkMcpPayloadRejected(raw.text);
+    if (raw.output !== undefined) return checkMcpPayloadRejected(raw.output);
+    if (raw.result !== undefined) return checkMcpPayloadRejected(raw.result);
+    return false;
+  }
+  const text = String(raw).trim();
+  if (!text) return false;
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === 'object') return checkMcpPayloadRejected(parsed);
+  } catch {}
+  const jsonMatches = text.match(/\{[^{}\r\n]{2,1000}\}/g);
+  if (jsonMatches) {
+    for (let i = jsonMatches.length - 1; i >= 0; i -= 1) {
+      try {
+        const parsed = JSON.parse(jsonMatches[i]);
+        if (parsed && typeof parsed === 'object' && ('ok' in parsed || 'received' in parsed || 'isError' in parsed)) {
+          return checkMcpPayloadRejected(parsed);
+        }
+      } catch {}
+    }
+  }
+  return /"ok"\s*:\s*false\b|"received"\s*:\s*false\b/i.test(text);
+}
+
+function collectRejectedToolCallPositions(steps) {
+  const rejectedPosByCallId = new Map();
+  const mark = (callId, pos) => {
+    const clean = typeof callId === 'string' ? callId.trim().slice(0, 120) : '';
+    if (!clean) return;
+    const prev = rejectedPosByCallId.get(clean);
+    if (prev === undefined || pos > prev) rejectedPosByCallId.set(clean, pos);
+  };
+  steps.forEach((s, pos) => {
+    if (!s || typeof s !== 'object') return;
+    const refCallId = typeof s.tool_call_id === 'string' ? s.tool_call_id
+      : typeof s.call_id === 'string' ? s.call_id
+      : typeof s.callId === 'string' ? s.callId : '';
+    if (refCallId) {
+      const isExplicitErr = s.isError === true || s.is_error === true || s.status === 'ERROR'
+        || checkMcpPayloadRejected(s.content) || checkMcpPayloadRejected(s.output) || checkMcpPayloadRejected(s.result);
+      if (isExplicitErr) mark(refCallId, pos);
+    }
+    if (Array.isArray(s.tool_results)) {
+      for (const tr of s.tool_results) {
+        if (!tr || typeof tr !== 'object') continue;
+        const trId = tr.tool_call_id || tr.call_id || tr.callId || tr.id || '';
+        if (trId && (tr.isError === true || tr.is_error === true || tr.status === 'ERROR' || checkMcpPayloadRejected(tr.content ?? tr.output ?? tr.result ?? tr))) {
+          mark(trId, pos);
+        }
+      }
+    }
+  });
+  return rejectedPosByCallId;
 }
 
 export function extractVerifiedAnchorNominations(cidRaw, paths = {}, opts = {}) {
@@ -240,7 +483,7 @@ export function extractVerifiedAnchorNominations(cidRaw, paths = {}, opts = {}) 
   const tfPath = transcriptPaths(cid, { brainDir: opts.brainDir || paths?.brainDir })?.full || '';
   const { lines, watermark } = readBoundedHeadTailLines(tfPath);
   const nowMs = Number(opts.now) > 0 ? Math.floor(Number(opts.now)) : Date.now();
-  const [items, rejected, seenCallIds, seenSigs] = [[], [], new Set(), new Set()];
+  const [rawCandidates, rejected, seenCallIds] = [[], [], new Set()];
   if (lines.length > 0) {
     const steps = [];
     const userSlot = new Map();
@@ -253,6 +496,7 @@ export function extractVerifiedAnchorNominations(cidRaw, paths = {}, opts = {}) 
       }
       steps.push(step);
     }
+    const rejectedCallPos = collectRejectedToolCallPositions(steps);
     const [humanUserSteps, failedToolSteps] = [[], []];
     steps.forEach((s, idx) => {
       const sIdx = Number.isInteger(s.step_index) && s.step_index >= 0 ? s.step_index : idx;
@@ -272,27 +516,180 @@ export function extractVerifiedAnchorNominations(cidRaw, paths = {}, opts = {}) 
         if (callId && seenCallIds.has(callId)) continue;
         if (!primaryCheck.isPrimary) { rejected.push({ reason: primaryCheck.reason || 'non_primary_chat', stepIdx, callId }); continue; }
         const kind = typeof args.kind === 'string' ? args.kind.trim() : '';
+        if (callId && rejectedCallPos.has(callId) && rejectedCallPos.get(callId) >= idx) {
+          seenCallIds.add(callId);
+          rejected.push({ reason: 'mcp_rejected', kind, stepIdx, callId });
+          continue;
+        }
         if (!VALID_V4_KIND_SET.has(kind)) { rejected.push({ reason: 'invalid_kind', kind, stepIdx, callId }); continue; }
         if (kind === 'user_veto' && !humanUserSteps.some((uIdx) => uIdx <= stepIdx)) { rejected.push({ reason: 'missing_prior_user_turn', kind, stepIdx, callId }); continue; }
         if (args.scope === 'repo' && kind !== 'verified_dead_end') { rejected.push({ reason: 'invalid_scope_for_kind', kind, stepIdx, callId }); continue; }
         const cand = normalizeV4Item({
-          kind, scope: args.scope, source: 'anchor_record', cid, statement: args.statement,
+          kind, scope: args.scope, source: 'anchor_record', cid, statement: args.statement, detail: args.detail,
           evidenceRef: args.evidence_ref || args.evidenceRef, tried: args.tried, whyFailed: args.why_failed || args.whyFailed,
           reopenIf: args.reopen_if || args.reopenIf, metricOrKey: args.metric_or_key || args.metricOrKey, value: args.value, stepIdx, createdAtMs, callId,
-        }, cid);
+        }, cid, { includeRevisions: false });
         if (!cand) { rejected.push({ reason: 'invalid_or_missing_fields', kind, stepIdx, callId }); continue; }
         if (kind === 'verified_dead_end' && failedToolSteps.some((fsIdx) => fsIdx <= stepIdx)) cand.toolFailureCorroborated = true;
-        const sig = `${kind}:${cand.statement.toLowerCase()}`;
-        if (seenSigs.has(sig)) continue;
-        seenSigs.add(sig);
         if (callId) seenCallIds.add(callId);
-        cand.id = `v4:${kind}:${sha1Short(sig)}`;
-        items.push(cand);
+        rawCandidates.push(cand);
       }
     });
   }
 
-  return { ok: true, isPrimary: primaryCheck.isPrimary, primaryReason: primaryCheck.reason, items: items.slice(-MAX_STORED_V4_ITEMS), rejected, evidenceWatermark: watermark };
+  const items = reduceV4ItemsWithRevisions(rawCandidates, { cid });
+  return { ok: true, isPrimary: primaryCheck.isPrimary, primaryReason: primaryCheck.reason, items, rejected, evidenceWatermark: watermark };
+}
+
+/* ---------- B2. Passive Deterministic Milestone Extraction (`update_steps`) ---------- */
+const MILESTONE_STATUS_RANK = Object.freeze({ pending: 0, active: 1, failed: 2, done: 3 });
+
+function normalizeMilestoneStatus(rawStatus) {
+  const s = String(rawStatus || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (s === 'done' || s === 'completed') return 'done';
+  if (s === 'in_progress' || s === 'active' || s === 'running') return 'active';
+  if (s === 'pending' || s === 'todo' || s === 'not_started') return 'pending';
+  if (s === 'failed' || s === 'error') return 'failed';
+  return '';
+}
+
+function normalizeMilestoneTitleKey(title) {
+  return String(title || '').trim().toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+export function normalizePassiveMilestone(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const title = cleanRedacted(raw.title ?? raw.Title ?? '', 140);
+  const status = normalizeMilestoneStatus(raw.status ?? raw.Status);
+  if (!title || !status) return null;
+  const normTitle = normalizeMilestoneTitleKey(title);
+  if (!normTitle) return null;
+  return {
+    id: `ms:${sha1Short(normTitle)}`,
+    title,
+    status,
+    source: 'update_steps',
+    stepIdx: Number.isFinite(Number(raw.stepIdx)) ? Math.max(0, Math.floor(Number(raw.stepIdx))) : 0,
+    updatedAtMs: Number(raw.updatedAtMs) > 0 ? Math.floor(Number(raw.updatedAtMs)) : 0,
+  };
+}
+
+export function mergePassiveMilestones(existingMilestones, incomingMilestones, dismissedIds = [], limit = MAX_PASSIVE_MILESTONES) {
+  const dismissedSet = dismissedIds instanceof Set ? dismissedIds : new Set(Array.isArray(dismissedIds) ? dismissedIds : []);
+  const cap = Math.max(1, Math.min(12, Math.floor(Number(limit) || MAX_PASSIVE_MILESTONES)));
+  const byTitle = new Map();
+  const absorb = (arr, isIncoming) => {
+    for (let i = 0; i < (Array.isArray(arr) ? arr.length : 0); i += 1) {
+      const norm = normalizePassiveMilestone(arr[i]);
+      if (!norm || dismissedSet.has(norm.id)) continue;
+      const key = normalizeMilestoneTitleKey(norm.title);
+      const prev = byTitle.get(key);
+      if (!prev) {
+        byTitle.set(key, { ms: norm, isIncoming, seq: i });
+        continue;
+      }
+      const stepBetter = norm.stepIdx > prev.ms.stepIdx;
+      const stepEqual = norm.stepIdx === prev.ms.stepIdx;
+      const tsBetter = stepEqual && norm.updatedAtMs > prev.ms.updatedAtMs;
+      const tsEqual = stepEqual && norm.updatedAtMs === prev.ms.updatedAtMs;
+      const rankBetter = tsEqual && (MILESTONE_STATUS_RANK[norm.status] ?? 0) > (MILESTONE_STATUS_RANK[prev.ms.status] ?? 0);
+      const preferIncoming = tsEqual && (MILESTONE_STATUS_RANK[norm.status] ?? 0) === (MILESTONE_STATUS_RANK[prev.ms.status] ?? 0) && isIncoming;
+      if (stepBetter || tsBetter || rankBetter || preferIncoming) {
+        byTitle.set(key, { ms: norm, isIncoming, seq: i });
+      }
+    }
+  };
+  absorb(existingMilestones, false);
+  absorb(incomingMilestones, true);
+
+  const entries = [...byTitle.values()];
+  if (entries.length <= cap) {
+    return entries
+      .sort((a, b) => (a.ms.stepIdx - b.ms.stepIdx) || (a.ms.updatedAtMs - b.ms.updatedAtMs) || (a.seq - b.seq) || a.ms.id.localeCompare(b.ms.id))
+      .map((e) => e.ms);
+  }
+  const activeOrFailed = entries.filter((e) => e.ms.status === 'active' || e.ms.status === 'failed')
+    .sort((a, b) => (b.ms.stepIdx - a.ms.stepIdx) || (a.seq - b.seq));
+  const pending = entries.filter((e) => e.ms.status === 'pending')
+    .sort((a, b) => (b.ms.stepIdx - a.ms.stepIdx) || (a.seq - b.seq));
+  const done = entries.filter((e) => e.ms.status === 'done')
+    .sort((a, b) => (b.ms.stepIdx - a.ms.stepIdx) || (b.ms.updatedAtMs - a.ms.updatedAtMs) || (b.seq - a.seq));
+  const picked = [...activeOrFailed, ...pending, ...done].slice(0, cap);
+  return picked
+    .sort((a, b) => (a.ms.stepIdx - b.ms.stepIdx) || (a.ms.updatedAtMs - b.ms.updatedAtMs) || (a.seq - b.seq) || a.ms.id.localeCompare(b.ms.id))
+    .map((e) => e.ms);
+}
+
+export function extractPassiveMilestones(cidRaw, paths = {}, opts = {}) {
+  const cid = getSafeCid(cidRaw);
+  if (!cid) return [];
+  const primaryCheck = opts.verifyPrimary === false
+    ? { ok: true, isPrimary: true, reason: 'skipped_by_opt' }
+    : verifyPrimaryParentChat(cid, { conversationsDir: opts.conversationsDir || paths?.conversationsDir, assumePrimaryForTest: opts.assumePrimaryForTest });
+  if (!primaryCheck.isPrimary) return [];
+
+  const tfPath = transcriptPaths(cid, { brainDir: opts.brainDir || paths?.brainDir })?.full || '';
+  const { lines } = readBoundedHeadTailLines(tfPath);
+  if (lines.length === 0) return [];
+  const nowMs = Number(opts.now) > 0 ? Math.floor(Number(opts.now)) : Date.now();
+  const byTitle = new Map();
+  let planSeq = 0;
+  let latestPlanKeys = new Set();
+
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    if (!lines[idx].includes('update_steps')) continue;
+    const step = parseTranscriptLine(lines[idx]);
+    if (!step || step.type !== 'PLANNER_RESPONSE' || !Array.isArray(step.tool_calls)) continue;
+    const stepIdx = Number.isInteger(step.step_index) && step.step_index >= 0 ? step.step_index : idx;
+    const updatedAtMs = step.created_at ? Date.parse(step.created_at) || nowMs : nowMs;
+    for (const tc of step.tool_calls) {
+      const name = String(tc?.name || '').trim();
+      if (name !== 'update_steps' && !/:update_steps$/i.test(name)) continue;
+      const args = parseJsonObj(tc.args ?? tc.arguments);
+      const rawSteps = Array.isArray(args?.steps) ? args.steps : Array.isArray(args?.Steps) ? args.Steps : [];
+      if (rawSteps.length === 0) continue;
+      planSeq += 1;
+      const curKeys = new Set();
+      rawSteps.forEach((rawSt, orderInPlan) => {
+        const ms = normalizePassiveMilestone({
+          title: rawSt?.title ?? rawSt?.Title ?? '',
+          status: rawSt?.status ?? rawSt?.Status ?? '',
+          stepIdx,
+          updatedAtMs,
+        });
+        if (!ms) return;
+        const normTitle = normalizeMilestoneTitleKey(ms.title);
+        curKeys.add(normTitle);
+        byTitle.set(normTitle, { ms, planSeq, orderInPlan });
+      });
+      if (curKeys.size > 0) latestPlanKeys = curKeys;
+    }
+  }
+
+  if (byTitle.size === 0) return [];
+  const allEntries = [...byTitle.entries()].map(([key, val]) => ({ key, ...val, inLatest: latestPlanKeys.has(key) }));
+  const latestActive = allEntries.filter((e) => e.inLatest && (e.ms.status === 'active' || e.ms.status === 'failed'))
+    .sort((a, b) => a.orderInPlan - b.orderInPlan);
+  const latestPending = allEntries.filter((e) => e.inLatest && e.ms.status === 'pending')
+    .sort((a, b) => a.orderInPlan - b.orderInPlan);
+  const latestDone = allEntries.filter((e) => e.inLatest && e.ms.status === 'done')
+    .sort((a, b) => a.orderInPlan - b.orderInPlan);
+  const archivedDone = allEntries.filter((e) => !e.inLatest && e.ms.status === 'done')
+    .sort((a, b) => (b.planSeq - a.planSeq) || (b.ms.stepIdx - a.ms.stepIdx) || (b.orderInPlan - a.orderInPlan));
+
+  const picked = [];
+  const seen = new Set();
+  for (const bucket of [latestActive, latestPending, latestDone, archivedDone]) {
+    for (const entry of bucket) {
+      if (picked.length >= MAX_PASSIVE_MILESTONES) break;
+      if (seen.has(entry.key)) continue;
+      seen.add(entry.key);
+      picked.push(entry);
+    }
+    if (picked.length >= MAX_PASSIVE_MILESTONES) break;
+  }
+  picked.sort((a, b) => (a.planSeq - b.planSeq) || (a.orderInPlan - b.orderInPlan) || a.ms.id.localeCompare(b.ms.id));
+  return picked.map((e) => e.ms);
 }
 
 /* ---------- C. Local Active-Worktree Static Rule Dedup ---------- */
@@ -353,22 +750,77 @@ function tokenOverlapMetrics(a, b) {
   return { jaccard: union > 0 ? inter / union : 0, containment: inter / a.size };
 }
 
+function clauseContainsTerm(clauseLower, rawNeedle) {
+  const needle = String(rawNeedle || '').trim().toLowerCase();
+  if (!needle) return false;
+  if (/^[a-z0-9_.-]+$/i.test(needle)) {
+    const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`(?:^|[^a-z0-9_])${escaped}(?:$|[^a-z0-9_])`, 'i').test(clauseLower)) return true;
+  } else if (clauseLower.includes(needle)) {
+    return true;
+  }
+  const compactNeedle = needle.replace(/\s+/g, '');
+  if (/^[<>]=?/.test(compactNeedle) && clauseLower.replace(/\s+/g, '').includes(compactNeedle)) return true;
+  return false;
+}
+
 export function isCoveredByStaticRules(item, ruleClauses) {
   if (!Array.isArray(ruleClauses) || ruleClauses.length === 0) return false;
+  const isObj = Boolean(item && typeof item === 'object');
+  const kind = isObj && typeof item.kind === 'string' ? item.kind.trim() : '';
   const itemInfo = analyzeClause(typeof item === 'string' ? item : item?.statement || item?.text || item?.rule || '');
-  if (!itemInfo || itemInfo.tokens.size === 0) return false;
+  const triedInfo = isObj && item.tried ? analyzeClause(item.tried) : null;
+  const whyInfo = isObj && (item.whyFailed || item.why_failed) ? analyzeClause(item.whyFailed || item.why_failed) : null;
+  const mk = isObj ? String(item.metricOrKey || item.metric_or_key || '').trim() : '';
+  const val = isObj ? String(item.value || '').trim() : '';
+  const quantInfo = mk && val ? analyzeClause(`${mk} ${val}`) : null;
+  if (!itemInfo && !triedInfo && !quantInfo) return false;
+
   for (const rawClause of ruleClauses) {
     const clause = rawClause && typeof rawClause === 'object' && rawClause.tokens instanceof Set ? rawClause : analyzeClause(rawClause);
     if (!clause || clause.tokens.size === 0) continue;
-    if (
-      itemInfo.prohibitive !== clause.prohibitive ||
-      itemInfo.numbers.size !== clause.numbers.size || !hasAll(clause.numbers, itemInfo.numbers) ||
-      itemInfo.qualifiers.size !== clause.qualifiers.size || !hasAll(clause.qualifiers, itemInfo.qualifiers)
-    ) continue;
-    if (itemInfo.lower === clause.lower) return true;
-    if (itemInfo.tokens.size < 2) continue;
-    const { jaccard, containment } = tokenOverlapMetrics(itemInfo.tokens, clause.tokens);
-    if (jaccard >= 0.58 || containment >= 0.7) return true;
+
+    if (itemInfo && itemInfo.tokens.size > 0) {
+      const samePolarity = itemInfo.prohibitive === clause.prohibitive || (kind === 'verified_dead_end' && clause.prohibitive);
+      if (
+        samePolarity &&
+        itemInfo.numbers.size === clause.numbers.size && hasAll(clause.numbers, itemInfo.numbers) &&
+        itemInfo.qualifiers.size === clause.qualifiers.size && hasAll(clause.qualifiers, itemInfo.qualifiers)
+      ) {
+        if (itemInfo.lower === clause.lower) return true;
+        if (itemInfo.tokens.size >= 2) {
+          const { jaccard, containment } = tokenOverlapMetrics(itemInfo.tokens, clause.tokens);
+          if (jaccard >= 0.58 || containment >= 0.7) return true;
+        }
+      }
+    }
+
+    // Substantive quant_anchor coverage: metricOrKey + value in the same clause with matching polarity & qualifiers
+    if (mk && val && quantInfo && clauseContainsTerm(clause.lower, mk) && clauseContainsTerm(clause.lower, val)) {
+      const refInfo = itemInfo || quantInfo;
+      if (
+        refInfo.prohibitive === clause.prohibitive &&
+        refInfo.qualifiers.size === clause.qualifiers.size && hasAll(clause.qualifiers, refInfo.qualifiers) &&
+        hasAll(clause.numbers, quantInfo.numbers)
+      ) {
+        return true;
+      }
+    }
+
+    // Substantive verified_dead_end coverage: tried + (prohibitive warning or whyFailed overlap) in same rule clause
+    if (kind === 'verified_dead_end' && triedInfo && triedInfo.tokens.size >= 2) {
+      const refQuals = itemInfo?.qualifiers || triedInfo.qualifiers;
+      if (
+        refQuals.size === clause.qualifiers.size && hasAll(clause.qualifiers, refQuals) &&
+        hasAll(clause.numbers, triedInfo.numbers)
+      ) {
+        const { jaccard: tJac, containment: tCont } = tokenOverlapMetrics(triedInfo.tokens, clause.tokens);
+        if (tCont >= 0.7 || tJac >= 0.58) {
+          const whyCovered = Boolean(whyInfo && whyInfo.tokens.size >= 2 && tokenOverlapMetrics(whyInfo.tokens, clause.tokens).containment >= 0.5);
+          if (clause.prohibitive || whyCovered) return true;
+        }
+      }
+    }
   }
   return false;
 }
@@ -437,28 +889,45 @@ export function readLatestCompletedCheckpoint(cidRaw, paths = {}, opts = {}) {
   return { completedCheckpointIdx, completedCount, checkpointText, checkpointDigest: checkpointText ? sha1Short(checkpointText) : '' };
 }
 
-function isItemCoveredByCheckpoint(item, cpClauses, cpLowerFull) {
-  if (cpClauses.length === 0) return false;
+const CONJUNCTIVE_SPLIT_RE = /[,，]+|\s+(?:and|but)\s+|(?:并且|但是|同时)/i;
+
+function quantPolarityMatchesClause(clause, itemInfo, metricOrKey, value) {
+  if (itemInfo.prohibitive === clause.prohibitive) return true;
+  const parts = clause.text.split(CONJUNCTIVE_SPLIT_RE);
+  return parts.length > 1 && parts.some((p) => {
+    const low = p.toLowerCase();
+    return clauseContainsTerm(low, metricOrKey) && clauseContainsTerm(low, value) && PROHIBITIVE_RE.test(p) === itemInfo.prohibitive;
+  });
+}
+
+function isItemCoveredByCheckpoint(item, baseClauses, allClauses) {
+  if (baseClauses.length === 0) return false;
   const combined = item.kind === 'quant_anchor' ? `${item.metricOrKey || ''} ${item.value || ''} ${item.statement || ''}`
     : item.kind === 'verified_dead_end' ? `${item.statement || ''} ${item.tried || ''}` : item.statement || '';
   const itemInfo = analyzeClause(combined);
   if (!itemInfo || itemInfo.tokens.size === 0) return false;
-  const targets = new Set(item.metricOrKey ? [String(item.metricOrKey).toLowerCase()] : []);
+  if (item.kind === 'quant_anchor') {
+    if (!item.metricOrKey || !item.value) return false;
+    for (const clause of baseClauses) {
+      if (!hasAll(clause.numbers, itemInfo.numbers)) continue;
+      if (clauseContainsTerm(clause.lower, item.metricOrKey) && clauseContainsTerm(clause.lower, item.value) &&
+        quantPolarityMatchesClause(clause, itemInfo, item.metricOrKey, item.value)) return true;
+    }
+    return false;
+  }
+  const targets = new Set();
   for (const m of `${item.statement || ''} ${item.tried || ''}`.matchAll(/\b[A-Za-z][A-Za-z0-9_.-]{1,32}\b/g)) {
     const tok = m[0].toLowerCase();
     if ((/\d|[_.-]/.test(tok) || tok.length >= 6) && !GENERIC_TOKENS.has(tok)) targets.add(tok);
   }
   const targetArr = [...targets];
-  for (const clause of cpClauses) {
+  for (const clause of allClauses) {
     if (itemInfo.prohibitive !== clause.prohibitive || !hasAll(clause.numbers, itemInfo.numbers)) continue;
-    if (item.kind === 'quant_anchor' && item.metricOrKey && item.value &&
-      clause.lower.includes(item.metricOrKey.toLowerCase()) && clause.lower.includes(item.value.toLowerCase())) return true;
     const { jaccard, containment } = tokenOverlapMetrics(itemInfo.tokens, clause.tokens);
     if (itemInfo.tokens.size >= 2 && (containment >= 0.65 || jaccard >= 0.55)) return true;
     if (targetArr.length > 0 && targetArr.every((t) => clause.lower.includes(t)) && containment >= 0.3) return true;
   }
-  return Boolean(item.kind === 'quant_anchor' && !itemInfo.prohibitive && item.metricOrKey && item.value &&
-    cpLowerFull.includes(item.metricOrKey.toLowerCase()) && cpLowerFull.includes(item.value.toLowerCase()));
+  return false;
 }
 
 function formatReanchorBullet(item) {
@@ -470,14 +939,23 @@ function formatReanchorBullet(item) {
   return `- [veto] ${item.statement} [${item.evidenceRef}]`;
 }
 
+function stripRevisionHistoryForPacket(item) {
+  if (!item || typeof item !== 'object') return item;
+  const { previousRevisions: _pr, supersededIds: _si, ...clean } = item;
+  return clean;
+}
+
 export function diffItemsAgainstCheckpoint(items, checkpointText = '') {
-  const active = (Array.isArray(items) ? items : []).filter((it) => it && VALID_V4_KIND_SET.has(it.kind) && !it.dismissed && !it.resolved);
+  const active = (Array.isArray(items) ? items : [])
+    .filter((it) => it && VALID_V4_KIND_SET.has(it.kind) && !it.dismissed && !it.resolved)
+    .map(stripRevisionHistoryForPacket);
   const cpStr = String(checkpointText || '').trim();
-  const cpClauses = cpStr ? splitTextIntoClauses(cpStr) : [];
+  const baseClauses = cpStr ? splitTextIntoClauses(cpStr) : [];
+  const allClauses = [...baseClauses];
   const cpLines = cpStr.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  for (let i = 0; i < cpLines.length - 1; i += 1) { const m = analyzeClause(`${cpLines[i]} ${cpLines[i + 1]}`); if (m && m.tokens.size >= 2) cpClauses.push(m); }
-  const [cpLowerFull, coveredIds, omitted] = [cpStr.toLowerCase(), [], []];
-  for (const it of active) (cpStr && isItemCoveredByCheckpoint(it, cpClauses, cpLowerFull) ? coveredIds.push(it.id) : omitted.push(it));
+  for (let i = 0; i < cpLines.length - 1; i += 1) { const m = analyzeClause(`${cpLines[i]} ${cpLines[i + 1]}`); if (m && m.tokens.size >= 2) allClauses.push(m); }
+  const [coveredIds, omitted] = [[], []];
+  for (const it of active) (cpStr && isItemCoveredByCheckpoint(it, baseClauses, allClauses) ? coveredIds.push(it.id) : omitted.push(it));
   omitted.sort((a, b) => ((KIND_PRIORITY[a.kind] ?? 9) - (KIND_PRIORITY[b.kind] ?? 9)) || ((Number(b.stepIdx) || 0) - (Number(a.stepIdx) || 0)) || ((Number(b.createdAtMs) || 0) - (Number(a.createdAtMs) || 0)));
   const selected = [];
   let totalChars = 0;
@@ -503,11 +981,19 @@ export function publishPostCompactionReanchorPacket(cidRaw, doc, paths = {}, opt
   const dismissedSet = new Set(Array.isArray(doc?.dismissedIds) ? doc.dismissedIds : []);
   const resolvedSet = new Set(Array.isArray(doc?.resolvedIds) ? doc.resolvedIds : []);
   const rawItems = Array.isArray(opts.activeItems) ? opts.activeItems : Array.isArray(doc?.v4Items) ? doc.v4Items : [];
-  const verifiedWorktree = normalizeWorktreePathForStorage(opts.verifiedWorktree || doc?.worktreePath || '');
+  const rawWt = typeof opts.verifiedWorktree === 'string' && opts.verifiedWorktree.trim()
+    ? opts.verifiedWorktree.trim()
+    : typeof doc?.worktreePath === 'string' && doc.worktreePath.trim()
+      ? doc.worktreePath.trim()
+      : '';
+  const verifiedWorktree = normalizeWorktreePathForStorage(rawWt);
+  const gitDiscovered = rawWt ? findGitRootsNoSpawn(rawWt) : null;
+  const verifiedRepoRoot = gitDiscovered?.mainRoot ? normalizeWorktreePathForStorage(gitDiscovered.mainRoot) : '';
   const filteredActive = filterAgainstActiveWorktreeRules(
     rawItems
-      .map((it) => normalizeV4Item(it, cid))
-      .filter((it) => it && it.id && !dismissedSet.has(it.id) && !resolvedSet.has(it.id)),
+      .map((it) => normalizeV4Item(it, cid, { includeRevisions: false }))
+      .filter((it) => it && it.id && !dismissedSet.has(it.id) && !resolvedSet.has(it.id))
+      .map(stripRevisionHistoryForPacket),
     verifiedWorktree
   );
   const activeItems = [...filteredActive]
@@ -515,11 +1001,14 @@ export function publishPostCompactionReanchorPacket(cidRaw, doc, paths = {}, opt
     .slice(0, 12);
   const cp = readLatestCompletedCheckpoint(cid, paths, opts);
   const diffed = diffItemsAgainstCheckpoint(filteredActive, cp.checkpointText);
+  const charterVersion = Number(doc?.version) || 0;
   const packet = {
-    schema: 4, cid, verifiedWorktree,
+    schema: 4, cid, verifiedWorktree, verifiedRepoRoot,
+    charterStorageKey: typeof doc?.storageKey === 'string' ? doc.storageKey : '',
+    charterVersion,
     completedCheckpointIdx: cp.completedCheckpointIdx, ...(cp.completedCount > 0 ? { compactionCount: cp.completedCount } : {}),
     checkpointDigest: cp.checkpointDigest, evidenceWatermark: String(opts.evidenceWatermark || ''),
-    memoryVersion: Number(doc?.version) || 0, tokenEstimate: diffed.tokenEstimate, items: diffed.items, activeItems,
+    memoryVersion: charterVersion, tokenEstimate: diffed.tokenEstimate, items: diffed.items, activeItems,
     publishedAtMs: Number(opts.now) > 0 ? Math.floor(Number(opts.now)) : Date.now(),
   };
   const filePath = getReanchorPacketFilePath(cid, paths.stateDir);
@@ -557,13 +1046,14 @@ function isInjectedReceiptEvent(e) {
 
 function enrichReceiptWithPacketItems(cid, stateDir, receipt) {
   if (!receipt || Array.isArray(receipt.items) || !stateDir) return receipt;
-  const maxItems = Number(receipt.itemCount ?? receipt.count ?? 0) || MAX_REANCHOR_ITEMS;
+  const isEscort = receipt.type === 'escort_injected' || receipt.kind === 'repo_escort';
+  const maxItems = Number(receipt.itemCount ?? receipt.count ?? 0) || (isEscort ? MAX_ESCORT_ITEMS : MAX_REANCHOR_ITEMS);
   if (receipt.type === 'reanchor_injected' || receipt.kind === 'post_compaction') {
     const pkt = readJsonOrFallback(getReanchorPacketFilePath(cid, stateDir), null);
     if (pkt?.schema === 4 && Array.isArray(pkt.items) && (!receipt.completedCheckpointIdx || Number(pkt.completedCheckpointIdx) === Number(receipt.completedCheckpointIdx))) {
       return { ...receipt, items: pkt.items.slice(0, maxItems) };
     }
-  } else if (receipt.type === 'escort_injected' || receipt.kind === 'repo_escort') {
+  } else if (isEscort) {
     const esc = readJsonOrFallback(v4SubPath(stateDir, 'escort', cid), null);
     if (esc?.schema === 4 && Array.isArray(esc.items) && (!receipt.escortRevision || Number(esc.escortRevision) === Number(receipt.escortRevision))) {
       return { ...receipt, items: esc.items.slice(0, maxItems) };
@@ -608,18 +1098,48 @@ export function resolveCanonicalRepoKey(repoRoot) {
   return { mainRoot: normMain, repoHash: normMain ? sha1Short(normMain) : '' };
 }
 
+function normalizeDismissedStatementsMap(rawMap, maxEntries = 24) {
+  if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) return {};
+  const entries = [];
+  for (const [k, v] of Object.entries(rawMap)) {
+    const id = typeof k === 'string' ? k.trim().slice(0, 120) : '';
+    const stmt = cleanRedacted(v, 240);
+    if (id && stmt && !id.startsWith('ms:')) entries.push([id, stmt]);
+  }
+  return Object.fromEntries(entries.slice(-maxEntries));
+}
+
 function loadPrunedRepoPitfalls(filePath, repoRoot, nowMs) {
   const raw = readJsonOrFallback(filePath, null);
   const existed = Boolean(raw && typeof raw === 'object' && raw.schema === 4);
   const dismissedIds = existed && Array.isArray(raw.dismissedIds) ? [...new Set(raw.dismissedIds.map((x) => String(x || '').trim()).filter(Boolean))].slice(-MAX_DISMISSED) : [];
+  const dismissedStatements = existed ? normalizeDismissedStatementsMap(raw.dismissedStatements) : {};
   const dismissedSet = new Set(dismissedIds);
+  const rawItems = existed && Array.isArray(raw.items) ? raw.items : [];
   const live = [];
   let pruned = 0;
-  for (const it of existed && Array.isArray(raw.items) ? raw.items : []) {
+  for (const it of rawItems) {
     if (!it || typeof it !== 'object' || !it.id || dismissedSet.has(it.id) || nowMs > Number(it.expiresAtMs || 0)) pruned += 1;
     else live.push(it);
   }
-  return { existed, repoRoot: existed && typeof raw.repoRoot === 'string' && raw.repoRoot ? raw.repoRoot : repoRoot, live, dismissedIds, dismissedSet, pruned };
+  return { existed, repoRoot: existed && typeof raw.repoRoot === 'string' && raw.repoRoot ? raw.repoRoot : repoRoot, live, rawItems, dismissedIds, dismissedStatements, dismissedSet, pruned };
+}
+
+export function readRepoPitfallsSnapshotReadOnly(repoRoot, paths = {}, { now = Date.now() } = {}) {
+  const { mainRoot, repoHash } = resolveCanonicalRepoKey(repoRoot);
+  if (!repoHash || !paths?.stateDir) return { mainRoot: '', repoHash: '', items: [], rawItems: [], dismissedIds: [], dismissedStatements: {} };
+  const filePath = v4SubPath(paths.stateDir, 'repo-pitfalls', repoHash);
+  if (!fs.existsSync(filePath)) return { mainRoot, repoHash, items: [], rawItems: [], dismissedIds: [], dismissedStatements: {} };
+  const nowMs = Number(now) > 0 ? Math.floor(Number(now)) : Date.now();
+  const state = loadPrunedRepoPitfalls(filePath, mainRoot, nowMs);
+  return {
+    mainRoot: state.repoRoot || mainRoot,
+    repoHash,
+    items: state.live,
+    rawItems: state.rawItems,
+    dismissedIds: state.dismissedIds,
+    dismissedStatements: state.dismissedStatements,
+  };
 }
 
 export function syncRepoPitfalls(repoRoot, cidRaw, verifiedItems, paths = {}, opts = {}) {
@@ -635,14 +1155,15 @@ export function syncRepoPitfalls(repoRoot, cidRaw, verifiedItems, paths = {}, op
   let changed = state.pruned > 0;
   for (const raw of Array.isArray(verifiedItems) ? verifiedItems : []) {
     if (!raw || raw.kind !== 'verified_dead_end' || raw.scope !== 'repo') continue;
-    const norm = normalizeV4Item(raw, cid);
+    const norm = normalizeV4Item(raw, cid, { includeRevisions: false });
     if (!norm || state.dismissedSet.has(norm.id)) continue;
     const createdAtMs = norm.createdAtMs > 0 ? norm.createdAtMs : now;
     const expiresAtMs = createdAtMs + REPO_PITFALL_TTL_MS;
     if (now > expiresAtMs) continue;
     const entry = {
       id: norm.id, kind: 'verified_dead_end', scope: 'repo', cid: norm.cid || cid,
-      statement: norm.statement, tried: norm.tried, whyFailed: norm.whyFailed,
+      statement: norm.statement, ...(norm.detail ? { detail: norm.detail } : {}),
+      tried: norm.tried, whyFailed: norm.whyFailed,
       ...(norm.reopenIf ? { reopenIf: norm.reopenIf } : {}), evidenceRef: norm.evidenceRef, createdAtMs, expiresAtMs,
     };
     const sig = `${entry.statement.toLowerCase()}|${entry.tried.toLowerCase()}`;
@@ -651,18 +1172,28 @@ export function syncRepoPitfalls(repoRoot, cidRaw, verifiedItems, paths = {}, op
     else { byId.set(entry.id, state.live.length); bySig.set(sig, state.live.length); state.live.push(entry); added += 1; changed = true; }
   }
   const nextItems = state.live.sort((a, b) => (Number(b.createdAtMs) || 0) - (Number(a.createdAtMs) || 0)).slice(0, MAX_REPO_PITFALLS);
-  if (changed || (!state.existed && nextItems.length > 0)) { try { writeJsonAtomicSafe(filePath, { schema: 4, repoRoot: mainRoot, items: nextItems, dismissedIds: state.dismissedIds }); } catch {} }
+  const persistDoc = {
+    schema: 4, repoRoot: mainRoot, items: nextItems, dismissedIds: state.dismissedIds,
+    ...(Object.keys(state.dismissedStatements).length > 0 ? { dismissedStatements: state.dismissedStatements } : {}),
+  };
+  if (changed || (!state.existed && nextItems.length > 0)) { try { writeJsonAtomicSafe(filePath, persistDoc); } catch {} }
   return { ok: true, repoHash, repoRoot: mainRoot, added, pruned: state.pruned, activeCount: nextItems.length };
 }
 
-export function listActiveRepoPitfalls(repoRoot, paths = {}, { excludeCid = '', now = Date.now(), limit = 5 } = {}) {
+export function listActiveRepoPitfalls(repoRoot, paths = {}, { excludeCid = '', now = Date.now(), limit = 5, readOnly = false } = {}) {
   const { mainRoot, repoHash } = resolveCanonicalRepoKey(repoRoot);
   if (!repoHash || !paths?.stateDir) return [];
   const filePath = v4SubPath(paths.stateDir, 'repo-pitfalls', repoHash);
   if (!fs.existsSync(filePath)) return [];
   const nowMs = Number(now) > 0 ? Math.floor(Number(now)) : Date.now();
   const state = loadPrunedRepoPitfalls(filePath, mainRoot, nowMs);
-  if (state.pruned > 0) { try { writeJsonAtomicSafe(filePath, { schema: 4, repoRoot: mainRoot, items: state.live, dismissedIds: state.dismissedIds }); } catch {} }
+  if (!readOnly && state.pruned > 0) {
+    const persistDoc = {
+      schema: 4, repoRoot: mainRoot, items: state.live, dismissedIds: state.dismissedIds,
+      ...(Object.keys(state.dismissedStatements).length > 0 ? { dismissedStatements: state.dismissedStatements } : {}),
+    };
+    try { writeJsonAtomicSafe(filePath, persistDoc); } catch {}
+  }
   const safeExclude = getSafeCid(excludeCid);
   const escortedIds = new Set();
   if (safeExclude && state.live.length > 0) {
@@ -690,8 +1221,16 @@ export function dismissRepoPitfall(repoRoot, idRaw, paths = {}, opts = {}) {
   const filePath = v4SubPath(paths.stateDir, 'repo-pitfalls', repoHash);
   const state = loadPrunedRepoPitfalls(filePath, mainRoot, Number(opts.now) > 0 ? Math.floor(Number(opts.now)) : Date.now());
   const dismissedIds = state.dismissedIds.includes(id) ? state.dismissedIds : [...state.dismissedIds, id].slice(-MAX_DISMISSED);
+  const matched = state.live.find((it) => it.id === id) || state.rawItems.find((it) => it && it.id === id);
+  const nextDismissedStatements = { ...state.dismissedStatements };
+  if (matched?.statement) nextDismissedStatements[id] = cleanRedacted(matched.statement, 240);
+  const dismissedStatements = normalizeDismissedStatementsMap(nextDismissedStatements);
   const nextItems = state.live.filter((it) => it.id !== id);
-  try { writeJsonAtomicSafe(filePath, { schema: 4, repoRoot: mainRoot, items: nextItems, dismissedIds }); }
+  const persistDoc = {
+    schema: 4, repoRoot: mainRoot, items: nextItems, dismissedIds,
+    ...(Object.keys(dismissedStatements).length > 0 ? { dismissedStatements } : {}),
+  };
+  try { writeJsonAtomicSafe(filePath, persistDoc); }
   catch (err) { return { ok: false, error: String(err?.message || err).slice(0, 120) }; }
   return { ok: true, repoHash, id, remainingCount: nextItems.length };
 }
@@ -705,8 +1244,8 @@ export function escortRepoPitfallsForChat(cidRaw, repoRoot, ids, paths = {}, opt
   const active = listActiveRepoPitfalls(repoRoot, paths, { excludeCid: cid, now, limit: 24 });
   const pitState = loadPrunedRepoPitfalls(v4SubPath(paths.stateDir, 'repo-pitfalls', repoHash), mainRoot, now);
   const selected = Array.isArray(ids) && ids.length > 0
-    ? [...new Set(ids.map((x) => String(x || '').trim()))].map((id) => active.find((it) => it.id === id)).filter(Boolean).slice(0, MAX_REANCHOR_ITEMS)
-    : active.slice(0, MAX_REANCHOR_ITEMS);
+    ? [...new Set(ids.map((x) => String(x || '').trim()))].map((id) => active.find((it) => it.id === id)).filter(Boolean).slice(0, MAX_ESCORT_ITEMS)
+    : active.slice(0, MAX_ESCORT_ITEMS);
   const escortFile = v4SubPath(paths.stateDir, 'escort', cid);
   const existingDoc = readJsonOrFallback(escortFile, null);
   const existingItems = existingDoc?.schema === 4 && Array.isArray(existingDoc.items)
@@ -715,7 +1254,7 @@ export function escortRepoPitfallsForChat(cidRaw, repoRoot, ids, paths = {}, opt
   const mergedById = new Map();
   for (const it of existingItems) mergedById.set(String(it.id), it);
   for (const it of selected) mergedById.set(String(it.id), it);
-  const mergedItems = Array.from(mergedById.values()).slice(-MAX_REANCHOR_ITEMS);
+  const mergedItems = Array.from(mergedById.values()).slice(-MAX_ESCORT_ITEMS);
   const escortRevision = (Number(existingDoc?.escortRevision) || 0) + 1;
   try { writeJsonAtomicSafe(escortFile, { schema: 4, cid, repoRoot: mainRoot, repoHash, escortRevision, items: mergedItems, requestedAtMs: now }); }
   catch (err) { return { ok: false, error: String(err?.message || err).slice(0, 120) }; }
@@ -730,8 +1269,10 @@ export function hydrateV4CharterFields(doc, charterFile) {
   doc.resolvedIds = isV4 && Array.isArray(raw.resolvedIds)
     ? [...new Set(raw.resolvedIds.map((x) => String(x || '').trim().slice(0, 120)).filter(Boolean))].slice(-64)
     : Array.isArray(doc.resolvedIds) ? doc.resolvedIds : [];
-  doc.v4Items = (isV4 && Array.isArray(raw.v4Items) ? raw.v4Items : Array.isArray(doc.v4Items) ? doc.v4Items : [])
-    .map((it) => normalizeV4Item(it, doc.cid)).filter(Boolean).slice(-MAX_STORED_V4_ITEMS);
+  doc.v4Items = reduceV4ItemsWithRevisions(
+    isV4 && Array.isArray(raw.v4Items) ? raw.v4Items : Array.isArray(doc.v4Items) ? doc.v4Items : [],
+    { cid: doc.cid }
+  );
   const rawStep = isV4 ? Number(raw.lastAnchorRecordStepIdx || 0) : Number(doc.lastAnchorRecordStepIdx || 0);
   doc.lastAnchorRecordStepIdx = Number.isFinite(rawStep) && rawStep > 0 ? Math.floor(rawStep) : 0;
   return doc;
@@ -788,12 +1329,8 @@ export function syncV4AnchorsForCharter(cidRaw, doc, paths = {}, { gitRoots = nu
       maxAnchorStep = Math.floor(Number(it.stepIdx));
     }
   }
-  const merged = new Map();
-  for (const it of [...filterAgainstActiveWorktreeRules(doc.v4Items, verifiedWorktree), ...filterAgainstActiveWorktreeRules(extracted.items, verifiedWorktree)]) {
-    const norm = normalizeV4Item(it, cid);
-    if (norm && !blocked.has(norm.id)) merged.set(norm.id, norm);
-  }
-  const nextItems = Array.from(merged.values()).slice(-MAX_STORED_V4_ITEMS);
+  const combined = reduceV4ItemsWithRevisions([...doc.v4Items, ...extracted.items], { cid, blockedIds: blocked });
+  const nextItems = filterAgainstActiveWorktreeRules(combined, verifiedWorktree);
   doc.v4Items = nextItems;
   if (maxAnchorStep > 0) doc.lastAnchorRecordStepIdx = maxAnchorStep;
   const dirty = JSON.stringify(nextItems) !== prevJson || maxAnchorStep !== prevAnchorStep;

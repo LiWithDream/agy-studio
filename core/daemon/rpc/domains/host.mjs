@@ -19,14 +19,38 @@ function isSamePath(a, b, platform = process.platform) {
   return false;
 }
 
+const SAFE_BRAIN_CID_RE = /^[A-Za-z0-9_-]{4,128}$/;
+
+function isSafeBrainMarkdownArtifact(absTarget, brainDir, platform = process.platform) {
+  if (!absTarget || !brainDir) return false;
+  const pathMod = platform === 'win32' && process.platform !== 'win32' ? path.win32 : path;
+  const resolvedBrain = pathMod.resolve(brainDir);
+  const resolvedTarget = pathMod.resolve(absTarget);
+  const checkPair = (root, target) => {
+    if (!isPathInsideDir(root, target, { platform })) return false;
+    const rel = pathMod.relative(root, target);
+    const parts = rel.split(/[\\/]+/).filter(Boolean);
+    if (parts.length !== 2) return false;
+    const [cidSeg, fileSeg] = parts;
+    if (!SAFE_BRAIN_CID_RE.test(cidSeg) || cidSeg.startsWith('.')) return false;
+    return !fileSeg.startsWith('.') && /\.md$/i.test(fileSeg);
+  };
+  if (!checkPair(resolvedBrain, resolvedTarget)) return false;
+  if (platform === process.platform) {
+    return checkPair(getRealPathPreserveCase(resolvedBrain), getRealPathPreserveCase(resolvedTarget));
+  }
+  return true;
+}
+
 export function isRevealPathAuthorized(
   rawTarget,
-  { globalAgentsMd = '', allowedRoots = [], platform = process.platform } = {}
+  { globalAgentsMd = '', allowedRoots = [], brainArtifactsDir = '', platform = process.platform } = {}
 ) {
   if (!rawTarget) return false;
   const pathMod = platform === 'win32' && process.platform !== 'win32' ? path.win32 : path;
   const absTarget = pathMod.resolve(String(rawTarget));
   if (globalAgentsMd && isSamePath(absTarget, globalAgentsMd, platform)) return true;
+  if (brainArtifactsDir && isSafeBrainMarkdownArtifact(absTarget, brainArtifactsDir, platform)) return true;
   return allowedRoots.some((root) => {
     if (!root) return false;
     if (isSamePath(root, absTarget, platform)) return true;
@@ -120,6 +144,7 @@ async function revealFile(payload) {
   const explicitProj = resolveLocalProjectDir(payload.dirPath);
   const globalAgentsMd = path.join(HOME, '.gemini', 'AGENTS.md');
   const builtinRootDir = path.join(HOME, '.gemini', 'antigravity', 'builtin');
+  const brainArtifactsDir = path.join(HOME, '.gemini', 'antigravity', 'brain');
   const authorizedWorktrees = await collectAuthorizedWorktreeRootsAsync(explicitProj);
   const allowedRoots = [
     ...getAuthorizedProjectDirs(),
@@ -129,7 +154,7 @@ async function revealFile(payload) {
     builtinRootDir,
     ...getSafePluginDocRoots(),
   ];
-  const authorized = isRevealPathAuthorized(absTarget, { globalAgentsMd, allowedRoots });
+  const authorized = isRevealPathAuthorized(absTarget, { globalAgentsMd, allowedRoots, brainArtifactsDir });
   if (!authorized) return { ok: false, error: 'path_outside_project' };
   return revealLocalPath(absTarget, { openFolderContents: Boolean(payload.openFolder) });
 }

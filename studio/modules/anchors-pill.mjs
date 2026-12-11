@@ -79,7 +79,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     const s = sig.charterSummary;
     const lr = s?.latestReceipt;
     const lrSig = lr ? `${lr.id || ''}:${lr.kind || lr.type || ''}:${lr.compactionNumber ?? lr.compactionNum ?? lr.cpNum ?? 0}:${lr.escortRevision || 0}:${Array.isArray(lr.items) ? lr.items.length : lr.count ?? lr.injectedCount ?? lr.itemCount ?? 0}` : '';
-    const cs = s ? `${s.revision || 0}:${s.hasSignal ? 1 : 0}:${s.vetoCount ?? s.userVetoCount ?? s.guardrailCount ?? 0}:${s.deadEndCount ?? s.verifiedDeadEndCount ?? s.tombstoneCount ?? 0}:${s.quantAnchorCount ?? s.anchorCount ?? s.pinnedTargetCount ?? 0}:${lrSig}:${s.rootGoal || ''}` : '';
+    const cs = s ? `${s.revision || 0}:${s.hasSignal ? 1 : 0}:${s.milestoneCount ?? 0}:${s.artifactCount ?? 0}:${s.vetoCount ?? s.userVetoCount ?? s.guardrailCount ?? 0}:${s.deadEndCount ?? s.verifiedDeadEndCount ?? s.tombstoneCount ?? 0}:${s.quantAnchorCount ?? s.anchorCount ?? s.pinnedTargetCount ?? 0}:${lrSig}:${s.userGoalOverride || ''}:${s.rootGoal || ''}` : '';
     const pitSig = Array.isArray(sig.repoPitfalls) ? sig.repoPitfalls.map((p) => `${p?.id || ''}:${p?.escorted ? 1 : 0}:${p?.status || ''}`).join(',') : '';
     const wt = sig.workspaceTruth;
     const wtSig = wt ? `${wt.branch || ''}:${wt.branchStatus || ''}:${wt.headSha || ''}:${wt.dirtyStatus || ''}:${wt.dirtyCount ?? 'null'}:${wt.topLevel || ''}` : '';
@@ -404,7 +404,14 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     const isRedistill = op === 'redistill';
     const isEscort = op === 'escort_repo_pitfalls';
     const isDismissPitfall = op === 'dismiss_repo_pitfall';
-    const isV4Op = isEscort || isDismissPitfall || op === 'dismiss_v4_item' || op === 'resolve_v4_item';
+    const isV4Op =
+      isEscort ||
+      isDismissPitfall ||
+      op === 'dismiss_v4_item' ||
+      op === 'dismiss_v4_items' ||
+      op === 'resolve_v4_item' ||
+      op === 'dismiss_milestone' ||
+      op === 'set_goal';
     try {
       const res = await desktopRpc.anchors.charter.update(
         { cascadeId: cid, repoRoot, currentTitle: hCtx.title || '', ...patch },
@@ -414,16 +421,21 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
       const cur = getCharterState(cid);
 
       let notice = '';
-      if (isRedistill) notice = L('已刷新本地谱系状态', 'Local lineage state refreshed');
+      if (isRedistill) notice = L('已刷新任务谱系状态', 'Task lineage refreshed');
       else if (isEscort) {
         const prevUnescorted = (Array.isArray(cached?.repoPitfalls) ? cached.repoPitfalls : []).filter((p) => p && !p.escorted && p.status !== 'dismissed' && p.status !== 'escorted').length;
         const rawCount = Number(res.escortedCount ?? res.count ?? (Array.isArray(res.escortedIds) ? res.escortedIds.length : 0) ?? (Array.isArray(patch.ids) ? patch.ids.length : 0));
         const count = rawCount > 0 ? rawCount : prevUnescorted > 0 ? prevUnescorted : 1;
-        notice = L(`已挂载 ${count} 条同仓实测死路，下轮生效 ✓`, `Escorted ${count} repo dead-end${count > 1 ? 's' : ''}, active next turn ✓`);
+        notice = L(`已带入 ${count} 条同仓避坑，下轮生效 ✓`, `Activated ${count} repo pitfall${count > 1 ? 's' : ''}, active next turn ✓`);
         getBridge()?.showProjectsFloatingNotice?.(notice);
-      } else if (isDismissPitfall) notice = L('已忽略该条同仓死路', 'Dismissed repo pitfall');
-      else if (op === 'dismiss_v4_item') notice = L('已划掉该条硬事实 · 下轮不再注入', 'Dismissed hard fact · excluded next turn');
-      else if (op === 'resolve_v4_item') notice = L('已标记解决 · 下轮不再注入', 'Marked resolved · excluded next turn');
+      } else if (isDismissPitfall) notice = L('已忽略该条同仓避坑', 'Ignored repo pitfall');
+      else if (op === 'dismiss_v4_item') notice = L('已忽略该条记录 · 下轮不再注入', 'Dismissed item · excluded next turn');
+      else if (op === 'dismiss_v4_items') {
+        const n = Array.isArray(patch.ids) ? patch.ids.length : Number(res.dismissedCount || 0) || 1;
+        notice = L(`已清理 ${n} 条早期记录`, `Cleared ${n} legacy record${n > 1 ? 's' : ''}`);
+      } else if (op === 'resolve_v4_item') notice = L('已标记解决 · 下轮不再注入', 'Marked resolved · excluded next turn');
+      else if (op === 'dismiss_milestone') notice = L('已移除该阶段进展', 'Dismissed milestone');
+      else if (op === 'set_goal') notice = String(patch.text || '').trim() ? L('已更新任务目标', 'Task goal updated') : L('已清除自定义目标', 'Custom goal cleared');
       else notice = L(`已保存 · rev ${res.revision || 1} · 下轮同步模型`, `Saved · rev ${res.revision || 1} · Synced next turn`);
 
       charterViewByCid.set(cid, { view: res.view || cur.view || null, summary: res.summary || cur.summary || null, loading: false, ts: Date.now(), saveNotice: notice });
@@ -466,6 +478,32 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
   const dismissRepoPitfall = (cidArg, id) => updateCharterIdOp('dismiss_repo_pitfall', cidArg, id);
   const dismissV4Item = (cidArg, id) => updateCharterIdOp('dismiss_v4_item', cidArg, id);
   const resolveV4Item = (cidArg, id) => updateCharterIdOp('resolve_v4_item', cidArg, id);
+  const dismissMilestone = (cidArg, id) => updateCharterIdOp('dismiss_milestone', cidArg, id);
+
+  function dismissV4Items(cidArg = getActiveRouteCid(), ids = []) {
+    const cleanIds = (Array.isArray(ids) ? ids : []).map((x) => String(x || '').trim()).filter(Boolean);
+    if (cleanIds.length === 0) return Promise.resolve(false);
+    return updateCharter(cidArg, { op: 'dismiss_v4_items', ids: cleanIds });
+  }
+
+  function setGoal(cidArg = getActiveRouteCid(), text = '') {
+    const cleanText = String(text ?? '').trim().slice(0, 300);
+    return updateCharter(cidArg, { op: 'set_goal', text: cleanText });
+  }
+
+  async function openArtifact(filePath, cidArg = getActiveRouteCid()) {
+    const targetPath = String(filePath || '').trim();
+    if (disposed || !targetPath || !desktopRpc.isAvailable()) return false;
+    const { repoRoot } = resolveCidContext(cidArg || getActiveRouteCid());
+    const res = await desktopRpc.host.file.reveal(
+      { targetPath, ...(repoRoot ? { dirPath: repoRoot } : {}) },
+      { timeoutMs: 5000 }
+    );
+    if (!disposed && res?.ok === false) {
+      getBridge()?.showProjectsFloatingNotice?.(L('无法定位该文档', 'Could not reveal document'));
+    }
+    return Boolean(res?.ok);
+  }
 
   function requestExpandCharter(cidArg = getActiveRouteCid()) {
     const cid = String(cidArg || '').trim();
@@ -638,7 +676,8 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     read, write, sync, dispose, getSignal, fetchStatus, getNextStep, setNextStep,
     getHandoffOptions, patchHandoffOptions, executeHandoff, openHandoffTarget,
     dismissStrip, cleanupLegacyAnchors, getCharterState, fetchCharterView, updateCharter,
-    escortRepoPitfalls, dismissRepoPitfall, dismissV4Item, resolveV4Item,
+    escortRepoPitfalls, dismissRepoPitfall, dismissV4Item, dismissV4Items, resolveV4Item,
+    dismissMilestone, setGoal, openArtifact,
     requestExpandCharter, consumeExpandCharterRequest,
   };
 }

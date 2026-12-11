@@ -20,6 +20,7 @@ const VALID_SCOPE_SET = new Set(VALID_SCOPES);
 const ALLOWED_KEYS = new Set([
   'kind',
   'statement',
+  'detail',
   'evidence_ref',
   'tried',
   'why_failed',
@@ -30,6 +31,7 @@ const ALLOWED_KEYS = new Set([
 ]);
 const FIELD_LIMITS = Object.freeze({
   statement: 220,
+  detail: 480,
   evidence_ref: 120,
   tried: 140,
   why_failed: 160,
@@ -42,7 +44,7 @@ export const MCP_TOOLS = Object.freeze([
   {
     name: 'anchor_record',
     description:
-      'Nominate ONE high-signal session fact NOT already in AGENTS.md so it survives context compaction: a user veto/pivot, an empirically falsified dead-end, or a locked quantitative anchor. Do NOT log progress steps or inferences.',
+      'Nominate ONE high-signal session fact NOT already in AGENTS.md so it survives context compaction: a user veto/decision, an empirically falsified dead-end, or a locked quantitative anchor. Dual-layer writing: write statement in the user\'s conversation language as one crisp human-readable sentence (no raw variable names or log fragments) for the UI; put rich anti-drift and /learn evidence (rationale, deltas, constraints, tried/why_failed/reopen_if, evidence_ref) in detail and the structured fields. Do NOT log progress steps or inferences.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -55,7 +57,14 @@ export const MCP_TOOLS = Object.freeze([
         statement: {
           type: 'string',
           maxLength: 220,
-          description: 'Concise neutral technical fact (<=220 chars).',
+          description:
+            'One crisp human-readable sentence in the user\'s conversation language for the UI (<=60 CJK chars or <=120 EN chars, hard cap 220; no raw variable names or log fragments).',
+        },
+        detail: {
+          type: 'string',
+          maxLength: 480,
+          description:
+            'Optional rich anti-drift & /learn detail (<=480 chars): rationale, parameter deltas, exact constraints, or technical nuance kept out of the concise UI statement.',
         },
         evidence_ref: {
           type: 'string',
@@ -154,6 +163,7 @@ export function handleAnchorRecordCall(rawArgs = {}) {
     );
   }
 
+  const detail = cleanText(rawArgs.detail, FIELD_LIMITS.detail);
   const tried = cleanText(rawArgs.tried, FIELD_LIMITS.tried);
   const whyFailed = cleanText(rawArgs.why_failed, FIELD_LIMITS.why_failed);
   const reopenIf = cleanText(rawArgs.reopen_if, FIELD_LIMITS.reopen_if);
@@ -178,17 +188,19 @@ export function handleAnchorRecordCall(rawArgs = {}) {
     }
   }
 
-  const fingerprint = JSON.stringify({
+  const nomination = {
     kind,
     scope,
     statement,
+    ...(detail ? { detail } : {}),
     evidence_ref: evidenceRef,
     tried: kind === 'verified_dead_end' ? tried : '',
     why_failed: kind === 'verified_dead_end' ? whyFailed : '',
     reopen_if: kind === 'verified_dead_end' ? reopenIf : '',
     metric_or_key: kind === 'quant_anchor' ? metricOrKey : '',
     value: kind === 'quant_anchor' ? value : '',
-  });
+  };
+  const fingerprint = JSON.stringify(nomination);
 
   return {
     ok: true,

@@ -1,4 +1,4 @@
-// @generated from core/shared@5c5280d0aa1c9b594537e61e673d54d21d44969c DO NOT EDIT
+// @generated from core/shared@d66fe2092cc63109d46cebeeff1ed62a8dae0460 DO NOT EDIT
 // core/shared/anchor-paths.mjs
 import fs3 from "node:fs";
 import os3 from "node:os";
@@ -786,6 +786,7 @@ export {
   CHARTER_ID_PREFIXES,
   CONSENT_TTL_MS,
   findFastUpwardLocks,
+  findGitRootsNoSpawn,
   getSafeCid,
   hasValidLockedFileConsent,
   isAnchorsEnabled,

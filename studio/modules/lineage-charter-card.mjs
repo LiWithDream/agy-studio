@@ -1,720 +1,660 @@
 /**
- * Pure-DOM Escort Receipt, Verified Session Anchors & Repo Pitfall Radar Drawer
- * (`studio/modules/lineage-charter-card.mjs`):
- * - De-formified, hide-empty drawer inside `#agy-handoff-lineage-bar`: zero manual CRUD forms,
- *   zero empty placeholder boxes, zero external-LLM distillation copy.
- * - Renders only non-empty, high-SNR sections:
- *   1. Escort Receipt (latest compaction re-anchor or repo pitfall escort)
- *   2. Verified Session Anchors (v4 `user_veto` / `verified_dead_end` / `quant_anchor`)
- *   3. Repo Verified Dead-Ends Radar (72h cross-session pitfalls with 1-click escort/dismiss)
- *   4. Lineage Path & Workspace Truth (hops > 1 and honest branch/worktree/dirty status)
- * - Strictly Pure-DOM (`createElement` + `textContent` + `markOwn`, zero `.append(&&)`).
+ * Pure-DOM Task Lineage Drawer (`studio/modules/lineage-charter-card.mjs`).
+ * 4-section high-SNR drawer: Header (title + inline Workspace Truth + inline goal edit + refresh),
+ * Top Hop Breadcrumb & Escort Receipt, Sec 1 Milestones, Sec 2 Dual-Column Core Memory
+ * (dual-layer expandable cards), Sec 3 Footer (clickable Related Docs, default-collapsed Repo Pitfalls,
+ * and default-collapsed Legacy English folding when `isZh`). Zero `innerHTML`, zero `.append(&&)`.
  */
 import { makeOwnEl } from '../core/composer-dom.mjs';
 import { setLeafText } from '../core/dom.mjs';
 
+const CJK_RE = /[\u3400-\u9fff]/;
+const str = (v) => (v === undefined || v === null ? '' : String(v).trim());
+const onStop = (fn) => (e) => { e.preventDefault(); e.stopPropagation(); fn(e); };
+
 export function getHardFactCounts(summary) {
-  if (!summary || typeof summary !== 'object') {
-    return { vetoCount: 0, deadEndCount: 0, quantCount: 0, total: 0 };
-  }
+  if (!summary || typeof summary !== 'object') return { vetoCount: 0, deadEndCount: 0, quantCount: 0, total: 0 };
   const c = summary.v4Counts || summary.counts || null;
   const vetoCount = Math.max(0, Number(summary.vetoCount ?? summary.userVetoCount ?? c?.user_veto ?? c?.veto ?? 0) || 0);
-  const deadEndCount = Math.max(
-    0,
-    Number(summary.deadEndCount ?? summary.verifiedDeadEndCount ?? c?.verified_dead_end ?? c?.deadEnd ?? 0) || 0
-  );
-  const quantCount = Math.max(
-    0,
-    Number(summary.quantAnchorCount ?? summary.anchorCount ?? c?.quant_anchor ?? c?.quant ?? 0) || 0
-  );
+  const deadEndCount = Math.max(0, Number(summary.deadEndCount ?? summary.verifiedDeadEndCount ?? c?.verified_dead_end ?? c?.deadEnd ?? 0) || 0);
+  const quantCount = Math.max(0, Number(summary.quantAnchorCount ?? summary.anchorCount ?? c?.quant_anchor ?? c?.quant ?? 0) || 0);
   return { vetoCount, deadEndCount, quantCount, total: vetoCount + deadEndCount + quantCount };
 }
 
+export function getMilestoneCount(summary, view = null) {
+  const raw = summary && typeof summary === 'object' ? (summary.milestoneCount ?? summary.milestonesCount) : undefined;
+  if (raw !== undefined && raw !== null && Number.isFinite(Number(raw))) return Math.max(0, Math.floor(Number(raw)));
+  return Array.isArray(view?.milestones) ? view.milestones.filter((m) => m && m.status !== 'dismissed').length : 0;
+}
+
 function normalizeV4Kind(rawKind) {
-  const k = String(rawKind || '').trim().toLowerCase();
+  const k = str(rawKind).toLowerCase();
   if (k === 'user_veto' || k === 'veto' || k === 'guardrail') return 'user_veto';
-  if (k === 'verified_dead_end' || k === 'dead_end' || k === 'deadend' || k === 'tombstone') {
-    return 'verified_dead_end';
-  }
+  if (k === 'verified_dead_end' || k === 'dead_end' || k === 'deadend' || k === 'tombstone') return 'verified_dead_end';
   if (k === 'quant_anchor' || k === 'quant' || k === 'anchor' || k === 'pinned_target') return 'quant_anchor';
   return k || 'quant_anchor';
 }
 
 function getKindBadgeMeta(kind, tr) {
   const norm = normalizeV4Kind(kind);
-  if (norm === 'user_veto') return { mod: 'veto', label: tr('否决', 'Veto') };
-  if (norm === 'verified_dead_end') return { mod: 'dead', label: tr('死路', 'Dead-End') };
-  if (norm === 'quant_anchor') return { mod: 'quant', label: tr('锚点', 'Anchor') };
-  return { mod: 'quant', label: tr('事实', 'Fact') };
-}
-
-function formatV4ItemContent(item) {
-  if (!item || typeof item !== 'object') return { main: '', reopenIf: '' };
-  const norm = normalizeV4Kind(item.kind);
-  if (norm === 'verified_dead_end') {
-    const tried = String(item.tried || item.attempted || item.approach || '').trim();
-    const why = String(item.whyFailed || item.reason || item.failure || item.error || '').trim();
-    const reopenIf = String(item.reopenIf || item.reopenCondition || '').trim();
-    if (tried && why) return { main: `${tried} → ${why}`, reopenIf };
-    return { main: tried || why || String(item.text || item.summary || '').trim(), reopenIf };
-  }
-  if (norm === 'quant_anchor') {
-    const key = String(item.metricOrKey || item.metric || item.key || '').trim();
-    const hasVal = item.value !== undefined && item.value !== null && String(item.value).trim() !== '';
-    const val = hasVal ? String(item.value).trim() : String(item.val || '').trim();
-    const stmt = String(item.statement || '').trim();
-    if (key && val) return { main: `${key} = ${val}`, reopenIf: '', detailTitle: stmt };
-    return { main: String(item.text || stmt || item.summary || key || val || '').trim(), reopenIf: '', detailTitle: '' };
-  }
-  return {
-    main: String(item.text || item.statement || item.rule || item.constraint || item.summary || '').trim(),
-    reopenIf: '',
-    detailTitle: '',
-  };
+  if (norm === 'user_veto') return { mod: 'veto', label: tr('约定', 'Decision') };
+  if (norm === 'verified_dead_end') return { mod: 'dead', label: tr('已排除', 'Ruled out') };
+  if (norm === 'quant_anchor') return { mod: 'quant', label: tr('指标', 'Metric') };
+  return { mod: 'quant', label: tr('记录', 'Note') };
 }
 
 function formatEvidenceChip(item) {
   if (!item || typeof item !== 'object') return '';
-  const ref = String(item.evidenceRef || '').trim();
+  const ref = str(item.evidenceRef || item.evidence_ref);
   if (ref) return ref;
-  const rawStep = item.stepIndex ?? item.step;
-  if (rawStep !== undefined && rawStep !== null && rawStep !== '' && Number.isFinite(Number(rawStep))) {
-    return `#S${Number(rawStep)}`;
-  }
-  if (item.hopIndex !== undefined && item.hopIndex !== null && Number.isFinite(Number(item.hopIndex))) {
-    return `H${Number(item.hopIndex)}`;
-  }
-  return '';
+  const s = item.stepIndex ?? item.stepIdx ?? item.step;
+  if (s !== undefined && s !== null && s !== '' && Number.isFinite(Number(s)) && Number(s) > 0) return `#S${Number(s)}`;
+  return item.hopIndex !== undefined && item.hopIndex !== null && Number.isFinite(Number(item.hopIndex)) ? `H${Number(item.hopIndex)}` : '';
 }
 
 function formatAgeHours(item) {
   if (!item || typeof item !== 'object') return '';
-  if (typeof item.ageHours === 'number' && Number.isFinite(item.ageHours)) {
-    const h = Math.max(0, item.ageHours);
-    return h < 1 ? '<1h' : `${Math.round(h)}h`;
-  }
   const ts = Number(item.updatedAtMs || item.createdAtMs || item.recordedAtMs || item.ts || 0);
-  if (ts > 0) {
-    const h = Math.max(0, (Date.now() - ts) / 3600000);
-    return h < 1 ? '<1h' : `${Math.round(h)}h`;
+  const h = typeof item.ageHours === 'number' && Number.isFinite(item.ageHours)
+    ? Math.max(0, item.ageHours)
+    : ts > 0 ? Math.max(0, (Date.now() - ts) / 3600000) : -1;
+  return h < 0 ? '' : h < 1 ? '<1h' : `${Math.round(h)}h`;
+}
+
+function extractV4DualLayer(item, tr) {
+  if (!item || typeof item !== 'object') return { main: '', valuePill: '', valueTitle: '', detailRows: [], langSample: '' };
+  const norm = normalizeV4Kind(item.kind);
+  const statement = str(item.statement || item.text);
+  const tried = str(item.tried || item.attempted || item.approach);
+  const whyFailed = str(item.whyFailed || item.why_failed || item.reason || item.failure || item.error);
+  const reopenIf = str(item.reopenIf || item.reopen_if || item.reopenCondition);
+  const detail = str(item.detail || item.details || item.rationale);
+  const metricKey = str(item.metricOrKey || item.metric_or_key || item.metric || item.key).replace(/_/g, ' ').replace(/\s+/g, ' ');
+  const val = str(item.value) || str(item.val);
+  const ev = formatEvidenceChip(item);
+
+  let main = statement;
+  if (!main) {
+    if (norm === 'verified_dead_end') main = tried && whyFailed ? `${tried} → ${whyFailed}` : tried || whyFailed || str(item.summary);
+    else if (norm === 'quant_anchor') main = metricKey && val ? `${metricKey} = ${val}` : str(item.summary) || metricKey || val;
+    else main = str(item.rule || item.constraint || item.summary);
   }
-  return '';
+
+  const detailRows = [];
+  if (tried) detailRows.push([tr('尝试方案', 'Tried'), tried]);
+  if (whyFailed) detailRows.push([tr('失败原因', 'Why failed'), whyFailed]);
+  if (reopenIf) detailRows.push([tr('重开条件', 'Reopen if'), reopenIf]);
+  if (detail) detailRows.push([tr('详细说明', 'Detail'), detail]);
+  if (metricKey && val) detailRows.push([tr('核心指标', 'Metric'), `${metricKey} = ${val}`]);
+  if (ev) detailRows.push([tr('依据', 'Evidence'), ev]);
+
+  return {
+    main,
+    valuePill: norm === 'quant_anchor' && val ? val : '',
+    valueTitle: metricKey && val ? `${metricKey} = ${val}` : val,
+    detailRows,
+    langSample: statement || main,
+  };
 }
 
 export function normalizeEscortReceipt(rawReceipt, v4Items = []) {
   if (!rawReceipt || typeof rawReceipt !== 'object') return null;
-  const kindRaw = String(rawReceipt.kind || rawReceipt.type || rawReceipt.source || '').toLowerCase();
+  const kindRaw = str(rawReceipt.kind || rawReceipt.type || rawReceipt.source).toLowerCase();
   if (kindRaw.includes('abstained') || kindRaw.includes('missed')) return null;
 
   const byId = new Map();
-  if (Array.isArray(v4Items)) {
-    for (const it of v4Items) {
-      if (it && typeof it === 'object' && it.id) byId.set(String(it.id), it);
-    }
-  }
-  const rawList = Array.isArray(rawReceipt.items)
-    ? rawReceipt.items
-    : Array.isArray(rawReceipt.injectedItems)
-      ? rawReceipt.injectedItems
-      : Array.isArray(rawReceipt.reanchoredItems)
-        ? rawReceipt.reanchoredItems
-        : [];
+  if (Array.isArray(v4Items)) for (const it of v4Items) if (it?.id) byId.set(String(it.id), it);
+  const rawList = rawReceipt.items || rawReceipt.injectedItems || rawReceipt.reanchoredItems;
   const items = [];
-  for (const entry of rawList) {
+  for (const entry of Array.isArray(rawList) ? rawList : []) {
     if (!entry) continue;
-    if (typeof entry === 'string') {
-      const matched = byId.get(entry);
-      items.push(matched ? { ...matched } : { id: entry, text: entry });
-    } else if (typeof entry === 'object') {
-      const matched = entry.id ? byId.get(String(entry.id)) : null;
-      items.push(matched ? { ...matched, ...entry } : entry);
+    if (typeof entry === 'string') items.push(byId.get(entry) ? { ...byId.get(entry) } : { id: entry, statement: entry });
+    else if (typeof entry === 'object') {
+      const m = entry.id ? byId.get(String(entry.id)) : null;
+      items.push(m ? { ...m, ...entry } : entry);
     }
   }
-  const count =
-    items.length > 0
-      ? items.length
-      : Math.max(0, Number(rawReceipt.count ?? rawReceipt.injectedCount ?? rawReceipt.itemCount ?? 0) || 0);
-  if (count <= 0 && !rawReceipt.summary) return null;
+  const count = items.length || Math.max(0, Number(rawReceipt.count ?? rawReceipt.injectedCount ?? rawReceipt.itemCount ?? 0) || 0);
+  const summary = str(rawReceipt.summary);
+  if (count <= 0 && !summary) return null;
 
-  const isRepoPitfall =
-    kindRaw.includes('pitfall') ||
-    kindRaw.includes('repo') ||
-    kindRaw === 'escort_injected' ||
-    Boolean(rawReceipt.escortRevision);
-  const cpNum = Math.max(
-    0,
-    Number(
-      rawReceipt.compactionNumber ??
-        rawReceipt.compactionNum ??
-        rawReceipt.compactionCount ??
-        rawReceipt.cpNum ??
-        rawReceipt.generation ??
-        rawReceipt.gen ??
-        0
-    ) || 0
-  );
+  const isRepoPitfall = kindRaw.includes('pitfall') || kindRaw.includes('repo') || kindRaw === 'escort_injected' || Boolean(rawReceipt.escortRevision);
+  const cpNum = Math.max(0, Number(rawReceipt.compactionNumber ?? rawReceipt.compactionNum ?? rawReceipt.compactionCount ?? rawReceipt.cpNum ?? rawReceipt.generation ?? rawReceipt.gen ?? 0) || 0);
   const ts = Number(rawReceipt.ts || rawReceipt.createdAtMs || rawReceipt.injectedAtMs || 0);
-  const id = String(
-    rawReceipt.id || `${kindRaw || 'compaction'}:${cpNum}:${rawReceipt.escortRevision || 0}:${count}:${ts}`
-  );
-  return { id, isRepoPitfall, cpNum, count, items, ts };
+  const id = String(rawReceipt.id || `${kindRaw || 'compaction'}:${cpNum}:${rawReceipt.escortRevision || 0}:${count}:${ts}`);
+  return { id, isRepoPitfall, cpNum, count, items, summary, ts };
 }
 
 export function formatEscortReceiptChip(receipt, isZh) {
   if (!receipt) return '';
-  if (receipt.isRepoPitfall) {
-    return isZh
-      ? `⚡ 同仓避坑已护航 ${receipt.count} 条`
-      : `⚡ Escorted ${receipt.count} repo pitfall${receipt.count === 1 ? '' : 's'}`;
-  }
-  if (receipt.cpNum > 0) {
-    return isZh
-      ? `⚡ 压缩 #${receipt.cpNum} 已补注 ${receipt.count} 条`
-      : `⚡ Compaction #${receipt.cpNum}: +${receipt.count} re-anchored`;
-  }
-  return isZh ? `⚡ 已补注 ${receipt.count} 条` : `⚡ +${receipt.count} re-anchored`;
+  if (receipt.isRepoPitfall) return isZh ? `⚡ 已带入 ${receipt.count} 条避坑` : `⚡ +${receipt.count} pitfall${receipt.count === 1 ? '' : 's'} active`;
+  if (receipt.cpNum > 0) return isZh ? `⚡ 压缩 #${receipt.cpNum} 已续接 ${receipt.count} 项` : `⚡ Compaction #${receipt.cpNum}: +${receipt.count} kept`;
+  return isZh ? `⚡ 已续接 ${receipt.count} 项` : `⚡ +${receipt.count} kept`;
 }
 
 function formatEscortReceiptHeader(receipt, tr) {
   if (!receipt) return '';
-  if (receipt.isRepoPitfall) {
-    return tr(`⚡ 同仓避坑已护航 ${receipt.count} 条`, `⚡ Escorted ${receipt.count} repo pitfall${receipt.count === 1 ? '' : 's'}`);
-  }
-  if (receipt.cpNum > 0) {
-    return tr(
-      `⚡ 压缩 #${receipt.cpNum} 已补注 ${receipt.count} 条原生摘要遗漏项`,
-      `⚡ Compaction #${receipt.cpNum}: re-anchored ${receipt.count} omitted item${receipt.count === 1 ? '' : 's'}`
-    );
-  }
-  return tr(
-    `⚡ 已补注 ${receipt.count} 条原生摘要遗漏项`,
-    `⚡ Re-anchored ${receipt.count} omitted item${receipt.count === 1 ? '' : 's'}`
-  );
+  if (receipt.isRepoPitfall) return tr(`⚡ 已带入 ${receipt.count} 条同仓避坑`, `⚡ ${receipt.count} repo pitfall${receipt.count === 1 ? '' : 's'} active`);
+  if (receipt.cpNum > 0) return tr(`⚡ 压缩 #${receipt.cpNum} 已续接 ${receipt.count} 项原生摘要遗漏`, `⚡ Compaction #${receipt.cpNum}: kept ${receipt.count} omitted item${receipt.count === 1 ? '' : 's'}`);
+  return tr(`⚡ 已续接 ${receipt.count} 项原生摘要遗漏`, `⚡ Kept ${receipt.count} omitted item${receipt.count === 1 ? '' : 's'}`);
 }
 
 function normalizeWorkspaceTruth(rawTruth, fallbackWorktreeRoot = '') {
   const wt = rawTruth && typeof rawTruth === 'object' ? rawTruth : null;
-  const topLevel = String(wt?.topLevel || wt?.worktreePath || fallbackWorktreeRoot || '').trim();
-  const branch = String(wt?.branch || '').trim();
-  const branchStatus = String(wt?.branchStatus || (branch ? 'ok' : '')).trim();
-  const headSha = String(wt?.headSha || '').trim();
-  const dirtyStatus = String(wt?.dirtyStatus || '').trim();
-  const dirtyCount =
-    wt?.dirtyCount === null
-      ? null
-      : typeof wt?.dirtyCount === 'number' && Number.isFinite(wt.dirtyCount)
-        ? wt.dirtyCount
-        : null;
+  const topLevel = str(wt?.topLevel || wt?.worktreePath || fallbackWorktreeRoot);
+  const branch = str(wt?.branch);
+  const branchStatus = str(wt?.branchStatus || (branch ? 'ok' : ''));
+  const headSha = str(wt?.headSha);
+  const dirtyStatus = str(wt?.dirtyStatus);
+  const dirtyCount = typeof wt?.dirtyCount === 'number' && Number.isFinite(wt.dirtyCount) ? wt.dirtyCount : null;
   const isWorktree = Boolean(wt?.isWorktree || (wt?.repoRoot && topLevel && wt.repoRoot !== topLevel));
-  const hasInfo = Boolean(branch || branchStatus === 'unknown' || topLevel || headSha || dirtyStatus || dirtyCount !== null);
-  if (!hasInfo) return null;
+  if (!branch && branchStatus !== 'unknown' && !topLevel && !headSha && !dirtyStatus && dirtyCount === null) return null;
   return { topLevel, branch, branchStatus, headSha, dirtyStatus, dirtyCount, isWorktree };
 }
 
 function runActionButton(btn, fn) {
   if (!btn || btn.disabled) return;
   btn.disabled = true;
-  void Promise.resolve(fn()).finally(() => {
-    btn.disabled = false;
-  });
+  void Promise.resolve(fn()).finally(() => { btn.disabled = false; });
 }
 
-function makeActionBtn(className, label, { title = '', onAction } = {}) {
-  const btn = makeOwnEl('button', className, label, {
-    ...(title ? { title } : {}),
-    onClick: (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      runActionButton(btn, onAction);
-    },
-  });
+function makeActionBtn(cls, label, { title = '', onAction } = {}) {
+  const btn = makeOwnEl('button', cls, label, { ...(title ? { title } : {}), onClick: onStop(() => runActionButton(btn, onAction)) });
   return btn;
 }
 
-function buildFactRow({ mod, badgeLabel, main, detailTitle = '', reopenIf = '', tr, metaChips = [], actionNodes = [] }) {
-  const row = makeOwnEl('div', `agy-hlb-v4-item is-${mod}`);
-  const badge = makeOwnEl('span', `agy-hlb-kind-badge agy-hlb-kind-badge--${mod}`, badgeLabel);
-  const body = makeOwnEl('div', 'agy-hlb-v4-body');
-  const mainEl = makeOwnEl('div', 'agy-hlb-v4-main', main, detailTitle && detailTitle !== main ? { title: detailTitle } : null);
-  body.appendChild(mainEl);
-  if (reopenIf) body.appendChild(makeOwnEl('div', 'agy-hlb-v4-sub', `${tr('重开条件：', 'Reopen if: ')}${reopenIf}`));
-  row.append(badge, body);
+function bindCollapsibleDetail({ key, expandedSet, headEl, detailsEl, tr }) {
+  const isOpen = expandedSet.has(key);
+  detailsEl.hidden = !isOpen;
+  let btn = null;
+  const flip = onStop(() => {
+    const next = detailsEl.hidden;
+    detailsEl.hidden = !next;
+    if (next) expandedSet.add(key); else expandedSet.delete(key);
+    setLeafText(btn, next ? tr('收起 ▴', 'Hide ▴') : tr('详情 ▾', 'Details ▾'));
+    btn.setAttribute('aria-expanded', next ? 'true' : 'false');
+  });
+  btn = makeOwnEl('button', 'agy-hlb-v4-act is-toggle', isOpen ? tr('收起 ▴', 'Hide ▴') : tr('详情 ▾', 'Details ▾'), {
+    'aria-expanded': isOpen ? 'true' : 'false', onClick: flip,
+  });
+  headEl.addEventListener('click', (e) => { if (!e.target?.closest?.('button')) flip(e); });
+  return btn;
+}
 
-  if (metaChips.length > 0) {
-    const metaWrap = makeOwnEl('div', 'agy-hlb-v4-meta');
-    for (const chip of metaChips) metaWrap.appendChild(makeOwnEl('span', 'agy-hlb-v4-chip', chip));
-    row.appendChild(metaWrap);
-  }
-  if (actionNodes.length > 0) {
-    const actions = makeOwnEl('div', 'agy-hlb-v4-actions');
-    actions.append(...actionNodes);
-    row.appendChild(actions);
-  }
-  return row;
+function mkTitledSec(cls, listCls = 'agy-hlb-v4-list', titleCls = 'agy-hlb-sec-title') {
+  const sec = makeOwnEl('div', `agy-hlb-sec ${cls}`, null, { hidden: true });
+  const hdr = makeOwnEl('div', 'agy-hlb-sec-hdr');
+  const title = makeOwnEl('span', titleCls, '');
+  hdr.appendChild(title);
+  const list = makeOwnEl('div', listCls);
+  sec.append(hdr, list);
+  return { sec, hdr, title, list };
+}
+
+function mkAccordionSec(cls, extraBtn) {
+  const sec = makeOwnEl('div', `agy-hlb-sec ${cls}`, null, { hidden: true });
+  const hdr = makeOwnEl('div', 'agy-hlb-sec-hdr');
+  const toggleBtn = makeOwnEl('button', 'agy-hlb-collapse-hdr', '', { 'aria-expanded': 'false' });
+  hdr.append(toggleBtn, extraBtn);
+  const list = makeOwnEl('div', 'agy-hlb-v4-list', null, { hidden: true });
+  sec.append(hdr, list);
+  return { sec, toggleBtn, list };
 }
 
 export function createLineageCharterCardView({
-  onOpenHop,
-  onMutate,
-  onEscortRepoPitfalls,
-  onDismissRepoPitfall,
-  onDismissV4Item,
-  onResolveV4Item,
+  onOpenHop, onMutate, onEscortRepoPitfalls, onDismissRepoPitfall,
+  onDismissV4Item, onDismissV4Items, onResolveV4Item, onDismissMilestone, onSetGoal, onOpenArtifact,
 } = {}) {
   const drawerEl = makeOwnEl('div', 'agy-hlb-drawer', null, { hidden: true });
   const loadingEl = makeOwnEl('div', 'agy-hlb-loading', '', { hidden: true });
 
-  // Compact header bar with lightweight local refresh button
   const hdrBar = makeOwnEl('div', 'agy-hlb-drawer-hdr');
-  const hdrTitle = makeOwnEl('span', 'agy-hlb-sec-title', '');
+  const hdrLeft = makeOwnEl('div', 'agy-hlb-hdr-left');
+  const hdrTitle = makeOwnEl('span', 'agy-hlb-drawer-title', '');
+  const truthRow = makeOwnEl('div', 'agy-hlb-truth-row', null, { hidden: true });
+  hdrLeft.append(hdrTitle, truthRow);
   const hdrRight = makeOwnEl('div', 'agy-hlb-hdr-right');
   const syncPill = makeOwnEl('span', 'agy-hlb-sync-pill', '', { hidden: true });
+  const goalEditBtn = makeOwnEl('button', 'agy-hlb-goal-btn', '');
   const refreshBtn = makeOwnEl('button', 'agy-hlb-redistill-btn', '');
-  hdrRight.append(syncPill, refreshBtn);
-  hdrBar.append(hdrTitle, hdrRight);
+  hdrRight.append(syncPill, goalEditBtn, refreshBtn);
+  hdrBar.append(hdrLeft, hdrRight);
 
-  // Optional explicit user goal override (never raw Turn 1 chat text)
+  const goalEditWrap = makeOwnEl('div', 'agy-hlb-goal-edit', null, { hidden: true });
   const secGoal = makeOwnEl('div', 'agy-hlb-sec agy-hlb-sec-goal', null, { hidden: true });
   const goalTextEl = makeOwnEl('div', 'agy-hlb-goal-text', '');
   secGoal.appendChild(goalTextEl);
 
-  // 1. Escort Receipt section (shown ONLY when latestReceipt exists)
-  const secReceipt = makeOwnEl('div', 'agy-hlb-sec agy-hlb-sec-receipt', null, { hidden: true });
-  const receiptHdr = makeOwnEl('div', 'agy-hlb-sec-hdr');
-  const receiptTitle = makeOwnEl('span', 'agy-hlb-sec-title agy-hlb-receipt-title', '');
-  receiptHdr.appendChild(receiptTitle);
-  const receiptList = makeOwnEl('div', 'agy-hlb-v4-list');
-  secReceipt.append(receiptHdr, receiptList);
+  const secHops = makeOwnEl('div', 'agy-hlb-sec agy-hlb-sec-hops', null, { hidden: true });
+  const hopsTrail = makeOwnEl('div', 'agy-hlb-hops-trail');
+  secHops.appendChild(hopsTrail);
 
-  // 2. Verified Session Anchors (shown ONLY when v4Items or legacy non-empty items exist)
+  const { sec: secReceipt, title: receiptTitle, list: receiptList } = mkTitledSec('agy-hlb-sec-receipt', 'agy-hlb-v4-list', 'agy-hlb-sec-title agy-hlb-receipt-title');
+  const { sec: secMilestones, title: milestonesTitle, list: milestonesList } = mkTitledSec('agy-hlb-sec-milestones', 'agy-hlb-ms-list');
+
   const secAnchors = makeOwnEl('div', 'agy-hlb-sec agy-hlb-sec-anchors', null, { hidden: true });
-  const anchorsHdr = makeOwnEl('div', 'agy-hlb-sec-hdr');
-  const anchorsTitle = makeOwnEl('span', 'agy-hlb-sec-title', '');
-  anchorsHdr.appendChild(anchorsTitle);
-  const anchorsList = makeOwnEl('div', 'agy-hlb-v4-list');
-  secAnchors.append(anchorsHdr, anchorsList);
-
-  // 3. Repo Pitfall Radar 72h (shown ONLY when repoPitfalls.length > 0)
-  const secPitfalls = makeOwnEl('div', 'agy-hlb-sec agy-hlb-sec-pitfalls', null, { hidden: true });
-  const pitfallsHdr = makeOwnEl('div', 'agy-hlb-sec-hdr');
-  const pitfallsTitle = makeOwnEl('span', 'agy-hlb-sec-title', '');
-  const escortAllBtn = makeOwnEl('button', 'agy-hlb-radar-btn', '', { hidden: true });
-  pitfallsHdr.append(pitfallsTitle, escortAllBtn);
-  const pitfallsList = makeOwnEl('div', 'agy-hlb-v4-list');
-  secPitfalls.append(pitfallsHdr, pitfallsList);
-
-  // 4. Lineage Path & Workspace Truth (shown ONLY when hopNodes.length > 1 or workspaceTruth has info)
-  const secLineage = makeOwnEl('div', 'agy-hlb-sec agy-hlb-sec-hops', null, { hidden: true });
-  const lineageHdr = makeOwnEl('div', 'agy-hlb-sec-hdr');
-  const lineageTitle = makeOwnEl('span', 'agy-hlb-sec-title', '');
-  lineageHdr.appendChild(lineageTitle);
-  const hopsTrail = makeOwnEl('div', 'agy-hlb-hops-trail', null, { hidden: true });
-  const truthRow = makeOwnEl('div', 'agy-hlb-truth-row', null, { hidden: true });
-  secLineage.append(lineageHdr, hopsTrail, truthRow);
+  const gridEl = makeOwnEl('div', 'agy-hlb-grid');
+  const mkCol = (cls) => {
+    const col = makeOwnEl('div', `agy-hlb-col ${cls}`, null, { hidden: true });
+    const hdr = makeOwnEl('div', 'agy-hlb-col-hdr', '');
+    const list = makeOwnEl('div', 'agy-hlb-v4-list');
+    col.append(hdr, list);
+    return { col, hdr, list };
+  };
+  const agreeCol = mkCol('agy-hlb-col-agreements');
+  const deadCol = mkCol('agy-hlb-col-dead');
+  gridEl.append(agreeCol.col, deadCol.col);
+  secAnchors.appendChild(gridEl);
 
   const emptyNoteEl = makeOwnEl('div', 'agy-hlb-empty', '', { hidden: true });
+  const { sec: secArtifacts, title: artifactsTitle, list: artifactsRow } = mkTitledSec('agy-hlb-sec-artifacts', 'agy-hlb-art-row');
 
-  drawerEl.append(loadingEl, hdrBar, secGoal, secReceipt, secAnchors, emptyNoteEl, secPitfalls, secLineage);
+  const escortAllBtn = makeOwnEl('button', 'agy-hlb-radar-btn', '', { hidden: true });
+  const { sec: secPitfalls, toggleBtn: pitfallsToggleBtn, list: pitfallsList } = mkAccordionSec('agy-hlb-sec-pitfalls', escortAllBtn);
 
-  let activeCid = '';
-  let refreshBusy = false;
-  let lastRenderSig = '';
+  const legacyClearBtn = makeOwnEl('button', 'agy-hlb-v4-act is-dismiss agy-hlb-legacy-clear', '');
+  const { sec: secLegacy, toggleBtn: legacyToggleBtn, list: legacyList } = mkAccordionSec('agy-hlb-sec-legacy', legacyClearBtn);
 
-  const callIdOp = (cb, op, id) => {
-    if (!id) return Promise.resolve(false);
-    return typeof cb === 'function' ? cb(id) : onMutate?.({ op, id });
-  };
-  const triggerDismissV4 = (id) => callIdOp(onDismissV4Item, 'dismiss_v4_item', id);
-  const triggerResolveV4 = (id) => callIdOp(onResolveV4Item, 'resolve_v4_item', id);
-  const triggerDismissPitfall = (id) => callIdOp(onDismissRepoPitfall, 'dismiss_repo_pitfall', id);
-  const triggerEscortPitfalls = (ids = null) => {
-    if (typeof onEscortRepoPitfalls === 'function') return onEscortRepoPitfalls(ids);
-    return onMutate?.(Array.isArray(ids) && ids.length > 0 ? { op: 'escort_repo_pitfalls', ids, id: ids[0] } : { op: 'escort_repo_pitfalls' });
-  };
+  drawerEl.append(loadingEl, hdrBar, goalEditWrap, secGoal, secHops, secReceipt, secMilestones, secAnchors, emptyNoteEl, secArtifacts, secPitfalls, secLegacy);
 
-  refreshBtn.addEventListener('click', (e) => {
-    e.preventDefault();
-    e.stopPropagation();
+  let activeCid = '', refreshBusy = false, lastRenderSig = '', currentIsZh = true, currentGoalOverride = '';
+  let goalEditing = false, goalInputEl = null, pitfallsExpanded = false, pitfallsCountCache = 0;
+  let legacyExpanded = false, legacyCountCache = 0, legacyIdsCache = [];
+  const expandedDetailIds = new Set();
+  const expandedMilestoneIds = new Set();
+
+  const trNow = (zh, en) => (currentIsZh ? zh : en);
+  const callIdOp = (cb, op, id) => (!id ? Promise.resolve(false) : typeof cb === 'function' ? cb(id) : onMutate?.({ op, id }));
+  const triggerEscortPitfalls = (ids = null) => (
+    typeof onEscortRepoPitfalls === 'function'
+      ? onEscortRepoPitfalls(ids)
+      : onMutate?.(Array.isArray(ids) && ids.length > 0 ? { op: 'escort_repo_pitfalls', ids, id: ids[0] } : { op: 'escort_repo_pitfalls' })
+  );
+
+  function syncPitfallsToggleUi() {
+    pitfallsList.hidden = !pitfallsExpanded;
+    pitfallsToggleBtn.setAttribute('aria-expanded', pitfallsExpanded ? 'true' : 'false');
+    const a = pitfallsExpanded ? '▴' : '▾';
+    setLeafText(pitfallsToggleBtn, trNow(`同仓避坑 (${pitfallsCountCache}) ${a}`, `Repo Pitfalls (${pitfallsCountCache}) ${a}`));
+  }
+
+  function syncLegacyToggleUi() {
+    legacyList.hidden = !legacyExpanded;
+    legacyToggleBtn.setAttribute('aria-expanded', legacyExpanded ? 'true' : 'false');
+    setLeafText(legacyToggleBtn, `早期记录 (${legacyCountCache}) ${legacyExpanded ? '▴' : '▾'}`);
+  }
+
+  function closeGoalEditor() {
+    goalEditing = false; goalInputEl = null;
+    goalEditWrap.replaceChildren(); goalEditWrap.hidden = true;
+    secGoal.hidden = !currentGoalOverride;
+  }
+
+  function openGoalEditor() {
+    if (goalEditing) { closeGoalEditor(); return; }
+    goalEditing = true; secGoal.hidden = true; goalEditWrap.replaceChildren();
+    const input = makeOwnEl('input', 'agy-hlb-goal-input', null, {
+      type: 'text', placeholder: trNow('输入任务目标（留空保存可清除）…', 'Enter task goal (empty to clear)…'), maxlength: '300',
+    });
+    input.value = currentGoalOverride;
+    goalInputEl = input;
+    const submit = () => {
+      const v = str(input.value);
+      closeGoalEditor();
+      void Promise.resolve(typeof onSetGoal === 'function' ? onSetGoal(v) : onMutate?.({ op: 'set_goal', text: v }));
+    };
+    input.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') { e.preventDefault(); submit(); }
+      else if (e.key === 'Escape') { e.preventDefault(); closeGoalEditor(); }
+    });
+    goalEditWrap.append(
+      input,
+      makeOwnEl('button', 'agy-hlb-goal-act is-save', trNow('保存', 'Save'), { onClick: onStop(submit) }),
+      makeOwnEl('button', 'agy-hlb-goal-act', trNow('取消', 'Cancel'), { onClick: onStop(closeGoalEditor) })
+    );
+    goalEditWrap.hidden = false;
+    try { input.focus(); input.select?.(); } catch {}
+  }
+
+  goalEditBtn.addEventListener('click', onStop(openGoalEditor));
+  pitfallsToggleBtn.addEventListener('click', onStop(() => { pitfallsExpanded = !pitfallsExpanded; syncPitfallsToggleUi(); }));
+  legacyToggleBtn.addEventListener('click', onStop(() => { legacyExpanded = !legacyExpanded; syncLegacyToggleUi(); }));
+  legacyClearBtn.addEventListener('click', onStop(() => {
+    if (legacyIdsCache.length === 0) return;
+    const ids = [...legacyIdsCache];
+    runActionButton(legacyClearBtn, () => (typeof onDismissV4Items === 'function' ? onDismissV4Items(ids) : onMutate?.({ op: 'dismiss_v4_items', ids })));
+  }));
+  refreshBtn.addEventListener('click', onStop(() => {
     if (refreshBusy) return;
-    refreshBusy = true;
-    refreshBtn.disabled = true;
+    refreshBusy = true; refreshBtn.disabled = true;
     setLeafText(refreshBtn, refreshBtn.getAttribute('data-busy-lbl') || '…');
     void Promise.resolve(onMutate?.({ op: 'redistill' })).finally(() => {
-      refreshBusy = false;
-      refreshBtn.disabled = false;
+      refreshBusy = false; refreshBtn.disabled = false;
       setLeafText(refreshBtn, refreshBtn.getAttribute('data-idle-lbl') || '↻');
     });
-  });
+  }));
+  escortAllBtn.addEventListener('click', onStop(() => runActionButton(escortAllBtn, () => triggerEscortPitfalls(null))));
 
-  escortAllBtn.addEventListener('click', (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    runActionButton(escortAllBtn, () => triggerEscortPitfalls(null));
-  });
+  function buildDualLayerCard({ cardKey, mod, badgeLabel, main, valuePill = '', valueTitle = '', subMeta = '', detailRows = [], actionNodes = [], tr }) {
+    const hasDetails = detailRows.length > 0;
+    const card = makeOwnEl('div', `agy-hlb-v4-card agy-hlb-v4-item is-${mod}${hasDetails ? ' is-expandable' : ''}`);
+    const head = makeOwnEl('div', 'agy-hlb-v4-head');
+    head.appendChild(makeOwnEl('span', `agy-hlb-kind-badge agy-hlb-kind-badge--${mod}`, badgeLabel));
+    if (valuePill) head.appendChild(makeOwnEl('span', 'agy-hlb-val-pill', valuePill, valueTitle ? { title: valueTitle } : null));
+    head.appendChild(makeOwnEl('div', 'agy-hlb-v4-main', main));
+    if (subMeta) head.appendChild(makeOwnEl('span', 'agy-hlb-v4-age', subMeta));
 
-  function renderV4Row(item, { tr, mode = 'anchor', isRepoReceipt = false }) {
-    const badgeMeta = getKindBadgeMeta(item.kind, tr);
-    const { main, reopenIf, detailTitle } = formatV4ItemContent(item);
+    let toggleBtn = null, detailsEl = null;
+    if (hasDetails) {
+      detailsEl = makeOwnEl('div', 'agy-hlb-v4-details');
+      for (const [lbl, val] of detailRows) {
+        const row = makeOwnEl('div', 'agy-hlb-detail-row');
+        row.append(makeOwnEl('span', 'agy-hlb-detail-lbl', lbl), makeOwnEl('span', 'agy-hlb-detail-val', val));
+        detailsEl.appendChild(row);
+      }
+      toggleBtn = bindCollapsibleDetail({ key: cardKey, expandedSet: expandedDetailIds, headEl: head, detailsEl, tr });
+    }
+
+    const allActions = toggleBtn ? [toggleBtn, ...actionNodes] : actionNodes;
+    if (allActions.length > 0) {
+      const wrap = makeOwnEl('div', 'agy-hlb-v4-actions');
+      wrap.append(...allActions);
+      head.appendChild(wrap);
+    }
+    card.appendChild(head);
+    if (detailsEl) card.appendChild(detailsEl);
+    return card;
+  }
+
+  function renderV4Card(item, { tr, mode = 'anchor', isRepoReceipt = false, keyPrefix = 'a' }) {
+    const { mod, label } = getKindBadgeMeta(item.kind, tr);
+    const { main, valuePill, valueTitle, detailRows } = extractV4DualLayer(item, tr);
     if (!main) return null;
-    const ev = formatEvidenceChip(item);
     const actionNodes = [];
     if (item.id && mode === 'receipt') {
-      actionNodes.push(
-        makeActionBtn('agy-hlb-v4-act is-dismiss', tr('× 误报/划掉', '× Dismiss'), {
-          title: isRepoReceipt
-            ? tr('忽略此同仓避坑（从 72h 雷达移除）', 'Dismiss repo pitfall (remove from 72h radar)')
-            : tr('误报或已过时，划掉后下轮不再补注', 'Dismiss false positive (excluded next turn)'),
-          onAction: () => (isRepoReceipt ? triggerDismissPitfall(item.id) : triggerDismissV4(item.id)),
-        })
-      );
+      actionNodes.push(makeActionBtn('agy-hlb-v4-act is-dismiss', tr('× 误报', '× Dismiss'), {
+        title: isRepoReceipt ? tr('忽略此同仓避坑', 'Ignore repo pitfall') : tr('误报或已过时，下轮不再续接', 'Dismiss false positive'),
+        onAction: () => (isRepoReceipt ? callIdOp(onDismissRepoPitfall, 'dismiss_repo_pitfall', item.id) : callIdOp(onDismissV4Item, 'dismiss_v4_item', item.id)),
+      }));
     } else if (item.id && mode === 'anchor') {
       actionNodes.push(
-        makeActionBtn('agy-hlb-v4-act is-resolve', tr('✓ 已解决', '✓ Resolved'), {
-          title: tr('标记已解决（归档不再注入）', 'Mark resolved'),
-          onAction: () => triggerResolveV4(item.id),
-        }),
-        makeActionBtn('agy-hlb-v4-act is-dismiss', tr('× 划掉', '× Dismiss'), {
-          title: tr('划掉此项（不再注入）', 'Dismiss hard fact'),
-          onAction: () => triggerDismissV4(item.id),
-        })
+        makeActionBtn('agy-hlb-v4-act is-resolve', '✓', { title: tr('标记已解决', 'Mark resolved'), onAction: () => callIdOp(onResolveV4Item, 'resolve_v4_item', item.id) }),
+        makeActionBtn('agy-hlb-v4-act is-dismiss', '×', { title: tr('忽略此项', 'Dismiss item'), onAction: () => callIdOp(onDismissV4Item, 'dismiss_v4_item', item.id) })
       );
     }
-    return buildFactRow({
-      mod: badgeMeta.mod,
-      badgeLabel: badgeMeta.label,
-      main,
-      detailTitle,
-      reopenIf,
-      tr,
-      metaChips: ev ? [ev] : [],
-      actionNodes,
+    return buildDualLayerCard({
+      cardKey: `${keyPrefix}:${item.id || main.slice(0, 40)}`, mod, badgeLabel: label,
+      main, valuePill, valueTitle, detailRows, actionNodes, tr,
     });
   }
 
-  function render({
-    cid,
-    expanded,
-    loading,
-    view,
-    isZh,
-    saveNotice = '',
-    repoPitfalls: propPitfalls = null,
-    workspaceTruth: propTruth = null,
-  }) {
-    const tr = (zh, en) => (isZh ? zh : en);
-    if (cid !== activeCid) {
-      activeCid = cid || '';
-      lastRenderSig = '';
+  function renderMilestoneRow(m, tr) {
+    const title = str(m.title || m.statement || m.text || m.label);
+    if (!title) return null;
+    const stRaw = str(m.status).toLowerCase();
+    const status = stRaw === 'done' || stRaw === 'completed' || stRaw === 'finished' ? 'done'
+      : stRaw === 'active' || stRaw === 'in_progress' || stRaw === 'in-progress' || stRaw === 'current' || stRaw === 'running' ? 'active' : 'pending';
+    const detail = str(m.detail || m.summary || m.description);
+    const ev = formatEvidenceChip(m);
+    const hasDetails = Boolean(detail || ev);
+
+    const row = makeOwnEl('div', `agy-hlb-ms-row is-${status}${hasDetails ? ' is-expandable' : ''}`);
+    const head = makeOwnEl('div', 'agy-hlb-ms-head');
+    head.append(makeOwnEl('span', `agy-hlb-ms-glyph is-${status}`, status === 'done' ? '✓' : status === 'active' ? '▶' : '○', { 'aria-hidden': 'true' }), makeOwnEl('span', 'agy-hlb-ms-title', title));
+
+    let detailsEl = null, toggleBtn = null;
+    if (hasDetails) {
+      detailsEl = makeOwnEl('div', 'agy-hlb-ms-detail');
+      if (detail) detailsEl.appendChild(makeOwnEl('div', 'agy-hlb-ms-detail-txt', detail));
+      if (ev) {
+        const evRow = makeOwnEl('div', 'agy-hlb-detail-row');
+        evRow.append(makeOwnEl('span', 'agy-hlb-detail-lbl', tr('依据', 'Evidence')), makeOwnEl('span', 'agy-hlb-detail-val', ev));
+        detailsEl.appendChild(evRow);
+      }
+      toggleBtn = bindCollapsibleDetail({ key: `ms:${m.id || title.slice(0, 40)}`, expandedSet: expandedMilestoneIds, headEl: head, detailsEl, tr });
     }
+
+    const actions = makeOwnEl('div', 'agy-hlb-v4-actions');
+    if (toggleBtn) actions.appendChild(toggleBtn);
+    if (m.id) actions.appendChild(makeActionBtn('agy-hlb-v4-act is-dismiss agy-hlb-ms-dismiss', '×', { title: tr('移除该阶段进展', 'Dismiss milestone'), onAction: () => callIdOp(onDismissMilestone, 'dismiss_milestone', m.id) }));
+    if (actions.childNodes.length > 0) head.appendChild(actions);
+
+    row.appendChild(head);
+    if (detailsEl) row.appendChild(detailsEl);
+    return row;
+  }
+
+  function renderWorkspaceTruthChips(wtTruth, tr) {
+    truthRow.replaceChildren();
+    truthRow.hidden = !wtTruth;
+    if (!wtTruth) return;
+    if (wtTruth.branch) truthRow.appendChild(makeOwnEl('span', 'agy-hlb-truth-chip', `⎇ ${wtTruth.branch}`, wtTruth.headSha ? { title: `${wtTruth.branch} (${wtTruth.headSha})` } : null));
+    else if (wtTruth.branchStatus === 'unknown') truthRow.appendChild(makeOwnEl('span', 'agy-hlb-truth-chip is-unknown', tr('分支未知', 'branch unknown')));
+    const wtName = wtTruth.topLevel ? wtTruth.topLevel.split(/[\\/]/).filter(Boolean).pop() : '';
+    if (wtName) truthRow.appendChild(makeOwnEl('span', 'agy-hlb-truth-chip', wtTruth.isWorktree ? `WT: ${wtName}` : wtName, { title: wtTruth.topLevel }));
+    if (wtTruth.dirtyStatus === 'unknown') truthRow.appendChild(makeOwnEl('span', 'agy-hlb-truth-chip is-unknown', tr('状态未知', 'unknown')));
+    else if (typeof wtTruth.dirtyCount === 'number') {
+      truthRow.appendChild(makeOwnEl('span', `agy-hlb-truth-chip${wtTruth.dirtyCount > 0 ? ' is-dirty' : ''}`, wtTruth.dirtyCount === 0 ? tr('工作树干净', 'clean') : tr(`${wtTruth.dirtyCount} 项未提交`, `${wtTruth.dirtyCount} dirty`)));
+    }
+  }
+
+  function resetChatUiState(nextCid) {
+    activeCid = nextCid || ''; lastRenderSig = ''; pitfallsExpanded = false; legacyExpanded = false;
+    expandedDetailIds.clear(); expandedMilestoneIds.clear(); closeGoalEditor();
+  }
+
+  function setPitfallsExpanded(open, cidFor = '') {
+    if (cidFor && cidFor !== activeCid) resetChatUiState(cidFor);
+    pitfallsExpanded = Boolean(open);
+    syncPitfallsToggleUi();
+  }
+
+  const isEditingGoal = () => Boolean(goalEditing && goalInputEl && goalInputEl.ownerDocument?.activeElement === goalInputEl);
+
+  function render({ cid, expanded, loading, view, isZh, saveNotice = '', repoPitfalls: propPitfalls = null, workspaceTruth: propTruth = null }) {
+    currentIsZh = Boolean(isZh);
+    const tr = (zh, en) => (currentIsZh ? zh : en);
+    if (cid !== activeCid) resetChatUiState(cid);
     drawerEl.hidden = !expanded;
-    if (!expanded) return;
+    if (!expanded) { if (goalEditing) closeGoalEditor(); return; }
 
-    const mergedPitfalls =
-      Array.isArray(view?.repoPitfalls) && view.repoPitfalls.length > 0
-        ? view.repoPitfalls
-        : Array.isArray(propPitfalls)
-          ? propPitfalls
-          : [];
+    const mergedPitfalls = Array.isArray(view?.repoPitfalls) && view.repoPitfalls.length > 0 ? view.repoPitfalls : Array.isArray(propPitfalls) ? propPitfalls : [];
     const activePitfalls = mergedPitfalls.filter((p) => p && p.status !== 'dismissed');
-
     const showLoading = Boolean(loading && !view && activePitfalls.length === 0);
     loadingEl.hidden = !showLoading;
-    if (showLoading) {
-      setLeafText(loadingEl, tr('正在加载护航信息…', 'Loading escort details…'));
-    }
+    if (showLoading) setLeafText(loadingEl, tr('正在加载任务谱系…', 'Loading task lineage…'));
 
     const noData = showLoading || (!view && activePitfalls.length === 0);
     hdrBar.hidden = noData;
     if (noData) {
-      secGoal.hidden = true;
-      secReceipt.hidden = true;
-      secAnchors.hidden = true;
-      secPitfalls.hidden = true;
-      secLineage.hidden = true;
-      emptyNoteEl.hidden = true;
+      if (goalEditing) closeGoalEditor();
+      for (const el of [secGoal, secHops, secReceipt, secMilestones, secAnchors, secArtifacts, secPitfalls, secLegacy, emptyNoteEl]) el.hidden = true;
       return;
     }
 
-    setLeafText(hdrTitle, tr('护航详情', 'Escort Details'));
-    const idleRefreshLbl = tr('↻ 刷新', '↻ Refresh');
-    const busyRefreshLbl = tr('刷新中…', 'Refreshing…');
-    refreshBtn.setAttribute('data-idle-lbl', idleRefreshLbl);
-    refreshBtn.setAttribute('data-busy-lbl', busyRefreshLbl);
+    setLeafText(hdrTitle, tr('任务谱系', 'Task Lineage'));
+    setLeafText(goalEditBtn, tr('✎ 目标', '✎ Goal'));
+    goalEditBtn.title = tr('设定或修改当前任务目标', 'Set or edit task goal');
+    const idleLbl = tr('↻ 刷新', '↻ Refresh'), busyLbl = tr('刷新中…', 'Refreshing…');
+    refreshBtn.setAttribute('data-idle-lbl', idleLbl);
+    refreshBtn.setAttribute('data-busy-lbl', busyLbl);
     refreshBtn.disabled = refreshBusy;
-    setLeafText(refreshBtn, refreshBusy ? busyRefreshLbl : idleRefreshLbl);
-    refreshBtn.title = tr('刷新本地硬事实与工作树状态', 'Refresh local hard facts & workspace state');
+    setLeafText(refreshBtn, refreshBusy ? busyLbl : idleLbl);
+    refreshBtn.title = tr('刷新本地任务谱系与工作树状态', 'Refresh local task lineage & workspace state');
+    syncPill.hidden = !saveNotice;
+    if (saveNotice) setLeafText(syncPill, saveNotice);
 
-    if (saveNotice) {
-      syncPill.hidden = false;
-      setLeafText(syncPill, saveNotice);
-    } else {
-      syncPill.hidden = true;
-    }
-
-    const rawV4 = Array.isArray(view?.v4Items)
-      ? view.v4Items
-      : Array.isArray(view?.items)
-        ? view.items
-        : [];
+    const rawV4 = Array.isArray(view?.v4Items) ? view.v4Items : Array.isArray(view?.items) ? view.items : [];
     const activeV4 = rawV4.filter((it) => it && it.status !== 'dismissed' && it.status !== 'resolved');
-
+    const activeMilestones = (Array.isArray(view?.milestones) ? view.milestones : []).filter((m) => m && m.status !== 'dismissed').slice(0, 6);
+    const chainArtifacts = (Array.isArray(view?.chainArtifacts) ? view.chainArtifacts : []).filter((a) => a && a.name && a.path).slice(0, 6);
     const receipt = normalizeEscortReceipt(view?.latestReceipt || null, rawV4);
-    const goalText = String(view?.userGoalOverride || '').trim();
+    const goalText = str(view?.userGoalOverride);
+    currentGoalOverride = goalText;
     const hopNodes = Array.isArray(view?.hopNodes) ? view.hopNodes : [];
-    const wtTruth = normalizeWorkspaceTruth(
-      view?.workspaceTruth || propTruth || null,
-      view?.activeWorktreeRoot || view?.worktreePath || ''
-    );
+    const wtTruth = normalizeWorkspaceTruth(view?.workspaceTruth || propTruth || null, view?.activeWorktreeRoot || view?.worktreePath || '');
 
-    const viewSig = JSON.stringify({
-      cid,
-      isZh,
-      goalText,
-      receipt: receipt
-        ? {
-            id: receipt.id,
-            isRepoPitfall: receipt.isRepoPitfall,
-            cpNum: receipt.cpNum,
-            count: receipt.count,
-            items: receipt.items.map(
-              (x) => `${x.id || ''}:${x.kind || ''}:${x.text || ''}:${x.statement || ''}:${x.tried || ''}:${x.whyFailed || ''}`
-            ),
-          }
-        : null,
-      v4: activeV4.map(
-        (x) =>
-          `${x.id || ''}:${x.kind || ''}:${x.text || ''}:${x.statement || ''}:${x.tried || ''}:${x.whyFailed || ''}:${x.reopenIf || ''}:${x.metricOrKey || ''}:${x.value ?? ''}:${x.evidenceRef || ''}:${x.stepIndex ?? ''}`
-      ),
-      pitfalls: activePitfalls.map(
-        (p) =>
-          `${p.id || ''}:${p.tried || ''}:${p.whyFailed || ''}:${p.escorted ? 1 : 0}:${p.status || ''}:${formatAgeHours(p)}:${p.sourceCid || p.cid || ''}`
-      ),
-      hops: hopNodes.map((n) => `${n.hopIndex}:${n.cid}:${n.title}:${n.isCurrent ? 1 : 0}`),
-      wtTruth,
-    });
+    const viewSig = JSON.stringify([
+      cid, currentIsZh ? 1 : 0, goalText, wtTruth,
+      receipt ? [receipt.id, receipt.isRepoPitfall ? 1 : 0, receipt.cpNum, receipt.count, receipt.summary, receipt.items.map((x) => [x.id, x.kind, x.statement, x.text, x.tried, x.whyFailed, x.detail])] : null,
+      activeMilestones.map((m) => [m.id, m.status, m.title || m.statement || m.text, m.detail, m.evidenceRef]),
+      activeV4.map((x) => [x.id, x.kind, x.statement, x.text, x.tried, x.whyFailed, x.reopenIf, x.detail, x.metricOrKey, x.value, x.evidenceRef, x.stepIndex ?? x.stepIdx]),
+      chainArtifacts.map((a) => [a.hopIndex, a.name, a.path, a.mtimeMs]),
+      activePitfalls.map((p) => [p.id, p.statement, p.tried, p.whyFailed, p.reopenIf, p.detail, p.evidenceRef, p.escorted ? 1 : 0, p.status, formatAgeHours(p), p.sourceCid || p.cid]),
+      hopNodes.map((n) => [n.hopIndex, n.cid, n.title, n.isCurrent ? 1 : 0]),
+    ]);
     if (viewSig === lastRenderSig) return;
     lastRenderSig = viewSig;
 
-    // Optional read-only goal text (only when explicit userGoalOverride is set)
-    if (goalText) {
-      secGoal.hidden = false;
-      setLeafText(goalTextEl, goalText);
-    } else {
-      secGoal.hidden = true;
+    renderWorkspaceTruthChips(wtTruth, tr);
+    secGoal.hidden = !(goalText && !goalEditing);
+    if (goalText && !goalEditing) setLeafText(goalTextEl, goalText);
+
+    hopsTrail.replaceChildren();
+    secHops.hidden = hopNodes.length <= 1;
+    if (hopNodes.length > 1) {
+      hopNodes.forEach((node, idx) => {
+        if (idx > 0) hopsTrail.appendChild(makeOwnEl('span', 'agy-hlb-hop-sep', '→'));
+        const label = node.isCurrent ? `H${node.hopIndex} · ${node.title} (${tr('当前', 'Now')})` : `H${node.hopIndex} · ${node.title}`;
+        hopsTrail.appendChild(makeOwnEl('button', `agy-hlb-hop-chip${node.isCurrent ? ' is-current' : ''}`, label, {
+          disabled: Boolean(node.isCurrent),
+          ...(!node.isCurrent ? { title: tr(`切换到历史窗口：${node.title}`, `Switch to hop: ${node.title}`), onClick: onStop(() => onOpenHop?.(node.cid)) } : {}),
+        }));
+      });
     }
 
-    // 1. Escort Receipt
     receiptList.replaceChildren();
+    secReceipt.hidden = !receipt;
     if (receipt) {
-      secReceipt.hidden = false;
       setLeafText(receiptTitle, formatEscortReceiptHeader(receipt, tr));
       for (const item of receipt.items) {
-        const row = renderV4Row(item, { tr, mode: 'receipt', isRepoReceipt: Boolean(receipt.isRepoPitfall) });
-        if (row) receiptList.appendChild(row);
+        const card = renderV4Card(item, { tr, mode: 'receipt', isRepoReceipt: Boolean(receipt.isRepoPitfall), keyPrefix: 'rcpt' });
+        if (card) receiptList.appendChild(card);
       }
+      if (receiptList.childNodes.length === 0 && receipt.summary) receiptList.appendChild(makeOwnEl('div', 'agy-hlb-receipt-summary', receipt.summary));
       receiptList.hidden = receiptList.childNodes.length === 0;
-    } else {
-      secReceipt.hidden = true;
     }
 
-    // 2. Verified Session Anchors
-    anchorsList.replaceChildren();
-    if (activeV4.length > 0) {
-      secAnchors.hidden = false;
-      setLeafText(anchorsTitle, tr('活跃硬事实', 'Verified Session Anchors'));
-      for (const item of activeV4) {
-        const row = renderV4Row(item, { tr, mode: 'anchor' });
-        if (row) anchorsList.appendChild(row);
+    milestonesList.replaceChildren();
+    if (activeMilestones.length > 0) {
+      setLeafText(milestonesTitle, tr('阶段进展', 'Milestones'));
+      for (const m of activeMilestones) { const row = renderMilestoneRow(m, tr); if (row) milestonesList.appendChild(row); }
+    }
+    secMilestones.hidden = milestonesList.childNodes.length === 0;
+
+    const normalV4 = [], legacyEnV4 = [];
+    for (const item of activeV4) {
+      const { main, langSample } = extractV4DualLayer(item, tr);
+      if (!main) continue;
+      if (currentIsZh && !CJK_RE.test(langSample)) legacyEnV4.push(item);
+      else normalV4.push(item);
+    }
+
+    agreeCol.list.replaceChildren();
+    deadCol.list.replaceChildren();
+    setLeafText(agreeCol.hdr, tr('关键约定', 'Key Agreements'));
+    setLeafText(deadCol.hdr, tr('已排除方案', 'Ruled-Out Approaches'));
+    for (const item of normalV4) {
+      const card = renderV4Card(item, { tr, mode: 'anchor', keyPrefix: 'v4' });
+      if (!card) continue;
+      (normalizeV4Kind(item.kind) === 'verified_dead_end' ? deadCol.list : agreeCol.list).appendChild(card);
+    }
+    agreeCol.col.hidden = agreeCol.list.childNodes.length === 0;
+    deadCol.col.hidden = deadCol.list.childNodes.length === 0;
+    secAnchors.hidden = agreeCol.col.hidden && deadCol.col.hidden;
+
+    artifactsRow.replaceChildren();
+    secArtifacts.hidden = chainArtifacts.length === 0;
+    if (chainArtifacts.length > 0) {
+      setLeafText(artifactsTitle, tr('关联文档', 'Related Docs'));
+      for (const art of chainArtifacts) {
+        const pfx = Number.isFinite(Number(art.hopIndex)) ? `H${Number(art.hopIndex)} · ` : '';
+        artifactsRow.appendChild(makeOwnEl('button', 'agy-hlb-art-chip', `${pfx}${art.name}`, { title: art.path, onClick: onStop(() => onOpenArtifact?.(art.path)) }));
       }
-      if (anchorsList.childNodes.length === 0) secAnchors.hidden = true;
-    } else {
-      secAnchors.hidden = true;
     }
 
-    // 3. Repo Pitfall Radar (72h)
     pitfallsList.replaceChildren();
+    pitfallsCountCache = activePitfalls.length;
     if (activePitfalls.length > 0) {
       secPitfalls.hidden = false;
-      setLeafText(pitfallsTitle, tr('同仓近 72h 实测死路', 'Repo Verified Dead-Ends (72h)'));
-      const unescortedCount = activePitfalls.filter((p) => !p.escorted && p.status !== 'escorted').length;
-      escortAllBtn.hidden = unescortedCount === 0;
-      if (unescortedCount > 0) {
-        setLeafText(escortAllBtn, tr('一键护航', 'Escort All'));
-      }
+      syncPitfallsToggleUi();
+      const unescorted = activePitfalls.filter((p) => !p.escorted && p.status !== 'escorted').length;
+      escortAllBtn.hidden = unescorted === 0;
+      if (unescorted > 0) setLeafText(escortAllBtn, tr('全部带入', 'Bring all in'));
       for (const p of activePitfalls) {
-        const { main, reopenIf } = formatV4ItemContent({ ...p, kind: 'verified_dead_end' });
+        const { main, detailRows } = extractV4DualLayer({ ...p, kind: 'verified_dead_end' }, tr);
         if (!main) continue;
-        const metaChips = [];
-        const age = formatAgeHours(p);
-        if (age) metaChips.push(age);
-        const rawCid = String(p.sourceCid || p.cid || p.fromCid || '').trim();
-        if (rawCid) metaChips.push(rawCid.slice(0, 8));
-
-        const actionNodes = [];
-        if (p.escorted || p.status === 'escorted') {
-          actionNodes.push(makeOwnEl('span', 'agy-hlb-v4-chip is-escorted', tr('已护航 ✓', 'Escorted ✓')));
-        } else {
-          actionNodes.push(
-            makeActionBtn('agy-hlb-radar-btn', tr('一键护航', 'Escort'), {
-              onAction: () => triggerEscortPitfalls(p.id ? [p.id] : null),
-            })
-          );
-        }
-        if (p.id) {
-          actionNodes.push(
-            makeActionBtn('agy-hlb-v4-act is-dismiss', tr('× 忽略', '× Ignore'), {
-              onAction: () => triggerDismissPitfall(p.id),
-            })
-          );
-        }
-        pitfallsList.appendChild(
-          buildFactRow({
-            mod: 'dead',
-            badgeLabel: tr('死路', 'Dead-End'),
-            main,
-            reopenIf,
-            tr,
-            metaChips,
-            actionNodes,
-          })
-        );
+        const rows = [...detailRows];
+        const rawCid = str(p.sourceCid || p.cid || p.fromCid);
+        if (rawCid) rows.push([tr('来源会话', 'Source chat'), rawCid.slice(0, 8)]);
+        const actionNodes = [
+          p.escorted || p.status === 'escorted'
+            ? makeOwnEl('span', 'agy-hlb-v4-chip is-escorted', tr('已带入 ✓', 'Active ✓'))
+            : makeActionBtn('agy-hlb-radar-btn', tr('带入会话', 'Bring in'), { onAction: () => triggerEscortPitfalls(p.id ? [p.id] : null) }),
+        ];
+        if (p.id) actionNodes.push(makeActionBtn('agy-hlb-v4-act is-dismiss', tr('× 忽略', '× Ignore'), { onAction: () => callIdOp(onDismissRepoPitfall, 'dismiss_repo_pitfall', p.id) }));
+        pitfallsList.appendChild(buildDualLayerCard({
+          cardKey: `pit:${p.id || main.slice(0, 40)}`, mod: 'dead', badgeLabel: tr('避坑', 'Pitfall'),
+          main, subMeta: formatAgeHours(p), detailRows: rows, actionNodes, tr,
+        }));
       }
       if (pitfallsList.childNodes.length === 0) secPitfalls.hidden = true;
     } else {
       secPitfalls.hidden = true;
     }
 
-    // 4. Lineage Path & Workspace Truth
-    const showHops = hopNodes.length > 1;
-    const showTruth = Boolean(wtTruth);
-    hopsTrail.replaceChildren();
-    truthRow.replaceChildren();
-    if (showHops || showTruth) {
-      secLineage.hidden = false;
-      setLeafText(
-        lineageTitle,
-        showHops && showTruth
-          ? tr('谱系路径 & 工作树真值', 'Lineage Path & Workspace Truth')
-          : showHops
-            ? tr('谱系路径', 'Lineage Path')
-            : tr('工作树真值', 'Workspace Truth')
-      );
-      hopsTrail.hidden = !showHops;
-      if (showHops) {
-        hopNodes.forEach((node, idx) => {
-          if (idx > 0) hopsTrail.appendChild(makeOwnEl('span', 'agy-hlb-hop-sep', '→'));
-          const label = node.isCurrent
-            ? `H${node.hopIndex} · ${node.title} (${tr('当前', 'Now')})`
-            : `H${node.hopIndex} · ${node.title}`;
-          hopsTrail.appendChild(
-            makeOwnEl('button', `agy-hlb-hop-chip${node.isCurrent ? ' is-current' : ''}`, label, {
-              disabled: Boolean(node.isCurrent),
-              ...(!node.isCurrent
-                ? {
-                    title: tr(`切换到历史窗口：${node.title}`, `Switch to hop: ${node.title}`),
-                    onClick: (e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      onOpenHop?.(node.cid);
-                    },
-                  }
-                : {}),
-            })
-          );
-        });
-      }
-
-      truthRow.hidden = !showTruth;
-      if (showTruth) {
-        if (wtTruth.branch) {
-          truthRow.appendChild(makeOwnEl('span', 'agy-hlb-truth-chip', `⎇ ${wtTruth.branch}`));
-        } else if (wtTruth.branchStatus === 'unknown') {
-          truthRow.appendChild(makeOwnEl('span', 'agy-hlb-truth-chip is-unknown', tr('分支未知', 'branch unknown')));
-        }
-        if (wtTruth.topLevel) {
-          const wtName = wtTruth.topLevel.split(/[\\/]/).filter(Boolean).pop();
-          if (wtName) {
-            truthRow.appendChild(
-              makeOwnEl('span', 'agy-hlb-truth-chip', wtTruth.isWorktree ? `WT: ${wtName}` : wtName, {
-                title: wtTruth.topLevel,
-              })
-            );
-          }
-        }
-        if (wtTruth.headSha) {
-          truthRow.appendChild(makeOwnEl('span', 'agy-hlb-truth-chip', wtTruth.headSha));
-        }
-        if (wtTruth.dirtyStatus === 'unknown') {
-          truthRow.appendChild(makeOwnEl('span', 'agy-hlb-truth-chip is-unknown', tr('状态未知', 'unknown')));
-        } else if (typeof wtTruth.dirtyCount === 'number') {
-          const dirtyTxt =
-            wtTruth.dirtyCount === 0
-              ? tr('工作树干净', 'clean')
-              : tr(`${wtTruth.dirtyCount} 项未提交`, `${wtTruth.dirtyCount} dirty`);
-          truthRow.appendChild(makeOwnEl('span', `agy-hlb-truth-chip${wtTruth.dirtyCount > 0 ? ' is-dirty' : ''}`, dirtyTxt));
-        }
-      }
+    legacyList.replaceChildren();
+    legacyCountCache = legacyEnV4.length;
+    legacyIdsCache = legacyEnV4.map((it) => it.id).filter(Boolean);
+    if (currentIsZh && legacyEnV4.length > 0) {
+      secLegacy.hidden = false;
+      syncLegacyToggleUi();
+      setLeafText(legacyClearBtn, '清理早期记录');
+      legacyClearBtn.hidden = legacyIdsCache.length === 0;
+      legacyClearBtn.title = '一键批量忽略这些早期英文记录';
+      for (const item of legacyEnV4) { const card = renderV4Card(item, { tr, mode: 'anchor', keyPrefix: 'leg' }); if (card) legacyList.appendChild(card); }
+      if (legacyList.childNodes.length === 0) secLegacy.hidden = true;
     } else {
-      secLineage.hidden = true;
+      secLegacy.hidden = true;
     }
 
-    const noVerifiedFacts = !receipt && activeV4.length === 0 && activePitfalls.length === 0;
-    const anyVisible = !secGoal.hidden || !secReceipt.hidden || !secAnchors.hidden || !secPitfalls.hidden || !secLineage.hidden;
-    const showEmptyNote = noVerifiedFacts || !anyVisible;
-    emptyNoteEl.hidden = !showEmptyNote;
-    if (showEmptyNote) {
-      setLeafText(
-        emptyNoteEl,
-        tr(
-          '本会话暂无已验证硬事实 — 遇到明确否决、实证死路或关键指标时会自动捕获',
-          'No verified session anchors yet — captured automatically on user vetoes, verified dead-ends, or locked metrics'
-        )
-      );
+    const noContent = !receipt && activeMilestones.length === 0 && activeV4.length === 0 && activePitfalls.length === 0 && chainArtifacts.length === 0;
+    emptyNoteEl.hidden = !noContent;
+    if (noContent) {
+      setLeafText(emptyNoteEl, tr(
+        '本会话暂无任务谱系记录 — 遇到阶段进展、关键约定、已排除方案或核心指标时会自动捕获',
+        'No task lineage records yet — captured automatically on milestones, key agreements, ruled-out approaches, or locked metrics'
+      ));
     }
   }
 
-  return {
-    el: drawerEl,
-    render,
-  };
+  return { el: drawerEl, render, setPitfallsExpanded, isEditingGoal };
 }
 
 export function appendCharterPreviewToHandoffCard(cardEl, { charterSummary, isZh }) {
   if (!cardEl || !charterSummary) return;
   const tr = (zh, en) => (isZh ? zh : en);
   const counts = getHardFactCounts(charterSummary);
+  const ms = getMilestoneCount(charterSummary);
+  const agree = counts.vetoCount + counts.quantCount;
   const receipt = normalizeEscortReceipt(charterSummary.latestReceipt || null);
   const box = makeOwnEl('div', 'agy-am-charter-preview');
-
   const top = makeOwnEl('div', 'agy-am-cp-top');
   top.append(
-    makeOwnEl('span', 'agy-am-cp-title', tr('已验证硬事实', 'Verified Hard Facts')),
-    makeOwnEl('button', 'agy-am-cp-btn', tr('查看详情', 'Inspect'), {
-      'data-agy-auto-action': 'handoff-inspect-charter',
-    })
+    makeOwnEl('span', 'agy-am-cp-title', tr('任务谱系', 'Task Lineage')),
+    makeOwnEl('button', 'agy-am-cp-btn', tr('查看详情', 'Inspect'), { 'data-agy-auto-action': 'handoff-inspect-charter' })
   );
   box.appendChild(top);
 
-  if (charterSummary.rootGoal) {
-    box.appendChild(makeOwnEl('div', 'agy-am-cp-goal', charterSummary.rootGoal, { title: charterSummary.rootGoal }));
-  }
+  const explicitGoal = str(charterSummary.userGoalOverride);
+  if (explicitGoal) box.appendChild(makeOwnEl('div', 'agy-am-cp-goal', explicitGoal, { title: explicitGoal }));
 
-  const statParts = [];
-  if (counts.vetoCount > 0) {
-    statParts.push(tr(`${counts.vetoCount} 否决`, `${counts.vetoCount} veto${counts.vetoCount > 1 ? 'es' : ''}`));
-  }
-  if (counts.deadEndCount > 0) {
-    statParts.push(tr(`${counts.deadEndCount} 死路`, `${counts.deadEndCount} dead-end${counts.deadEndCount > 1 ? 's' : ''}`));
-  }
-  if (counts.quantCount > 0) {
-    statParts.push(tr(`${counts.quantCount} 锚点`, `${counts.quantCount} anchor${counts.quantCount > 1 ? 's' : ''}`));
-  }
-  if (receipt) {
-    statParts.push(formatEscortReceiptChip(receipt, isZh));
-  }
-  if (statParts.length > 0) {
-    box.appendChild(makeOwnEl('div', 'agy-am-cp-stats', statParts.join(' · ')));
-  }
-
+  const stats = [];
+  if (ms > 0) stats.push(tr(`${ms} 进展`, `${ms} stage${ms > 1 ? 's' : ''}`));
+  if (agree > 0) stats.push(tr(`${agree} 约定`, `${agree} rule${agree > 1 ? 's' : ''}`));
+  if (counts.deadEndCount > 0) stats.push(tr(`${counts.deadEndCount} 已排除`, `${counts.deadEndCount} ruled out`));
+  if (receipt) stats.push(formatEscortReceiptChip(receipt, isZh));
+  if (stats.length > 0) box.appendChild(makeOwnEl('div', 'agy-am-cp-stats', stats.join(' · ')));
   cardEl.appendChild(box);
 }

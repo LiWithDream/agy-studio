@@ -34,22 +34,44 @@ const PID_CHECK_INTERVAL_MS = 10_000;
 const endpointConsecutiveFailures = new Map();
 const hostDriftMonitor = createHostDriftMonitor();
 
+export function resetSyncLoopStateForTest() {
+  isSyncing = false;
+  syncTickCount = 0;
+  lastPidCheckAtMs = 0;
+  endpointConsecutiveFailures.clear();
+}
+
 export async function sync(opts = {}) {
   const readOnly = Boolean(opts && opts.readOnly);
-  const pidNowMs = Date.now();
+  if (!readOnly && runtimeState.shuttingDown) return;
+  const deps = opts._deps || {};
+  const nowFn = deps.nowFn || Date.now;
+  const runOnceFlag = typeof deps.runOnce === 'boolean' ? deps.runOnce : RUN_ONCE;
+  const checkPidOwnershipFn = deps.checkPidOwnership || checkPidOwnership;
+  const rebuildBundleIfNeededFn = deps.rebuildBundleIfNeeded || rebuildBundleIfNeeded;
+  const getActiveConfigFn = deps.getActiveConfig || getActiveConfig;
+  const readPortFn = deps.readPort || readPort;
+  const fetchTargetsFn = deps.fetchTargets || fetchTargets;
+  const isAntigravityFallbackPortFn = deps.isAntigravityFallbackPort || isAntigravityFallbackPort;
+  const attachTargetFn = deps.attachTarget || attachTarget;
+  const hostDriftMonitorInst = deps.hostDriftMonitor || hostDriftMonitor;
+  const invalidateMaintenanceScheduleFn = deps.invalidateMaintenanceSchedule || invalidateMaintenanceSchedule;
+  const runMaintenanceTickFn = deps.runMaintenanceTick || runMaintenanceTick;
+
+  const pidNowMs = nowFn();
   if (
     !readOnly &&
     (opts?.forcePidCheck === true || lastPidCheckAtMs === 0 || pidNowMs - lastPidCheckAtMs >= PID_CHECK_INTERVAL_MS)
   ) {
     lastPidCheckAtMs = pidNowMs;
-    checkPidOwnership();
+    checkPidOwnershipFn();
   }
   if (isSyncing) return;
   isSyncing = true;
   syncTickCount = (syncTickCount + 1) % 6000;
   try {
-    const bundleChanged = rebuildBundleIfNeeded();
-    const activeConfig = getActiveConfig();
+    const bundleChanged = rebuildBundleIfNeededFn();
+    const activeConfig = getActiveConfigFn();
     if (!readOnly && !activeConfig.enabled) targetThemeModes.clear();
     const shouldHeartbeatCheck = !readOnly && (bundleChanged || syncTickCount % 6 === 1);
 
@@ -59,19 +81,21 @@ export async function sync(opts = {}) {
     const pendingPages = [];
     const pendingIframes = [];
     const probedPorts = new Set();
-    const nowMs = Date.now();
+    const nowMs = nowFn();
 
     for (const endpoint of activeConfig.endpoints) {
-      const port = readPort(endpoint.portFile);
+      const port = readPortFn(endpoint.portFile);
       let targets = [];
       let querySucceeded = false;
       let usedPort = 0;
       if (port && !probedPorts.has(port)) {
         probedPorts.add(port);
-        const res = await fetchTargets(port);
-        if (res.ok) {
+        const res = await Promise.resolve()
+          .then(() => fetchTargetsFn(port))
+          .catch(() => ({ ok: false, targets: [] }));
+        if (res?.ok) {
           querySucceeded = true;
-          targets = res.targets;
+          targets = Array.isArray(res.targets) ? res.targets : [];
           if (targets.length > 0) usedPort = port;
         }
       }
@@ -79,15 +103,19 @@ export async function sync(opts = {}) {
         targets.length === 0 &&
         endpoint.fallbackPort &&
         !probedPorts.has(endpoint.fallbackPort) &&
-        (RUN_ONCE || nowMs >= (fallbackBackoffUntil.get(endpoint.fallbackPort) || 0))
+        (runOnceFlag || nowMs >= (fallbackBackoffUntil.get(endpoint.fallbackPort) || 0))
       ) {
         probedPorts.add(endpoint.fallbackPort);
-        const isAgPort = await isAntigravityFallbackPort(endpoint.fallbackPort);
+        const isAgPort = await Promise.resolve()
+          .then(() => isAntigravityFallbackPortFn(endpoint.fallbackPort))
+          .catch(() => false);
         if (isAgPort) {
-          const res = await fetchTargets(endpoint.fallbackPort);
-          if (res.ok) {
+          const res = await Promise.resolve()
+            .then(() => fetchTargetsFn(endpoint.fallbackPort))
+            .catch(() => ({ ok: false, targets: [] }));
+          if (res?.ok) {
             querySucceeded = true;
-            targets = res.targets;
+            targets = Array.isArray(res.targets) ? res.targets : [];
           }
         }
         if (targets.length === 0) {
@@ -141,17 +169,19 @@ export async function sync(opts = {}) {
       const attaches = [];
       for (const { page, endpoint } of items) {
         if (!attachedTargets.has(page.id)) {
-          attaches.push(attachTarget(page, endpoint, { readOnly }));
+          attaches.push(Promise.resolve().then(() => attachTargetFn(page, endpoint, { readOnly })));
         } else if (!readOnly) {
           const entry = attachedTargets.get(page.id);
           entry.endpoint = endpoint;
           entry.parentId = page.parentId || entry.parentId || null;
-          entry.updateTargetUrl(page.url);
-          if (entry.hostConfirmed) {
-            if (bundleChanged) await entry.updateNewDocScript();
-            if (shouldHeartbeatCheck) await entry.checkAndInject(bundleChanged);
-            await entry.syncMetricsForSession(bundleChanged);
-          }
+          try {
+            entry.updateTargetUrl(page.url);
+            if (entry.hostConfirmed) {
+              if (bundleChanged) await entry.updateNewDocScript();
+              if (shouldHeartbeatCheck) await entry.checkAndInject(bundleChanged);
+              await entry.syncMetricsForSession(bundleChanged);
+            }
+          } catch {}
         }
       }
       if (attaches.length > 0) await Promise.allSettled(attaches);
@@ -181,19 +211,34 @@ export async function sync(opts = {}) {
         if (!seenRawTargetIds.has(id)) skippedNonHostTargets.delete(id);
       }
     }
-    if (!readOnly && !RUN_ONCE) {
-      hostDriftMonitor.tick({ cdpReachable: pendingPages.length > 0 || attachedTargets.size > 0 }).catch(() => {});
-      if (bundleChanged) invalidateMaintenanceSchedule();
-      runMaintenanceTick().catch(() => {});
+    if (!readOnly && !runOnceFlag && !runtimeState.shuttingDown) {
+      Promise.resolve()
+        .then(() => hostDriftMonitorInst.tick({ cdpReachable: pendingPages.length > 0 || attachedTargets.size > 0 }))
+        .catch(() => {});
+      if (bundleChanged) invalidateMaintenanceScheduleFn();
+      Promise.resolve()
+        .then(() => runMaintenanceTickFn())
+        .catch(() => {});
     }
+  } catch (err) {
+    console.warn(`[Anti-Claude Daemon] Sync tick error: ${err?.message || err}`);
   } finally {
     isSyncing = false;
   }
 }
 
-export async function runVerifyOnce() {
-  await sync({ readOnly: true });
-  const activeConfig = getActiveConfig();
+export async function runVerifyOnce(opts = {}) {
+  const deps = opts._deps || {};
+  const syncFn = deps.sync || sync;
+  const getActiveConfigFn = deps.getActiveConfig || getActiveConfig;
+  const getCachedVersionFn = deps.getCachedVersion || getCachedVersion;
+  const sleepFn = deps.sleepFn || ((ms) => new Promise((r) => setTimeout(r, ms)));
+  const retryDelayMs = typeof deps.retryDelayMs === 'number' ? deps.retryDelayMs : 350;
+  const logFn = deps.logFn || console.log;
+  const exitFn = deps.exitFn || process.exit;
+
+  await syncFn({ readOnly: true });
+  const activeConfig = getActiveConfigFn();
   const inspectLiveStyles = async () => {
     let themeStyle = { present: false, length: 0 };
     let customStyle = { present: false, length: 0 };
@@ -226,13 +271,15 @@ export async function runVerifyOnce() {
   const stylesReady = () => themeStyle.present && (!activeConfig.modules.customCss || customStyle.present);
   if (hostPages > 0 && activeConfig.enabled && !stylesReady()) {
     for (let i = 0; i < 4 && !stylesReady(); i++) {
-      await new Promise((r) => setTimeout(r, 350));
+      await sleepFn(retryDelayMs);
       ({ themeStyle, customStyle, hostPages } = await inspectLiveStyles());
     }
     if (!stylesReady()) {
       for (const [, entry] of attachedTargets.entries()) {
         if (entry.hostConfirmed && entry.type === 'page') {
-          await entry.injectNow(false);
+          await Promise.resolve()
+            .then(() => entry.injectNow(false))
+            .catch(() => {});
         }
       }
       ({ themeStyle, customStyle, hostPages } = await inspectLiveStyles());
@@ -251,23 +298,19 @@ export async function runVerifyOnce() {
     (!activeConfig.enabled ||
       (themeStyle.present && (!activeConfig.modules.customCss || customStyle.present)));
 
-  console.log(
-    JSON.stringify(
-      {
-        ok,
-        version: getCachedVersion(),
-        userDir: USER_DIR,
-        themeStyle,
-        customStyle,
-        live: {
-          reachable,
-          port: runtimeState.lastReachablePort || null,
-          targets: hostPages
-        }
-      },
-      null,
-      2
-    )
-  );
-  process.exit(ok ? 0 : 1);
+  const report = {
+    ok,
+    version: getCachedVersionFn(),
+    userDir: USER_DIR,
+    themeStyle,
+    customStyle,
+    live: {
+      reachable,
+      port: runtimeState.lastReachablePort || null,
+      targets: hostPages
+    }
+  };
+  logFn(JSON.stringify(report, null, 2));
+  exitFn(ok ? 0 : 1);
+  return report;
 }

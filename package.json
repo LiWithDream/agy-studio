@@ -11,6 +11,7 @@
     "test": "npm run build && node --test \"test/*.test.mjs\"",
     "test:invariants": "node --test test/invariants.static.test.mjs test/ultra-quality-invariants.test.mjs test/architecture.invariants.test.mjs",
     "test:smoke": "node scripts/ci/smoke-prebuilt.mjs",
+    "test:ui:chrome": "node scripts/ui-e2e/run.mjs",
     "test:coverage": "npm run build && node scripts/ci/coverage-report.mjs",
     "install-all": "npm run build:user && node studio/cli.mjs install",
     "build:hooks": "node studio/build-hooks.mjs",

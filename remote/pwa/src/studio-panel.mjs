@@ -926,6 +926,9 @@ export function renderMobileMoreMenu(container, opts = {}) {
 
   const sheet = el('div', {
     className: 'rc-more-sheet',
+    role: 'dialog',
+    'aria-modal': 'true',
+    'aria-label': activeCat?.title ? `设置：${activeCat.title}` : '设置与更多选项',
     onClick: (ev) => ev?.stopPropagation?.(),
   });
   sheet.appendChild(el('div', { className: 'rc-more-grabber', 'aria-hidden': 'true' }));
@@ -1137,6 +1140,7 @@ export function renderConvoActionSheet(
           onCommitRename?.(input.value);
         } else if (ev.key === 'Escape') {
           ev.preventDefault();
+          ev.stopPropagation();
           onCancelRename?.();
         }
       });
@@ -1212,6 +1216,19 @@ export function renderConvoActionSheet(
   };
 
   const mutateHint = !canWrite ? '仅协作 (steer) 角色可操作' : !online ? '桌面宿主离线' : '';
+  const mkSheetItem = (act, ico, label, onClick, { mutate = false, danger = false } = {}) =>
+    el(
+      'button',
+      {
+        type: 'button',
+        className: `rc-convo-sheet-item${danger ? ' is-danger' : ''}`,
+        'data-act': act,
+        ...(mutate ? { disabled: !canMutate, ...(mutateHint ? { title: mutateHint } : {}) } : {}),
+        onClick: () => onClick?.(),
+      },
+      el('span', { className: 'rc-convo-sheet-ico', text: ico }),
+      el('span', { className: 'rc-convo-sheet-label', text: label })
+    );
   const sheet = el(
     'div',
     {
@@ -1241,68 +1258,15 @@ export function renderConvoActionSheet(
     el(
       'div',
       { className: 'rc-convo-sheet-list' },
-      el(
-        'button',
-        {
-          type: 'button',
-          className: 'rc-convo-sheet-item',
-          'data-act': 'pin',
-          disabled: !canMutate,
-          ...(mutateHint ? { title: mutateHint } : {}),
-          onClick: () => onTogglePin?.(),
-        },
-        el('span', { className: 'rc-convo-sheet-ico', text: '📌' }),
-        el('span', { className: 'rc-convo-sheet-label', text: convo.pinned ? '取消置顶' : '置顶对话' })
-      ),
-      el(
-        'button',
-        {
-          type: 'button',
-          className: 'rc-convo-sheet-item',
-          'data-act': 'rename',
-          disabled: !canMutate,
-          ...(mutateHint ? { title: mutateHint } : {}),
-          onClick: () => onStartRename?.(),
-        },
-        el('span', { className: 'rc-convo-sheet-ico', text: '✎' }),
-        el('span', { className: 'rc-convo-sheet-label', text: '重命名' })
-      ),
-      el(
-        'button',
-        {
-          type: 'button',
-          className: 'rc-convo-sheet-item',
-          'data-act': 'copy-id',
-          onClick: () => onCopyId?.(),
-        },
-        el('span', { className: 'rc-convo-sheet-ico', text: '⧉' }),
-        el('span', { className: 'rc-convo-sheet-label', text: '复制对话 ID' })
-      ),
-      el(
-        'button',
-        {
-          type: 'button',
-          className: 'rc-convo-sheet-item',
-          'data-act': 'copy-transcript',
-          onClick: () => onCopyTranscript?.(),
-        },
-        el('span', { className: 'rc-convo-sheet-ico', text: '📄' }),
-        el('span', { className: 'rc-convo-sheet-label', text: '复制对话内容 (Markdown)' })
-      ),
+      mkSheetItem('pin', '📌', convo.pinned ? '取消置顶' : '置顶对话', onTogglePin, { mutate: true }),
+      mkSheetItem('rename', '✎', '重命名', onStartRename, { mutate: true }),
+      mkSheetItem('copy-id', '⧉', '复制对话 ID', onCopyId),
+      mkSheetItem('copy-transcript', '📄', '复制对话内容 (Markdown)', onCopyTranscript),
       el('div', { className: 'rc-more-divider' }),
-      el(
-        'button',
-        {
-          type: 'button',
-          className: `rc-convo-sheet-item${confirmArchive ? ' is-danger' : ''}`,
-          'data-act': 'archive',
-          disabled: !canMutate,
-          ...(mutateHint ? { title: mutateHint } : {}),
-          onClick: () => onArchive?.(),
-        },
-        el('span', { className: 'rc-convo-sheet-ico', text: '🗄' }),
-        el('span', { className: 'rc-convo-sheet-label', text: confirmArchive ? '再次点击确认归档' : '归档对话' })
-      )
+      mkSheetItem('archive', '🗄', confirmArchive ? '再次点击确认归档' : '归档对话', onArchive, {
+        mutate: true,
+        danger: confirmArchive,
+      })
     ),
     mutateHint ? el('div', { className: 'rc-convo-sheet-hint', text: mutateHint }) : null
   );

@@ -134,40 +134,19 @@ export function autoResizeTextarea(textarea) {
   }
 }
 
+function mkSvg(tag, attrs = {}) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+  return node;
+}
+
 export function createSvgContextRing(pct, tone = 'ok') {
   const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
   const offset = RING_CIRC * (1 - clamped / 100);
-  const svg = document.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('class', 'rc-ctx-ring');
-  svg.setAttribute('data-tone', tone);
-  svg.setAttribute('width', '16');
-  svg.setAttribute('height', '16');
-  svg.setAttribute('viewBox', '0 0 20 20');
-  svg.setAttribute('aria-hidden', 'true');
-
-  const track = document.createElementNS(SVG_NS, 'circle');
-  track.setAttribute('cx', '10');
-  track.setAttribute('cy', '10');
-  track.setAttribute('r', String(RING_RADIUS));
-  track.setAttribute('fill', 'none');
-  track.setAttribute('stroke', 'currentColor');
-  track.setAttribute('stroke-opacity', '0.2');
-  track.setAttribute('stroke-width', '2.5');
-
-  const fill = document.createElementNS(SVG_NS, 'circle');
-  fill.setAttribute('cx', '10');
-  fill.setAttribute('cy', '10');
-  fill.setAttribute('r', String(RING_RADIUS));
-  fill.setAttribute('fill', 'none');
-  fill.setAttribute('stroke', 'currentColor');
-  fill.setAttribute('stroke-width', '2.5');
-  fill.setAttribute('stroke-linecap', 'round');
-  fill.setAttribute('stroke-dasharray', RING_CIRC.toFixed(2));
-  fill.setAttribute('stroke-dashoffset', offset.toFixed(2));
-  fill.setAttribute('transform', 'rotate(-90 10 10)');
-
-  svg.appendChild(track);
-  svg.appendChild(fill);
+  const svg = mkSvg('svg', { class: 'rc-ctx-ring', 'data-tone': tone, width: 16, height: 16, viewBox: '0 0 20 20', 'aria-hidden': 'true' });
+  const base = { cx: 10, cy: 10, r: RING_RADIUS, fill: 'none', stroke: 'currentColor', 'stroke-width': 2.5 };
+  svg.appendChild(mkSvg('circle', { ...base, 'stroke-opacity': 0.2 }));
+  svg.appendChild(mkSvg('circle', { ...base, 'stroke-linecap': 'round', 'stroke-dasharray': RING_CIRC.toFixed(2), 'stroke-dashoffset': offset.toFixed(2), transform: 'rotate(-90 10 10)' }));
   return svg;
 }
 
@@ -325,50 +304,15 @@ function isFamilyHiddenByPrefs(fam, studioPrefs) {
 }
 
 function createOrchestratorPrismSvg() {
-  const svg = document.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('class', 'rc-model-orch-icon');
-  svg.setAttribute('width', '13');
-  svg.setAttribute('height', '13');
-  svg.setAttribute('viewBox', '0 0 16 16');
-  svg.setAttribute('fill', 'none');
-  svg.setAttribute('aria-hidden', 'true');
-
-  const outer = document.createElementNS(SVG_NS, 'polygon');
-  outer.setAttribute('points', '8,1.5 14,8 8,14.5 2,8');
-  outer.setAttribute('stroke', 'currentColor');
-  outer.setAttribute('stroke-width', '1.4');
-  outer.setAttribute('stroke-linejoin', 'round');
-  outer.setAttribute('fill', 'currentColor');
-  outer.setAttribute('fill-opacity', '0.16');
-
-  const core = document.createElementNS(SVG_NS, 'circle');
-  core.setAttribute('cx', '8');
-  core.setAttribute('cy', '8');
-  core.setAttribute('r', '2.1');
-  core.setAttribute('fill', 'currentColor');
-
-  svg.appendChild(outer);
-  svg.appendChild(core);
+  const svg = mkSvg('svg', { class: 'rc-model-orch-icon', width: 13, height: 13, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' });
+  svg.appendChild(mkSvg('polygon', { points: '8,1.5 14,8 8,14.5 2,8', stroke: 'currentColor', 'stroke-width': 1.4, 'stroke-linejoin': 'round', fill: 'currentColor', 'fill-opacity': 0.16 }));
+  svg.appendChild(mkSvg('circle', { cx: 8, cy: 8, r: 2.1, fill: 'currentColor' }));
   return svg;
 }
 
 function createChevronDownSvg() {
-  const svg = document.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('class', 'rc-model-caret-svg');
-  svg.setAttribute('width', '12');
-  svg.setAttribute('height', '12');
-  svg.setAttribute('viewBox', '0 0 16 16');
-  svg.setAttribute('fill', 'none');
-  svg.setAttribute('aria-hidden', 'true');
-
-  const pathEl = document.createElementNS(SVG_NS, 'path');
-  pathEl.setAttribute('d', 'M4.2 6.2L8 10l3.8-3.8');
-  pathEl.setAttribute('stroke', 'currentColor');
-  pathEl.setAttribute('stroke-width', '1.6');
-  pathEl.setAttribute('stroke-linecap', 'round');
-  pathEl.setAttribute('stroke-linejoin', 'round');
-
-  svg.appendChild(pathEl);
+  const svg = mkSvg('svg', { class: 'rc-model-caret-svg', width: 12, height: 12, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' });
+  svg.appendChild(mkSvg('path', { d: 'M4.2 6.2L8 10l3.8-3.8', stroke: 'currentColor', 'stroke-width': 1.6, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
   return svg;
 }
 
@@ -655,89 +599,33 @@ function renderContextPopoverPanel(
   );
 
   const kvRows = [];
+  const pushKv = (k, v) =>
+    kvRows.push(el('div', { className: 'rc-ctx-pop-kv' }, el('span', { className: 'rc-ctx-pop-k', text: k }), el('span', { className: 'rc-ctx-pop-v', text: v })));
   if (hasMetrics) {
-    kvRows.push(
-      el(
-        'div',
-        { className: 'rc-ctx-pop-kv' },
-        el('span', { className: 'rc-ctx-pop-k', text: '本轮缓存命中' }),
-        el('span', { className: 'rc-ctx-pop-v', text: `${Number(metrics.lastCacheRate || 0).toFixed(1)}%` })
-      ),
-      el(
-        'div',
-        { className: 'rc-ctx-pop-kv' },
-        el('span', { className: 'rc-ctx-pop-k', text: '会话平均缓存' }),
-        el('span', { className: 'rc-ctx-pop-v', text: `${Number(metrics.sessionCacheRate || 0).toFixed(1)}%` })
-      )
-    );
+    pushKv('本轮缓存命中', `${Number(metrics.lastCacheRate || 0).toFixed(1)}%`);
+    pushKv('会话平均缓存', `${Number(metrics.sessionCacheRate || 0).toFixed(1)}%`);
     if (Number(metrics.turns || 0) > 0 || Number(metrics.calls || 0) > 0) {
-      kvRows.push(
-        el(
-          'div',
-          { className: 'rc-ctx-pop-kv' },
-          el('span', { className: 'rc-ctx-pop-k', text: '累计调用' }),
-          el('span', { className: 'rc-ctx-pop-v', text: `${metrics.turns || 0} 轮 · ${metrics.calls || 0} 次` })
-        )
-      );
+      pushKv('累计调用', `${metrics.turns || 0} 轮 · ${metrics.calls || 0} 次`);
     }
     if (Number(metrics.ttft || 0) > 0) {
-      const durLabel = metrics.useStream ? '首字延迟 (TTFT)' : '响应等待 (Hold)';
-      kvRows.push(
-        el(
-          'div',
-          { className: 'rc-ctx-pop-kv' },
-          el('span', { className: 'rc-ctx-pop-k', text: durLabel }),
-          el('span', { className: 'rc-ctx-pop-v', text: `${Number(metrics.ttft).toFixed(1)}s` })
-        )
-      );
+      pushKv(metrics.useStream ? '首字延迟 (TTFT)' : '响应等待 (Hold)', `${Number(metrics.ttft).toFixed(1)}s`);
     }
   }
 
-  const gPool = formatQuotaShort(quota?.gemini);
-  const cPool = formatQuotaShort(quota?.claude);
-  const xPool = formatQuotaShort(quota?.codex);
   const rawCodexPlan = typeof quota?.codexPlanType === 'string' ? quota.codexPlanType.trim() : '';
   const codexLabel = rawCodexPlan
     ? `GPT (${rawCodexPlan.charAt(0).toUpperCase()}${rawCodexPlan.slice(1).toLowerCase()})`
     : 'GPT (Codex)';
-  if (gPool) {
-    const gParts = [];
-    if (gPool.h5Pct !== null) gParts.push(`5h ${gPool.h5Pct}%`);
-    if (gPool.wkPct !== null) gParts.push(`周 ${gPool.wkPct}%`);
-    kvRows.push(
-      el(
-        'div',
-        { className: 'rc-ctx-pop-kv' },
-        el('span', { className: 'rc-ctx-pop-k', text: 'Gemini 剩余限额' }),
-        el('span', { className: 'rc-ctx-pop-v', text: gParts.join(' · ') })
-      )
-    );
-  }
-  if (cPool) {
-    const cParts = [];
-    if (cPool.h5Pct !== null) cParts.push(`5h ${cPool.h5Pct}%`);
-    if (cPool.wkPct !== null) cParts.push(`周 ${cPool.wkPct}%`);
-    kvRows.push(
-      el(
-        'div',
-        { className: 'rc-ctx-pop-kv' },
-        el('span', { className: 'rc-ctx-pop-k', text: 'Claude 剩余限额' }),
-        el('span', { className: 'rc-ctx-pop-v', text: cParts.join(' · ') })
-      )
-    );
-  }
-  if (xPool) {
-    const xParts = [];
-    if (xPool.h5Pct !== null) xParts.push(`5h ${xPool.h5Pct}%`);
-    if (xPool.wkPct !== null) xParts.push(`周 ${xPool.wkPct}%`);
-    kvRows.push(
-      el(
-        'div',
-        { className: 'rc-ctx-pop-kv' },
-        el('span', { className: 'rc-ctx-pop-k', text: `${codexLabel} 剩余限额` }),
-        el('span', { className: 'rc-ctx-pop-v', text: xParts.join(' · ') })
-      )
-    );
+  for (const [label, pool] of [
+    ['Gemini', formatQuotaShort(quota?.gemini)],
+    ['Claude', formatQuotaShort(quota?.claude)],
+    [codexLabel, formatQuotaShort(quota?.codex)],
+  ]) {
+    if (!pool) continue;
+    const parts = [];
+    if (pool.h5Pct !== null) parts.push(`5h ${pool.h5Pct}%`);
+    if (pool.wkPct !== null) parts.push(`周 ${pool.wkPct}%`);
+    pushKv(`${label} 剩余限额`, parts.join(' · '));
   }
 
   let actionsSection = null;
@@ -770,6 +658,37 @@ function renderContextPopoverPanel(
     kvRows.length > 0 ? el('div', { className: 'rc-ctx-pop-meta' }, ...kvRows) : null,
     actionsSection
   );
+}
+
+const attachPopoverState = new WeakMap();
+
+export function closeAttachPopover(refsOrPopover, { restoreFocus = false } = {}) {
+  const attachPopover =
+    refsOrPopover && typeof refsOrPopover === 'object' && 'attachPopover' in refsOrPopover
+      ? refsOrPopover.attachPopover
+      : refsOrPopover;
+  if (!attachPopover) return false;
+  const wasOpen = attachPopover.dataset?.open === 'true' || !attachPopover.classList.contains('rc-hidden');
+  const prev = attachPopoverState.get(attachPopover);
+  if (prev?.cleanup) prev.cleanup();
+  const triggerBtn =
+    (refsOrPopover && refsOrPopover.composerFooter?.querySelector?.('.rc-attach-btn')) ||
+    prev?.triggerBtn ||
+    (typeof document !== 'undefined' ? document.querySelector?.('.rc-attach-btn') : null);
+  attachPopover.classList.add('rc-hidden');
+  if (attachPopover.dataset) attachPopover.dataset.open = 'false';
+  else attachPopover.setAttribute('data-open', 'false');
+  clearNode(attachPopover);
+  if (triggerBtn) {
+    triggerBtn.setAttribute('aria-expanded', 'false');
+    if (restoreFocus && wasOpen) {
+      try {
+        triggerBtn.focus?.();
+      } catch {}
+    }
+  }
+  attachPopoverState.delete(attachPopover);
+  return wasOpen;
 }
 
 export function renderComposerFooterBar(
@@ -843,25 +762,21 @@ export function renderComposerFooterBar(
 
   // 1. Single "+" attach trigger with compact popover: Camera / Image / File
   const attachPopover = refs?.attachPopover || null;
-  const closeAttachPopover = () => {
-    if (!attachPopover) return;
-    attachPopover.classList.add('rc-hidden');
-    attachPopover.dataset.open = 'false';
-    clearNode(attachPopover);
-  };
   if (attachPopover && (!canWrite || !hasSelection || !online || sendBusy || mediaCount >= 4 || modelPopoverOpen || contextPopoverOpen)) {
-    closeAttachPopover();
+    closeAttachPopover(refs);
   }
   if (canWrite && hasSelection) {
     const attachDisabled = !online || sendBusy || mediaCount >= 4;
+    const isAttachOpen = Boolean(attachPopover && attachPopover.dataset?.open === 'true');
     const triggerNodes = [el('span', { className: 'rc-attach-plus', text: '+' })];
     if (mediaCount > 0) {
       triggerNodes.push(el('span', { className: 'rc-attach-count', text: ` ${mediaCount}/4` }));
     }
+    let attachBtn = null;
     const openAttachPopover = () => {
       if (!attachPopover || attachDisabled) return;
-      if (attachPopover.dataset.open === 'true') {
-        closeAttachPopover();
+      if (attachPopover.dataset?.open === 'true') {
+        closeAttachPopover(refs);
         return;
       }
       onCloseModelPopover?.();
@@ -882,7 +797,7 @@ export function renderComposerFooterBar(
               'data-attach-kind': item.key,
               onClick: (ev) => {
                 ev?.stopPropagation?.();
-                closeAttachPopover();
+                closeAttachPopover(refs);
                 item.onPick();
               },
             },
@@ -891,40 +806,63 @@ export function renderComposerFooterBar(
           )
         );
       }
-      attachPopover.dataset.open = 'true';
+      if (attachPopover.dataset) attachPopover.dataset.open = 'true';
+      else attachPopover.setAttribute('data-open', 'true');
       attachPopover.classList.remove('rc-hidden');
-      if (typeof document !== 'undefined') {
-        const onDocClick = (ev) => {
-          const target = ev?.target;
-          if (target && (attachPopover.contains(target) || target.closest?.('.rc-attach-btn'))) return;
-          closeAttachPopover();
+      attachBtn?.setAttribute('aria-expanded', 'true');
+      const prev = attachPopoverState.get(attachPopover);
+      if (prev?.cleanup) prev.cleanup();
+      const onDocClick = (ev) => {
+        const target = ev?.target;
+        if (target && (attachPopover.contains(target) || target.closest?.('.rc-attach-btn'))) return;
+        closeAttachPopover(refs);
+      };
+      const onDocKeydown = (ev) => {
+        if (ev?.isComposing || ev?.keyCode === 229) return;
+        if (ev?.key !== 'Escape') return;
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
+        closeAttachPopover(refs, { restoreFocus: true });
+      };
+      const cleanup = () => {
+        if (typeof document !== 'undefined') {
           document.removeEventListener('click', onDocClick, true);
-        };
+          document.removeEventListener('keydown', onDocKeydown, true);
+        }
+      };
+      attachPopoverState.set(attachPopover, { triggerBtn: attachBtn, cleanup });
+      if (typeof document !== 'undefined') {
         document.addEventListener('click', onDocClick, true);
+        document.addEventListener('keydown', onDocKeydown, true);
       }
     };
-    leftCluster.appendChild(
-      el(
-        'button',
-        {
-          type: 'button',
-          className: 'rc-footer-pill rc-attach-btn',
-          'data-has-media': mediaCount > 0 ? 'true' : 'false',
-          disabled: attachDisabled,
-          'aria-label': '添加附件（相机、图片、文件）',
-          title: '添加附件：相机、图片、文件（最多 4 个）',
-          onClick: (ev) => {
-            ev?.stopPropagation?.();
-            if (attachPopover) {
-              openAttachPopover();
-            } else {
-              onPickImages?.();
-            }
-          },
+    attachBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: 'rc-footer-pill rc-attach-btn',
+        'data-has-media': mediaCount > 0 ? 'true' : 'false',
+        'aria-haspopup': attachPopover ? 'menu' : null,
+        'aria-expanded': attachPopover ? (isAttachOpen ? 'true' : 'false') : null,
+        disabled: attachDisabled,
+        'aria-label': '添加附件（相机、图片、文件）',
+        title: '添加附件：相机、图片、文件（最多 4 个）',
+        onClick: (ev) => {
+          ev?.stopPropagation?.();
+          if (attachPopover) {
+            openAttachPopover();
+          } else {
+            onPickImages?.();
+          }
         },
-        ...triggerNodes
-      )
+      },
+      ...triggerNodes
     );
+    if (attachPopover && isAttachOpen) {
+      const prev = attachPopoverState.get(attachPopover);
+      if (prev) prev.triggerBtn = attachBtn;
+    }
+    leftCluster.appendChild(attachBtn);
   }
 
   // 2. Desktop-parity Model & Effort capsule
@@ -1302,24 +1240,29 @@ export function renderStepPlanBar(container, { plan = null, expanded = false, on
   const progressFill = el('span', { className: 'rc-step-plan-progress-fill', 'data-tone': tone });
   progressFill.style.width = `${pct}%`;
 
-  const headBtn = el(
+  const headEl = el(
     'div',
     {
-      role: 'button',
-      tabindex: '0',
       className: 'rc-step-plan-head',
-      'aria-expanded': expanded ? 'true' : 'false',
-      onClick: () => onToggle?.(!expanded),
-      onKeydown: (ev) => {
-        if (ev.key === 'Enter' || ev.key === ' ') {
-          ev.preventDefault();
-          onToggle?.(!expanded);
-        }
+      onClick: (ev) => {
+        if (ev?.target?.closest?.('.rc-step-plan-dismiss')) return;
+        onToggle?.(!expanded);
       },
     },
     el(
       'span',
-      { className: 'rc-step-plan-left' },
+      {
+        className: 'rc-step-plan-left',
+        role: 'button',
+        tabindex: '0',
+        'aria-expanded': expanded ? 'true' : 'false',
+        onKeydown: (ev) => {
+          if (ev.key === 'Enter' || ev.key === ' ') {
+            ev.preventDefault();
+            onToggle?.(!expanded);
+          }
+        },
+      },
       plan.inProgress > 0
         ? el('span', { className: 'rc-pulse rc-step-plan-pulse' })
         : el('span', {
@@ -1356,7 +1299,7 @@ export function renderStepPlanBar(container, { plan = null, expanded = false, on
     )
   );
 
-  container.appendChild(headBtn);
+  container.appendChild(headEl);
 
   if (expanded) {
     const listEl = el('div', { className: 'rc-step-plan-body' });

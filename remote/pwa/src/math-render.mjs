@@ -273,6 +273,29 @@ const ENV_DELIMS = Object.freeze({
   rcases: [null, '}'],
 });
 
+const TABLE_RULE_CMDS = new Set(['hline', 'hdashline', 'midrule', 'toprule', 'bottomrule', 'cline']);
+
+function parseArrayColSpec(spec) {
+  const raw = String(spec || '');
+  const colAligns = [];
+  const colLines = [];
+  let pending = null;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (ch === '|' || ch === ':') {
+      pending = ch === '|' ? 'solid' : 'dashed';
+    } else if (ch === 'l' || ch === 'c' || ch === 'r') {
+      if (colAligns.length > 0) colLines.push(pending || 'none');
+      pending = null;
+      colAligns.push(ch === 'l' ? 'left' : ch === 'r' ? 'right' : 'center');
+    } else if (ch === '{') {
+      let d = 1;
+      while (++i < raw.length && d > 0) d += raw[i] === '{' ? 1 : raw[i] === '}' ? -1 : 0;
+    }
+  }
+  return { colAligns, colLines };
+}
+
 function createParser(src, tokens) {
   let pos = 0;
 
@@ -349,10 +372,12 @@ function createParser(src, tokens) {
 
   function parseEnv(envName, depth) {
     if (depth >= MAX_DEPTH) throw new Error('depth_limit');
+    let arrayColSpec = null;
     if (envName === 'array' && peek()?.t === '{') {
-      readRawBraceGroup();
+      arrayColSpec = parseArrayColSpec(readRawBraceGroup());
     }
     const rows = [];
+    const hlineBoundaries = new Map();
     let currentRow = [];
     let currentCellTokens = [];
     let envDepth = 0;
@@ -401,6 +426,21 @@ function createParser(src, tokens) {
         pushRow();
         continue;
       }
+      if (envDepth === 0 && tok.t === 'cmd' && TABLE_RULE_CMDS.has(tok.v)) {
+        const ruleCmd = next().v;
+        if (ruleCmd === 'cline' && peek()?.t === '{') {
+          readRawBraceGroup();
+        }
+        if (ruleCmd !== 'toprule' && ruleCmd !== 'bottomrule') {
+          if (currentCellTokens.length > 0 || currentRow.length > 0) {
+            pushRow();
+          }
+          if (rows.length > 0) {
+            hlineBoundaries.set(rows.length - 1, ruleCmd === 'hdashline' ? 'dashed' : 'solid');
+          }
+        }
+        continue;
+      }
       currentCellTokens.push(next());
     }
 
@@ -410,6 +450,7 @@ function createParser(src, tokens) {
 
     const isCases = envName === 'cases' || envName === 'dcases';
     const isAlign = envName.startsWith('align') || envName === 'eqnarray' || envName === 'eqnarray*' || envName === 'split';
+    const colAligns = arrayColSpec?.colAligns || [];
     const trs = rows.map((cells) =>
       m(
         'mtr',
@@ -419,12 +460,30 @@ function createParser(src, tokens) {
             ? { columnalign: 'left' }
             : isAlign
               ? { columnalign: colIdx % 2 === 0 ? 'right' : 'left' }
-              : null;
+              : colAligns[colIdx]
+                ? { columnalign: colAligns[colIdx] }
+                : null;
           return m('mtd', tdAttrs, cell);
         })
       )
     );
-    const tbl = m('mtable', envName === 'smallmatrix' ? { class: 'rc-math-small' } : null, ...trs);
+    const tableAttrs = {};
+    if (envName === 'smallmatrix') tableAttrs.class = 'rc-math-small';
+    if (colAligns.length > 0) tableAttrs.columnalign = colAligns.join(' ');
+    if (arrayColSpec?.colLines?.some((lineKind) => lineKind !== 'none')) {
+      tableAttrs.columnlines = arrayColSpec.colLines.join(' ');
+    }
+    if (rows.length > 1 && hlineBoundaries.size > 0) {
+      const rowLines = [];
+      let hasRowLine = false;
+      for (let r = 0; r < rows.length - 1; r += 1) {
+        const kind = hlineBoundaries.get(r) || 'none';
+        if (kind !== 'none') hasRowLine = true;
+        rowLines.push(kind);
+      }
+      if (hasRowLine) tableAttrs.rowlines = rowLines.join(' ');
+    }
+    const tbl = m('mtable', Object.keys(tableAttrs).length > 0 ? tableAttrs : null, ...trs);
     const delims = ENV_DELIMS[envName];
     if (!delims) return tbl;
     const parts = [];
@@ -540,9 +599,25 @@ function createParser(src, tokens) {
         return parseEnv(envName, depth + 1);
       }
 
+      if (TABLE_RULE_CMDS.has(cmd)) {
+        if (cmd === 'cline' && peek()?.t === '{') readRawBraceGroup();
+        return { __meta: cmd };
+      }
+
       if (cmd === 'text' || cmd === 'textrm' || cmd === 'textbf' || cmd === 'textit' || cmd === 'texttt' || cmd === 'mbox' || cmd === 'hbox') {
-        const txt = readRawBraceGroup();
-        return m('mtext', null, txt);
+        const rawTxt = readRawBraceGroup();
+        const txt = rawTxt
+          .replace(/\\([%&_$#{}])/g, '$1')
+          .replace(/^ +| +$/g, (sp) => '\u00a0'.repeat(sp.length));
+        const txtAttrs =
+          cmd === 'textbf'
+            ? { mathvariant: 'bold' }
+            : cmd === 'textit'
+              ? { mathvariant: 'italic' }
+              : cmd === 'texttt'
+                ? { mathvariant: 'monospace' }
+                : null;
+        return m('mtext', txtAttrs, txt);
       }
 
       if (cmd === 'operatorname') {

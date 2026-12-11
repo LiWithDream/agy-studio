@@ -181,8 +181,34 @@ export function createStudioSettingsRuntime({
     el.style?.setProperty?.('--agy-drawer-top', `${computeSettingsDrawerTopInset(getOvToggleBtn(), getAuxToggleBtn())}px`);
   }
 
+  function dismissFloatingPopovers() {
+    const win = typeof window === 'object' ? window : null;
+    try {
+      const CEv = win?.CustomEvent || (typeof CustomEvent === 'function' ? CustomEvent : null);
+      if (win?.dispatchEvent && CEv) win.dispatchEvent(new CEv('agy:close-floating-menus', { detail: { source: DRAWER_ID } }));
+    } catch {}
+    if (typeof document === 'undefined') return;
+    const MEv = document.defaultView?.MouseEvent || win?.MouseEvent || (typeof MouseEvent === 'function' ? MouseEvent : null);
+    if (document.getElementById('agy-wt-menu')) {
+      try { if (MEv && document.body) document.body.dispatchEvent(new MEv('mousedown', { bubbles: true, cancelable: true })); } catch {}
+      document.getElementById('agy-wt-menu')?.remove();
+    }
+    const subMenu = document.querySelector('#agy-subagent-menu[data-open="1"]');
+    if (subMenu) {
+      try { if (MEv && document.body) document.body.dispatchEvent(new MEv('click', { bubbles: true, cancelable: true })); } catch {}
+      subMenu.removeAttribute('data-open');
+    }
+    const autoMenu = document.querySelector('#agy-autonomy-menu[data-open="true"], #agy-autonomy-menu[data-open="1"]');
+    if (autoMenu) {
+      autoMenu.removeAttribute('data-open');
+      const pill = document.getElementById('agy-autonomy-pill');
+      if (pill) setAttr(pill, 'data-menu-open', '0');
+    }
+  }
+
   function openDrawer() {
     if (disposed || drawerOpen) return;
+    dismissFloatingPopovers();
     if (restoreTimer) {
       clearTimeout(restoreTimer);
       restoreTimer = 0;

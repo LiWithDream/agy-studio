@@ -399,12 +399,16 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     const isWt = Boolean(snap && snap.workspace && snap.workspace.isWorktree);
     const effectiveDir = (snap && snap.workspace && snap.workspace.worktreePath) || ws.dirPath || '';
     const wtTagHtml = isWt ? `<span class="ag-ov-wt-tag">wt</span>` : '';
-    const gitPillHtml = git
-      ? `<span class="ag-ov-git-pill">${wtTagHtml}${escapeHtml(git.branch)}${
-          git.added > 0 || git.deleted > 0
-            ? ` · <span class="ag-ov-git-add">+${git.added}</span> <span class="ag-ov-git-del">-${git.deleted}</span>`
-            : git.changedFiles > 0
-              ? ` · <span class="ag-ov-muted">${git.changedFiles} ${L('变更', 'chg')}</span>`
+    const gitAdded = Number(git?.added) || 0;
+    const gitDeleted = Number(git?.deleted) || 0;
+    const gitChangedFiles = Number(git?.changedFiles) || 0;
+    const gitBranch = typeof git?.branch === 'string' ? git.branch : '';
+    const gitPillHtml = git && gitBranch
+      ? `<span class="ag-ov-git-pill">${wtTagHtml}${escapeHtml(gitBranch)}${
+          gitAdded > 0 || gitDeleted > 0
+            ? ` · <span class="ag-ov-git-add">+${gitAdded}</span> <span class="ag-ov-git-del">-${gitDeleted}</span>`
+            : gitChangedFiles > 0
+              ? ` · <span class="ag-ov-muted">${gitChangedFiles} ${L('变更', 'chg')}</span>`
               : ''
         }</span>`
       : '';
@@ -483,20 +487,58 @@ export function createOverviewPanelModule(rt, metricsQuota) {
       </section>`;
 
     /* ---- 2. Context Card (T3 Style) ---- */
-    let topPctText = hasCtx ? `${stats.pct}% ${L('已用', 'used')}` : L('暂无消耗', 'No data');
-    let topRatioText = hasCtx ? `${fmtOvTokens(stats.ctx)} / ${stats.limitStr}` : '';
+    const finiteNonNeg = (v) => {
+      if (v === null || v === undefined || v === '') return NaN;
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0 ? n : NaN;
+    };
+    const safeCtx = stats ? finiteNonNeg(stats.ctx) : NaN;
+    const safeLimit = stats ? finiteNonNeg(stats.limit) : NaN;
+    const safeCached = stats ? finiteNonNeg(stats.cached) : NaN;
+    const safeUncached = stats ? finiteNonNeg(stats.uncached) : NaN;
+    const safeRemain = stats ? finiteNonNeg(stats.remain) : NaN;
+    const rawPct = stats ? finiteNonNeg(stats.pct) : NaN;
+    const derivedPct =
+      Number.isFinite(rawPct)
+        ? Math.min(100, rawPct)
+        : Number.isFinite(safeCtx) && Number.isFinite(safeLimit) && safeLimit > 0
+          ? Math.min(100, Math.round((safeCtx / safeLimit) * 100))
+          : NaN;
+    const pctNum = Number.isFinite(derivedPct) ? derivedPct : 0;
+    const safeLimitStr =
+      typeof stats?.limitStr === 'string' && stats.limitStr.trim()
+        ? stats.limitStr.trim()
+        : Number.isFinite(safeLimit) && safeLimit > 0
+          ? fmtOvTokens(safeLimit)
+          : '—';
+    const rawLastCache = stats ? finiteNonNeg(stats.lastCacheRate) : NaN;
+    const rawSessionCache = stats ? finiteNonNeg(stats.sessionCacheRate) : NaN;
+    const lastCacheText = Number.isFinite(rawLastCache) ? `${rawLastCache}%` : '—';
+    const sessionCacheText = Number.isFinite(rawSessionCache) ? `${rawSessionCache}%` : '—';
+    const safeTurns = stats && Number.isFinite(finiteNonNeg(stats.turns)) ? Math.round(finiteNonNeg(stats.turns)) : 0;
+    const safeCalls = stats && Number.isFinite(finiteNonNeg(stats.calls)) ? Math.round(finiteNonNeg(stats.calls)) : 0;
+    const safeSummaryPct = Number.isFinite(Number(summaryPct)) ? Math.max(0, Math.min(100, Number(summaryPct))) : 0;
+
+    let topPctText = hasCtx ? `${pctNum}% ${L('已用', 'used')}` : L('暂无消耗', 'No data');
+    let topRatioText = hasCtx ? `${fmtOvTokens(Number.isFinite(safeCtx) ? safeCtx : 0)} / ${safeLimitStr}` : '';
     let topPctLevel = '';
-    if (stats) {
-      if (stats.pct >= 90) topPctLevel = 'crit';
-      else if (stats.pct >= 75) topPctLevel = 'warn';
+    if (stats && Number.isFinite(derivedPct)) {
+      if (pctNum >= 90) topPctLevel = 'crit';
+      else if (pctNum >= 75) topPctLevel = 'warn';
     }
 
-    const limitTok = stats ? Math.max(1, Number(stats.limit) || 1) : 1;
-    const shareDenom = stats
-      ? Math.max(limitTok, Number(stats.ctx || 0), Number(stats.cached || 0) + Number(stats.uncached || 0))
-      : 1;
-    let cachedBarW = stats ? Math.min(100, (Number(stats.cached || 0) / shareDenom) * 100) : 0;
-    let uncachedBarW = stats ? Math.min(100 - cachedBarW, (Number(stats.uncached || 0) / shareDenom) * 100) : 0;
+    const limitTok = Number.isFinite(safeLimit) && safeLimit > 0 ? safeLimit : 1;
+    const cachedNum = Number.isFinite(safeCached) ? safeCached : 0;
+    const uncachedNum = Number.isFinite(safeUncached) ? safeUncached : 0;
+    const ctxNum = Number.isFinite(safeCtx) ? safeCtx : 0;
+    const remainNum = Number.isFinite(safeRemain)
+      ? safeRemain
+      : Number.isFinite(safeLimit) && safeLimit > 0
+        ? Math.max(0, safeLimit - ctxNum)
+        : 0;
+    const shareDenom = stats ? Math.max(limitTok, ctxNum, cachedNum + uncachedNum, 1) : 1;
+    let cachedBarW = stats ? Math.min(100, (cachedNum / shareDenom) * 100) : 0;
+    let uncachedBarW = stats ? Math.min(100 - cachedBarW, (uncachedNum / shareDenom) * 100) : 0;
     let compactBtnHtml = '';
 
     if (compactStatus === 'compacting') {
@@ -507,10 +549,10 @@ export function createOverviewPanelModule(rt, metricsQuota) {
       uncachedBarW = 0;
       compactBtnHtml = `<button type="button" class="ag-ov-compact-btn" data-ag-ov-action="compact" data-state="compacting" disabled>${SVG_COMPACT_ICON}<span>${L('压缩中…', 'Compacting…')}</span></button>`;
     } else if (compactStatus === 'compacted') {
-      topPctText = summaryLabel && limitLabel ? `${summaryPct}% ${L('已用', 'used')}` : L('已完成压缩', 'Compacted');
+      topPctText = summaryLabel && limitLabel ? `${safeSummaryPct}% ${L('已用', 'used')}` : L('已完成压缩', 'Compacted');
       topRatioText = summaryLabel && limitLabel ? `${summaryLabel} / ${limitLabel}` : L('下轮刷新', 'Next turn');
       topPctLevel = '';
-      cachedBarW = summaryPct > 0 ? Math.max(2, summaryPct) : 2;
+      cachedBarW = safeSummaryPct > 0 ? Math.max(2, safeSummaryPct) : 2;
       uncachedBarW = 0;
       compactBtnHtml = `<button type="button" class="ag-ov-compact-btn" data-ag-ov-action="compact" data-state="compacted" disabled>${SVG_COMPACT_DONE}<span>${L('已压缩', 'Compacted')}</span></button>`;
     } else if (!hasCtx) {
@@ -518,12 +560,12 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     } else if (paneRunning) {
       compactBtnHtml = `<button type="button" class="ag-ov-compact-btn" data-ag-ov-action="compact" data-state="busy" disabled title="${escapeHtml(L('请等待当前回复结束后压缩', 'Wait for response to finish'))}">${SVG_COMPACT_ICON}<span>${L('压缩', 'Compact')}</span></button>`;
     } else {
-      const urgAttr = stats.pct >= 85 ? ' data-urgent="crit"' : stats.pct >= 70 ? ' data-urgent="warn"' : '';
+      const urgAttr = pctNum >= 85 ? ' data-urgent="crit"' : pctNum >= 70 ? ' data-urgent="warn"' : '';
       compactBtnHtml = `<button type="button" class="ag-ov-compact-btn" data-ag-ov-action="compact" data-state="ready"${urgAttr} title="${escapeHtml(L('立即执行 /compact 压缩上下文', 'Run /compact'))}">${SVG_COMPACT_ICON}<span>${L('压缩', 'Compact')}</span></button>`;
     }
 
-    const cachedPctStr = stats ? ((Number(stats.cached || 0) / shareDenom) * 100).toFixed(1) : '0.0';
-    const uncachedPctStr = stats ? ((Number(stats.uncached || 0) / shareDenom) * 100).toFixed(1) : '0.0';
+    const cachedPctStr = stats ? ((cachedNum / shareDenom) * 100).toFixed(1) : '0.0';
+    const uncachedPctStr = stats ? ((uncachedNum / shareDenom) * 100).toFixed(1) : '0.0';
     const freePctVal = stats ? Math.max(0, 100 - Number(cachedPctStr) - Number(uncachedPctStr)) : 100;
     const freePctStr = freePctVal.toFixed(1);
 
@@ -551,21 +593,21 @@ export function createOverviewPanelModule(rt, metricsQuota) {
                     ? `<div class="ag-ov-breakdown">
                         <div class="ag-ov-bd-row">
                           <span class="ag-ov-bd-lbl"><i class="ag-ov-dot ag-ov-dot-blue"></i><span>${L('缓存上下文', 'Cached context')}</span></span>
-                          <span class="ag-ov-bd-vals"><span>${escapeHtml(fmtOvTokens(stats.cached))}</span><span class="ag-ov-muted ag-ov-pct-w">${cachedPctStr}%</span></span>
+                          <span class="ag-ov-bd-vals"><span>${escapeHtml(fmtOvTokens(cachedNum))}</span><span class="ag-ov-muted ag-ov-pct-w">${cachedPctStr}%</span></span>
                         </div>
                         <div class="ag-ov-bd-row">
                           <span class="ag-ov-bd-lbl"><i class="ag-ov-dot ag-ov-dot-amber"></i><span>${L('新增上下文', 'Uncached context')}</span></span>
-                          <span class="ag-ov-bd-vals"><span>${escapeHtml(fmtOvTokens(stats.uncached))}</span><span class="ag-ov-muted ag-ov-pct-w">${uncachedPctStr}%</span></span>
+                          <span class="ag-ov-bd-vals"><span>${escapeHtml(fmtOvTokens(uncachedNum))}</span><span class="ag-ov-muted ag-ov-pct-w">${uncachedPctStr}%</span></span>
                         </div>
                         <div class="ag-ov-bd-row">
                           <span class="ag-ov-bd-lbl"><i class="ag-ov-dot ag-ov-dot-free"></i><span class="ag-ov-muted">${L('剩余空间', 'Free space')}</span></span>
-                          <span class="ag-ov-bd-vals ag-ov-muted"><span>${escapeHtml(fmtOvTokens(stats.remain))}</span><span class="ag-ov-pct-w">${freePctStr}%</span></span>
+                          <span class="ag-ov-bd-vals ag-ov-muted"><span>${escapeHtml(fmtOvTokens(remainNum))}</span><span class="ag-ov-pct-w">${freePctStr}%</span></span>
                         </div>
                       </div>
                       <div class="ag-ov-submetrics">
                         <div class="ag-ov-kv-row">
                           <span class="ag-ov-muted">${L('缓存命中率', 'Prompt cache')}</span>
-                          <span><strong class="ag-ov-blue-txt">${stats.lastCacheRate}%</strong> <span class="ag-ov-muted">${L('· 累计', '· avg')} ${stats.sessionCacheRate}%</span></span>
+                          <span><strong class="ag-ov-blue-txt">${escapeHtml(lastCacheText)}</strong> <span class="ag-ov-muted">${L('· 累计', '· avg')} ${escapeHtml(sessionCacheText)}</span></span>
                         </div>
                         <div class="ag-ov-kv-row">
                           <span class="ag-ov-muted">${L('累计输出', 'Output split')}</span>
@@ -575,7 +617,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
                     : `<div class="ag-ov-empty-inline">${L('发送消息后将显示实时上下文与缓存拆解', 'Context and cache telemetry appear after the first turn')}</div>`
                 }
                 <div class="ag-ov-ctx-footer">
-                  <span class="ag-ov-muted">${stats ? `${stats.turns} ${L('轮', 'turns')} · ${stats.calls} ${L('次调用', 'calls')}` : ''}</span>
+                  <span class="ag-ov-muted">${stats ? `${safeTurns} ${L('轮', 'turns')} · ${safeCalls} ${L('次调用', 'calls')}` : ''}</span>
                   ${compactBtnHtml}
                 </div>
               </div>`
@@ -733,8 +775,19 @@ export function createOverviewPanelModule(rt, metricsQuota) {
       </section>`;
 
     /* ---- 4. Connectors & Inventory (Claude Code Style, Default Collapsed; native Subagents section lives below) ---- */
-    const skillsData = (snap && snap.skills) || { total: 0, userCount: 0, items: [] };
-    const agentsData = (snap && snap.agents) || { total: 0, items: [] };
+    const rawSkills = (snap && snap.skills) || {};
+    const skillsItems = Array.isArray(rawSkills.items) ? rawSkills.items : [];
+    const skillsData = {
+      total: Number.isFinite(Number(rawSkills.total)) ? Number(rawSkills.total) : skillsItems.length,
+      userCount: Number.isFinite(Number(rawSkills.userCount)) ? Number(rawSkills.userCount) : 0,
+      items: skillsItems,
+    };
+    const rawAgents = (snap && snap.agents) || {};
+    const agentsItems = Array.isArray(rawAgents.items) ? rawAgents.items : [];
+    const agentsData = {
+      total: Number.isFinite(Number(rawAgents.total)) ? Number(rawAgents.total) : agentsItems.length,
+      items: agentsItems,
+    };
     const connList = (snap && Array.isArray(snap.connectors) && snap.connectors) || [];
     const shownConns = ovCollapseState.connectorsExtra ? connList : connList.slice(0, 5);
     const hiddenConnCount = Math.max(0, connList.length - 5);

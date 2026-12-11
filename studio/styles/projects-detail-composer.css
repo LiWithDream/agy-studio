@@ -63,7 +63,11 @@
 }
 
 #ag-claude-projects-view .ag-pd-crumb-sep {
-  color: #B4B3AE;
+  color: #6B6A66;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-pd-crumb-sep {
+  color: #A8A7A1;
 }
 
 #ag-claude-projects-view .ag-pd-crumb-cur {
@@ -180,12 +184,12 @@
 
 #ag-claude-projects-view .ag-pd-crumb-opt-meta {
   font-size: 11px;
-  color: #8A8984;
+  color: #5C5B56;
   font-variant-numeric: tabular-nums;
 }
 
 #ag-claude-projects-view .ag-pd-crumb-check {
-  color: #2F75C3;
+  color: #1D5AA8;
   font-size: 12px;
 }
 
@@ -240,7 +244,7 @@
   font-size: 11px;
   font-weight: 500;
   background-color: rgba(47, 117, 195, 0.1);
-  color: #2F75C3;
+  color: #1D5AA8;
   border: 1px solid rgba(47, 117, 195, 0.22);
 }
 
@@ -304,7 +308,7 @@
 
 #ag-claude-projects-view .ag-pd-meta-usage {
   font-variant-numeric: tabular-nums;
-  color: #2F75C3;
+  color: #1D5AA8;
   background-color: rgba(47, 117, 195, 0.08);
   border-color: rgba(47, 117, 195, 0.2);
 }

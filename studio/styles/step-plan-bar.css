@@ -23,7 +23,7 @@ html[data-agy-step-plan-docked="1"] [data-testid="conversation-view"] [data-test
   contain: layout style;
   position: relative;
   z-index: 1;
-  width: calc(100% - 28px);
+  width: calc(100% - 24px);
   box-sizing: border-box;
   margin: 0 auto -1px auto;
   border-radius: 12px 12px 0 0;

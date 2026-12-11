@@ -652,20 +652,24 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) .ag-claude-inline-footer {
   flex-wrap: wrap !important;
   gap: 7px !important;
   font-size: 12px !important;
-  color: #676765 !important;
+  color: #575652 !important;
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) .ag-claude-inline-meta {
-  color: #9E9D98 !important;
+  color: #AEADA6 !important;
+}
+
+.ag-claude-inline-meta [data-ag-inline-meta] > span {
+  opacity: 1 !important;
 }
 
 .ag-claude-inline-warn {
   font-size: 12px !important;
-  color: #C97A2B !important;
+  color: #964204 !important;
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) .ag-claude-inline-warn {
-  color: #E5994B !important;
+  color: #FBBF24 !important;
 }
 
 .ag-claude-inline-warn:empty {

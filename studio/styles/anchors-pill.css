@@ -58,12 +58,12 @@
 }
 
 #ag-claude-ctx-ring[data-agy-gen-warn="1"] .agy-ctx-gen-badge {
-  color: #d97706;
+  color: #853D00;
   background: rgba(245, 158, 11, 0.16);
 }
 
 :is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #ag-claude-ctx-ring[data-agy-gen-warn="1"] .agy-ctx-gen-badge {
-  color: #fbbf24;
+  color: #FDE68A;
   background: rgba(245, 158, 11, 0.2);
 }
 
@@ -138,6 +138,7 @@
   gap: 7px;
   min-width: 0;
   flex: 1 1 auto;
+  overflow: hidden;
 }
 
 #agy-handoff-lineage-bar .agy-hlb-ico {
@@ -168,7 +169,8 @@
 }
 
 #agy-handoff-lineage-bar .agy-hlb-text.is-compact {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 #agy-handoff-lineage-bar .agy-hlb-tag {
@@ -209,6 +211,9 @@
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+  margin-left: auto;
+  position: relative;
+  z-index: 1;
 }
 
 #agy-handoff-lineage-bar .agy-hlb-jump {
@@ -303,6 +308,7 @@
   gap: 8px;
   width: 100%;
   min-width: 0;
+  overflow: hidden;
 }
 
 #agy-handoff-lineage-bar .agy-hlb-top[hidden],
@@ -312,14 +318,16 @@
 }
 
 #agy-handoff-lineage-bar .agy-hlb-receipt-chip {
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
+  display: inline-block;
+  vertical-align: middle;
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 240px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   height: 20px;
+  box-sizing: border-box;
   padding: 0 7px;
   border-radius: 5px;
   border: 1px solid rgba(217, 119, 6, 0.34);
@@ -328,7 +336,7 @@
   font-family: inherit;
   font-size: 10.5px;
   font-weight: 600;
-  line-height: 1.3;
+  line-height: 18px;
   cursor: pointer;
   transition: background-color 120ms ease, border-color 120ms ease;
 }
@@ -361,7 +369,9 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
 }
 
 #agy-handoff-lineage-bar .agy-hlb-chips[hidden] {
@@ -478,9 +488,9 @@
   height: 20px;
   padding: 0 7px;
   border-radius: 5px;
-  border: 1px solid rgba(217, 119, 6, 0.38);
-  background: #d97706;
-  color: #ffffff;
+  border: 1px solid rgba(180, 83, 9, 0.45);
+  background: #B45309;
+  color: #FFFFFF;
   font-family: inherit;
   font-size: 10px;
   font-weight: 600;
@@ -491,7 +501,7 @@
 }
 
 #agy-handoff-lineage-bar .agy-hlb-radar-btn:hover {
-  background: #b45309;
+  background: #92400E;
 }
 
 #agy-handoff-lineage-bar .agy-hlb-radar-btn.is-ghost {
@@ -505,14 +515,14 @@
 }
 
 :is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-handoff-lineage-bar .agy-hlb-radar-btn {
-  background: #d97706;
-  color: #ffffff;
+  background: #B45309;
+  color: #FFFFFF;
   border-color: rgba(251, 191, 36, 0.4);
 }
 
 :is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-handoff-lineage-bar .agy-hlb-radar-btn:hover {
-  background: #f59e0b;
-  color: #1c1917;
+  background: #92400E;
+  color: #FFFFFF;
 }
 
 :is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-handoff-lineage-bar .agy-hlb-radar-btn.is-ghost {
@@ -962,7 +972,11 @@
 
 .agy-am-cp-stats {
   font-size: 10px;
-  color: var(--muted-foreground, #6E6D68);
+  color: #55544F;
+}
+
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) .agy-am-cp-stats {
+  color: #B8B7B0;
 }
 
 @media (prefers-reduced-motion: reduce) {

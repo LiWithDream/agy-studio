@@ -290,7 +290,7 @@
   padding: 1px 6px;
   border-radius: 999px;
   background-color: rgba(47, 117, 195, 0.08);
-  color: #2F75C3;
+  color: #1D5AA8;
   font-size: 11px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
@@ -302,13 +302,17 @@
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-pd-chat-usage {
   background-color: rgba(96, 165, 250, 0.13);
-  color: #7BB7F8;
+  color: #8AC4FF;
 }
 
 #ag-claude-projects-view .ag-pd-chat-time {
   font-size: 12.5px;
-  color: #8A8984;
+  color: #5C5B56;
   flex-shrink: 0;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-pd-chat-time {
+  color: #AEADA6;
 }
 
 #ag-claude-projects-view .ag-pd-quick-strip {
@@ -628,12 +632,12 @@
   padding: 1px 6px;
   border-radius: 5px;
   background-color: rgba(31, 30, 29, 0.06);
-  color: #73726C;
+  color: #575651;
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-pd-sec-file-tag {
   background-color: rgba(255, 255, 255, 0.08);
-  color: #9A9994;
+  color: #AEADA6;
 }
 
 #ag-claude-projects-view .ag-pd-sec-btn {
@@ -666,7 +670,11 @@
 #ag-claude-projects-view .ag-pd-card-muted {
   font-size: 12px;
   line-height: 1.4;
-  color: #8A8984;
+  color: #5C5B56;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-pd-card-muted {
+  color: #AEADA6;
 }
 
 #ag-claude-projects-view .ag-pd-inst-rich {
@@ -783,11 +791,11 @@
 }
 
 #ag-claude-projects-view .ag-pd-diff-add {
-  color: #15803D;
+  color: #116932;
 }
 
 #ag-claude-projects-view .ag-pd-diff-del {
-  color: #DC2626;
+  color: #B91C1C;
 }
 
 #ag-claude-projects-view .ag-pd-repo-chev {
@@ -804,7 +812,7 @@
 #ag-claude-projects-view .ag-pd-repo-clean {
   background-color: rgba(22, 163, 74, 0.1);
   border: 1px solid rgba(22, 163, 74, 0.22);
-  color: #15803D;
+  color: #116932;
 }
 
 #ag-claude-projects-view .ag-pd-repo-clean-dot {
@@ -1246,8 +1254,12 @@
   align-items: center;
   gap: 4px;
   font-size: 11px;
-  color: #8A8984;
+  color: #575651;
   flex-shrink: 0;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-pd-file-meta {
+  color: #AEADA6;
 }
 
 #ag-claude-projects-view .ag-pd-file-del {
@@ -1256,10 +1268,14 @@
   border-radius: 5px;
   border: none;
   background: transparent;
-  color: #8A8984;
+  color: #575651;
   font-size: 15px;
   line-height: 1;
   cursor: pointer;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-pd-file-del {
+  color: #AEADA6;
 }
 
 #ag-claude-projects-view .ag-pd-file-del:hover {

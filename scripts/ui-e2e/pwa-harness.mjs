@@ -9,14 +9,108 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { buildRemotePwa } from '../../studio/build.mjs';
 import { STRICT_CSP, applySecurityHeaders, resolveStaticFile } from '../../remote/gateway/transport.mjs';
 import { encodeClosePayload, encodeWsFrame, inflateWsPayload, writeHttpRejection } from '../../remote/gateway/ws-codec.mjs';
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_WS_FRAME_BYTES = 2 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 const GATEWAY_FINGERPRINT = 'fp-e2e-0123456789abcdef0123456789abcdef';
 const LONG_BRANCH = 'feat/super-long-worktree-branch-name-overflow-check';
+
+export const E2E_GATEWAY_FINGERPRINT = GATEWAY_FINGERPRINT;
+
+function buildValidPngBuffer(width = 16, height = 16) {
+  const crcTable = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    crcTable[n] = c >>> 0;
+  }
+  const crc32 = (buf) => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i += 1) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const makeChunk = (type, data) => {
+    const typeBuf = Buffer.from(type, 'ascii');
+    const lenBuf = Buffer.alloc(4);
+    lenBuf.writeUInt32BE(data.length, 0);
+    const crcBuf = Buffer.alloc(4);
+    crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+    return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  const raw = Buffer.alloc((1 + width * 4) * height);
+  for (let y = 0; y < height; y += 1) {
+    const rowStart = y * (1 + width * 4);
+    raw[rowStart] = 0; // filter: None
+    for (let x = 0; x < width; x += 1) {
+      const p = rowStart + 1 + x * 4;
+      raw[p] = 74 + Math.round((x / Math.max(1, width - 1)) * 100);
+      raw[p + 1] = 108 + Math.round((y / Math.max(1, height - 1)) * 90);
+      raw[p + 2] = 236;
+      raw[p + 3] = 255;
+    }
+  }
+  const idat = zlib.deflateSync(raw);
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  return Buffer.concat([sig, makeChunk('IHDR', ihdr), makeChunk('IDAT', idat), makeChunk('IEND', Buffer.alloc(0))]);
+}
+
+const TINY_PNG_BUFFER = buildValidPngBuffer(16, 16);
+export const E2E_TINY_PNG_BASE64 = TINY_PNG_BUFFER.toString('base64');
+
+function parseByteRange(rangeHeader, totalSize) {
+  if (!rangeHeader || typeof rangeHeader !== 'string') return null;
+  const trimmed = rangeHeader.trim();
+  if (!trimmed) return null;
+  const m = /^bytes=(\d*)-(\d*)$/i.exec(trimmed);
+  if (!m || totalSize <= 0) return { unsatisfiable: true };
+  const [, rawStart, rawEnd] = m;
+  if (!rawStart && !rawEnd) return { unsatisfiable: true };
+  let start;
+  let end;
+  if (!rawStart) {
+    const suffix = Number(rawEnd);
+    if (!Number.isInteger(suffix) || suffix <= 0) return { unsatisfiable: true };
+    start = Math.max(0, totalSize - suffix);
+    end = totalSize - 1;
+  } else {
+    start = Number(rawStart);
+    end = rawEnd ? Number(rawEnd) : totalSize - 1;
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start >= totalSize || start > end) {
+      return { unsatisfiable: true };
+    }
+    end = Math.min(end, totalSize - 1);
+  }
+  return { start, end, unsatisfiable: false };
+}
+
+function formatContentDisposition(fileName, inline = false) {
+  const raw = String(fileName || 'download.bin').replace(/[\r\n"]/g, '_');
+  const ascii = raw.replace(/[^\x20-\x7e]/g, '_') || 'download.bin';
+  const encoded = encodeURIComponent(raw).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `${inline ? 'inline' : 'attachment'}; filename="${ascii}"; filename*=UTF-8''${encoded}`;
+}
+
+function guessMimeType(filePath) {
+  const lower = String(filePath || '').toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  if (lower.endsWith('.md')) return 'text/markdown; charset=utf-8';
+  if (lower.endsWith('.json')) return 'application/json; charset=utf-8';
+  if (/\.(?:txt|log|css|mjs|js|ts|py|yml|yaml)$/.test(lower)) return 'text/plain; charset=utf-8';
+  return 'application/octet-stream';
+}
 
 export const PWA_FIXTURE_IDS = Object.freeze({
   normalActive: '11111111-1111-4111-8111-111111111101',
@@ -58,9 +152,11 @@ function buildModelCatalog() {
     ],
     studioPrefs: { showModelDots: true, showEffortBar: true, hiddenModels: ['Gemini 3.8 Flash'] },
     slashCommands: [
-      { command: '/compact', description: '压缩当前会话上下文' },
-      { command: '/review', description: '发起只读代码审查' },
-      { command: '/test', description: '运行针对性单元测试' },
+      { cmd: '/compact', desc: '压缩当前会话上下文', trailingSpace: false },
+      { cmd: '/plan', desc: '先规划方案并拆解步骤', trailingSpace: true },
+      { cmd: '/review', desc: '发起只读代码审查', trailingSpace: true, kind: 'skill' },
+      { cmd: '/test', desc: '运行针对性单元测试', trailingSpace: true, kind: 'skill' },
+      { cmd: '/goal', desc: '持续执行到底', trailingSpace: true },
     ],
   };
 }
@@ -137,7 +233,7 @@ function buildArtifactsMap(cid) {
     docs: {
       'implementation_plan.md': {
         ok: true, name: 'implementation_plan.md', kind: 'plan', sizeBytes: 2480, updatedAt: isoMinsAgo(6), truncated: false,
-        content: '# Remote PWA Responsive & Contrast Polish Plan\n\n1. Fix `.rc-attach-popover` stacking and `Escape` close.\n2. Clamp `.rc-model-popover` inside `--rc-app-h`.\n3. Allow `.rc-viewer-meta-row .rc-dock-group` to wrap cleanly on 360px viewports.\n',
+        content: `# Remote PWA Responsive & Contrast Polish Plan (${cid.slice(0, 8)})\n\n1. Fix \`.rc-attach-popover\` stacking and \`Escape\` close.\n2. Clamp \`.rc-model-popover\` inside \`--rc-app-h\`.\n3. Allow \`.rc-viewer-meta-row .rc-dock-group\` to wrap cleanly on 360px viewports.\n`,
       },
       'walkthrough.md': {
         ok: true, name: 'walkthrough.md', kind: 'walkthrough', sizeBytes: 1840, updatedAt: isoMinsAgo(3), truncated: false,
@@ -151,44 +247,61 @@ function buildArtifactsMap(cid) {
   };
 }
 
-function buildGitFixtures(projectId = 'proj-agy-studio', branch = 'feat/remote-polish') {
+function buildGitFixtures(projectId = 'proj-agy-studio', branch = 'feat/remote-polish', { commitHash = '', filePath = '' } = {}) {
   const isVlm = projectId === 'proj-vlm-eval';
+  const commits = isVlm
+    ? [
+        { hash: 'c0ffee1234567890abcdef1234567890abcdef12', shortHash: 'c0ffee1', subject: 'exp(vlm): add 512k RoPE scaling benchmark harness', author: 'Researcher', date: isoMinsAgo(18) },
+        { hash: 'beef0123456789abcdef0123456789abcdef0123', shortHash: 'beef012', subject: 'fix(vlm): guard FlashAttention-3 sequence padding edge case', author: 'Researcher', date: isoMinsAgo(74) },
+      ]
+    : [
+        { hash: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678', shortHash: 'a1b2c3d', subject: 'feat(remote): harden composer popover bounds and viewer wrapping', author: 'AGY Dev', date: isoMinsAgo(25) },
+        { hash: '9f8e7d6c5b4a392817263544536271809abcdef0', shortHash: '9f8e7d6', subject: 'fix(remote): improve dark mode contrast for inbox review pills', author: 'AGY Dev', date: isoMinsAgo(95) },
+      ];
+  const dirtyFiles = isVlm
+    ? [
+        { path: 'eval/rope_scaling.py', status: 'M', added: 58, deleted: 12, sensitive: false },
+        { path: 'configs/flash_attn_v3.yaml', status: 'M', added: 14, deleted: 4, sensitive: false },
+      ]
+    : [
+        { path: 'remote/pwa/src/styles/mobile-polish.css', status: 'M', added: 42, deleted: 9, sensitive: false },
+        { path: 'remote/pwa/src/composer-bar.mjs', status: 'M', added: 31, deleted: 10, sensitive: false },
+        { path: 'remote/pwa/src/styles/inbox-view.css', status: 'M', added: 11, deleted: 0, sensitive: false },
+      ];
+  const targetFile = filePath || dirtyFiles[0].path;
+  const commitTag = commitHash ? ` (${commitHash.slice(0, 7)})` : '';
+  const commitFilesList = commitHash && commitHash.startsWith('9f8e7d6')
+    ? [
+        { path: 'remote/pwa/src/styles/inbox-view.css', status: 'M', added: 18, deleted: 4, sensitive: false },
+        { path: 'remote/pwa/src/inbox-view.mjs', status: 'M', added: 9, deleted: 2, sensitive: false },
+      ]
+    : dirtyFiles.slice(0, 2);
   return {
     status: {
       ok: true, projectId,
       repoName: isVlm ? 'VLM Benchmark' : 'AGY Studio',
       shortPath: isVlm ? '~/Research/vlm-benchmark' : '~/Developer/agy-studio',
-      branch, dirtyCount: 3, added: 84, deleted: 19, ahead: 2, behind: 0,
-      dirtyFiles: [
-        { path: 'remote/pwa/src/styles/mobile-polish.css', status: 'M', added: 42, deleted: 9, sensitive: false },
-        { path: 'remote/pwa/src/composer-bar.mjs', status: 'M', added: 31, deleted: 10, sensitive: false },
-        { path: 'remote/pwa/src/styles/inbox-view.css', status: 'M', added: 11, deleted: 0, sensitive: false },
-      ],
-      commits: [
-        { hash: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678', shortHash: 'a1b2c3d', subject: 'feat(remote): harden composer popover bounds and viewer wrapping', author: 'AGY Dev', date: isoMinsAgo(25) },
-        { hash: '9f8e7d6c5b4a392817263544536271809abcdef0', shortHash: '9f8e7d6', subject: 'fix(remote): improve dark mode contrast for inbox review pills', author: 'AGY Dev', date: isoMinsAgo(95) },
-      ],
+      branch, dirtyCount: dirtyFiles.length, added: 84, deleted: 19, ahead: 2, behind: 0,
+      dirtyFiles,
+      commits,
     },
     diff: {
       ok: true, truncated: false,
       diff: [
-        'diff --git a/remote/pwa/src/styles/mobile-polish.css b/remote/pwa/src/styles/mobile-polish.css',
-        '--- a/remote/pwa/src/styles/mobile-polish.css',
-        '+++ b/remote/pwa/src/styles/mobile-polish.css',
-        '@@ -122,4 +122,7 @@',
+        `diff --git a/${targetFile} b/${targetFile}`,
+        `--- a/${targetFile}`,
+        `+++ b/${targetFile}`,
+        `@@ -122,4 +122,7 @@${commitTag}`,
         ' .rc-composer-footer {',
         '-  max-height: 55dvh;',
         '+  max-height: min(55dvh, calc(var(--rc-app-h, 100dvh) - 140px)); /* Prevent top-edge overflow when soft keyboard shrinks visualViewport height significantly */',
         ' }',
-        '+.rc-viewer-meta-row .rc-dock-group { flex-wrap: wrap; }',
+        `+.rc-viewer-meta-row .rc-dock-group { flex-wrap: wrap; } /* ${projectId}${commitTag} */`,
       ].join('\n'),
     },
     commitFiles: {
       ok: true,
-      files: [
-        { path: 'remote/pwa/src/styles/mobile-polish.css', status: 'M', added: 42, deleted: 9, sensitive: false },
-        { path: 'remote/pwa/src/composer-bar.mjs', status: 'M', added: 31, deleted: 10, sensitive: false },
-      ],
+      files: commitFilesList,
     },
   };
 }
@@ -443,6 +556,24 @@ function readJsonBody(req) {
   });
 }
 
+function readRawBody(req, maxBytes = MAX_UPLOAD_BYTES) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let bytes = 0;
+    req.on('data', (c) => {
+      bytes += c.length;
+      if (bytes > maxBytes) {
+        const err = new Error('file_too_large');
+        err.status = 413;
+        return reject(err);
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks, bytes)));
+    req.on('error', reject);
+  });
+}
+
 function sendJson(res, status, data) {
   applySecurityHeaders(res);
   res.setHeader('Content-Security-Policy', STRICT_CSP);
@@ -454,7 +585,7 @@ function sendJson(res, status, data) {
   res.end(body);
 }
 
-function createSessionRpcHandler(profileName, turboActive) {
+function createSessionRpcHandler(profileName, turboActive, { serverCtx = null, sessionTag = '', deviceId = '' } = {}) {
   const data = buildProfileData(profileName);
   const globalPreset = turboActive ? 3 : 1;
 
@@ -495,22 +626,48 @@ function createSessionRpcHandler(profileName, turboActive) {
         return { ok: true, cascadeId: cid, watched: Boolean(params?.watch !== false) };
       case 'convo.send': {
         const snap = getOrBuildSnapshot(cid);
+        const text = String(params?.text || '');
+        const media = Array.isArray(params?.media) ? params.media : [];
         const nextIdx = (snap.lastStepIdx ?? snap.steps.length - 1) + 1;
-        snap.steps.push({ idx: nextIdx, type: 'USER_INPUT', status: 'DONE', createdAt: new Date().toISOString(), text: String(params?.text || '') });
+        snap.steps.push({
+          idx: nextIdx, type: 'USER_INPUT', status: 'DONE', createdAt: new Date().toISOString(), text,
+          ...(media.length > 0 ? { mediaCount: media.length, mediaNames: media.map((m) => String(m?.name || 'image.png')) } : {}),
+        });
         snap.lastStepIdx = nextIdx;
         snap.totalSteps = nextIdx + 1;
+        snap.resumeState = null;
+        if (media.length > 0 || text.includes('[已上传附件]')) {
+          const replyIdx = nextIdx + 1;
+          snap.steps.push({
+            idx: replyIdx, type: 'PLANNER_RESPONSE', status: 'DONE', createdAt: new Date().toISOString(),
+            text: `已收到附件与指令，生成预览文件供下载：[sample-preview.png](file:///Users/demo/.gemini/antigravity/brain/${cid}/sample-preview.png)`,
+          });
+          snap.lastStepIdx = replyIdx;
+          snap.totalSteps = replyIdx + 1;
+        }
         return { ok: true, accepted: true, cascadeId: cid };
       }
       case 'convo.approve': {
         const snap = getOrBuildSnapshot(cid);
         const hash = String(params?.waitingStepHash || '');
+        const decision = String(params?.decision || 'allow_once');
         snap.waitingSteps = (snap.waitingSteps || []).filter((w) => !hash || w.waitingStepHash !== hash);
+        if (snap.waitingSteps.length === 0) snap.status = 'IDLE';
         const convo = data.conversations.find((c) => c.id === cid);
         if (convo) {
           convo.waitingSteps = snap.waitingSteps;
           if (convo.waitingSteps.length === 0) convo.status = 'IDLE';
         }
-        return { ok: true, cascadeId: cid, decision: params?.decision || 'allow_once' };
+        if (decision === 'answer_question') {
+          const nextIdx = (snap.lastStepIdx ?? snap.steps.length - 1) + 1;
+          snap.steps.push({
+            idx: nextIdx, type: 'PLANNER_RESPONSE', status: 'DONE', createdAt: new Date().toISOString(),
+            text: '已收到你的方案选择，正在按所选策略继续推进。',
+          });
+          snap.lastStepIdx = nextIdx;
+          snap.totalSteps = nextIdx + 1;
+        }
+        return { ok: true, cascadeId: cid, decision, ...(Array.isArray(params?.answers) ? { answersCount: params.answers.length } : {}) };
       }
       case 'convo.cancel':
         return { ok: true, cascadeId: cid, canceled: true };
@@ -573,7 +730,7 @@ function createSessionRpcHandler(profileName, turboActive) {
       case 'studio.inbox':
       case 'inbox.list': {
         const items = params?.projectId ? data.inboxItems.filter((it) => !it.meta?.projectId || it.meta.projectId === params.projectId) : data.inboxItems;
-        return { ok: true, items, counts: { total: items.length } };
+        return { ok: true, items, gitScannedAt: Date.now() - 45_000, counts: { total: items.length } };
       }
       case 'convo.artifacts':
       case 'artifacts.list':
@@ -592,8 +749,11 @@ function createSessionRpcHandler(profileName, turboActive) {
       case 'project.gitDiff':
       case 'git.diff': {
         const wt = cid ? data.worktreeByCid[cid] : null;
-        const gitFix = buildGitFixtures(String(params?.projectId || wt?.projectId || 'proj-agy-studio'), wt?.branch || 'feat/remote-polish');
-        return params?.commitHash && !params?.filePath ? gitFix.commitFiles : gitFix.diff;
+        const pid = String(params?.projectId || wt?.projectId || data.projects[0]?.id || 'proj-agy-studio');
+        const commitHash = String(params?.commitHash || '').trim();
+        const filePath = String(params?.filePath || '').trim();
+        const gitFix = buildGitFixtures(pid, wt?.branch || 'feat/remote-polish', { commitHash, filePath });
+        return commitHash && !filePath ? gitFix.commitFiles : gitFix.diff;
       }
       case 'convo.receipt':
       case 'receipt.get':
@@ -619,6 +779,72 @@ function createSessionRpcHandler(profileName, turboActive) {
       }
       case 'opus.dismiss':
         if (cid && data.opusByCid[cid]) delete data.opusByCid[cid];
+        return { ok: true, cascadeId: cid, proposalId: String(params?.proposalId || '') };
+      case 'file.uploadTicket': {
+        if (!serverCtx) throw new Error('file_transfer_unavailable');
+        const targetCid = cid || PWA_FIXTURE_IDS.normalActive;
+        const safeName = path.basename(String(params?.fileName || 'attachment.bin').trim()).slice(0, 160) || 'attachment.bin';
+        const sizeBytes = Number(params?.sizeBytes);
+        if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) throw new Error('empty_upload');
+        if (sizeBytes > MAX_UPLOAD_BYTES) throw new Error('file_too_large');
+        const mimeType = String(params?.mimeType || guessMimeType(safeName)).trim() || 'application/octet-stream';
+        const hostPath = `/Users/demo/.gemini/antigravity/brain/${targetCid}/uploads/${safeName}`;
+        const simulate = /auth[-_]?expired/i.test(safeName) ? 'auth_expired' : '';
+        const ticket = serverCtx.issueFileTicket('upload', {
+          cascadeId: targetCid, deviceId, sessionTag, fileName: safeName, mimeType, maxBytes: MAX_UPLOAD_BYTES, hostPath, simulate,
+        });
+        return {
+          ok: true, ticket, url: `/api/files/upload?ticket=${encodeURIComponent(ticket)}`,
+          fileName: safeName, mimeType, maxBytes: MAX_UPLOAD_BYTES,
+        };
+      }
+      case 'file.downloadTicket': {
+        if (!serverCtx) throw new Error('file_transfer_unavailable');
+        const rawPath = String(params?.filePath || '').trim();
+        if (!rawPath || rawPath.includes('\0')) throw new Error('invalid_file_path');
+        const cleanPath = rawPath.replace(/^file:\/\//i, '');
+        const baseName = path.basename(cleanPath) || 'download.bin';
+        let mimeType = guessMimeType(baseName);
+        let contentBuffer = null;
+        const uploadedHit = serverCtx.uploadedFiles.get(cleanPath) ||
+          Array.from(serverCtx.uploadedFiles.values()).find((u) => u.fileName === baseName);
+        if (uploadedHit) {
+          contentBuffer = uploadedHit.contentBuffer;
+          mimeType = uploadedHit.mimeType || mimeType;
+        } else if (/\.(?:png|jpe?g|webp|gif)$/i.test(baseName)) {
+          contentBuffer = TINY_PNG_BUFFER;
+          mimeType = 'image/png';
+        } else {
+          const art = buildArtifactsMap(cid || PWA_FIXTURE_IDS.normalActive);
+          const doc = art.docs[baseName];
+          const textBody = doc?.content || `# Remote E2E Download (${baseName})\nPath: ${cleanPath}\n`;
+          contentBuffer = Buffer.from(textBody, 'utf8');
+        }
+        const ticket = serverCtx.issueFileTicket('download', {
+          cascadeId: cid || PWA_FIXTURE_IDS.normalActive, deviceId, sessionTag,
+          fileName: baseName, mimeType, contentBuffer, bytes: contentBuffer.length,
+        });
+        return {
+          ok: true, ticket, url: `/api/files/download?ticket=${encodeURIComponent(ticket)}`,
+          fileName: baseName, mimeType, bytes: contentBuffer.length,
+        };
+      }
+      case 'context.suggest':
+      case 'files.suggest': {
+        const q = String(params?.query || '').toLowerCase();
+        const items = [
+          { kind: 'file', path: 'remote/pwa/src/app.mjs', label: 'app.mjs' },
+          { kind: 'file', path: 'remote/pwa/src/composer-bar.mjs', label: 'composer-bar.mjs' },
+          { kind: 'file', path: 'remote/pwa/src/file-transfer.mjs', label: 'file-transfer.mjs' },
+          { kind: 'file', path: 'remote/pwa/src/viewer-drawer.mjs', label: 'viewer-drawer.mjs' },
+        ].filter((it) => !q || it.path.toLowerCase().includes(q) || it.label.toLowerCase().includes(q));
+        return { ok: true, items };
+      }
+      case 'slash.list':
+        return { ok: true, slashCommands: data.models.slashCommands };
+      case 'session.unpair':
+      case 'device.revoke':
+      case 'watcher.bind':
         return { ok: true };
       default:
         return { ok: true };
@@ -628,11 +854,12 @@ function createSessionRpcHandler(profileName, turboActive) {
   return { data, getHealth, handleRpc };
 }
 
-function attachMockWsSocket(socket, req, head, { epoch, activeSockets }) {
+function attachMockWsSocket(socket, req, head, { epoch, activeSockets, serverCtx }) {
   const cookies = parseCookies(req.headers.cookie);
   const url = new URL(req.url || '/ws', 'http://127.0.0.1');
   const cookieProfile = url.searchParams.get('profile') || cookies.e2e_profile || 'normal';
   const cookieTurbo = url.searchParams.get('turbo') === '1' || cookies.e2e_turbo === '1';
+  const sessionTag = url.searchParams.get('session') || cookies.e2e_session || '';
 
   activeSockets.add(socket);
   socket.setNoDelay?.(true);
@@ -642,6 +869,8 @@ function attachMockWsSocket(socket, req, head, { epoch, activeSockets }) {
   let fragCompressed = false;
   let closed = false;
   let session = null;
+  let currentDeviceId = '';
+  let heldWelcomePayload = null;
 
   const sendJson = (obj) => {
     if (closed || socket.destroyed || !socket.writable) return;
@@ -652,10 +881,37 @@ function attachMockWsSocket(socket, req, head, { epoch, activeSockets }) {
     if (closed) return;
     closed = true;
     activeSockets.delete(socket);
+    serverCtx.socketRecords.delete(rec);
     if (!socket.destroyed && socket.writable) {
       try { socket.write(encodeWsFrame(0x8, encodeClosePayload(code, reason))); } catch {}
     }
     try { socket.destroy(); } catch {}
+  };
+
+  const flushHeldWelcome = () => {
+    if (!heldWelcomePayload || closed) return;
+    const payload = heldWelcomePayload;
+    heldWelcomePayload = null;
+    sendJson(payload);
+  };
+
+  const rec = {
+    socket,
+    get sessionTag() { return sessionTag; },
+    get deviceId() { return currentDeviceId; },
+    sendJson,
+    closeSocket,
+    flushHeldWelcome,
+  };
+  serverCtx.socketRecords.add(rec);
+
+  const getOrCreateSession = (profile, isTurbo, devId) => {
+    if (sessionTag && serverCtx.sessionsByTag.has(sessionTag)) {
+      return serverCtx.sessionsByTag.get(sessionTag);
+    }
+    const created = createSessionRpcHandler(profile, isTurbo, { serverCtx, sessionTag, deviceId: devId });
+    if (sessionTag) serverCtx.sessionsByTag.set(sessionTag, created);
+    return created;
   };
 
   const handleText = (rawText) => {
@@ -663,23 +919,46 @@ function attachMockWsSocket(socket, req, head, { epoch, activeSockets }) {
     try { msg = JSON.parse(rawText); } catch { return; }
     if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'hello') {
-      const profile = extractProfileFromDeviceId(msg.deviceId, cookieProfile);
-      const isTurbo = cookieTurbo || /-turbo-/i.test(String(msg.deviceId || ''));
-      session = createSessionRpcHandler(profile, isTurbo);
-      sendJson({
+      currentDeviceId = String(msg.deviceId || '');
+      const profile = extractProfileFromDeviceId(currentDeviceId, cookieProfile);
+      const isTurbo = cookieTurbo || /-turbo-/i.test(currentDeviceId);
+      session = getOrCreateSession(profile, isTurbo, currentDeviceId);
+      const welcomePayload = {
         type: 'welcome', epoch, seq: 1, deviceRole: 'steer', gatewayFingerprint: GATEWAY_FINGERPRINT,
         health: session.getHealth(), conversations: session.data.conversations, projects: session.data.projects, projectSortMode: 'fixed',
-      });
+      };
+      const ctrl = sessionTag ? serverCtx.wsControlByTag.get(sessionTag) : null;
+      if (ctrl?.holdWelcome) {
+        heldWelcomePayload = welcomePayload;
+        return;
+      }
+      sendJson(welcomePayload);
       return;
     }
     if (msg.type === 'ping') return sendJson({ type: 'pong', ts: typeof msg.ts === 'number' ? msg.ts : Date.now() });
     if (msg.type === 'pong') return;
     if (msg.type === 'req') {
-      if (!session) session = createSessionRpcHandler(cookieProfile, cookieTurbo);
-      try {
-        sendJson({ type: 'res', reqId: msg.reqId, ok: true, result: session.handleRpc(String(msg.method || ''), msg.params || {}) });
-      } catch (err) {
-        sendJson({ type: 'res', reqId: msg.reqId, ok: false, error: String(err?.message || 'rpc_error') });
+      if (!session) session = getOrCreateSession(cookieProfile, cookieTurbo, currentDeviceId);
+      const methodName = String(msg.method || '');
+      const reqParams = msg.params || {};
+      const ctrl = sessionTag ? serverCtx.wsControlByTag.get(sessionTag) : null;
+      const delayMs = Number(ctrl?.rpcDelays?.[methodName] || ctrl?.rpcDelays?.['*'] || 0);
+      const execute = () => {
+        if (closed) return;
+        try {
+          const result = session.handleRpc(methodName, reqParams);
+          serverCtx.recordRpc({ ts: Date.now(), sessionTag, deviceId: currentDeviceId, method: methodName, params: reqParams, ok: true });
+          sendJson({ type: 'res', reqId: msg.reqId, ok: true, result });
+        } catch (err) {
+          const errCode = String(err?.code || err?.message || 'rpc_error');
+          serverCtx.recordRpc({ ts: Date.now(), sessionTag, deviceId: currentDeviceId, method: methodName, params: reqParams, ok: false, error: errCode });
+          sendJson({ type: 'res', reqId: msg.reqId, ok: false, error: errCode });
+        }
+      };
+      if (delayMs > 0) {
+        setTimeout(execute, delayMs);
+      } else {
+        execute();
       }
     }
   };
@@ -738,8 +1017,8 @@ function attachMockWsSocket(socket, req, head, { epoch, activeSockets }) {
     rxBuf = rxBuf.length > 0 ? Buffer.concat([rxBuf, chunk]) : Buffer.from(chunk);
     try { consumeFrames(); } catch { closeSocket(1002, 'frame_parse_error'); }
   });
-  socket.on('close', () => { closed = true; activeSockets.delete(socket); });
-  socket.on('error', () => { closed = true; activeSockets.delete(socket); });
+  socket.on('close', () => { closed = true; activeSockets.delete(socket); serverCtx.socketRecords.delete(rec); });
+  socket.on('error', () => { closed = true; activeSockets.delete(socket); serverCtx.socketRecords.delete(rec); });
   if (rxBuf.length > 0) consumeFrames();
 }
 
@@ -749,6 +1028,30 @@ export async function startPwaHarnessServer() {
 
   const epoch = crypto.randomBytes(8).toString('hex');
   const activeSockets = new Set();
+  const fileTickets = new Map();
+  const uploadedFiles = new Map();
+  const rpcLog = [];
+  const serverCtx = {
+    socketRecords: new Set(),
+    sessionsByTag: new Map(),
+    wsControlByTag: new Map(),
+    uploadedFiles,
+    issueFileTicket(kind, payload, ttlMs = 120_000) {
+      const now = Date.now();
+      if (fileTickets.size > 500) {
+        for (const [k, v] of fileTickets.entries()) {
+          if (v.expiresAt < now) fileTickets.delete(k);
+        }
+      }
+      const ticket = crypto.randomBytes(16).toString('hex');
+      fileTickets.set(ticket, { kind, ...payload, createdAt: now, expiresAt: now + ttlMs });
+      return ticket;
+    },
+    recordRpc(entry) {
+      rpcLog.push(entry);
+      if (rpcLog.length > 600) rpcLog.splice(0, rpcLog.length - 600);
+    },
+  };
   let deviceSeq = 0;
 
   const server = http.createServer(async (req, res) => {
@@ -767,6 +1070,85 @@ export async function startPwaHarnessServer() {
         return res.end(body);
       }
 
+      if (url.pathname === '/__e2e/rpc-log' && method === 'GET') {
+        const qTag = url.searchParams.get('sessionTag') || '';
+        const qDev = url.searchParams.get('deviceId') || '';
+        const qMethod = url.searchParams.get('method') || '';
+        const qSince = Number(url.searchParams.get('since') || 0);
+        const calls = rpcLog.filter((c) =>
+          (!qTag || c.sessionTag === qTag) &&
+          (!qDev || c.deviceId === qDev) &&
+          (!qMethod || c.method === qMethod) &&
+          (!qSince || c.ts >= qSince)
+        );
+        return sendJson(res, 200, { ok: true, calls });
+      }
+
+      if (url.pathname === '/__e2e/ws-control' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const tag = String(body?.sessionTag || cookies.e2e_session || '').trim();
+        const dev = String(body?.deviceId || '').trim();
+        const action = String(body?.action || '').trim();
+        const matches = (r) => (tag && r.sessionTag === tag) || (dev && r.deviceId === dev);
+        if (action === 'disconnect') {
+          if (tag) {
+            const cur = serverCtx.wsControlByTag.get(tag) || { holdWelcome: false, rpcDelays: {} };
+            cur.holdWelcome = Boolean(body?.holdWelcome);
+            serverCtx.wsControlByTag.set(tag, cur);
+          }
+          let closedCount = 0;
+          for (const r of Array.from(serverCtx.socketRecords)) {
+            if (matches(r)) {
+              r.closeSocket(Number(body?.closeCode) || 4000, String(body?.closeReason || 'simulated_disconnect'));
+              closedCount += 1;
+            }
+          }
+          return sendJson(res, 200, { ok: true, closedCount });
+        }
+        if (action === 'resume') {
+          if (tag) {
+            const cur = serverCtx.wsControlByTag.get(tag) || { holdWelcome: false, rpcDelays: {} };
+            cur.holdWelcome = false;
+            serverCtx.wsControlByTag.set(tag, cur);
+          }
+          let resumedCount = 0;
+          for (const r of Array.from(serverCtx.socketRecords)) {
+            if (matches(r)) {
+              r.flushHeldWelcome();
+              resumedCount += 1;
+            }
+          }
+          return sendJson(res, 200, { ok: true, resumedCount });
+        }
+        if (action === 'revoke') {
+          let revokedCount = 0;
+          for (const r of Array.from(serverCtx.socketRecords)) {
+            if (matches(r)) {
+              r.sendJson({ type: 'error', error: 'device_revoked', message: '设备已被吊销' });
+              r.closeSocket(4001, 'device_revoked');
+              revokedCount += 1;
+            }
+          }
+          return sendJson(res, 200, { ok: true, revokedCount });
+        }
+        if (action === 'set_rpc_delay' && tag) {
+          const cur = serverCtx.wsControlByTag.get(tag) || { holdWelcome: false, rpcDelays: {} };
+          const targetMethod = String(body?.method || '*');
+          const delayMs = Math.max(0, Number(body?.delayMs || 0));
+          if (delayMs === 0) delete cur.rpcDelays[targetMethod];
+          else cur.rpcDelays[targetMethod] = delayMs;
+          serverCtx.wsControlByTag.set(tag, cur);
+          return sendJson(res, 200, { ok: true, rpcDelays: cur.rpcDelays });
+        }
+        if (action === 'clear_rpc_log' && tag) {
+          for (let i = rpcLog.length - 1; i >= 0; i -= 1) {
+            if (rpcLog[i].sessionTag === tag) rpcLog.splice(i, 1);
+          }
+          return sendJson(res, 200, { ok: true });
+        }
+        return sendJson(res, 400, { ok: false, error: 'invalid_ws_control_action' });
+      }
+
       if (url.pathname === '/api/health') {
         const turbo = url.searchParams.get('turbo') === '1' || cookies.e2e_turbo === '1';
         return sendJson(res, 200, {
@@ -777,6 +1159,22 @@ export async function startPwaHarnessServer() {
 
       if (url.pathname === '/api/pair/complete' && method === 'POST') {
         const body = await readJsonBody(req);
+        const code = String(body?.code || '').trim().toUpperCase();
+        if (code === 'BADCODE000000000' || /^INVALID/i.test(code)) {
+          return sendJson(res, 401, { ok: false, error: 'invalid_pairing_code' });
+        }
+        if (/^EXPIRED/i.test(code)) {
+          return sendJson(res, 410, { ok: false, error: 'pairing_expired' });
+        }
+        if (/^NOACTIVE/i.test(code)) {
+          return sendJson(res, 409, { ok: false, error: 'no_active_pairing' });
+        }
+        if (/^RATELIMIT/i.test(code)) {
+          return sendJson(res, 429, { ok: false, error: 'rate_limited', retryAfterSec: 30 });
+        }
+        if (cookies.e2e_turbo === '1' && !body?.turboAcknowledged) {
+          return sendJson(res, 403, { ok: false, error: 'turbo_acknowledgement_required' });
+        }
         const profile = extractProfileFromName(body?.deviceName, cookies.e2e_profile || 'normal');
         const turbo = cookies.e2e_turbo === '1' || Boolean(body?.turboAcknowledged);
         deviceSeq += 1;
@@ -785,6 +1183,95 @@ export async function startPwaHarnessServer() {
 
       if (url.pathname === '/api/auth/challenge') {
         return sendJson(res, 200, { ok: true, nonce: crypto.randomBytes(16).toString('hex'), expiresAt: Date.now() + 60_000 });
+      }
+
+      if (url.pathname === '/api/files/upload') {
+        if (method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method_not_allowed' });
+        const ticket = url.searchParams.get('ticket') || '';
+        const simulate = url.searchParams.get('simulate') || '';
+        const entry = fileTickets.get(ticket);
+        if (!entry || entry.kind !== 'upload' || Date.now() > entry.expiresAt) {
+          if (entry) fileTickets.delete(ticket);
+          return sendJson(res, 403, { ok: false, error: 'invalid_or_expired_ticket' });
+        }
+        fileTickets.delete(ticket);
+        const effSim = simulate || entry.simulate || '';
+        if (effSim === 'auth_expired') {
+          applySecurityHeaders(res);
+          const html = '<!doctype html><html><head><title>Cloudflare Access Sign In</title></head><body>Session expired</body></html>';
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store');
+          res.setHeader('Content-Length', Buffer.byteLength(html, 'utf8'));
+          return res.end(html);
+        }
+        const buf = await readRawBody(req, entry.maxBytes || MAX_UPLOAD_BYTES);
+        if (buf.length === 0 || effSim === 'empty') {
+          return sendJson(res, 400, { ok: false, error: 'empty_upload' });
+        }
+        const effectiveMime = String(req.headers['content-type'] || entry.mimeType || 'application/octet-stream').split(';')[0].trim() || 'application/octet-stream';
+        uploadedFiles.set(entry.hostPath, {
+          fileName: entry.fileName, mimeType: effectiveMime, contentBuffer: buf, bytes: buf.length, cascadeId: entry.cascadeId, uploadedAt: Date.now(),
+        });
+        const dlTicket = serverCtx.issueFileTicket('download', {
+          cascadeId: entry.cascadeId, deviceId: entry.deviceId, sessionTag: entry.sessionTag,
+          fileName: entry.fileName, mimeType: effectiveMime, contentBuffer: buf, bytes: buf.length,
+        });
+        const downloadUrl = `/api/files/download?ticket=${encodeURIComponent(dlTicket)}`;
+        return sendJson(res, 200, {
+          ok: true, hostPath: entry.hostPath, fileName: entry.fileName, bytes: buf.length, mimeType: effectiveMime, downloadUrl,
+          ...(effectiveMime.startsWith('image/') ? { thumbnailUrl: downloadUrl } : {}),
+        });
+      }
+
+      if (url.pathname === '/api/files/download') {
+        if (method !== 'GET' && method !== 'HEAD') return sendJson(res, 405, { ok: false, error: 'method_not_allowed' });
+        const ticket = url.searchParams.get('ticket') || '';
+        const simulate = url.searchParams.get('simulate') || '';
+        const entry = fileTickets.get(ticket);
+        if (!entry || entry.kind !== 'download' || Date.now() > entry.expiresAt) {
+          if (entry) fileTickets.delete(ticket);
+          return sendJson(res, 403, { ok: false, error: 'invalid_or_expired_ticket' });
+        }
+        if (simulate === 'auth_expired') {
+          applySecurityHeaders(res);
+          const html = '<!doctype html><html><head><title>Cloudflare Access Sign In</title></head><body>Session expired</body></html>';
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store');
+          res.setHeader('Content-Length', Buffer.byteLength(html, 'utf8'));
+          return res.end(html);
+        }
+        const buf = simulate === 'empty' ? Buffer.alloc(0) : (entry.contentBuffer || TINY_PNG_BUFFER);
+        const inline = url.searchParams.get('inline') === '1';
+        applySecurityHeaders(res);
+        res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+        res.setHeader('Content-Type', entry.mimeType || 'application/octet-stream');
+        res.setHeader('Content-Disposition', formatContentDisposition(entry.fileName, inline));
+        res.setHeader('Accept-Ranges', 'bytes');
+        res.setHeader('Cache-Control', 'no-store');
+        if (method === 'HEAD') {
+          res.statusCode = 200;
+          res.setHeader('Content-Length', buf.length);
+          return res.end();
+        }
+        const rangeReq = parseByteRange(req.headers.range, buf.length);
+        if (rangeReq?.unsatisfiable) {
+          res.statusCode = 416;
+          res.setHeader('Content-Range', `bytes */${buf.length}`);
+          return res.end();
+        }
+        if (rangeReq) {
+          const slice = buf.subarray(rangeReq.start, rangeReq.end + 1);
+          res.statusCode = 206;
+          res.setHeader('Content-Range', `bytes ${rangeReq.start}-${rangeReq.end}/${buf.length}`);
+          res.setHeader('Content-Length', slice.length);
+          return res.end(slice);
+        }
+        if (url.searchParams.get('once') === '1') fileTickets.delete(ticket);
+        res.statusCode = 200;
+        res.setHeader('Content-Length', buf.length);
+        return res.end(buf);
       }
 
       if (url.pathname.startsWith('/api/')) return sendJson(res, 404, { ok: false, error: 'not_found' });
@@ -800,6 +1287,8 @@ export async function startPwaHarnessServer() {
         if (qProfile === 'empty' || qProfile === 'normal' || qProfile === 'stress') setCookies.push(`e2e_profile=${qProfile}; Path=/; SameSite=Lax`);
         const qTurbo = url.searchParams.get('turbo');
         if (qTurbo === '1' || qTurbo === '0') setCookies.push(`e2e_turbo=${qTurbo}; Path=/; SameSite=Lax`);
+        const qSession = url.searchParams.get('session');
+        if (qSession && /^[a-zA-Z0-9._-]{1,64}$/.test(qSession)) setCookies.push(`e2e_session=${encodeURIComponent(qSession)}; Path=/; SameSite=Lax`);
         if (setCookies.length > 0) res.setHeader('Set-Cookie', setCookies);
       }
       res.statusCode = 200;
@@ -809,7 +1298,7 @@ export async function startPwaHarnessServer() {
       if (method === 'HEAD') return res.end();
       fs.createReadStream(resolved.filePath).pipe(res);
     } catch (err) {
-      if (!res.headersSent) sendJson(res, 500, { ok: false, error: String(err?.message || 'internal_error') });
+      if (!res.headersSent) sendJson(res, err?.status || 500, { ok: false, error: String(err?.message || 'internal_error') });
     }
   });
 
@@ -820,7 +1309,7 @@ export async function startPwaHarnessServer() {
     if (!wsKey) return writeHttpRejection(socket, 400, 'missing_ws_key');
     const accept = crypto.createHash('sha1').update(`${wsKey}${WS_GUID}`).digest('base64');
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
-    attachMockWsSocket(socket, req, head, { epoch, activeSockets });
+    attachMockWsSocket(socket, req, head, { epoch, activeSockets, serverCtx });
   });
 
   await new Promise((resolve, reject) => {
@@ -874,10 +1363,11 @@ export async function seedPwaStorage(
 export async function pairAndBootPwa(
   page,
   baseUrl,
-  { profile = 'normal', theme = 'dark', glass = 'on', glassLevel = 'medium', wallpaper = false, wallpaperId = '', surfaceAlpha = null, layoutPref = 'auto', turbo = false, sidebarCollapsed = null, overviewCollapsed = null, extraStorage = null } = {}
+  { profile = 'normal', theme = 'dark', glass = 'on', glassLevel = 'medium', wallpaper = false, wallpaperId = '', surfaceAlpha = null, layoutPref = 'auto', turbo = false, sidebarCollapsed = null, overviewCollapsed = null, extraStorage = null, sessionTag = '' } = {}
 ) {
+  const effectiveSessionTag = sessionTag || `e2e-${crypto.randomBytes(4).toString('hex')}`;
   await seedPwaStorage(page, baseUrl, { theme, glass, glassLevel, wallpaper, wallpaperId, surfaceAlpha, layoutPref, sidebarCollapsed, overviewCollapsed, extraStorage });
-  const pairUrl = `${baseUrl}/?profile=${encodeURIComponent(profile)}&turbo=${turbo ? '1' : '0'}#pair=TESTE2E123456789`;
+  const pairUrl = `${baseUrl}/?profile=${encodeURIComponent(profile)}&turbo=${turbo ? '1' : '0'}&session=${encodeURIComponent(effectiveSessionTag)}#pair=TESTE2E123456789`;
   await page.goto(pairUrl, { waitAfterLoadMs: 80 });
 
   const pairReady = await page.waitForSelector('#rc-pair-submit', { timeoutMs: 12_000, visible: true });
@@ -931,4 +1421,5 @@ export async function pairAndBootPwa(
     { timeoutMs: 8_000, args: [profile === 'empty'] }
   );
   await new Promise((r) => setTimeout(r, 120));
+  return { sessionTag: effectiveSessionTag };
 }

@@ -203,6 +203,49 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
   }
 
   let saveSeq = 0;
+  let localSeq = 0;
+  let resetEpoch = 0;
+  let pendingPatch = null;
+  let pendingRetryPatch = null;
+
+  function isPlainObject(v) {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+    const proto = Object.getPrototypeOf(v);
+    return proto === Object.prototype || proto === null;
+  }
+
+  function mergePendingPatch(base, incoming) {
+    const out = isPlainObject(base) ? Object.assign({}, base) : {};
+    if (!isPlainObject(incoming)) return out;
+    for (const [k, v] of Object.entries(incoming)) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype' || v === undefined) continue;
+      if (k === 'updatedAt' && typeof out.updatedAt === 'number' && typeof v === 'number') {
+        out.updatedAt = Math.max(out.updatedAt, v);
+      } else if (isPlainObject(v) && isPlainObject(out[k])) {
+        out[k] = mergePendingPatch(out[k], v);
+      } else if (isPlainObject(v)) {
+        out[k] = mergePendingPatch({}, v);
+      } else if (Array.isArray(v)) {
+        out[k] = cloneJson(v);
+      } else {
+        out[k] = v;
+      }
+    }
+    return out;
+  }
+
+  function cancelPendingSave() {
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = 0;
+    }
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = 0;
+    }
+    pendingPatch = null;
+    pendingRetryPatch = null;
+  }
 
   function stripUiPrefsFields(obj) {
     if (!obj || typeof obj !== 'object') return obj;
@@ -214,34 +257,63 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     return out;
   }
 
-  function sendSaveRpc(payload, seq = ++saveSeq) {
+  function applyConfirmedPrefs(res, seq, sentLocalSeq) {
+    if (disposed || seq !== saveSeq || pendingPatch || sentLocalSeq !== localSeq) return;
+    if (res && res.ok && res.prefs && typeof res.prefs === 'object') {
+      const confirmed = sanitizeLocal(res.prefs);
+      if (confirmed.updatedAt >= state.updatedAt) {
+        state = confirmed;
+        writeLocalCache(state);
+      }
+    }
+  }
+
+  function sendSaveRpc(payload, seq = ++saveSeq, sentLocalSeq = localSeq) {
     if (disposed || !desktopRpc.isAvailable()) return;
     if (retryTimer) {
       clearTimeout(retryTimer);
       retryTimer = 0;
     }
+    const sentEpoch = resetEpoch;
+    const isPatchPayload = Boolean(payload && typeof payload === 'object' && !payload.replace && !payload.reset);
     desktopRpc.studio.prefs
       .save(payload)
       .then((res) => {
-        if (disposed || seq !== saveSeq) return;
+        if (disposed) return;
         if (!res || !res.ok) {
+          if (seq !== saveSeq || pendingPatch) {
+            if (isPatchPayload && pendingPatch && sentEpoch === resetEpoch) {
+              pendingPatch = mergePendingPatch(payload, pendingPatch);
+            }
+            return;
+          }
+          if (isPatchPayload && sentEpoch === resetEpoch) {
+            pendingRetryPatch = payload;
+          }
           if (retryTimer) clearTimeout(retryTimer);
           retryTimer = setTimeout(() => {
             retryTimer = 0;
-            if (!disposed && seq === saveSeq && desktopRpc.isAvailable()) {
-              desktopRpc.studio.prefs.save(payload);
+            if (!disposed && seq === saveSeq && !pendingPatch && desktopRpc.isAvailable()) {
+              pendingRetryPatch = null;
+              desktopRpc.studio.prefs
+                .save(payload)
+                .then((retryRes) => applyConfirmedPrefs(retryRes, seq, sentLocalSeq));
             }
           }, 450);
           return;
         }
-        if (res.prefs && typeof res.prefs === 'object') {
-          const confirmed = sanitizeLocal(res.prefs);
-          if (confirmed.updatedAt >= state.updatedAt) {
-            state = confirmed;
-            writeLocalCache(state);
-          }
-        }
+        if (seq !== saveSeq) return;
+        pendingRetryPatch = null;
+        applyConfirmedPrefs(res, seq, sentLocalSeq);
       });
+  }
+
+  function flushPendingSave(seq) {
+    if (disposed || seq !== saveSeq || !pendingPatch) return;
+    const payload = pendingPatch;
+    const sentLocalSeq = localSeq;
+    pendingPatch = null;
+    sendSaveRpc(payload, seq, sentLocalSeq);
   }
 
   function scheduleDaemonSave(payload, immediate = false) {
@@ -254,13 +326,18 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
       clearTimeout(retryTimer);
       retryTimer = 0;
     }
+    if (pendingRetryPatch) {
+      pendingPatch = mergePendingPatch(pendingRetryPatch, pendingPatch || {});
+      pendingRetryPatch = null;
+    }
+    pendingPatch = mergePendingPatch(pendingPatch, payload);
     if (immediate) {
-      sendSaveRpc(payload, seq);
+      flushPendingSave(seq);
       return;
     }
     saveTimer = setTimeout(() => {
       saveTimer = 0;
-      if (seq === saveSeq) sendSaveRpc(payload, seq);
+      flushPendingSave(seq);
     }, 60);
   }
 
@@ -285,6 +362,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     const rawPatch = Object.assign({}, partial);
     const nextTs = Math.max(Date.now(), (state.updatedAt || 0) + 1);
     const next = sanitizeLocal(Object.assign({}, state, rawPatch, { updatedAt: nextTs }));
+    localSeq += 1;
     state = next;
     writeLocalCache(state);
     applyDomEffects(state);
@@ -321,6 +399,9 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     // Pass raw object directly (without pre-spreading DEFAULTS) so legacy payloads missing
     // `autonomyProfile` undergo exact-match inference instead of being forced to `guarded`.
     const next = sanitizeLocal(Object.assign({}, nextRaw || {}, { updatedAt: nextTs }));
+    localSeq += 1;
+    resetEpoch += 1;
+    cancelPendingSave();
     state = next;
     writeLocalCache(state);
     applyDomEffects(state);
@@ -334,6 +415,9 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
   function reset({ reason = 'reset' } = {}) {
     const prevCodexPluginEnabled = Boolean(state.codexPluginEnabled);
     const nextTs = Math.max(Date.now(), (state.updatedAt || 0) + 1);
+    localSeq += 1;
+    resetEpoch += 1;
+    cancelPendingSave();
     state = sanitizeLocal(
       Object.assign({}, DEFAULTS, {
         hiddenModels: [],
@@ -407,12 +491,16 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
   let hydrateTimer = 0;
   function hydrateFromDaemon() {
     if (disposed || !desktopRpc.isAvailable()) return;
+    const startLocalSeq = localSeq;
+    const startSaveSeq = saveSeq;
     desktopRpc.studio.prefs
       .get()
       .then((res) => {
         if (disposed || !res || !res.ok || !res.prefs) return;
+        if (pendingPatch || localSeq !== startLocalSeq || saveSeq !== startSaveSeq) return;
         const remote = sanitizeLocal(res.prefs);
         if (remote.updatedAt > state.updatedAt) {
+          localSeq += 1;
           state = remote;
           writeLocalCache(state);
           applyDomEffects(state);
@@ -545,6 +633,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
       try {
         bridge.setModule(modKey, val);
         if (state.uiModules && typeof state.uiModules === 'object') {
+          localSeq += 1;
           state = Object.assign({}, state, { uiModules: { ...state.uiModules, [modKey]: val } });
           writeLocalCache(state);
         }
@@ -561,6 +650,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
         localStorage.setItem(MODS_STORAGE_KEY, JSON.stringify(parsed));
       }
       if (state.uiModules && typeof state.uiModules === 'object') {
+        localSeq += 1;
         state = Object.assign({}, state, { uiModules: { ...state.uiModules, [modKey]: val } });
         writeLocalCache(state);
       }
@@ -579,6 +669,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
       try {
         bridge.setCjkScale(rawScale);
         if (normScale && Object.prototype.hasOwnProperty.call(state, 'cjkFontScale')) {
+          localSeq += 1;
           state = Object.assign({}, state, { cjkFontScale: normScale });
           writeLocalCache(state);
         }
@@ -587,6 +678,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
       } catch {}
     }
     if (normScale && Object.prototype.hasOwnProperty.call(state, 'cjkFontScale')) {
+      localSeq += 1;
       state = Object.assign({}, state, { cjkFontScale: normScale });
       writeLocalCache(state);
       if (typeof document === 'object' && document?.documentElement) {
@@ -910,14 +1002,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
   function dispose() {
     if (disposed) return;
     disposed = true;
-    if (saveTimer) {
-      clearTimeout(saveTimer);
-      saveTimer = 0;
-    }
-    if (retryTimer) {
-      clearTimeout(retryTimer);
-      retryTimer = 0;
-    }
+    cancelPendingSave();
     if (hydrateTimer) {
       clearTimeout(hydrateTimer);
       hydrateTimer = 0;

@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const DEFAULT_TIMEOUT_MS = 15000;
+const DEFAULT_TIMEOUT_MS = 30000;
 const KEY_DEFS = Object.freeze({
   Escape: { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 },
   Enter: { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 },
@@ -470,7 +470,7 @@ function createPageHandle(cdp, { defaultTimeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
     return domainsPromise;
   }
 
-  async function evalExpr(expression, { awaitPromise = true, timeoutMs = 10000 } = {}) {
+  async function evalExpr(expression, { awaitPromise = true, timeoutMs = 30000 } = {}) {
     const res = await cdp.send('Runtime.evaluate', {
       expression: String(expression), returnByValue: true, awaitPromise: Boolean(awaitPromise), userGesture: true,
     }, timeoutMs);
@@ -533,8 +533,8 @@ function createPageHandle(cdp, { defaultTimeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
     }
   }
 
-  async function waitForFn(fnOrExpr, { timeoutMs = 8000, intervalMs = 60, args = [] } = {}) {
-    const deadline = Date.now() + Math.max(0, Number(timeoutMs) || 8000);
+  async function waitForFn(fnOrExpr, { timeoutMs = 12000, intervalMs = 60, args = [] } = {}) {
+    const deadline = Date.now() + Math.max(0, Number(timeoutMs) || 12000);
     const step = Math.max(10, Number(intervalMs) || 60);
     const callArgs = Array.isArray(args) ? args : [];
     while (true) {
@@ -547,7 +547,7 @@ function createPageHandle(cdp, { defaultTimeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
     }
   }
 
-  async function click(selector, { timeoutMs = 5000 } = {}) {
+  async function click(selector, { timeoutMs = 12000 } = {}) {
     const sel = String(selector);
     if (!(await waitForSelector(sel, { timeoutMs, visible: false }))) {
       throw new Error(`click failed: element not found for selector "${sel}" within ${timeoutMs}ms`);
@@ -573,7 +573,7 @@ function createPageHandle(cdp, { defaultTimeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   async function type(selector, text) {
     const sel = String(selector);
     const str = String(text ?? '');
-    if (!(await waitForSelector(sel, { timeoutMs: 5000, visible: false }))) {
+    if (!(await waitForSelector(sel, { timeoutMs: 12000, visible: false }))) {
       throw new Error(`type failed: element not found for selector "${sel}"`);
     }
     const before = await evalFn((s) => {
@@ -630,7 +630,7 @@ function createPageHandle(cdp, { defaultTimeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
         params.clip = { x: 0, y: 0, width: Math.max(1, Math.ceil(content.width)), height: Math.max(1, Math.ceil(content.height)), scale: 1 };
       }
     }
-    const res = await cdp.send('Page.captureScreenshot', params);
+    const res = await cdp.send('Page.captureScreenshot', params, 35000);
     const buf = Buffer.from(String(res?.data || ''), 'base64');
     fs.writeFileSync(targetPath, buf);
     return { path: targetPath, bytes: buf.length };

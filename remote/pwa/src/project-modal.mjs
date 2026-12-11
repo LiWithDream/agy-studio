@@ -2,7 +2,7 @@
  * AGY Studio Remote PWA — Remote New Project Modal with Host Directory Browser
  * Strict invariant: NEVER use unsafe HTML injection APIs; build DOM with createElement + textContent only.
  */
-import { clearNode, createSvgIcon, el } from './ui-helpers.mjs';
+import { activateFocusTrap, clearNode, createSvgIcon, el, releaseFocusTrap } from './ui-helpers.mjs';
 
 function inferFolderBaseName(dirPath) {
   const clean = String(dirPath || '').replace(/[\\/]+$/, '');
@@ -23,8 +23,12 @@ export function openNewProjectModal({
   if (typeof document === 'undefined' || !document.body) return null;
   if (!wsClient || !canWrite) return null;
 
+  const prevActiveEl = document.activeElement || null;
   const existing = document.getElementById('project-modal') || document.querySelector('.rc-project-modal-overlay');
-  if (existing) existing.remove();
+  if (existing) {
+    releaseFocusTrap(existing, false);
+    existing.remove();
+  }
 
   const local = {
     currentPath: '',
@@ -55,6 +59,7 @@ export function openNewProjectModal({
     closed = true;
     overlay.remove();
     document.removeEventListener('keydown', onKeydown);
+    releaseFocusTrap(overlay);
     if (!fromHistory) onLeaveModal?.();
   };
   const onKeydown = (ev) => {
@@ -279,6 +284,7 @@ export function openNewProjectModal({
   }
 
   document.body.appendChild(overlay);
+  activateFocusTrap(overlay, card, prevActiveEl);
   onEnterModal?.();
   loadDir('');
   return { close, isBusy: () => local.creating };

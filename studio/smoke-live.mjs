@@ -7,6 +7,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { evaluateOnAntigravityPage } from './cdp-probe.mjs';
@@ -72,9 +73,174 @@ export function resolveSmokeContext(platform = process.platform) {
   return `smoke/${platform}`;
 }
 
+export const ALWAYS_ACTIVE_HOOK_PLUGINS = ['maga-opus-gate', 'maga-anchors'];
+export const CONDITIONAL_HOOK_PLUGINS = ['maga-auto-compact'];
+export const DEFAULT_PULSE_MAX_SKEW_MS = 24 * 3600 * 1000;
+
+function scanPluginDataDir(rootDir, maxDepth = 2) {
+  let fileCount = 0;
+  let latestMtimeMs = 0;
+  let latestFile = null;
+  const walk = (dir, depth) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry?.name || entry.name.startsWith('.')) continue;
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (depth < maxDepth) walk(fullPath, depth + 1);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      try {
+        const st = fs.statSync(fullPath);
+        if (!st.isFile()) continue;
+        fileCount += 1;
+        if (st.mtimeMs > latestMtimeMs) {
+          latestMtimeMs = st.mtimeMs;
+          latestFile = path.relative(rootDir, fullPath).replace(/\\/g, '/');
+        }
+      } catch {
+        // ignore unreadable entry
+      }
+    }
+  };
+  walk(rootDir, 0);
+  return { fileCount, latestMtimeMs, latestFile };
+}
+
+export function inspectPluginPulses({
+  pluginsDir,
+  pluginDataDir,
+  now = Date.now(),
+  maxSkewMs = DEFAULT_PULSE_MAX_SKEW_MS,
+  deployedAt = 0,
+  requireFreshSinceDeploy = false,
+  alwaysActivePlugins = ALWAYS_ACTIVE_HOOK_PLUGINS,
+  conditionalPlugins = CONDITIONAL_HOOK_PLUGINS,
+} = {}) {
+  const resolvedPluginsDir = pluginsDir || path.join(os.homedir(), '.gemini', 'config', 'plugins');
+  const resolvedDataDir = pluginDataDir || path.join(os.homedir(), '.gemini', 'antigravity', 'plugin_data');
+  const safeMaxSkewMs = Math.max(1, Number(maxSkewMs) || DEFAULT_PULSE_MAX_SKEW_MS);
+  const safeDeployedAt = Number.isFinite(Number(deployedAt)) && Number(deployedAt) > 0 ? Number(deployedAt) : 0;
+  const tracked = [
+    ...alwaysActivePlugins.map((name) => ({ name, mode: 'always' })),
+    ...conditionalPlugins.map((name) => ({ name, mode: 'conditional' })),
+  ];
+
+  const scanned = tracked.map(({ name, mode }) => {
+    const pluginPath = path.join(resolvedPluginsDir, name);
+    let installed = false;
+    let manifestMtimeMs = 0;
+    try {
+      installed = fs.existsSync(pluginPath);
+      if (installed) {
+        const hooksPath = path.join(pluginPath, 'hooks.json');
+        const st = fs.statSync(fs.existsSync(hooksPath) ? hooksPath : pluginPath);
+        manifestMtimeMs = Number(st?.mtimeMs || 0);
+      }
+    } catch {
+      installed = false;
+      manifestMtimeMs = 0;
+    }
+    if (!installed) {
+      return { name, mode, installed: false, manifestMtimeMs: 0, fileCount: 0, latestMtimeMs: 0, latestFile: null };
+    }
+    const stats = scanPluginDataDir(path.join(resolvedDataDir, name), 2);
+    return { name, mode, installed: true, manifestMtimeMs, ...stats };
+  });
+
+  const installedItems = scanned.filter((item) => item.installed);
+  const checkedCount = installedItems.length;
+  const peerLatestMtimeMs = installedItems.reduce((max, item) => Math.max(max, item.latestMtimeMs), 0);
+  const peerMaxFiles = installedItems.reduce((max, item) => Math.max(max, item.fileCount), 0);
+
+  const failures = [];
+  const warnings = [];
+  const plugins = scanned.map((item) => {
+    const ageHours =
+      item.latestMtimeMs > 0 ? Math.max(0, Math.round(((now - item.latestMtimeMs) / 3600000) * 10) / 10) : null;
+    if (!item.installed) {
+      return { ...item, status: 'not_installed', ageHours: null, confirmedSinceDeploy: null };
+    }
+    const freshnessFloorMs = Math.max(safeDeployedAt, item.manifestMtimeMs || 0);
+    const confirmedSinceDeploy = freshnessFloorMs <= 0 ? true : item.latestMtimeMs >= freshnessFloorMs;
+    if (item.mode === 'conditional') {
+      return {
+        name: item.name,
+        mode: 'conditional',
+        installed: true,
+        status: item.fileCount > 0 ? 'observed' : 'idle',
+        fileCount: item.fileCount,
+        latestMtimeMs: item.latestMtimeMs,
+        latestFile: item.latestFile,
+        manifestMtimeMs: item.manifestMtimeMs,
+        confirmedSinceDeploy,
+        ageHours,
+      };
+    }
+    let status = 'healthy';
+    let lagHours = null;
+    const hasPriorActivity = item.fileCount > 0 || peerMaxFiles > 0;
+    const sharedModeOverdue =
+      hasPriorActivity && !confirmedSinceDeploy && freshnessFloorMs > 0 && now - freshnessFloorMs > safeMaxSkewMs;
+    if (item.fileCount === 0 && peerMaxFiles >= 2) {
+      status = 'missing';
+      failures.push(`plugin_pulse_missing(${item.name})`);
+    } else if (item.latestMtimeMs > 0 && peerLatestMtimeMs - item.latestMtimeMs > safeMaxSkewMs) {
+      status = 'stale';
+      lagHours = Math.round((peerLatestMtimeMs - item.latestMtimeMs) / 3600000);
+      failures.push(`plugin_pulse_stale(${item.name},lag=${lagHours}h)`);
+    } else if (!confirmedSinceDeploy && (requireFreshSinceDeploy || sharedModeOverdue)) {
+      status = 'unconfirmed_since_deploy';
+      failures.push(`plugin_pulse_unconfirmed_since_deploy(${item.name})`);
+    } else if (item.fileCount === 0) {
+      status = 'cold';
+    } else {
+      if (!confirmedSinceDeploy) {
+        status = 'unconfirmed_since_deploy';
+        warnings.push(`plugin_pulse_unconfirmed_since_deploy(${item.name})`);
+      }
+      if (item.latestMtimeMs > 0) {
+        lagHours = Math.max(0, Math.round((peerLatestMtimeMs - item.latestMtimeMs) / 3600000));
+      }
+    }
+    return {
+      name: item.name,
+      mode: 'always',
+      installed: true,
+      status,
+      fileCount: item.fileCount,
+      latestMtimeMs: item.latestMtimeMs,
+      latestFile: item.latestFile,
+      manifestMtimeMs: item.manifestMtimeMs,
+      confirmedSinceDeploy,
+      ageHours,
+      ...(lagHours !== null ? { lagHours } : {}),
+    };
+  });
+
+  return {
+    ok: failures.length === 0,
+    checkedCount,
+    peerLatestMtimeMs,
+    maxSkewMs: safeMaxSkewMs,
+    deployedAt: safeDeployedAt || null,
+    requireFreshSinceDeploy: Boolean(requireFreshSinceDeploy),
+    plugins,
+    failures,
+    warnings,
+  };
+}
+
 export function evaluateLiveSmokeResult({
   doctorReport = null,
   cdpResult = null,
+  pluginPulses = null,
   platform = process.platform,
   targetSha = '',
   allowShaMismatch = false,
@@ -93,6 +259,7 @@ export function evaluateLiveSmokeResult({
   const winTopBarCssPx = Number(val?.winTopBarCssPx || 0);
   const winTopBarAligned =
     platform !== 'win32' || detectedTopBarPx <= 0 || winTopBarCssPx === detectedTopBarPx;
+  const pluginPulsesHealthy = pluginPulses === null || pluginPulses === undefined ? true : Boolean(pluginPulses.ok);
 
   const checks = {
     doctorOk: Boolean(doctorReport?.ok),
@@ -104,6 +271,7 @@ export function evaluateLiveSmokeResult({
     isUsingKernel: val?.isUsingKernel === true,
     ownHasCount: val?.ownHasCount === 0,
     winTopBarAligned,
+    pluginPulsesHealthy,
   };
 
   const failures = [];
@@ -127,6 +295,11 @@ export function evaluateLiveSmokeResult({
     if (!checks.winTopBarAligned) {
       failures.push(`win_top_bar_mismatch(css=${winTopBarCssPx}px,detected=${detectedTopBarPx}px)`);
     }
+  }
+  if (pluginPulses !== null && pluginPulses !== undefined) {
+    const pulseFailures = Array.isArray(pluginPulses.failures) ? pluginPulses.failures : [];
+    if (pulseFailures.length > 0) failures.push(...pulseFailures);
+    else if (!checks.pluginPulsesHealthy) failures.push('plugin_pulses_unhealthy');
   }
 
   const ok = failures.length === 0;
@@ -198,9 +371,15 @@ export async function runLiveSmoke({
   dryRun = false,
   reportFailure = false,
   allowShaMismatch = false,
+  skipPulse = false,
+  pulseSkewHours = 24,
+  requireFreshSinceDeploy = false,
   timeoutMs = 5000,
   doctorFn = runDoctor,
   evaluateCdpFn = evaluateOnAntigravityPage,
+  inspectPluginPulsesFn = inspectPluginPulses,
+  pluginsDir,
+  pluginDataDir,
   execFile = execFileSync,
 } = {}) {
   const targetSha = String(sha || readGitOutput(cwd, ['rev-parse', 'HEAD'], execFile)).trim();
@@ -211,9 +390,20 @@ export async function runLiveSmoke({
 
   const doctorReport = await doctorFn();
   const cdpResult = await evaluateCdpFn(SMOKE_CDP_EXPRESSION, { timeoutMs });
+  const deployedAt = Number(doctorReport?.deployedFrom?.deployedAt || 0);
+  const pluginPulses = skipPulse
+    ? null
+    : await inspectPluginPulsesFn({
+        pluginsDir,
+        pluginDataDir,
+        deployedAt,
+        requireFreshSinceDeploy,
+        maxSkewMs: Math.max(1, Number(pulseSkewHours) || 24) * 3600 * 1000,
+      });
   const evaluated = evaluateLiveSmokeResult({
     doctorReport,
     cdpResult,
+    pluginPulses,
     platform,
     targetSha,
     allowShaMismatch,
@@ -259,6 +449,7 @@ export async function runLiveSmoke({
     ...(reportError ? { reportError } : {}),
     reportPayload,
     cdp: cdpResult,
+    pluginPulses,
     doctorSummary: {
       ok: Boolean(doctorReport?.ok),
       cdpStatus: doctorReport?.cdpStatus || null,
@@ -270,7 +461,7 @@ export async function runLiveSmoke({
   };
 }
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const opts = {
     sha: '',
     remote: 'origin',
@@ -278,6 +469,9 @@ function parseArgs(argv) {
     dryRun: false,
     reportFailure: false,
     allowShaMismatch: false,
+    skipPulse: false,
+    pulseSkewHours: 24,
+    requireFreshSinceDeploy: false,
     timeoutMs: 5000,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -286,7 +480,11 @@ function parseArgs(argv) {
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--report-failure') opts.reportFailure = true;
     else if (a === '--allow-sha-mismatch') opts.allowShaMismatch = true;
-    else if (a === '--sha' && argv[i + 1]) opts.sha = String(argv[++i]).trim();
+    else if (a === '--skip-pulse') opts.skipPulse = true;
+    else if (a === '--require-fresh-since-deploy') opts.requireFreshSinceDeploy = true;
+    else if (a === '--pulse-skew-hours' && argv[i + 1]) {
+      opts.pulseSkewHours = Math.max(1, Number(argv[++i]) || 24);
+    } else if (a === '--sha' && argv[i + 1]) opts.sha = String(argv[++i]).trim();
     else if (a === '--remote' && argv[i + 1]) opts.remote = String(argv[++i]).trim();
     else if (a === '--timeout' && argv[i + 1]) opts.timeoutMs = Math.max(1000, parseInt(argv[++i], 10) || 5000);
   }

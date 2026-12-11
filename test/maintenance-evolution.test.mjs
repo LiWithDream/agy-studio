@@ -1,12 +1,12 @@
 /**
- * Hermetic regression suite for AGY Studio Minimal Maintenance & Evolution (`maintenance-service.mjs`):
+ * Hermetic regression suite for AGY Studio Workspace Hygiene v2 & Maintenance (`maintenance-service.mjs`):
  * - `prefs-schema.mjs` `maintenanceDigestEnabled` defaults & sanitization + opt-out gate
- * - Daily 0-LLM maintenance: stale/merged chat reconciliation (annotations, subagent, running, active cron, 25 cap),
- *   clean merged orphan worktrees (never deleted), release/PR radar (`gh` absent graceful degradation), guard friction
- * - Daily/Weekly cadence, `inFlight` mutex coalescing, O(1) `getMaintenanceDigest` & `snoozeMaintenanceDigest`
- * - Weekly 0-LLM Learn-Harvest v2 rollup (`scanRuleStructuralRot` + `extractCorrectionOutcomePairs`)
- * - Reversible `archiveStaleConversations` (`dryRun`, `needs_window`, host check, top-level & nested response)
- * - `overview-skills.mjs` RPC routing & `studio/cli.mjs maintain` CLI subcommand
+ * - Daily 0-LLM maintenance: stale/merged chat reconciliation (72h idle + commit age gate, dirty worktree exclusion,
+ *   annotations, subagent, running, active cron, 25 cap), clean merged/squash-merged orphan worktrees,
+ *   zero default `gh` calls (`includeRemotePrs: true` opt-in), guard friction
+ * - Canonical `git-common-dir` repo identity, real-time `structuralRot` cache invalidation, per-item fingerprint
+ *   dismissals (`chat:`, `wt:`, `rot:`), server-side TOCTOU `removeOrphanWorktree` (branch preserved),
+ *   reversible `archive`/`unarchive` round-trip with 24h persistent receipts, and `studio/cli.mjs maintain --undo`
  */
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -32,28 +32,43 @@ const { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } = await import(
 const {
   DAILY_CADENCE_MS,
   MAINTENANCE_RPC_ACTIONS,
+  MERGED_CHAT_IDLE_MS,
   WEEKLY_CADENCE_MS,
   archiveStaleConversations,
+  computeActionableCount,
+  dismissMaintenanceItem,
   getMaintenanceDigest,
+  getScopedMaintenanceDigestAsync,
   handleMaintenanceRpc,
+  invalidateRuleHealthCache,
+  recordMaintenanceArchiveReceipt,
+  removeOrphanWorktree,
+  resolveCanonicalRepoRoot,
   runMaintenanceTick,
   snoozeMaintenanceDigest,
+  unarchiveConversations,
 } = await import(pathToFileURL(path.join(REPO, 'studio', 'daemon', 'maintenance-service.mjs')).href);
 
-function createGitEnv() {
+const DEFAULT_GIT_COMMIT_MS = 1_760_000_000_000 - 10 * 86_400_000;
+
+function createGitEnv(commitMs = DEFAULT_GIT_COMMIT_MS) {
+  const sec = Math.floor((Number(commitMs) || DEFAULT_GIT_COMMIT_MS) / 1000);
+  const dateStr = `${sec} +0000`;
   return {
     ...process.env,
     GIT_AUTHOR_NAME: 'Test User',
     GIT_AUTHOR_EMAIL: 'test@example.com',
     GIT_COMMITTER_NAME: 'Test User',
     GIT_COMMITTER_EMAIL: 'test@example.com',
+    GIT_AUTHOR_DATE: dateStr,
+    GIT_COMMITTER_DATE: dateStr,
   };
 }
 
-function runGitSync(cwd, args) {
+function runGitSync(cwd, args, commitMs = DEFAULT_GIT_COMMIT_MS) {
   return execFileSync('git', ['-C', cwd, ...args], {
     encoding: 'utf8',
-    env: createGitEnv(),
+    env: createGitEnv(commitMs),
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 }
@@ -103,9 +118,12 @@ function createSandbox(t) {
   runGitSync(repoRoot, ['checkout', 'main']);
   runGitSync(repoRoot, ['merge', '--no-ff', 'feat/merged-chat', '-m', 'merge feat/merged-chat']);
 
-  // Orphan clean merged worktree
+  // Orphan clean merged worktree (aged >24h so fresh 0-commit worktree guard doesn't skip it)
   const wtCleanOrphan = path.join(root, 'wt-clean-orphan');
   runGitSync(repoRoot, ['worktree', 'add', '-b', 'feat/orphan-clean', wtCleanOrphan, 'main']);
+  const agedSec = Math.floor(DEFAULT_GIT_COMMIT_MS / 1000);
+  fs.utimesSync(path.join(wtCleanOrphan, '.git'), agedSec, agedSec);
+  fs.utimesSync(wtCleanOrphan, agedSec, agedSec);
   // Dirty merged worktree (must NOT be flagged)
   const wtDirty = path.join(root, 'wt-dirty-merged');
   runGitSync(repoRoot, ['worktree', 'add', '-b', 'feat/dirty-merged', wtDirty, 'main']);
@@ -233,14 +251,14 @@ test('daily 0-LLM maintenance: stale/merged reconciliation, exclusions, orphan w
   const cidKilledCron = '11111111-1111-4111-8111-111111111111';
   const cidRetiredCron = '11111111-1111-4111-8111-111111111112';
 
-  // Worktree bindings
+  // Worktree bindings (idle >= 72h for merged chats)
   fs.writeFileSync(
     path.join(sb.convWtDir, `${cidMerged}.json`),
-    JSON.stringify({ worktreePath: sb.wtCleanOrphan, branch: 'feat/merged-chat', repoRoot: sb.repoRoot, updatedAt: now - 2 * dayMs })
+    JSON.stringify({ worktreePath: sb.wtCleanOrphan, branch: 'feat/merged-chat', repoRoot: sb.repoRoot, updatedAt: now - 4 * dayMs })
   );
   fs.writeFileSync(
     path.join(sb.convWtDir, `${cidDeleted}.json`),
-    JSON.stringify({ worktreePath: path.join(sb.root, 'gone-wt'), branch: 'feat/deleted-branch', repoRoot: sb.repoRoot, updatedAt: now - 2 * dayMs })
+    JSON.stringify({ worktreePath: path.join(sb.root, 'gone-wt'), branch: 'feat/deleted-branch', repoRoot: sb.repoRoot, updatedAt: now - 4 * dayMs })
   );
 
   // Archived pbtxt
@@ -292,8 +310,8 @@ test('daily 0-LLM maintenance: stale/merged reconciliation, exclusions, orphan w
   );
 
   const conversations = [
-    { id: cidMerged, title: 'Merged feature', lastModifiedTime: new Date(now - 2 * dayMs).toISOString() },
-    { id: cidDeleted, title: 'Deleted branch', lastModifiedTime: new Date(now - 2 * dayMs).toISOString() },
+    { id: cidMerged, title: 'Merged feature', lastModifiedTime: new Date(now - 4 * dayMs).toISOString() },
+    { id: cidDeleted, title: 'Deleted branch', lastModifiedTime: new Date(now - 4 * dayMs).toISOString() },
     { id: cidStale, title: 'Old stale chat', lastModifiedTime: new Date(now - 16 * dayMs).toISOString() },
     { id: cidRecent, title: 'Recent chat', lastModifiedTime: new Date(now - 2 * dayMs).toISOString() },
     { id: cidArchivedPb, title: 'Archived pbtxt', lastModifiedTime: new Date(now - 20 * dayMs).toISOString() },
@@ -306,16 +324,19 @@ test('daily 0-LLM maintenance: stale/merged reconciliation, exclusions, orphan w
     { id: cidRetiredCron, title: 'Retired cron stale', lastModifiedTime: new Date(now - 18 * dayMs).toISOString() },
   ];
 
-  // 1. Graceful gh unavailable degradation
+  // 1. Default daily tick makes 0 gh calls (even if execGhImpl throws)
+  let defaultGhCalls = 0;
   const resNoGh = await runMaintenanceTick({
     ...sb.baseOpts,
     now,
     conversations,
     execGhImpl: async () => {
+      defaultGhCalls += 1;
       throw new Error('ENOENT gh');
     },
   });
   assert.equal(resNoGh.ok, true);
+  assert.equal(defaultGhCalls, 0, 'default daily tick must make 0 gh calls');
   assert.equal(resNoGh.releaseRadar.length, 1);
   assert.equal(resNoGh.releaseRadar[0].ghAvailable, false);
   assert.deepEqual(resNoGh.releaseRadar[0].openPrs, []);
@@ -339,11 +360,15 @@ test('daily 0-LLM maintenance: stale/merged reconciliation, exclusions, orphan w
   assert.equal(staleById.has(cidCron), false);
   assert.equal(staleById.has(cidDaemon), false);
 
-  // Verify clean merged orphan worktrees (dirty and unmerged excluded, and worktrees NOT deleted)
-  assert.deepEqual(resNoGh.orphanWorktrees, [
-    { repoRoot: sb.repoRoot, worktreePath: sb.wtCleanOrphan, branch: 'feat/orphan-clean' },
-  ]);
-  assert.equal(fs.existsSync(sb.wtCleanOrphan), true, 'must NEVER delete orphan worktrees');
+  // Verify clean merged orphan worktrees (dirty and unmerged excluded, and worktrees NOT deleted by tick)
+  assert.equal(resNoGh.orphanWorktrees.length, 1);
+  assert.equal(resNoGh.orphanWorktrees[0].repoRoot, sb.repoRoot);
+  assert.equal(resNoGh.orphanWorktrees[0].canonicalRepoRoot, sb.repoRoot);
+  assert.equal(resNoGh.orphanWorktrees[0].worktreePath, sb.wtCleanOrphan);
+  assert.equal(resNoGh.orphanWorktrees[0].branch, 'feat/orphan-clean');
+  assert.equal(resNoGh.orphanWorktrees[0].mergeKind, 'merged');
+  assert.match(resNoGh.orphanWorktrees[0].fingerprint, /^wt:[0-9a-f]{12}$/);
+  assert.equal(fs.existsSync(sb.wtCleanOrphan), true, 'tick must NEVER delete orphan worktrees');
   assert.equal(fs.existsSync(sb.wtDirty), true);
   assert.equal(fs.existsSync(sb.wtUnmerged), true);
 
@@ -359,6 +384,7 @@ test('daily 0-LLM maintenance: stale/merged reconciliation, exclusions, orphan w
     ...sb.baseOpts,
     now: now + 60_000,
     conversations,
+    includeRemotePrs: true,
     execGhImpl: async () => {
       ghAuthCalls += 1;
       return { ok: true, code: 0, stdout: '' };
@@ -367,7 +393,7 @@ test('daily 0-LLM maintenance: stale/merged reconciliation, exclusions, orphan w
   assert.equal(cadenceSkip.skipped, 'cadence');
   assert.equal(ghAuthCalls, 0);
 
-  // 3. inFlight mutex coalesces concurrent ticks + gh pr list when gh auth status ok
+  // 3. inFlight mutex coalesces concurrent ticks + gh pr list ONLY when includeRemotePrs: true
   let ghAuthCount = 0;
   const ghMock = async (args) => {
     await new Promise((r) => setTimeout(r, 20));
@@ -385,8 +411,8 @@ test('daily 0-LLM maintenance: stale/merged reconciliation, exclusions, orphan w
     return { ok: false, code: 1, stdout: '' };
   };
   const [r1, r2] = await Promise.all([
-    runMaintenanceTick({ ...sb.baseOpts, force: true, now: now + 120_000, conversations, execGhImpl: ghMock }),
-    runMaintenanceTick({ ...sb.baseOpts, force: true, now: now + 120_000, conversations, execGhImpl: ghMock }),
+    runMaintenanceTick({ ...sb.baseOpts, force: true, includeRemotePrs: true, now: now + 120_000, conversations, execGhImpl: ghMock }),
+    runMaintenanceTick({ ...sb.baseOpts, force: true, includeRemotePrs: true, now: now + 120_000, conversations, execGhImpl: ghMock }),
   ]);
   assert.equal(ghAuthCount, 1, 'concurrent runMaintenanceTick calls must coalesce via inFlight mutex');
   assert.equal(r1.releaseRadar[0].ghAvailable, true);
@@ -467,7 +493,7 @@ test('weekly 0-LLM learn-harvest v2 rollup cadence & standalone fallback', async
   assert.equal(w2.learnRadar[0].correctionPairCount, 2);
   assert.equal(w2.learnRadar[0].structuralRotCount, 1);
 
-  // +7 days: weekly re-runs
+  // +7 days: weekly correction-pair harvest re-runs, while deterministic ruleHealth hits real-time cache until HEAD/docs/learn-state change
   await runMaintenanceTick({
     ...sb.baseOpts,
     now: now + WEEKLY_CADENCE_MS,
@@ -475,7 +501,7 @@ test('weekly 0-LLM learn-harvest v2 rollup cadence & standalone fallback', async
     learnHarvestImpl,
     execGhImpl: async () => ({ ok: false, code: 1, stdout: '' }),
   });
-  assert.equal(rotCalls, 2);
+  assert.equal(rotCalls, 1, 'unchanged HEAD/docs/learn-state hits real-time structuralRot cache');
   assert.equal(pairCalls, 2);
 
   // Standalone dynamic import of real ./learn-harvest.mjs detects real structural rot + correction pairs
@@ -620,7 +646,16 @@ test('overview-skills RPC routing and studio/cli.mjs maintain --refresh --dry-ru
   const sb = createSandbox(t);
   assert.deepEqual(
     [...MAINTENANCE_RPC_ACTIONS].sort(),
-    ['archiveStaleConversations', 'getMaintenanceDigest', 'refreshMaintenanceDigest', 'snoozeMaintenanceDigest']
+    [
+      'archiveStaleConversations',
+      'dismissMaintenanceItem',
+      'getMaintenanceDigest',
+      'recordMaintenanceArchiveReceipt',
+      'refreshMaintenanceDigest',
+      'removeOrphanWorktree',
+      'snoozeMaintenanceDigest',
+      'unarchiveConversations',
+    ]
   );
 
   // Verify overview-skills routes maintenance RPCs cleanly
@@ -714,7 +749,7 @@ test('E2E-2 regressions: pinned/starred protection, scopeStaleToRepos, and dual 
     { id: cidPinnedPb, title: 'Pinned merged', lastModifiedTime: new Date(now - 20 * dayMs).toISOString() },
     { id: cidStarredObj, title: 'Starred stale', starred: true, repoRoot: sb.repoRoot, lastModifiedTime: new Date(now - 20 * dayMs).toISOString() },
     { id: cidOtherRepo, title: 'Unrelated repo stale', repoRoot: path.join(sb.root, 'other-repo'), lastModifiedTime: new Date(now - 20 * dayMs).toISOString() },
-    { id: cidTargetRepo, title: 'Target repo merged', lastModifiedTime: new Date(now - 2 * dayMs).toISOString() },
+    { id: cidTargetRepo, title: 'Target repo merged', lastModifiedTime: new Date(now - 4 * dayMs).toISOString() },
     { id: cidDualCron, title: 'Dual dir active cron', repoRoot: sb.repoRoot, lastModifiedTime: new Date(now - 20 * dayMs).toISOString() },
     { id: cidDualRetired, title: 'Dual dir retired cron', repoRoot: sb.repoRoot, lastModifiedTime: new Date(now - 20 * dayMs).toISOString() },
   ];
@@ -741,7 +776,7 @@ test('E2E-2 regressions: pinned/starred protection, scopeStaleToRepos, and dual 
   assert.equal(reasons[cidDualCron], 'active_cron');
 });
 
-test('Opus P1/P2 fixes: quiet actionableCount, watermark-filtered learnRadar, scoped --dir non-persistence, 24h merged idle gate & post-retirement cron', async (t) => {
+test('Opus P1/P2 fixes: deterministic actionableCount, watermark-filtered learnRadar, scoped --dir non-persistence, 72h merged idle gate & post-retirement cron', async (t) => {
   const sb = createSandbox(t);
   const now = 1_760_600_000_000;
   const dayMs = 86_400_000;
@@ -784,9 +819,9 @@ test('Opus P1/P2 fixes: quiet actionableCount, watermark-filtered learnRadar, sc
   );
 
   const conversations = [
-    { id: cidRepoAMerged, title: 'Repo A merged', lastModifiedTime: new Date(now - 3 * dayMs).toISOString() },
-    { id: cidRepoBMerged, title: 'Repo B merged', lastModifiedTime: new Date(now - 2 * dayMs).toISOString() },
-    { id: cidFreshMerged, title: 'Fresh merged 2h ago', lastModifiedTime: new Date(now - 2 * 3600_000).toISOString() },
+    { id: cidRepoAMerged, title: 'Repo A merged', lastModifiedTime: new Date(now - 4 * dayMs).toISOString() },
+    { id: cidRepoBMerged, title: 'Repo B merged', lastModifiedTime: new Date(now - 4 * dayMs).toISOString() },
+    { id: cidFreshMerged, title: 'Fresh merged 48h ago', lastModifiedTime: new Date(now - 48 * 3600_000).toISOString() },
     { id: cidPostRetCron, title: 'Post-ret cron stale', repoRoot: repoB, lastModifiedTime: new Date(now - 20 * dayMs).toISOString() },
   ];
 
@@ -802,7 +837,7 @@ test('Opus P1/P2 fixes: quiet actionableCount, watermark-filtered learnRadar, sc
   const globalSnapBefore = fs.readFileSync(path.join(sb.stateDir, 'evolution', 'maintenance-snapshot.json'), 'utf8');
   assert.equal(globalDigest.staleChats.some((c) => c.cid === cidRepoAMerged), true);
   assert.equal(globalDigest.staleChats.some((c) => c.cid === cidRepoBMerged), true);
-  assert.equal(globalDigest.staleChats.some((c) => c.cid === cidFreshMerged), false, 'merged chat idle <24h must NOT be flagged');
+  assert.equal(globalDigest.staleChats.some((c) => c.cid === cidFreshMerged), false, 'merged chat idle <72h must NOT be flagged');
   assert.equal(globalDigest.staleChats.some((c) => c.cid === cidPostRetCron), false, 'post-retirement cron must remain protected');
 
   // Scoped tick for repoB ONLY must NOT overwrite global maintenance-snapshot.json!
@@ -829,7 +864,26 @@ test('Opus P1/P2 fixes: quiet actionableCount, watermark-filtered learnRadar, sc
   assert.equal(archSkipMap[cidRepoBMerged], 'active_window');
   assert.deepEqual(scopedArch.candidates, []);
 
-  // Passive releaseRadar & guardFriction NEVER wake actionableCount; learnRadar respects learn-pack watermark
+  // computeActionableCount excludes regex correctionPairCount & passive releaseRadar/guardFriction (deterministic only!)
+  assert.equal(
+    computeActionableCount({
+      staleChats: [{ cid: 'c1' }],
+      orphanWorktrees: [{ worktreePath: '/wt' }],
+      ruleHealth: [{ fingerprint: 'rot:1' }],
+      learnRadar: [{ correctionPairCount: 9, structuralRotCount: 1 }],
+    }),
+    3
+  );
+  assert.equal(
+    computeActionableCount({
+      staleChats: [],
+      orphanWorktrees: [],
+      learnRadar: [{ correctionPairCount: 5, structuralRotCount: 0 }],
+    }),
+    0
+  );
+
+  // Regex correctionPairCount stays in learnRadar (watermark-filtered) but NEVER inflates actionableCount
   const cidLearn = '66666666-6666-4666-8666-666666666605';
   const learnHarvestMock = {
     scanRuleStructuralRot: async () => [],
@@ -849,9 +903,9 @@ test('Opus P1/P2 fixes: quiet actionableCount, watermark-filtered learnRadar, sc
     execGhImpl: async () => ({ ok: true, code: 0, stdout: JSON.stringify([{ number: 7, title: 'Open PR', url: '', updatedAt: '' }]) }),
   });
   assert.equal(quietBeforeWm.learnRadar[0].correctionPairCount, 1);
-  assert.equal(quietBeforeWm.actionableCount, 1, 'only watermark-new learn pair counts (not passive openPrs)');
+  assert.equal(quietBeforeWm.actionableCount, 0, 'regex correctionPairCount & passive openPrs must NOT wake actionableCount');
 
-  // Advance learn-pack watermark past pair.ts -> correctionPairCount & actionableCount drop to 0!
+  // Advance learn-pack watermark past pair.ts -> correctionPairCount drops to 0 as well
   recordLearnPackSession(
     { dirPath: repoB, cid: '66666666-6666-4666-8666-666666666699', packId: 'lp-1', watermarkMs: now },
     { stateDir: sb.stateDir, now }
@@ -867,7 +921,7 @@ test('Opus P1/P2 fixes: quiet actionableCount, watermark-filtered learnRadar, sc
     execGhImpl: async () => ({ ok: true, code: 0, stdout: JSON.stringify([{ number: 7, title: 'Open PR', url: '', updatedAt: '' }]) }),
   });
   assert.equal(quietAfterWm.learnRadar[0].correctionPairCount, 0);
-  assert.equal(quietAfterWm.actionableCount, 0, 'card must go completely silent once watermark catches up');
+  assert.equal(quietAfterWm.actionableCount, 0, 'card stays completely silent when zero deterministic items exist');
 });
 
 test('overview-digest renderer batch archive: active chat exclusion, all-fail copy & immediate local dedup', async () => {

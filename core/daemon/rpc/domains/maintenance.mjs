@@ -12,7 +12,8 @@ async function handleMaintenance(action, payload, callerEntry) {
 
 for (const name of [
   'maintenance.digest.get', 'maintenance.digest.refresh', 'maintenance.digest.snooze',
-  'maintenance.conversations.archive',
+  'maintenance.conversations.archive', 'maintenance.conversations.unarchive',
+  'maintenance.worktree.remove', 'maintenance.item.dismiss', 'maintenance.receipt.record',
 ]) {
   defineServiceRpc(name, handleMaintenance);
 }

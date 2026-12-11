@@ -10,15 +10,8 @@
  *   4. Lineage Path & Workspace Truth (hops > 1 and honest branch/worktree/dirty status)
  * - Strictly Pure-DOM (`createElement` + `textContent` + `markOwn`, zero `.append(&&)`).
  */
-import { markOwn, setLeafText } from '../core/dom.mjs';
-
-function makeEl(tag, className, text) {
-  const el = document.createElement(tag);
-  markOwn(el);
-  if (className) el.className = className;
-  if (text !== undefined && text !== null) el.textContent = String(text);
-  return el;
-}
+import { makeOwnEl } from '../core/composer-dom.mjs';
+import { setLeafText } from '../core/dom.mjs';
 
 export function getHardFactCounts(summary) {
   if (!summary || typeof summary !== 'object') {
@@ -226,6 +219,40 @@ function runActionButton(btn, fn) {
   });
 }
 
+function makeActionBtn(className, label, { title = '', onAction } = {}) {
+  const btn = makeOwnEl('button', className, label, {
+    ...(title ? { title } : {}),
+    onClick: (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      runActionButton(btn, onAction);
+    },
+  });
+  return btn;
+}
+
+function buildFactRow({ mod, badgeLabel, main, detailTitle = '', reopenIf = '', tr, metaChips = [], actionNodes = [] }) {
+  const row = makeOwnEl('div', `agy-hlb-v4-item is-${mod}`);
+  const badge = makeOwnEl('span', `agy-hlb-kind-badge agy-hlb-kind-badge--${mod}`, badgeLabel);
+  const body = makeOwnEl('div', 'agy-hlb-v4-body');
+  const mainEl = makeOwnEl('div', 'agy-hlb-v4-main', main, detailTitle && detailTitle !== main ? { title: detailTitle } : null);
+  body.appendChild(mainEl);
+  if (reopenIf) body.appendChild(makeOwnEl('div', 'agy-hlb-v4-sub', `${tr('重开条件：', 'Reopen if: ')}${reopenIf}`));
+  row.append(badge, body);
+
+  if (metaChips.length > 0) {
+    const metaWrap = makeOwnEl('div', 'agy-hlb-v4-meta');
+    for (const chip of metaChips) metaWrap.appendChild(makeOwnEl('span', 'agy-hlb-v4-chip', chip));
+    row.appendChild(metaWrap);
+  }
+  if (actionNodes.length > 0) {
+    const actions = makeOwnEl('div', 'agy-hlb-v4-actions');
+    actions.append(...actionNodes);
+    row.appendChild(actions);
+  }
+  return row;
+}
+
 export function createLineageCharterCardView({
   onOpenHop,
   onMutate,
@@ -234,73 +261,58 @@ export function createLineageCharterCardView({
   onDismissV4Item,
   onResolveV4Item,
 } = {}) {
-  const drawerEl = makeEl('div', 'agy-hlb-drawer');
-  drawerEl.hidden = true;
-
-  const loadingEl = makeEl('div', 'agy-hlb-loading', '');
-  loadingEl.hidden = true;
+  const drawerEl = makeOwnEl('div', 'agy-hlb-drawer', null, { hidden: true });
+  const loadingEl = makeOwnEl('div', 'agy-hlb-loading', '', { hidden: true });
 
   // Compact header bar with lightweight local refresh button
-  const hdrBar = makeEl('div', 'agy-hlb-drawer-hdr');
-  const hdrTitle = makeEl('span', 'agy-hlb-sec-title', '');
-  const hdrRight = makeEl('div', 'agy-hlb-hdr-right');
-  const syncPill = makeEl('span', 'agy-hlb-sync-pill', '');
-  syncPill.hidden = true;
-  const refreshBtn = makeEl('button', 'agy-hlb-redistill-btn', '');
-  refreshBtn.type = 'button';
+  const hdrBar = makeOwnEl('div', 'agy-hlb-drawer-hdr');
+  const hdrTitle = makeOwnEl('span', 'agy-hlb-sec-title', '');
+  const hdrRight = makeOwnEl('div', 'agy-hlb-hdr-right');
+  const syncPill = makeOwnEl('span', 'agy-hlb-sync-pill', '', { hidden: true });
+  const refreshBtn = makeOwnEl('button', 'agy-hlb-redistill-btn', '');
   hdrRight.append(syncPill, refreshBtn);
   hdrBar.append(hdrTitle, hdrRight);
 
   // Optional explicit user goal override (never raw Turn 1 chat text)
-  const secGoal = makeEl('div', 'agy-hlb-sec agy-hlb-sec-goal');
-  secGoal.hidden = true;
-  const goalTextEl = makeEl('div', 'agy-hlb-goal-text', '');
+  const secGoal = makeOwnEl('div', 'agy-hlb-sec agy-hlb-sec-goal', null, { hidden: true });
+  const goalTextEl = makeOwnEl('div', 'agy-hlb-goal-text', '');
   secGoal.appendChild(goalTextEl);
 
   // 1. Escort Receipt section (shown ONLY when latestReceipt exists)
-  const secReceipt = makeEl('div', 'agy-hlb-sec agy-hlb-sec-receipt');
-  secReceipt.hidden = true;
-  const receiptHdr = makeEl('div', 'agy-hlb-sec-hdr');
-  const receiptTitle = makeEl('span', 'agy-hlb-sec-title agy-hlb-receipt-title', '');
+  const secReceipt = makeOwnEl('div', 'agy-hlb-sec agy-hlb-sec-receipt', null, { hidden: true });
+  const receiptHdr = makeOwnEl('div', 'agy-hlb-sec-hdr');
+  const receiptTitle = makeOwnEl('span', 'agy-hlb-sec-title agy-hlb-receipt-title', '');
   receiptHdr.appendChild(receiptTitle);
-  const receiptList = makeEl('div', 'agy-hlb-v4-list');
+  const receiptList = makeOwnEl('div', 'agy-hlb-v4-list');
   secReceipt.append(receiptHdr, receiptList);
 
   // 2. Verified Session Anchors (shown ONLY when v4Items or legacy non-empty items exist)
-  const secAnchors = makeEl('div', 'agy-hlb-sec agy-hlb-sec-anchors');
-  secAnchors.hidden = true;
-  const anchorsHdr = makeEl('div', 'agy-hlb-sec-hdr');
-  const anchorsTitle = makeEl('span', 'agy-hlb-sec-title', '');
+  const secAnchors = makeOwnEl('div', 'agy-hlb-sec agy-hlb-sec-anchors', null, { hidden: true });
+  const anchorsHdr = makeOwnEl('div', 'agy-hlb-sec-hdr');
+  const anchorsTitle = makeOwnEl('span', 'agy-hlb-sec-title', '');
   anchorsHdr.appendChild(anchorsTitle);
-  const anchorsList = makeEl('div', 'agy-hlb-v4-list');
+  const anchorsList = makeOwnEl('div', 'agy-hlb-v4-list');
   secAnchors.append(anchorsHdr, anchorsList);
 
   // 3. Repo Pitfall Radar 72h (shown ONLY when repoPitfalls.length > 0)
-  const secPitfalls = makeEl('div', 'agy-hlb-sec agy-hlb-sec-pitfalls');
-  secPitfalls.hidden = true;
-  const pitfallsHdr = makeEl('div', 'agy-hlb-sec-hdr');
-  const pitfallsTitle = makeEl('span', 'agy-hlb-sec-title', '');
-  const escortAllBtn = makeEl('button', 'agy-hlb-radar-btn', '');
-  escortAllBtn.type = 'button';
-  escortAllBtn.hidden = true;
+  const secPitfalls = makeOwnEl('div', 'agy-hlb-sec agy-hlb-sec-pitfalls', null, { hidden: true });
+  const pitfallsHdr = makeOwnEl('div', 'agy-hlb-sec-hdr');
+  const pitfallsTitle = makeOwnEl('span', 'agy-hlb-sec-title', '');
+  const escortAllBtn = makeOwnEl('button', 'agy-hlb-radar-btn', '', { hidden: true });
   pitfallsHdr.append(pitfallsTitle, escortAllBtn);
-  const pitfallsList = makeEl('div', 'agy-hlb-v4-list');
+  const pitfallsList = makeOwnEl('div', 'agy-hlb-v4-list');
   secPitfalls.append(pitfallsHdr, pitfallsList);
 
   // 4. Lineage Path & Workspace Truth (shown ONLY when hopNodes.length > 1 or workspaceTruth has info)
-  const secLineage = makeEl('div', 'agy-hlb-sec agy-hlb-sec-hops');
-  secLineage.hidden = true;
-  const lineageHdr = makeEl('div', 'agy-hlb-sec-hdr');
-  const lineageTitle = makeEl('span', 'agy-hlb-sec-title', '');
+  const secLineage = makeOwnEl('div', 'agy-hlb-sec agy-hlb-sec-hops', null, { hidden: true });
+  const lineageHdr = makeOwnEl('div', 'agy-hlb-sec-hdr');
+  const lineageTitle = makeOwnEl('span', 'agy-hlb-sec-title', '');
   lineageHdr.appendChild(lineageTitle);
-  const hopsTrail = makeEl('div', 'agy-hlb-hops-trail');
-  hopsTrail.hidden = true;
-  const truthRow = makeEl('div', 'agy-hlb-truth-row');
-  truthRow.hidden = true;
+  const hopsTrail = makeOwnEl('div', 'agy-hlb-hops-trail', null, { hidden: true });
+  const truthRow = makeOwnEl('div', 'agy-hlb-truth-row', null, { hidden: true });
   secLineage.append(lineageHdr, hopsTrail, truthRow);
 
-  const emptyNoteEl = makeEl('div', 'agy-hlb-empty', '');
-  emptyNoteEl.hidden = true;
+  const emptyNoteEl = makeOwnEl('div', 'agy-hlb-empty', '', { hidden: true });
 
   drawerEl.append(loadingEl, hdrBar, secGoal, secReceipt, secAnchors, emptyNoteEl, secPitfalls, secLineage);
 
@@ -308,30 +320,16 @@ export function createLineageCharterCardView({
   let refreshBusy = false;
   let lastRenderSig = '';
 
-  const triggerDismissV4 = (id) => {
+  const callIdOp = (cb, op, id) => {
     if (!id) return Promise.resolve(false);
-    if (typeof onDismissV4Item === 'function') return onDismissV4Item(id);
-    return onMutate?.({ op: 'dismiss_v4_item', id });
+    return typeof cb === 'function' ? cb(id) : onMutate?.({ op, id });
   };
-
-  const triggerResolveV4 = (id) => {
-    if (!id) return Promise.resolve(false);
-    if (typeof onResolveV4Item === 'function') return onResolveV4Item(id);
-    return onMutate?.({ op: 'resolve_v4_item', id });
-  };
-
+  const triggerDismissV4 = (id) => callIdOp(onDismissV4Item, 'dismiss_v4_item', id);
+  const triggerResolveV4 = (id) => callIdOp(onResolveV4Item, 'resolve_v4_item', id);
+  const triggerDismissPitfall = (id) => callIdOp(onDismissRepoPitfall, 'dismiss_repo_pitfall', id);
   const triggerEscortPitfalls = (ids = null) => {
     if (typeof onEscortRepoPitfalls === 'function') return onEscortRepoPitfalls(ids);
-    if (Array.isArray(ids) && ids.length > 0) {
-      return onMutate?.({ op: 'escort_repo_pitfalls', ids, id: ids[0] });
-    }
-    return onMutate?.({ op: 'escort_repo_pitfalls' });
-  };
-
-  const triggerDismissPitfall = (id) => {
-    if (!id) return Promise.resolve(false);
-    if (typeof onDismissRepoPitfall === 'function') return onDismissRepoPitfall(id);
-    return onMutate?.({ op: 'dismiss_repo_pitfall', id });
+    return onMutate?.(Array.isArray(ids) && ids.length > 0 ? { op: 'escort_repo_pitfalls', ids, id: ids[0] } : { op: 'escort_repo_pitfalls' });
   };
 
   refreshBtn.addEventListener('click', (e) => {
@@ -358,65 +356,39 @@ export function createLineageCharterCardView({
     const badgeMeta = getKindBadgeMeta(item.kind, tr);
     const { main, reopenIf, detailTitle } = formatV4ItemContent(item);
     if (!main) return null;
-
-    const row = makeEl('div', `agy-hlb-v4-item is-${badgeMeta.mod}`);
-    const badge = makeEl('span', `agy-hlb-kind-badge agy-hlb-kind-badge--${badgeMeta.mod}`, badgeMeta.label);
-
-    const body = makeEl('div', 'agy-hlb-v4-body');
-    const mainEl = makeEl('div', 'agy-hlb-v4-main', main);
-    if (detailTitle && detailTitle !== main) mainEl.title = detailTitle;
-    body.appendChild(mainEl);
-    if (reopenIf) {
-      body.appendChild(makeEl('div', 'agy-hlb-v4-sub', `${tr('重开条件：', 'Reopen if: ')}${reopenIf}`));
-    }
-
-    const metaWrap = makeEl('div', 'agy-hlb-v4-meta');
     const ev = formatEvidenceChip(item);
-    if (ev) {
-      metaWrap.appendChild(makeEl('span', 'agy-hlb-v4-chip', ev));
+    const actionNodes = [];
+    if (item.id && mode === 'receipt') {
+      actionNodes.push(
+        makeActionBtn('agy-hlb-v4-act is-dismiss', tr('× 误报/划掉', '× Dismiss'), {
+          title: isRepoReceipt
+            ? tr('忽略此同仓避坑（从 72h 雷达移除）', 'Dismiss repo pitfall (remove from 72h radar)')
+            : tr('误报或已过时，划掉后下轮不再补注', 'Dismiss false positive (excluded next turn)'),
+          onAction: () => (isRepoReceipt ? triggerDismissPitfall(item.id) : triggerDismissV4(item.id)),
+        })
+      );
+    } else if (item.id && mode === 'anchor') {
+      actionNodes.push(
+        makeActionBtn('agy-hlb-v4-act is-resolve', tr('✓ 已解决', '✓ Resolved'), {
+          title: tr('标记已解决（归档不再注入）', 'Mark resolved'),
+          onAction: () => triggerResolveV4(item.id),
+        }),
+        makeActionBtn('agy-hlb-v4-act is-dismiss', tr('× 划掉', '× Dismiss'), {
+          title: tr('划掉此项（不再注入）', 'Dismiss hard fact'),
+          onAction: () => triggerDismissV4(item.id),
+        })
+      );
     }
-
-    const actions = makeEl('div', 'agy-hlb-v4-actions');
-    if (mode === 'receipt') {
-      if (item.id) {
-        const rmBtn = makeEl('button', 'agy-hlb-v4-act is-dismiss', tr('× 误报/划掉', '× Dismiss'));
-        rmBtn.type = 'button';
-        rmBtn.title = isRepoReceipt
-          ? tr('忽略此同仓避坑（从 72h 雷达移除）', 'Dismiss repo pitfall (remove from 72h radar)')
-          : tr('误报或已过时，划掉后下轮不再补注', 'Dismiss false positive (excluded next turn)');
-        rmBtn.addEventListener('click', (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          runActionButton(rmBtn, () => (isRepoReceipt ? triggerDismissPitfall(item.id) : triggerDismissV4(item.id)));
-        });
-        actions.appendChild(rmBtn);
-      }
-    } else if (mode === 'anchor') {
-      if (item.id) {
-        const resBtn = makeEl('button', 'agy-hlb-v4-act is-resolve', tr('✓ 已解决', '✓ Resolved'));
-        resBtn.type = 'button';
-        resBtn.title = tr('标记已解决（归档不再注入）', 'Mark resolved');
-        resBtn.addEventListener('click', (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          runActionButton(resBtn, () => triggerResolveV4(item.id));
-        });
-        const rmBtn = makeEl('button', 'agy-hlb-v4-act is-dismiss', tr('× 划掉', '× Dismiss'));
-        rmBtn.type = 'button';
-        rmBtn.title = tr('划掉此项（不再注入）', 'Dismiss hard fact');
-        rmBtn.addEventListener('click', (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          runActionButton(rmBtn, () => triggerDismissV4(item.id));
-        });
-        actions.append(resBtn, rmBtn);
-      }
-    }
-
-    row.append(badge, body);
-    if (metaWrap.childNodes.length > 0) row.appendChild(metaWrap);
-    if (actions.childNodes.length > 0) row.appendChild(actions);
-    return row;
+    return buildFactRow({
+      mod: badgeMeta.mod,
+      badgeLabel: badgeMeta.label,
+      main,
+      detailTitle,
+      reopenIf,
+      tr,
+      metaChips: ev ? [ev] : [],
+      actionNodes,
+    });
   }
 
   function render({
@@ -572,48 +544,40 @@ export function createLineageCharterCardView({
       for (const p of activePitfalls) {
         const { main, reopenIf } = formatV4ItemContent({ ...p, kind: 'verified_dead_end' });
         if (!main) continue;
-        const row = makeEl('div', 'agy-hlb-v4-item is-dead');
-        const badge = makeEl('span', 'agy-hlb-kind-badge agy-hlb-kind-badge--dead', tr('死路', 'Dead-End'));
-        const body = makeEl('div', 'agy-hlb-v4-body');
-        body.appendChild(makeEl('div', 'agy-hlb-v4-main', main));
-        if (reopenIf) {
-          body.appendChild(makeEl('div', 'agy-hlb-v4-sub', `${tr('重开条件：', 'Reopen if: ')}${reopenIf}`));
-        }
-        const metaWrap = makeEl('div', 'agy-hlb-v4-meta');
+        const metaChips = [];
         const age = formatAgeHours(p);
-        if (age) metaWrap.appendChild(makeEl('span', 'agy-hlb-v4-chip', age));
+        if (age) metaChips.push(age);
         const rawCid = String(p.sourceCid || p.cid || p.fromCid || '').trim();
-        if (rawCid) metaWrap.appendChild(makeEl('span', 'agy-hlb-v4-chip', rawCid.slice(0, 8)));
+        if (rawCid) metaChips.push(rawCid.slice(0, 8));
 
-        const actions = makeEl('div', 'agy-hlb-v4-actions');
-        const isEscorted = Boolean(p.escorted || p.status === 'escorted');
-        if (isEscorted) {
-          actions.appendChild(makeEl('span', 'agy-hlb-v4-chip is-escorted', tr('已护航 ✓', 'Escorted ✓')));
+        const actionNodes = [];
+        if (p.escorted || p.status === 'escorted') {
+          actionNodes.push(makeOwnEl('span', 'agy-hlb-v4-chip is-escorted', tr('已护航 ✓', 'Escorted ✓')));
         } else {
-          const escBtn = makeEl('button', 'agy-hlb-radar-btn', tr('一键护航', 'Escort'));
-          escBtn.type = 'button';
-          escBtn.addEventListener('click', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            runActionButton(escBtn, () => triggerEscortPitfalls(p.id ? [p.id] : null));
-          });
-          actions.appendChild(escBtn);
+          actionNodes.push(
+            makeActionBtn('agy-hlb-radar-btn', tr('一键护航', 'Escort'), {
+              onAction: () => triggerEscortPitfalls(p.id ? [p.id] : null),
+            })
+          );
         }
         if (p.id) {
-          const ignBtn = makeEl('button', 'agy-hlb-v4-act is-dismiss', tr('× 忽略', '× Ignore'));
-          ignBtn.type = 'button';
-          ignBtn.addEventListener('click', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            runActionButton(ignBtn, () => triggerDismissPitfall(p.id));
-          });
-          actions.appendChild(ignBtn);
+          actionNodes.push(
+            makeActionBtn('agy-hlb-v4-act is-dismiss', tr('× 忽略', '× Ignore'), {
+              onAction: () => triggerDismissPitfall(p.id),
+            })
+          );
         }
-
-        row.append(badge, body);
-        if (metaWrap.childNodes.length > 0) row.appendChild(metaWrap);
-        if (actions.childNodes.length > 0) row.appendChild(actions);
-        pitfallsList.appendChild(row);
+        pitfallsList.appendChild(
+          buildFactRow({
+            mod: 'dead',
+            badgeLabel: tr('死路', 'Dead-End'),
+            main,
+            reopenIf,
+            tr,
+            metaChips,
+            actionNodes,
+          })
+        );
       }
       if (pitfallsList.childNodes.length === 0) secPitfalls.hidden = true;
     } else {
@@ -638,53 +602,56 @@ export function createLineageCharterCardView({
       hopsTrail.hidden = !showHops;
       if (showHops) {
         hopNodes.forEach((node, idx) => {
-          if (idx > 0) {
-            hopsTrail.appendChild(makeEl('span', 'agy-hlb-hop-sep', '→'));
-          }
+          if (idx > 0) hopsTrail.appendChild(makeOwnEl('span', 'agy-hlb-hop-sep', '→'));
           const label = node.isCurrent
             ? `H${node.hopIndex} · ${node.title} (${tr('当前', 'Now')})`
             : `H${node.hopIndex} · ${node.title}`;
-          const chip = makeEl('button', `agy-hlb-hop-chip${node.isCurrent ? ' is-current' : ''}`, label);
-          chip.type = 'button';
-          chip.disabled = Boolean(node.isCurrent);
-          if (!node.isCurrent) {
-            chip.title = tr(`切换到历史窗口：${node.title}`, `Switch to hop: ${node.title}`);
-            chip.addEventListener('click', (e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              onOpenHop?.(node.cid);
-            });
-          }
-          hopsTrail.appendChild(chip);
+          hopsTrail.appendChild(
+            makeOwnEl('button', `agy-hlb-hop-chip${node.isCurrent ? ' is-current' : ''}`, label, {
+              disabled: Boolean(node.isCurrent),
+              ...(!node.isCurrent
+                ? {
+                    title: tr(`切换到历史窗口：${node.title}`, `Switch to hop: ${node.title}`),
+                    onClick: (e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onOpenHop?.(node.cid);
+                    },
+                  }
+                : {}),
+            })
+          );
         });
       }
 
       truthRow.hidden = !showTruth;
       if (showTruth) {
         if (wtTruth.branch) {
-          truthRow.appendChild(makeEl('span', 'agy-hlb-truth-chip', `⎇ ${wtTruth.branch}`));
+          truthRow.appendChild(makeOwnEl('span', 'agy-hlb-truth-chip', `⎇ ${wtTruth.branch}`));
         } else if (wtTruth.branchStatus === 'unknown') {
-          truthRow.appendChild(makeEl('span', 'agy-hlb-truth-chip is-unknown', tr('分支未知', 'branch unknown')));
+          truthRow.appendChild(makeOwnEl('span', 'agy-hlb-truth-chip is-unknown', tr('分支未知', 'branch unknown')));
         }
         if (wtTruth.topLevel) {
           const wtName = wtTruth.topLevel.split(/[\\/]/).filter(Boolean).pop();
           if (wtName) {
-            const wtChip = makeEl('span', 'agy-hlb-truth-chip', wtTruth.isWorktree ? `WT: ${wtName}` : wtName);
-            wtChip.title = wtTruth.topLevel;
-            truthRow.appendChild(wtChip);
+            truthRow.appendChild(
+              makeOwnEl('span', 'agy-hlb-truth-chip', wtTruth.isWorktree ? `WT: ${wtName}` : wtName, {
+                title: wtTruth.topLevel,
+              })
+            );
           }
         }
         if (wtTruth.headSha) {
-          truthRow.appendChild(makeEl('span', 'agy-hlb-truth-chip', wtTruth.headSha));
+          truthRow.appendChild(makeOwnEl('span', 'agy-hlb-truth-chip', wtTruth.headSha));
         }
         if (wtTruth.dirtyStatus === 'unknown') {
-          truthRow.appendChild(makeEl('span', 'agy-hlb-truth-chip is-unknown', tr('状态未知', 'unknown')));
+          truthRow.appendChild(makeOwnEl('span', 'agy-hlb-truth-chip is-unknown', tr('状态未知', 'unknown')));
         } else if (typeof wtTruth.dirtyCount === 'number') {
           const dirtyTxt =
             wtTruth.dirtyCount === 0
               ? tr('工作树干净', 'clean')
               : tr(`${wtTruth.dirtyCount} 项未提交`, `${wtTruth.dirtyCount} dirty`);
-          truthRow.appendChild(makeEl('span', `agy-hlb-truth-chip${wtTruth.dirtyCount > 0 ? ' is-dirty' : ''}`, dirtyTxt));
+          truthRow.appendChild(makeOwnEl('span', `agy-hlb-truth-chip${wtTruth.dirtyCount > 0 ? ' is-dirty' : ''}`, dirtyTxt));
         }
       }
     } else {
@@ -706,16 +673,9 @@ export function createLineageCharterCardView({
     }
   }
 
-  function isEditingActiveInput() {
-    if (typeof document === 'undefined') return false;
-    const act = document.activeElement;
-    return Boolean(act && drawerEl.contains(act) && act.matches?.('input, textarea, select'));
-  }
-
   return {
     el: drawerEl,
     render,
-    isEditingActiveInput,
   };
 }
 
@@ -724,20 +684,19 @@ export function appendCharterPreviewToHandoffCard(cardEl, { charterSummary, isZh
   const tr = (zh, en) => (isZh ? zh : en);
   const counts = getHardFactCounts(charterSummary);
   const receipt = normalizeEscortReceipt(charterSummary.latestReceipt || null);
-  const box = makeEl('div', 'agy-am-charter-preview');
+  const box = makeOwnEl('div', 'agy-am-charter-preview');
 
-  const top = makeEl('div', 'agy-am-cp-top');
-  top.appendChild(makeEl('span', 'agy-am-cp-title', tr('已验证硬事实', 'Verified Hard Facts')));
-  const inspectBtn = makeEl('button', 'agy-am-cp-btn', tr('查看详情', 'Inspect'));
-  inspectBtn.type = 'button';
-  inspectBtn.setAttribute('data-agy-auto-action', 'handoff-inspect-charter');
-  top.appendChild(inspectBtn);
+  const top = makeOwnEl('div', 'agy-am-cp-top');
+  top.append(
+    makeOwnEl('span', 'agy-am-cp-title', tr('已验证硬事实', 'Verified Hard Facts')),
+    makeOwnEl('button', 'agy-am-cp-btn', tr('查看详情', 'Inspect'), {
+      'data-agy-auto-action': 'handoff-inspect-charter',
+    })
+  );
   box.appendChild(top);
 
   if (charterSummary.rootGoal) {
-    const goalEl = makeEl('div', 'agy-am-cp-goal', charterSummary.rootGoal);
-    goalEl.title = charterSummary.rootGoal;
-    box.appendChild(goalEl);
+    box.appendChild(makeOwnEl('div', 'agy-am-cp-goal', charterSummary.rootGoal, { title: charterSummary.rootGoal }));
   }
 
   const statParts = [];
@@ -754,7 +713,7 @@ export function appendCharterPreviewToHandoffCard(cardEl, { charterSummary, isZh
     statParts.push(formatEscortReceiptChip(receipt, isZh));
   }
   if (statParts.length > 0) {
-    box.appendChild(makeEl('div', 'agy-am-cp-stats', statParts.join(' · ')));
+    box.appendChild(makeOwnEl('div', 'agy-am-cp-stats', statParts.join(' · ')));
   }
 
   cardEl.appendChild(box);

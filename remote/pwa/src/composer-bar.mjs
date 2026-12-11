@@ -3,9 +3,16 @@
  * Live Speed Pill, Auto-Growing Composer & Client-Side Image Attachment Compression).
  * Strict invariant: NEVER use unsafe HTML injection APIs; build DOM with createElement / createElementNS + textContent only.
  */
-import { appendNodes, clearNode, createSvgIcon, el } from './ui-helpers.mjs';
+import { appendNodes, clearNode, createSvgIcon, el, svgEl } from './ui-helpers.mjs';
+import {
+  UPDATE_STEPS_TOOL_RE,
+  buildStepPlanSummary,
+  getChecklistStatusIcon,
+  isNonEmptyToolArgs,
+  parseChecklistSteps,
+  unwrapNestedString,
+} from '../../shared/step-normalize.mjs';
 
-const SVG_NS = 'http://www.w3.org/2000/svg';
 const RING_RADIUS = 7;
 const RING_CIRC = 2 * Math.PI * RING_RADIUS;
 const MAX_IMAGE_DIM = 1600;
@@ -40,6 +47,17 @@ function encodeCanvasDataUrl(canvas, mime, quality) {
   }
 }
 
+function makeImageRecord(name, parts) {
+  return {
+    id: `img-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
+    name,
+    mimeType: parts.mimeType,
+    dataBase64: parts.dataBase64,
+    previewUrl: `data:${parts.mimeType};base64,${parts.dataBase64}`,
+    sizeBytes: Math.floor((parts.dataBase64.length * 3) / 4),
+  };
+}
+
 export async function compressImageFile(file) {
   if (!file || typeof file !== 'object') {
     throw new Error('invalid_image_file');
@@ -61,14 +79,7 @@ export async function compressImageFile(file) {
     if (parsed.dataBase64.length > MAX_B64_CHARS) {
       throw new Error('image_too_large');
     }
-    return {
-      id: `img-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
-      name: safeName,
-      mimeType: parsed.mimeType,
-      dataBase64: parsed.dataBase64,
-      previewUrl: `data:${parsed.mimeType};base64,${parsed.dataBase64}`,
-      sizeBytes: Math.floor((parsed.dataBase64.length * 3) / 4),
-    };
+    return makeImageRecord(safeName, parsed);
   }
 
   const bitmap = await createImageBitmap(file);
@@ -106,14 +117,7 @@ export async function compressImageFile(file) {
     if (!finalParts || finalParts.dataBase64.length > MAX_B64_CHARS) {
       throw new Error('image_too_large');
     }
-    return {
-      id: `img-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
-      name: safeName,
-      mimeType: finalParts.mimeType,
-      dataBase64: finalParts.dataBase64,
-      previewUrl: `data:${finalParts.mimeType};base64,${finalParts.dataBase64}`,
-      sizeBytes: Math.floor((finalParts.dataBase64.length * 3) / 4),
-    };
+    return makeImageRecord(safeName, finalParts);
   } finally {
     bitmap.close?.();
   }
@@ -137,37 +141,25 @@ export function autoResizeTextarea(textarea) {
 export function createSvgContextRing(pct, tone = 'ok') {
   const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
   const offset = RING_CIRC * (1 - clamped / 100);
-  const svg = document.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('class', 'rc-ctx-ring');
-  svg.setAttribute('data-tone', tone);
-  svg.setAttribute('width', '16');
-  svg.setAttribute('height', '16');
-  svg.setAttribute('viewBox', '0 0 20 20');
-  svg.setAttribute('aria-hidden', 'true');
-
-  const track = document.createElementNS(SVG_NS, 'circle');
-  track.setAttribute('cx', '10');
-  track.setAttribute('cy', '10');
-  track.setAttribute('r', String(RING_RADIUS));
-  track.setAttribute('fill', 'none');
-  track.setAttribute('stroke', 'currentColor');
-  track.setAttribute('stroke-opacity', '0.2');
-  track.setAttribute('stroke-width', '2.5');
-
-  const fill = document.createElementNS(SVG_NS, 'circle');
-  fill.setAttribute('cx', '10');
-  fill.setAttribute('cy', '10');
-  fill.setAttribute('r', String(RING_RADIUS));
-  fill.setAttribute('fill', 'none');
-  fill.setAttribute('stroke', 'currentColor');
-  fill.setAttribute('stroke-width', '2.5');
-  fill.setAttribute('stroke-linecap', 'round');
-  fill.setAttribute('stroke-dasharray', RING_CIRC.toFixed(2));
-  fill.setAttribute('stroke-dashoffset', offset.toFixed(2));
-  fill.setAttribute('transform', 'rotate(-90 10 10)');
-
-  svg.appendChild(track);
-  svg.appendChild(fill);
+  const ringBase = { cx: 10, cy: 10, r: RING_RADIUS, fill: 'none', stroke: 'currentColor', 'stroke-width': 2.5 };
+  const svg = svgEl('svg', {
+    class: 'rc-ctx-ring',
+    'data-tone': tone,
+    width: 16,
+    height: 16,
+    viewBox: '0 0 20 20',
+    'aria-hidden': 'true',
+  });
+  svg.appendChild(svgEl('circle', { ...ringBase, 'stroke-opacity': 0.2 }));
+  svg.appendChild(
+    svgEl('circle', {
+      ...ringBase,
+      'stroke-linecap': 'round',
+      'stroke-dasharray': RING_CIRC.toFixed(2),
+      'stroke-dashoffset': offset.toFixed(2),
+      transform: 'rotate(-90 10 10)',
+    })
+  );
   return svg;
 }
 
@@ -324,52 +316,12 @@ function isFamilyHiddenByPrefs(fam, studioPrefs) {
   return false;
 }
 
-function createOrchestratorPrismSvg() {
-  const svg = document.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('class', 'rc-model-orch-icon');
-  svg.setAttribute('width', '13');
-  svg.setAttribute('height', '13');
-  svg.setAttribute('viewBox', '0 0 16 16');
-  svg.setAttribute('fill', 'none');
-  svg.setAttribute('aria-hidden', 'true');
+const createOrchestratorPrismSvg = () => createSvgIcon('orchPrism', { size: 13, className: 'rc-model-orch-icon' });
+const createChevronDownSvg = () => createSvgIcon('chevronDown', { size: 12, className: 'rc-model-caret-svg' });
 
-  const outer = document.createElementNS(SVG_NS, 'polygon');
-  outer.setAttribute('points', '8,1.5 14,8 8,14.5 2,8');
-  outer.setAttribute('stroke', 'currentColor');
-  outer.setAttribute('stroke-width', '1.4');
-  outer.setAttribute('stroke-linejoin', 'round');
-  outer.setAttribute('fill', 'currentColor');
-  outer.setAttribute('fill-opacity', '0.16');
-
-  const core = document.createElementNS(SVG_NS, 'circle');
-  core.setAttribute('cx', '8');
-  core.setAttribute('cy', '8');
-  core.setAttribute('r', '2.1');
-  core.setAttribute('fill', 'currentColor');
-
-  svg.appendChild(outer);
-  svg.appendChild(core);
-  return svg;
-}
-
-function createChevronDownSvg() {
-  const svg = document.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('class', 'rc-model-caret-svg');
-  svg.setAttribute('width', '12');
-  svg.setAttribute('height', '12');
-  svg.setAttribute('viewBox', '0 0 16 16');
-  svg.setAttribute('fill', 'none');
-  svg.setAttribute('aria-hidden', 'true');
-
-  const pathEl = document.createElementNS(SVG_NS, 'path');
-  pathEl.setAttribute('d', 'M4.2 6.2L8 10l3.8-3.8');
-  pathEl.setAttribute('stroke', 'currentColor');
-  pathEl.setAttribute('stroke-width', '1.6');
-  pathEl.setAttribute('stroke-linecap', 'round');
-  pathEl.setAttribute('stroke-linejoin', 'round');
-
-  svg.appendChild(pathEl);
-  return svg;
+function formatCodexLabel(quota) {
+  const plan = typeof quota?.codexPlanType === 'string' ? quota.codexPlanType.trim() : '';
+  return plan ? `GPT (${plan.charAt(0).toUpperCase()}${plan.slice(1).toLowerCase()})` : 'GPT (Codex)';
 }
 
 function findCurrentFamilyInCatalog(catalog, selected) {
@@ -655,89 +607,27 @@ function renderContextPopoverPanel(
   );
 
   const kvRows = [];
+  const pushKv = (k, v) =>
+    kvRows.push(el('div', { className: 'rc-ctx-pop-kv' }, el('span', { className: 'rc-ctx-pop-k', text: k }), el('span', { className: 'rc-ctx-pop-v', text: v })));
   if (hasMetrics) {
-    kvRows.push(
-      el(
-        'div',
-        { className: 'rc-ctx-pop-kv' },
-        el('span', { className: 'rc-ctx-pop-k', text: '本轮缓存命中' }),
-        el('span', { className: 'rc-ctx-pop-v', text: `${Number(metrics.lastCacheRate || 0).toFixed(1)}%` })
-      ),
-      el(
-        'div',
-        { className: 'rc-ctx-pop-kv' },
-        el('span', { className: 'rc-ctx-pop-k', text: '会话平均缓存' }),
-        el('span', { className: 'rc-ctx-pop-v', text: `${Number(metrics.sessionCacheRate || 0).toFixed(1)}%` })
-      )
-    );
+    pushKv('本轮缓存命中', `${Number(metrics.lastCacheRate || 0).toFixed(1)}%`);
+    pushKv('会话平均缓存', `${Number(metrics.sessionCacheRate || 0).toFixed(1)}%`);
     if (Number(metrics.turns || 0) > 0 || Number(metrics.calls || 0) > 0) {
-      kvRows.push(
-        el(
-          'div',
-          { className: 'rc-ctx-pop-kv' },
-          el('span', { className: 'rc-ctx-pop-k', text: '累计调用' }),
-          el('span', { className: 'rc-ctx-pop-v', text: `${metrics.turns || 0} 轮 · ${metrics.calls || 0} 次` })
-        )
-      );
+      pushKv('累计调用', `${metrics.turns || 0} 轮 · ${metrics.calls || 0} 次`);
     }
     if (Number(metrics.ttft || 0) > 0) {
-      const durLabel = metrics.useStream ? '首字延迟 (TTFT)' : '响应等待 (Hold)';
-      kvRows.push(
-        el(
-          'div',
-          { className: 'rc-ctx-pop-kv' },
-          el('span', { className: 'rc-ctx-pop-k', text: durLabel }),
-          el('span', { className: 'rc-ctx-pop-v', text: `${Number(metrics.ttft).toFixed(1)}s` })
-        )
-      );
+      pushKv(metrics.useStream ? '首字延迟 (TTFT)' : '响应等待 (Hold)', `${Number(metrics.ttft).toFixed(1)}s`);
     }
   }
 
-  const gPool = formatQuotaShort(quota?.gemini);
-  const cPool = formatQuotaShort(quota?.claude);
-  const xPool = formatQuotaShort(quota?.codex);
-  const rawCodexPlan = typeof quota?.codexPlanType === 'string' ? quota.codexPlanType.trim() : '';
-  const codexLabel = rawCodexPlan
-    ? `GPT (${rawCodexPlan.charAt(0).toUpperCase()}${rawCodexPlan.slice(1).toLowerCase()})`
-    : 'GPT (Codex)';
-  if (gPool) {
-    const gParts = [];
-    if (gPool.h5Pct !== null) gParts.push(`5h ${gPool.h5Pct}%`);
-    if (gPool.wkPct !== null) gParts.push(`周 ${gPool.wkPct}%`);
-    kvRows.push(
-      el(
-        'div',
-        { className: 'rc-ctx-pop-kv' },
-        el('span', { className: 'rc-ctx-pop-k', text: 'Gemini 剩余限额' }),
-        el('span', { className: 'rc-ctx-pop-v', text: gParts.join(' · ') })
-      )
-    );
-  }
-  if (cPool) {
-    const cParts = [];
-    if (cPool.h5Pct !== null) cParts.push(`5h ${cPool.h5Pct}%`);
-    if (cPool.wkPct !== null) cParts.push(`周 ${cPool.wkPct}%`);
-    kvRows.push(
-      el(
-        'div',
-        { className: 'rc-ctx-pop-kv' },
-        el('span', { className: 'rc-ctx-pop-k', text: 'Claude 剩余限额' }),
-        el('span', { className: 'rc-ctx-pop-v', text: cParts.join(' · ') })
-      )
-    );
-  }
-  if (xPool) {
-    const xParts = [];
-    if (xPool.h5Pct !== null) xParts.push(`5h ${xPool.h5Pct}%`);
-    if (xPool.wkPct !== null) xParts.push(`周 ${xPool.wkPct}%`);
-    kvRows.push(
-      el(
-        'div',
-        { className: 'rc-ctx-pop-kv' },
-        el('span', { className: 'rc-ctx-pop-k', text: `${codexLabel} 剩余限额` }),
-        el('span', { className: 'rc-ctx-pop-v', text: xParts.join(' · ') })
-      )
-    );
+  for (const [label, pool] of [
+    ['Gemini', formatQuotaShort(quota?.gemini)],
+    ['Claude', formatQuotaShort(quota?.claude)],
+    [formatCodexLabel(quota), formatQuotaShort(quota?.codex)],
+  ]) {
+    if (!pool) continue;
+    const parts = [pool.h5Pct !== null ? `5h ${pool.h5Pct}%` : '', pool.wkPct !== null ? `周 ${pool.wkPct}%` : ''].filter(Boolean);
+    pushKv(`${label} 剩余限额`, parts.join(' · '));
   }
 
   let actionsSection = null;
@@ -1085,10 +975,7 @@ export function renderComposerFooterBar(
     : preferClaude
       ? claudeQuota || geminiQuota || codexQuota
       : geminiQuota || claudeQuota || codexQuota;
-  const rawCodexPlan = typeof quota?.codexPlanType === 'string' ? quota.codexPlanType.trim() : '';
-  const codexName = rawCodexPlan
-    ? `GPT (${rawCodexPlan.charAt(0).toUpperCase()}${rawCodexPlan.slice(1).toLowerCase()})`
-    : 'GPT (Codex)';
+  const codexName = formatCodexLabel(quota);
   const activePoolTag = activeQuota
     ? activeQuota === codexQuota
       ? 'GPT'
@@ -1136,60 +1023,6 @@ export function renderComposerFooterBar(
   appendNodes(footer, leftCluster, rightCluster);
 }
 
-function unwrapStepStr(val) {
-  if (typeof val !== 'string') return '';
-  let s = val.trim();
-  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
-    try {
-      const unq = JSON.parse(s);
-      if (typeof unq === 'string') s = unq.trim();
-    } catch {}
-  }
-  return s;
-}
-
-function parseArgsObj(raw) {
-  if (!raw) return null;
-  if (typeof raw === 'object' && !Array.isArray(raw)) return raw;
-  if (typeof raw !== 'string') return null;
-  const s = raw.trim();
-  if (!s) return null;
-  try {
-    const obj = JSON.parse(s);
-    return obj && typeof obj === 'object' ? obj : null;
-  } catch {
-    return null;
-  }
-}
-
-function hasNonEmptyArgs(raw) {
-  if (!raw) return false;
-  if (typeof raw === 'object') return Object.keys(raw).length > 0;
-  const s = String(raw).trim();
-  return Boolean(s && s !== '{}' && s !== 'null' && s !== '[]');
-}
-
-function buildStepPlanSummary(items) {
-  if (!Array.isArray(items) || items.length === 0) return null;
-  const done = items.filter((x) => x.status === 'done').length;
-  const inProgress = items.filter((x) => x.status === 'in_progress').length;
-  const failed = items.filter((x) => x.status === 'failed').length;
-  const skipped = items.filter((x) => x.status === 'skipped').length;
-  const activeItem = items.find((x) => x.status === 'in_progress') || items.find((x) => x.status === 'pending') || null;
-  const allDone = done + skipped === items.length && failed === 0;
-  return {
-    items,
-    done,
-    inProgress,
-    failed,
-    skipped,
-    total: items.length,
-    activeTitle: activeItem ? activeItem.title : '',
-    allDone,
-    signature: items.map((x) => `${x.status}:${x.title}`).join('|'),
-  };
-}
-
 export function extractLatestStepPlan(steps, fallbackPlan = null) {
   const list = Array.isArray(steps) ? steps : [];
   const planArgsById = new Map();
@@ -1198,7 +1031,7 @@ export function extractLatestStepPlan(steps, fallbackPlan = null) {
     const t = String(step.type || '');
     if (t !== 'PLANNER_RESPONSE' && t !== '15') continue;
     for (const tc of Array.isArray(step.toolCalls) ? step.toolCalls : []) {
-      if (tc?.id && hasNonEmptyArgs(tc.args)) planArgsById.set(String(tc.id), tc.args);
+      if (tc?.id && isNonEmptyToolArgs(tc.args)) planArgsById.set(String(tc.id), tc.args);
     }
   }
   let latest = null;
@@ -1215,27 +1048,9 @@ export function extractLatestStepPlan(steps, fallbackPlan = null) {
     }
     for (const tc of Array.isArray(step.toolCalls) ? step.toolCalls : []) {
       const name = String(tc?.name || tc?.toolName || '').trim();
-      if (!/^(?:.*:)?update_?steps$/i.test(name)) continue;
-      const rawArgs = hasNonEmptyArgs(tc?.args) ? tc.args : (tc?.id && planArgsById.get(String(tc.id))) || '';
-      const parsed = parseArgsObj(rawArgs);
-      if (!parsed) continue;
-      const rawSteps = parsed.steps ?? parsed.Steps;
-      let arr = Array.isArray(rawSteps) ? rawSteps : null;
-      if (!arr && typeof rawSteps === 'string') {
-        try {
-          const dec = JSON.parse(rawSteps);
-          if (Array.isArray(dec)) arr = dec;
-        } catch {}
-      }
-      if (!arr || arr.length === 0) continue;
-      const items = [];
-      for (const s of arr) {
-        if (!s || typeof s !== 'object') continue;
-        const title = unwrapStepStr(String(s.title || s.Title || s.description || s.text || '')).trim();
-        const status = unwrapStepStr(String(s.status || s.Status || 'pending')).toLowerCase();
-        if (title) items.push({ title, status });
-      }
-      const summary = buildStepPlanSummary(items);
+      if (!UPDATE_STEPS_TOOL_RE.test(name)) continue;
+      const rawArgs = isNonEmptyToolArgs(tc?.args) ? tc.args : (tc?.id && planArgsById.get(String(tc.id))) || '';
+      const summary = parseChecklistSteps(rawArgs);
       if (!summary) continue;
       latestPlanPos = si;
       latest = summary;
@@ -1243,9 +1058,7 @@ export function extractLatestStepPlan(steps, fallbackPlan = null) {
   }
   if (latest) {
     // Once a completed plan is superseded by a new user turn that has no new plan, hide the stale finished plan
-    if (latest.allDone && lastUserPos > latestPlanPos) {
-      return null;
-    }
+    if (latest.allDone && lastUserPos > latestPlanPos) return null;
     return latest;
   }
 
@@ -1254,18 +1067,15 @@ export function extractLatestStepPlan(steps, fallbackPlan = null) {
     const cleanItems = [];
     for (const s of fallbackPlan.items) {
       if (!s || typeof s !== 'object') continue;
-      const title = unwrapStepStr(String(s.title || '')).trim();
-      const status = unwrapStepStr(String(s.status || 'pending')).toLowerCase();
+      const title = unwrapNestedString(String(s.title || '')).trim();
+      const status = unwrapNestedString(String(s.status || 'pending')).toLowerCase();
       if (title) cleanItems.push({ title, status });
     }
     const summary = buildStepPlanSummary(cleanItems);
     if (!summary) return null;
     const planIdx = Number.isInteger(fallbackPlan.stepIdx) ? fallbackPlan.stepIdx : -1;
     const supersededByUser = Boolean(fallbackPlan.hasLaterUserTurn) || (planIdx >= 0 && maxUserIdx > planIdx);
-    if (summary.allDone && supersededByUser) {
-      return null;
-    }
-    return summary;
+    return summary.allDone && supersededByUser ? null : summary;
   }
   return null;
 }
@@ -1359,28 +1169,18 @@ export function renderStepPlanBar(container, { plan = null, expanded = false, on
   container.appendChild(headBtn);
 
   if (expanded) {
-    const listEl = el('div', { className: 'rc-step-plan-body' });
-    for (let i = 0; i < plan.items.length; i += 1) {
-      const item = plan.items[i];
-      const icon =
-        item.status === 'done'
-          ? '✓'
-          : item.status === 'in_progress'
-            ? '●'
-            : item.status === 'failed'
-              ? '✕'
-              : item.status === 'skipped'
-                ? '–'
-                : '○';
-      listEl.appendChild(
+    const listEl = el(
+      'div',
+      { className: 'rc-step-plan-body' },
+      ...plan.items.map((item) =>
         el(
           'div',
           { className: 'rc-step-plan-item', 'data-status': item.status },
-          el('span', { className: 'rc-step-plan-icon', text: icon }),
+          el('span', { className: 'rc-step-plan-icon', text: getChecklistStatusIcon(item.status) }),
           el('span', { className: 'rc-step-plan-text', text: item.title })
         )
-      );
-    }
+      )
+    );
     container.appendChild(listEl);
   }
 }

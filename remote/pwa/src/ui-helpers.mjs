@@ -47,6 +47,14 @@ export function clampPaneWidth(
 }
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
+export function svgEl(tag, attrs = {}) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v !== undefined && v !== null && v !== '') node.setAttribute(k, String(v));
+  }
+  return node;
+}
+
 const ICON_SHAPES = {
   sidebar: [
     ['rect', { x: '2', y: '2.75', width: '12', height: '10.5', rx: '2' }],
@@ -112,31 +120,65 @@ const ICON_SHAPES = {
   back: [
     ['polyline', { points: '10.25 3.25 5.25 8 10.25 12.75', 'stroke-width': '2.1' }],
   ],
+  orchPrism: [
+    ['polygon', { points: '8,1.5 14,8 8,14.5 2,8', 'stroke-width': '1.4', fill: 'currentColor', 'fill-opacity': '0.16' }],
+    ['circle', { cx: '8', cy: '8', r: '2.1', fill: 'currentColor', stroke: 'none' }],
+  ],
+  chevronDown: [
+    ['path', { d: 'M4.2 6.2L8 10l3.8-3.8', 'stroke-width': '1.6' }],
+  ],
 };
 
-export function createSvgIcon(kind, { size = 15, className = 'rc-svg-icon' } = {}) {
+const SETTINGS_ICONS_24 = {
+  appearance: ['M4 6h16M4 12h16M4 18h16', [9, 6, 2], [15, 12, 2], [11, 18, 2]],
+  notifications: ['M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0'],
+  session: ['M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10zM9 12l2 2 4-4'],
+  native: ['M8.5 2h7A2.5 2.5 0 0 1 18 4.5v15a2.5 2.5 0 0 1-2.5 2.5h-7A2.5 2.5 0 0 1 6 19.5v-15A2.5 2.5 0 0 1 8.5 2zM12 18h.01'],
+  composerFooter: ['M5.5 4h13A2.5 2.5 0 0 1 21 6.5v11a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5v-11A2.5 2.5 0 0 1 5.5 4zM3 15h18M7 17.5h3M13 17.5h4'],
+  refresh: ['M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6'],
+  reconnect: ['M5 12.55a11 11 0 0 1 14.08 0M8.53 16.11a6 6 0 0 1 6.95 0', [12, 19.5, 1]],
+  overview: ['M4.5 3h4A1.5 1.5 0 0 1 10 4.5v6A1.5 1.5 0 0 1 8.5 12h-4A1.5 1.5 0 0 1 3 10.5v-6A1.5 1.5 0 0 1 4.5 3zM15.5 3h4A1.5 1.5 0 0 1 21 4.5v2A1.5 1.5 0 0 1 19.5 8h-4A1.5 1.5 0 0 1 14 6.5v-2A1.5 1.5 0 0 1 15.5 3zM15.5 12h4a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5h-4a1.5 1.5 0 0 1-1.5-1.5v-6a1.5 1.5 0 0 1 1.5-1.5zM4.5 16h4a1.5 1.5 0 0 1 1.5 1.5v2A1.5 1.5 0 0 1 8.5 21h-4A1.5 1.5 0 0 1 3 19.5v-2A1.5 1.5 0 0 1 4.5 16z'],
+  update: ['M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM8.5 11.5L12 8l3.5 3.5M12 16V8'],
+  unpair: ['M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9'],
+  back: ['M15 18l-6-6 6-6'],
+  next: ['M9 18l6-6-6-6'],
+};
+
+export function createSvgIcon(kind, { size = 15, className = 'rc-svg-icon', variant = '' } = {}) {
+  const isSettings = variant === 'settings';
+  const svg = svgEl('svg', {
+    class: className,
+    width: size,
+    height: size,
+    viewBox: isSettings ? '0 0 24 24' : '0 0 16 16',
+    fill: 'none',
+    stroke: 'currentColor',
+    'stroke-width': isSettings ? '1.85' : '1.45',
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+    'aria-hidden': 'true',
+  });
+  if (isSettings) {
+    const [d, ...dots] = SETTINGS_ICONS_24[kind] || SETTINGS_ICONS_24.next;
+    svg.appendChild(svgEl('path', { d }));
+    for (const [cx, cy, r] of dots) svg.appendChild(svgEl('circle', { cx, cy, r, fill: 'currentColor' }));
+    return svg;
+  }
   const shapes = ICON_SHAPES[kind];
-  const svg = document.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('class', className);
-  svg.setAttribute('width', String(size));
-  svg.setAttribute('height', String(size));
-  svg.setAttribute('viewBox', '0 0 16 16');
-  svg.setAttribute('fill', 'none');
-  svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '1.45');
-  svg.setAttribute('stroke-linecap', 'round');
-  svg.setAttribute('stroke-linejoin', 'round');
-  svg.setAttribute('aria-hidden', 'true');
   if (shapes) {
-    for (const [tag, attrs] of shapes) {
-      const node = document.createElementNS(SVG_NS, tag);
-      for (const [k, v] of Object.entries(attrs)) {
-        node.setAttribute(k, v);
-      }
-      svg.appendChild(node);
-    }
+    for (const [tag, attrs] of shapes) svg.appendChild(svgEl(tag, attrs));
   }
   return svg;
+}
+
+export function formatBytes(bytes, { kbDecimals = 1 } = {}) {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return '0 B';
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  if (n >= 1024) {
+    return `${kbDecimals > 0 ? (n / 1024).toFixed(kbDecimals) : Math.max(1, Math.round(n / 1024))} KB`;
+  }
+  return `${Math.round(n)} B`;
 }
 
 export function resolveLayoutMode(pref, viewportWidth = 1024) {
@@ -398,19 +440,25 @@ export function normalizeRunStatus(status) {
   return { label: s || '未知', tone: 'neutral' };
 }
 
+const UI_NUM_STEP_STATUS = {
+  1: ['QUEUED', 'neutral'],
+  2: ['RUNNING', 'info'],
+  3: ['DONE', 'ok'],
+  4: ['ERROR', 'danger'],
+  5: ['CLEARED', 'neutral'],
+  6: ['CANCELED', 'warn'],
+  7: ['ERROR', 'danger'],
+  8: ['WAITING', 'warn'],
+};
+const UI_STR_STEP_TONE = { DONE: 'ok', RUNNING: 'info', ERROR: 'danger' };
+
 export function normalizeStepStatus(status) {
-  if (status === 1) return { label: 'QUEUED', tone: 'neutral' };
-  if (status === 2) return { label: 'RUNNING', tone: 'info' };
-  if (status === 3) return { label: 'DONE', tone: 'ok' };
-  if (status === 4 || status === 7) return { label: 'ERROR', tone: 'danger' };
-  if (status === 5) return { label: 'CLEARED', tone: 'neutral' };
-  if (status === 6) return { label: 'CANCELED', tone: 'warn' };
-  if (status === 8) return { label: 'WAITING', tone: 'warn' };
+  if (typeof status === 'number' && Object.hasOwn(UI_NUM_STEP_STATUS, status)) {
+    const [label, tone] = UI_NUM_STEP_STATUS[status];
+    return { label, tone };
+  }
   const s = String(status || '').toUpperCase();
-  if (s === 'DONE') return { label: 'DONE', tone: 'ok' };
-  if (s === 'RUNNING') return { label: 'RUNNING', tone: 'info' };
-  if (s === 'ERROR') return { label: 'ERROR', tone: 'danger' };
-  return { label: s || 'STEP', tone: 'neutral' };
+  return { label: s || 'STEP', tone: Object.hasOwn(UI_STR_STEP_TONE, s) ? UI_STR_STEP_TONE[s] : 'neutral' };
 }
 
 export function reconcilePreservedOlderSteps(olderSteps, { nextMin = null, activeStepIndices = null } = {}) {
@@ -490,6 +538,13 @@ export function buildTimelineLoadingSkeleton(label = '正在加载会话') {
   );
 }
 
+const PRESET_BADGES = [
+  ['UNSPECIFIED (0)', 'warn'],
+  ['SAFE (1)', 'ok'],
+  ['REVIEW (2)', 'ok'],
+  ['TURBO (3)', 'danger'],
+];
+
 export function formatPresetBadge(preset) {
   if (typeof preset === 'boolean' || preset === null || preset === undefined) {
     return { label: 'Preset 未知', tone: 'warn' };
@@ -498,33 +553,24 @@ export function formatPresetBadge(preset) {
     return { label: 'Preset 未知', tone: 'warn' };
   }
   const n = Number(preset);
-  if (n === 3) return { label: 'TURBO (3)', tone: 'danger' };
-  if (n === 2) return { label: 'REVIEW (2)', tone: 'ok' };
-  if (n === 1) return { label: 'SAFE (1)', tone: 'ok' };
-  if (n === 0) return { label: 'UNSPECIFIED (0)', tone: 'warn' };
-  if (Number.isFinite(n)) return { label: `Preset ${n}`, tone: 'warn' };
-  return { label: 'Preset 未知', tone: 'warn' };
+  if (PRESET_BADGES[n]) return { label: PRESET_BADGES[n][0], tone: PRESET_BADGES[n][1] };
+  return { label: Number.isFinite(n) ? `Preset ${n}` : 'Preset 未知', tone: 'warn' };
 }
 
+const WS_STATUS_MAP = {
+  connected: ['已连接', 'ok'],
+  connecting: ['握手连接中', 'warn'],
+  reconnecting: ['重连中…', 'warn', true],
+  offline: ['网络已断开', 'warn', true],
+  auth_expired: ['登录态已过期', 'danger'],
+  revoked: ['设备已吊销', 'danger'],
+  error: ['连接异常', 'danger', true],
+};
+
 export function normalizeWsStatus(status, detail = '') {
-  switch (status) {
-    case 'connected':
-      return { label: '已连接', tone: 'ok' };
-    case 'connecting':
-      return { label: '握手连接中', tone: 'warn' };
-    case 'reconnecting':
-      return { label: detail || '重连中…', tone: 'warn' };
-    case 'offline':
-      return { label: detail || '网络已断开', tone: 'warn' };
-    case 'auth_expired':
-      return { label: '登录态已过期', tone: 'danger' };
-    case 'revoked':
-      return { label: '设备已吊销', tone: 'danger' };
-    case 'error':
-      return { label: detail || '连接异常', tone: 'danger' };
-    default:
-      return { label: '未连接', tone: 'neutral' };
-  }
+  const hit = Object.hasOwn(WS_STATUS_MAP, status) ? WS_STATUS_MAP[status] : null;
+  if (!hit) return { label: '未连接', tone: 'neutral' };
+  return { label: hit[2] ? detail || hit[0] : hit[0], tone: hit[1] };
 }
 
 export function shortFingerprint(fp) {

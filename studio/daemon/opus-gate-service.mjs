@@ -7,7 +7,6 @@
  */
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import {
   HOME,
@@ -17,6 +16,7 @@ import {
   readJsonOrFallback,
   writeAtomicUtf8,
 } from '../../core/daemon/env.mjs';
+import { DatabaseSync, withReadOnlyDb } from '../../core/shared/sqlite.mjs';
 import { checkOpusBudget } from './opus-budget.mjs';
 import { resolveCanonicalRpcAction } from '../shared/rpc-contract.mjs';
 import { auditTestDiffAntiCheat } from './test-anticheat.mjs';
@@ -26,12 +26,6 @@ import {
   loadStoredV4ItemsForBrief,
   selectDiffScopedV4Claims,
 } from './lineage-anchors-v4.mjs';
-
-let DatabaseSync = null;
-try {
-  const req = createRequire(import.meta.url);
-  ({ DatabaseSync } = req('node:sqlite'));
-} catch {}
 
 const subagentDbCache = new Map(); // dbPath -> boolean
 const MAX_SUBAGENT_DB_CACHE = 256;
@@ -51,17 +45,22 @@ export function isSubagentConversationFromDb(cid, opts = {}) {
   if (subagentDbCache.has(dbPath)) return subagentDbCache.get(dbPath);
   if (!fs.existsSync(dbPath)) return false;
 
-  let db = null;
   try {
-    db = new DatabaseSync(dbPath, { readOnly: true, timeout: 30 });
-    const row = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get();
-    if (!row?.data) return false;
-    const meta = parseProtoFields(row.data);
-    const parentVal = meta.get(5);
-    const rootVal = meta.get(6);
-    const parentId = parentVal instanceof Uint8Array ? Buffer.from(parentVal).toString('utf8').trim() : '';
-    const rootId = rootVal instanceof Uint8Array ? Buffer.from(rootVal).toString('utf8').trim() : '';
-    const isChild = Boolean(parentId || (rootId && rootId !== safeCid));
+    const isChild = withReadOnlyDb(
+      dbPath,
+      (db) => {
+        const row = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get();
+        if (!row?.data) return null;
+        const meta = parseProtoFields(row.data);
+        const parentVal = meta.get(5);
+        const rootVal = meta.get(6);
+        const parentId = parentVal instanceof Uint8Array ? Buffer.from(parentVal).toString('utf8').trim() : '';
+        const rootId = rootVal instanceof Uint8Array ? Buffer.from(rootVal).toString('utf8').trim() : '';
+        return Boolean(parentId || (rootId && rootId !== safeCid));
+      },
+      { timeoutMs: 30 }
+    );
+    if (isChild === null) return false;
     subagentDbCache.set(dbPath, isChild);
     if (subagentDbCache.size > MAX_SUBAGENT_DB_CACHE) {
       const oldest = subagentDbCache.keys().next().value;
@@ -70,10 +69,6 @@ export function isSubagentConversationFromDb(cid, opts = {}) {
     return isChild;
   } catch {
     return false;
-  } finally {
-    try {
-      db?.close();
-    } catch {}
   }
 }
 import {
@@ -118,15 +113,6 @@ const REQUIRED_PLUGIN_FILES = [
 const OPUS_GATE_PLUGIN_FILES = [...REQUIRED_PLUGIN_FILES, 'rules/AGENTS.md', 'skills/opus-gate/SKILL.md'];
 const EXECUTABLE_PLUGIN_FILES = new Set(['hooks/gate-check.mjs']);
 
-export const OPUS_GATE_ACTIONS = new Set([
-  'saveQuotaState',
-  'getOpusGateStatus',
-  'dismissOpusGateProposal',
-  'buildOpusHandoffBrief',
-  'buildBoostHandoffBrief',
-  'syncOpusGatePlugin',
-]);
-
 function clampPct(val) {
   if (val === null || val === undefined || val === '') return null;
   const n = Number(val);
@@ -170,7 +156,7 @@ function sanitizePathSafe(str) {
     .slice(0, 220);
 }
 
-export function sanitizeQuotaState(raw) {
+function sanitizeQuotaState(raw) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   return {
     schema: 1,
@@ -855,30 +841,13 @@ export async function buildBoostHandoffBrief(payload = {}, opts = {}) {
     const rootCid = resolveLineageRootFromStore(lineage, cid);
     for (const v4Doc of readLatestLineageV4Docs(stateDir, [cid, rootCid])) {
       if (!rootGoal) {
-        rootGoal = sanitizeInlineText(
-          v4Doc.derivedSummary?.goal ||
-            v4Doc.userGoalOverride ||
-            v4Doc.rootUserGoal ||
-            v4Doc.rootGoal ||
-            v4Doc.goal ||
-            v4Doc.cachedStatusPreview?.summary?.goal ||
-            '',
-          220
-        );
+        rootGoal = sanitizeInlineText(v4Doc.userGoalOverride || v4Doc.rootUserGoal || '', 220);
       }
-      if (guardrails.length === 0) {
-        const rawGuardrails =
-          Array.isArray(v4Doc.derivedSummary?.guardrails) && v4Doc.derivedSummary.guardrails.length > 0
-            ? v4Doc.derivedSummary.guardrails
-            : Array.isArray(v4Doc.guardrails) && v4Doc.guardrails.length > 0
-              ? v4Doc.guardrails
-              : Array.isArray(v4Doc.userGuardrails) && v4Doc.userGuardrails.length > 0
-                ? v4Doc.userGuardrails
-                : Array.isArray(v4Doc.v4Items)
-                  ? v4Doc.v4Items.filter((it) => it && it.kind === 'user_veto')
-                  : [];
-        guardrails = rawGuardrails
-          .map((g) => sanitizeInlineText(typeof g === 'string' ? g : g?.rule || g?.text || g?.statement || '', 120))
+      if (guardrails.length === 0 && Array.isArray(v4Doc.v4Items)) {
+        const dismissed = new Set(Array.isArray(v4Doc.dismissedIds) ? v4Doc.dismissedIds : []);
+        guardrails = v4Doc.v4Items
+          .filter((it) => it?.kind === 'user_veto' && (!it.id || !dismissed.has(it.id)))
+          .map((it) => sanitizeInlineText(it.statement || '', 120))
           .filter(Boolean)
           .slice(0, 3);
       }

@@ -2,30 +2,23 @@
  * AGY Studio Remote PWA — Sandboxed Read-Only Artifact & Git Diff Viewer Drawer
  * Strict invariant: NEVER use unsafe HTML injection APIs; build DOM with createElement + textContent only.
  */
-import { appendNodes, clearNode, copyTextWithFeedback, el, formatRelativeTime } from './ui-helpers.mjs';
+import { appendNodes, clearNode, copyTextWithFeedback, el, formatBytes, formatRelativeTime } from './ui-helpers.mjs';
 import { formatWriteError } from './mobile-enhancements.mjs';
 import { renderSafeMarkdown } from './timeline-view.mjs';
 
-function formatBytes(n) {
-  const v = Number(n || 0);
-  if (!Number.isFinite(v) || v <= 0) return '0 B';
-  if (v >= 1024 * 1024) return `${(v / (1024 * 1024)).toFixed(1)} MB`;
-  if (v >= 1024) return `${(v / 1024).toFixed(1)} KB`;
-  return `${Math.round(v)} B`;
-}
+const ARTIFACT_KIND_BADGES = {
+  plan: ['计划', 'info'],
+  walkthrough: ['总结', 'ok'],
+  task: ['清单', 'warn'],
+};
 
 function artifactKindBadge(kind) {
-  if (kind === 'plan') return { label: '计划', tone: 'info' };
-  if (kind === 'walkthrough') return { label: '总结', tone: 'ok' };
-  if (kind === 'task') return { label: '清单', tone: 'warn' };
-  return { label: '文档', tone: 'neutral' };
+  const [label, tone] = Object.hasOwn(ARTIFACT_KIND_BADGES, kind) ? ARTIFACT_KIND_BADGES[kind] : ['文档', 'neutral'];
+  return { label, tone };
 }
 
 function statusBadgeTone(status) {
-  if (status === 'A' || status === '?') return 'ok';
-  if (status === 'D') return 'danger';
-  if (status === 'R') return 'info';
-  return 'warn';
+  return status === 'A' || status === '?' ? 'ok' : status === 'D' ? 'danger' : status === 'R' ? 'info' : 'warn';
 }
 
 export function renderUnifiedDiffDom(diffText, { wrap = false } = {}) {
@@ -363,6 +356,30 @@ function renderGitTab(
     return body;
   }
 
+  const buildGitFileList = (files, onSelect) =>
+    el(
+      'div',
+      { className: 'rc-viewer-file-list' },
+      ...files.map((f) =>
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'rc-viewer-file-row',
+            disabled: Boolean(f.sensitive),
+            onClick: () => {
+              if (!f.sensitive) onSelect?.(f.path);
+            },
+          },
+          el('span', { className: 'rc-pill', 'data-tone': f.sensitive ? 'danger' : statusBadgeTone(f.status), text: f.status || 'M' }),
+          el('span', { className: 'rc-mono rc-viewer-file-path', text: f.path }),
+          f.sensitive
+            ? el('span', { className: 'rc-pill', 'data-tone': 'danger', text: '敏感已隐藏' })
+            : el('span', { className: 'rc-viewer-file-stat', text: `+${f.added || 0} -${f.deleted || 0}` })
+        )
+      )
+    );
+
   // If viewing files in a selected commit
   if (viewer.selectedCommit) {
     body.appendChild(
@@ -390,28 +407,7 @@ function renderGitTab(
       return body;
     }
     const cFiles = Array.isArray(viewer.commitFiles) ? viewer.commitFiles : [];
-    const listWrap = el('div', { className: 'rc-viewer-file-list' });
-    for (const f of cFiles) {
-      listWrap.appendChild(
-        el(
-          'button',
-          {
-            type: 'button',
-            className: 'rc-viewer-file-row',
-            disabled: Boolean(f.sensitive),
-            onClick: () => {
-              if (!f.sensitive) onSelectCommitFile?.(viewer.selectedCommit.hash, f.path);
-            },
-          },
-          el('span', { className: 'rc-pill', 'data-tone': f.sensitive ? 'danger' : statusBadgeTone(f.status), text: f.status || 'M' }),
-          el('span', { className: 'rc-mono rc-viewer-file-path', text: f.path }),
-          f.sensitive
-            ? el('span', { className: 'rc-pill', 'data-tone': 'danger', text: '敏感已隐藏' })
-            : el('span', { className: 'rc-viewer-file-stat', text: `+${f.added || 0} -${f.deleted || 0}` })
-        )
-      );
-    }
-    body.appendChild(listWrap);
+    body.appendChild(buildGitFileList(cFiles, (filePath) => onSelectCommitFile?.(viewer.selectedCommit.hash, filePath)));
     return body;
   }
 
@@ -421,28 +417,7 @@ function renderGitTab(
   if (dirty.length === 0) {
     body.appendChild(el('div', { className: 'rc-convo-meta', text: '当前工作区没有未提交的变更。' }));
   } else {
-    const dirtyList = el('div', { className: 'rc-viewer-file-list' });
-    for (const f of dirty) {
-      dirtyList.appendChild(
-        el(
-          'button',
-          {
-            type: 'button',
-            className: 'rc-viewer-file-row',
-            disabled: Boolean(f.sensitive),
-            onClick: () => {
-              if (!f.sensitive) onSelectDirtyFile?.(f.path);
-            },
-          },
-          el('span', { className: 'rc-pill', 'data-tone': f.sensitive ? 'danger' : statusBadgeTone(f.status), text: f.status || 'M' }),
-          el('span', { className: 'rc-mono rc-viewer-file-path', text: f.path }),
-          f.sensitive
-            ? el('span', { className: 'rc-pill', 'data-tone': 'danger', text: '敏感已隐藏' })
-            : el('span', { className: 'rc-viewer-file-stat', text: `+${f.added || 0} -${f.deleted || 0}` })
-        )
-      );
-    }
-    body.appendChild(dirtyList);
+    body.appendChild(buildGitFileList(dirty, onSelectDirtyFile));
   }
 
   // Recent commits
@@ -486,20 +461,27 @@ function fmtReceiptTokens(n) {
   return String(Math.round(v));
 }
 
+const RECEIPT_VERIFY_BADGES = {
+  passed: ['✓ 测试已通过', 'ok'],
+  failed: ['✕ 测试失败', 'danger'],
+  unverified_after_edit: ['⚠ 改后未复测', 'warn'],
+};
+const RECEIPT_REVIEW_BADGES = {
+  approved: ['审查通过', 'ok'],
+  audited: ['已审查', 'ok'],
+  pending: ['待审查', 'warn'],
+  revised: ['需修订', 'warn'],
+  hold: ['已拦截', 'danger'],
+};
+
 function receiptVerificationBadge(stateStr) {
-  if (stateStr === 'passed') return { label: '✓ 测试已通过', tone: 'ok' };
-  if (stateStr === 'failed') return { label: '✕ 测试失败', tone: 'danger' };
-  if (stateStr === 'unverified_after_edit') return { label: '⚠ 改后未复测', tone: 'warn' };
-  return { label: '○ 未运行测试', tone: 'neutral' };
+  const [label, tone] = Object.hasOwn(RECEIPT_VERIFY_BADGES, stateStr) ? RECEIPT_VERIFY_BADGES[stateStr] : ['○ 未运行测试', 'neutral'];
+  return { label, tone };
 }
 
 function receiptReviewBadge(status) {
-  if (status === 'approved') return { label: '审查通过', tone: 'ok' };
-  if (status === 'audited') return { label: '已审查', tone: 'ok' };
-  if (status === 'pending') return { label: '待审查', tone: 'warn' };
-  if (status === 'revised') return { label: '需修订', tone: 'warn' };
-  if (status === 'hold') return { label: '已拦截', tone: 'danger' };
-  return { label: '无印章', tone: 'neutral' };
+  const [label, tone] = Object.hasOwn(RECEIPT_REVIEW_BADGES, status) ? RECEIPT_REVIEW_BADGES[status] : ['无印章', 'neutral'];
+  return { label, tone };
 }
 
 function buildFallbackReceiptMarkdown(r) {
@@ -627,40 +609,17 @@ function renderReceiptTab(viewer, { onRefreshReceipt }) {
     ? `${fmtReceiptTokens(r.cost.self?.totalTokens)} (${r.cost.self?.sessionCacheRate || 0}% cache)`
     : '—';
 
+  const mkKpi = (lbl, valNode) =>
+    el('div', { className: 'rc-receipt-kpi' }, el('span', { className: 'rc-receipt-kpi-lbl', text: lbl }), valNode);
+
   body.appendChild(
     el(
       'div',
       { className: 'rc-receipt-kpis' },
-      el(
-        'div',
-        { className: 'rc-receipt-kpi' },
-        el('span', { className: 'rc-receipt-kpi-lbl', text: '代码差异' }),
-        el('strong', {
-          className: 'rc-receipt-kpi-val',
-          text: `+${r.diffStat?.added || 0} / -${r.diffStat?.deleted || 0} (${r.diffStat?.filesChanged || 0})`,
-        })
-      ),
-      el(
-        'div',
-        { className: 'rc-receipt-kpi' },
-        el('span', { className: 'rc-receipt-kpi-lbl', text: '工作区' }),
-        el('strong', {
-          className: 'rc-receipt-kpi-val',
-          text: r.dirtyCount > 0 ? `${r.dirtyCount} 未提交 · ↑${r.ahead || 0}` : `干净 · ↑${r.ahead || 0} / ↓${r.behind || 0}`,
-        })
-      ),
-      el(
-        'div',
-        { className: 'rc-receipt-kpi' },
-        el('span', { className: 'rc-receipt-kpi-lbl', text: '审查印章' }),
-        el('span', { className: 'rc-pill', 'data-tone': rvBadge.tone, text: rvBadge.label })
-      ),
-      el(
-        'div',
-        { className: 'rc-receipt-kpi' },
-        el('span', { className: 'rc-receipt-kpi-lbl', text: 'Token 开销' }),
-        el('strong', { className: 'rc-receipt-kpi-val', text: costText })
-      )
+      mkKpi('代码差异', el('strong', { className: 'rc-receipt-kpi-val', text: `+${r.diffStat?.added || 0} / -${r.diffStat?.deleted || 0} (${r.diffStat?.filesChanged || 0})` })),
+      mkKpi('工作区', el('strong', { className: 'rc-receipt-kpi-val', text: r.dirtyCount > 0 ? `${r.dirtyCount} 未提交 · ↑${r.ahead || 0}` : `干净 · ↑${r.ahead || 0} / ↓${r.behind || 0}` })),
+      mkKpi('审查印章', el('span', { className: 'rc-pill', 'data-tone': rvBadge.tone, text: rvBadge.label })),
+      mkKpi('Token 开销', el('strong', { className: 'rc-receipt-kpi-val', text: costText }))
     )
   );
 
@@ -983,28 +942,40 @@ export function createViewerController({
     onLeaveModal?.();
   }
 
-  async function loadArtifactDoc(cascadeId, fileName) {
-    const wsClient = getWsClient?.();
-    if (!wsClient || !cascadeId || !fileName) return;
+  async function runViewerLoad(loadKey, errKey, fetcher, onSuccess, onError = null) {
     const seq = ++reqSeq;
-    state.viewer.activeArtifactName = fileName;
-    state.viewer.activeArtifactDoc = null;
-    state.viewer.artifactReadLoading = true;
-    state.viewer.artifactReadError = '';
+    state.viewer[loadKey] = true;
+    state.viewer[errKey] = '';
     render();
     try {
-      const doc = await wsClient.readArtifact(cascadeId, fileName);
+      const res = await fetcher();
       if (seq !== reqSeq || !state.viewer.open) return;
-      state.viewer.activeArtifactDoc = doc;
+      onSuccess(res);
     } catch (err) {
       if (seq !== reqSeq || !state.viewer.open) return;
-      state.viewer.artifactReadError = formatWriteError(err);
+      onError?.();
+      state.viewer[errKey] = formatWriteError(err);
     } finally {
       if (seq === reqSeq) {
-        state.viewer.artifactReadLoading = false;
+        state.viewer[loadKey] = false;
         render();
       }
     }
+  }
+
+  async function loadArtifactDoc(cascadeId, fileName) {
+    const wsClient = getWsClient?.();
+    if (!wsClient || !cascadeId || !fileName) return;
+    state.viewer.activeArtifactName = fileName;
+    state.viewer.activeArtifactDoc = null;
+    await runViewerLoad(
+      'artifactReadLoading',
+      'artifactReadError',
+      () => wsClient.readArtifact(cascadeId, fileName),
+      (doc) => {
+        state.viewer.activeArtifactDoc = doc;
+      }
+    );
   }
 
   async function loadArtifacts(cascadeId, targetFileName = '') {
@@ -1033,9 +1004,7 @@ export function createViewerController({
         list[0]?.name ||
         '';
       render();
-      if (pick) {
-        loadArtifactDoc(cascadeId, pick);
-      }
+      if (pick) loadArtifactDoc(cascadeId, pick);
     } catch (err) {
       if (seq !== reqSeq || !state.viewer.open) return;
       state.viewer.artifactsLoading = false;
@@ -1044,21 +1013,21 @@ export function createViewerController({
     }
   }
 
-  function resolveGitScope(opts = {}) {
-    return resolveGitScopeFromState(state, opts);
-  }
+  const resolveGitScope = (opts = {}) => resolveGitScopeFromState(state, opts);
 
   async function loadGitStatus({ projectId = '', cascadeId = '' } = {}) {
     const wsClient = getWsClient?.();
     const scope = resolveGitScope({ projectId, cascadeId });
-    state.viewer.projectId = scope.projectId;
-    state.viewer.cascadeId = scope.cascadeId;
-    state.viewer.selectedCommit = null;
-    state.viewer.commitFiles = [];
-    state.viewer.commitFilesError = '';
-    state.viewer.diffTarget = null;
-    state.viewer.diffResult = null;
-    state.viewer.diffError = '';
+    Object.assign(state.viewer, {
+      projectId: scope.projectId,
+      cascadeId: scope.cascadeId,
+      selectedCommit: null,
+      commitFiles: [],
+      commitFilesError: '',
+      diffTarget: null,
+      diffResult: null,
+      diffError: '',
+    });
     const hasOverviewProjects = Array.isArray(state.studioOverview?.projects) && state.studioOverview.projects.length > 0;
     if (!wsClient || (!scope.projectId && !scope.cascadeId) || (!scope.projectId && !scope.hasWorktreeMeta && hasOverviewProjects)) {
       state.viewer.gitStatus = null;
@@ -1067,75 +1036,50 @@ export function createViewerController({
       render();
       return;
     }
-    const seq = ++reqSeq;
-    state.viewer.gitLoading = true;
-    state.viewer.gitError = '';
-    render();
-    try {
-      const res = await wsClient.fetchProjectGitStatus(scope);
-      if (seq !== reqSeq || !state.viewer.open) return;
-      state.viewer.gitStatus = res;
-      if (res?.projectId) state.viewer.projectId = res.projectId;
-    } catch (err) {
-      if (seq !== reqSeq || !state.viewer.open) return;
-      state.viewer.gitStatus = null;
-      state.viewer.gitError = formatWriteError(err);
-    } finally {
-      if (seq === reqSeq) {
-        state.viewer.gitLoading = false;
-        render();
+    await runViewerLoad(
+      'gitLoading',
+      'gitError',
+      () => wsClient.fetchProjectGitStatus(scope),
+      (res) => {
+        state.viewer.gitStatus = res;
+        if (res?.projectId) state.viewer.projectId = res.projectId;
+      },
+      () => {
+        state.viewer.gitStatus = null;
       }
-    }
+    );
   }
 
   async function loadCommitFiles(commit) {
     const wsClient = getWsClient?.();
     if (!wsClient || !commit?.hash) return;
     const scope = resolveGitScope();
-    const seq = ++reqSeq;
     state.viewer.selectedCommit = commit;
     state.viewer.commitFiles = [];
-    state.viewer.commitFilesLoading = true;
-    state.viewer.commitFilesError = '';
-    render();
-    try {
-      const res = await wsClient.fetchProjectGitDiff({ ...scope, commitHash: commit.hash });
-      if (seq !== reqSeq || !state.viewer.open) return;
-      state.viewer.commitFiles = Array.isArray(res?.files) ? res.files : [];
-    } catch (err) {
-      if (seq !== reqSeq || !state.viewer.open) return;
-      state.viewer.commitFilesError = formatWriteError(err);
-    } finally {
-      if (seq === reqSeq) {
-        state.viewer.commitFilesLoading = false;
-        render();
+    await runViewerLoad(
+      'commitFilesLoading',
+      'commitFilesError',
+      () => wsClient.fetchProjectGitDiff({ ...scope, commitHash: commit.hash }),
+      (res) => {
+        state.viewer.commitFiles = Array.isArray(res?.files) ? res.files : [];
       }
-    }
+    );
   }
 
   async function loadGitDiff({ filePath = '', commitHash = '' } = {}) {
     const wsClient = getWsClient?.();
     if (!wsClient || !filePath) return;
     const scope = resolveGitScope();
-    const seq = ++reqSeq;
     state.viewer.diffTarget = { filePath, commitHash };
     state.viewer.diffResult = null;
-    state.viewer.diffLoading = true;
-    state.viewer.diffError = '';
-    render();
-    try {
-      const res = await wsClient.fetchProjectGitDiff({ ...scope, filePath, commitHash });
-      if (seq !== reqSeq || !state.viewer.open) return;
-      state.viewer.diffResult = res;
-    } catch (err) {
-      if (seq !== reqSeq || !state.viewer.open) return;
-      state.viewer.diffError = formatWriteError(err);
-    } finally {
-      if (seq === reqSeq) {
-        state.viewer.diffLoading = false;
-        render();
+    await runViewerLoad(
+      'diffLoading',
+      'diffError',
+      () => wsClient.fetchProjectGitDiff({ ...scope, filePath, commitHash }),
+      (res) => {
+        state.viewer.diffResult = res;
       }
-    }
+    );
   }
 
   async function loadReceipt(cascadeId = '') {
@@ -1148,58 +1092,45 @@ export function createViewerController({
       render();
       return;
     }
-    const seq = ++reqSeq;
     state.viewer.cascadeId = cid;
-    state.viewer.receiptLoading = true;
-    state.viewer.receiptError = '';
-    render();
-    try {
-      const scope = resolveGitScope({ cascadeId: cid });
-      const res = await wsClient.fetchReceipt(cid, {
-        projectId: scope.projectId || '',
-        lang: 'zh',
-      });
-      if (seq !== reqSeq || !state.viewer.open) return;
-      state.viewer.receipt = res;
-    } catch (err) {
-      if (seq !== reqSeq || !state.viewer.open) return;
-      state.viewer.receipt = null;
-      state.viewer.receiptError = formatWriteError(err);
-    } finally {
-      if (seq === reqSeq) {
-        state.viewer.receiptLoading = false;
-        render();
+    await runViewerLoad(
+      'receiptLoading',
+      'receiptError',
+      () => {
+        const scope = resolveGitScope({ cascadeId: cid });
+        return wsClient.fetchReceipt(cid, { projectId: scope.projectId || '', lang: 'zh' });
+      },
+      (res) => {
+        state.viewer.receipt = res;
+      },
+      () => {
+        state.viewer.receipt = null;
       }
-    }
+    );
+  }
+
+  function openViewerTab(tab, patch) {
+    const wasOpen = state.viewer.open;
+    Object.assign(state.viewer, { open: true, tab }, patch);
+    if (!wasOpen) onEnterModal?.();
   }
 
   function openArtifacts(cascadeId = '', fileName = '') {
     const cid = cascadeId || state.selectedId || '';
-    const wasOpen = state.viewer.open;
-    state.viewer.open = true;
-    state.viewer.tab = 'artifacts';
-    state.viewer.cascadeId = cid;
-    if (!wasOpen) onEnterModal?.();
+    openViewerTab('artifacts', { cascadeId: cid });
     loadArtifacts(cid, fileName);
   }
 
   function openGit({ projectId = '', cascadeId = '' } = {}) {
-    const wasOpen = state.viewer.open;
-    state.viewer.open = true;
-    state.viewer.tab = 'git';
-    state.viewer.projectId = projectId || '';
-    state.viewer.cascadeId = cascadeId || (projectId ? '' : state.selectedId || '');
-    if (!wasOpen) onEnterModal?.();
-    loadGitStatus({ projectId: state.viewer.projectId, cascadeId: state.viewer.cascadeId });
+    const pid = projectId || '';
+    const cid = cascadeId || (projectId ? '' : state.selectedId || '');
+    openViewerTab('git', { projectId: pid, cascadeId: cid });
+    loadGitStatus({ projectId: pid, cascadeId: cid });
   }
 
   function openReceipt(cascadeId = '') {
     const cid = cascadeId || state.selectedId || '';
-    const wasOpen = state.viewer.open;
-    state.viewer.open = true;
-    state.viewer.tab = 'receipt';
-    state.viewer.cascadeId = cid;
-    if (!wasOpen) onEnterModal?.();
+    openViewerTab('receipt', { cascadeId: cid });
     loadReceipt(cid);
   }
 

@@ -3285,15 +3285,11 @@ test('gate-check & buildBoostHandoffBrief resolve 2-hop byTo/byFrom lineage, v3 
         rootCid: hop0,
         phase: 'DISCUSS_PENDING',
         revision: 4,
-        userGoalOverride: 'User fallback goal',
-        derivedSummary: {
-          distillVersion: 3,
-          goal: 'Keep multi-hop lineage charter aligned across handoffs',
-          guardrails: [
-            { id: 'g1', rule: 'Never skip hermetic worktree tests' },
-            { id: 'g2', rule: 'Preserve zero-CoT privacy' },
-          ],
-        },
+        userGoalOverride: 'Keep multi-hop lineage charter aligned across handoffs',
+        v4Items: [
+          { id: 'v4:user_veto:1', kind: 'user_veto', statement: 'Never skip hermetic worktree tests' },
+          { id: 'v4:user_veto:2', kind: 'user_veto', statement: 'Preserve zero-CoT privacy' },
+        ],
       }),
       'utf8'
     );
@@ -3373,7 +3369,7 @@ test('gate-check & buildBoostHandoffBrief resolve 2-hop byTo/byFrom lineage, v3 
       {}
     );
 
-    // Restore 2-hop lineage and check buildBoostHandoffBrief reading v3 derivedSummary.goal + guardrails[].rule
+    // Restore 2-hop lineage and check buildBoostHandoffBrief reading pure-v4 userGoalOverride + v4Items(user_veto)
     fs.writeFileSync(
       path.join(dirs.stateDir, 'handoff-lineage.json'),
       JSON.stringify({
@@ -3411,15 +3407,15 @@ test('gate-check & buildBoostHandoffBrief resolve 2-hop byTo/byFrom lineage, v3 
     assert.match(briefRes.brief, /Never skip hermetic worktree tests/);
     assert.match(briefRes.brief, /Preserve zero-CoT privacy/);
 
-    // Also verify userGoalOverride + charter.guardrails[].rule fallback when derivedSummary absent (on hop0 itself)
+    // Also verify rootUserGoal fallback + v4Items(user_veto) on hop0 itself
     fs.writeFileSync(
       path.join(dirs.stateDir, 'lineage-v4', `${hop0}.json`),
       JSON.stringify({
         schema: 4,
         cid: hop0,
         rootCid: hop0,
-        userGoalOverride: 'User pinned v3 goal override',
-        guardrails: [{ hopCid: hop0, stepIdx: 1, rule: 'Stay inside sibling worktree' }],
+        rootUserGoal: 'User pinned v4 goal override',
+        v4Items: [{ id: 'v4:user_veto:3', kind: 'user_veto', statement: 'Stay inside sibling worktree' }],
       }),
       'utf8'
     );
@@ -3432,7 +3428,7 @@ test('gate-check & buildBoostHandoffBrief resolve 2-hop byTo/byFrom lineage, v3 
       { cascadeId: hop0 },
       { stateDir: dirs.stateDir, proposalsDir: dirs.proposalsDir, allowAnyDir: true }
     );
-    assert.match(rootBrief.brief, /User pinned v3 goal override/);
+    assert.match(rootBrief.brief, /User pinned v4 goal override/);
     assert.match(rootBrief.brief, /Stay inside sibling worktree/);
 
     // 2. CLI subprocess malformed JSON fail-open: PreToolUse emits {"decision":"allow"}, non-PreToolUse emits {}

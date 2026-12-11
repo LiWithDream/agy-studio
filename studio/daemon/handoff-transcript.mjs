@@ -61,7 +61,7 @@ export function unwrapHandoffUserRequestLines(rawContent) {
   return s.trim();
 }
 
-export function extractCleanHandoffUserRequest(rawContent) {
+function extractCleanHandoffUserRequest(rawContent) {
   return unwrapHandoffUserRequestLines(rawContent).replace(/\s+/g, ' ').trim();
 }
 

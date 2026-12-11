@@ -3,21 +3,17 @@
  * Inspects active steps (`WHERE status IN (1, 2, 8)`) only for `notFullyIdle` conversations
  * to classify `subagent`, `command` (`run_command`), `timer` (`schedule`), or `bg-wait`.
  */
-import { copyFileSync, existsSync, rmSync, statSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { homedir, tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import {
+  DatabaseSync as DefaultDatabaseSync,
+  inspectSqliteFiles,
+  withReadOnlyDb,
+} from '../../core/shared/sqlite.mjs';
 import { parseProtoFields } from './lib/proto-wire.mjs';
 import { extractToolCallFromStep } from '../../core/shared/auto-compact-core.mjs';
 
 export { extractToolCallFromStep };
-
-let DefaultDatabaseSync = null;
-try {
-  const req = createRequire(import.meta.url);
-  ({ DatabaseSync: DefaultDatabaseSync } = req('node:sqlite'));
-} catch {}
 
 const CONV_DIR = path.join(homedir(), '.gemini', 'antigravity', 'conversations');
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{8,128}$/;
@@ -45,74 +41,6 @@ function setBoundedCache(key, value) {
     if (oldest !== undefined) cache.delete(oldest);
   }
   cache.set(key, value);
-}
-
-function inspectDbFiles(dbPath) {
-  const st = statSync(dbPath, { throwIfNoEntry: false });
-  if (!st || !st.isFile()) return null;
-  const walSt = statSync(`${dbPath}-wal`, { throwIfNoEntry: false });
-  const shmSt = statSync(`${dbPath}-shm`, { throwIfNoEntry: false });
-  const hasActiveWal = Boolean((walSt && walSt.size > 0) || (shmSt && shmSt.size > 0));
-  const walStamp = walSt ? `:${walSt.size}:${Math.trunc(walSt.mtimeMs)}` : '';
-  const shmStamp = shmSt ? `:${shmSt.size}:${Math.trunc(shmSt.mtimeMs)}` : '';
-  return {
-    stamp: `${st.size}:${Math.trunc(st.mtimeMs)}${walStamp}${shmStamp}`,
-    hasActiveWal,
-  };
-}
-
-let uncTmpSeq = 0;
-
-function isUncPath(p) {
-  return typeof p === 'string' && p.startsWith('\\\\');
-}
-
-function withReadOnlyDb(dbPath, meta, fn, DbCtor) {
-  if (isUncPath(dbPath)) {
-    uncTmpSeq = (uncTmpSeq + 1) % 100000;
-    const tmpBase = path.join(tmpdir(), `ac-bg-unc-${process.pid}-${Date.now()}-${uncTmpSeq}.db`);
-    let tmpDb = null;
-    try {
-      copyFileSync(dbPath, tmpBase);
-      if (existsSync(`${dbPath}-wal`)) {
-        try { copyFileSync(`${dbPath}-wal`, `${tmpBase}-wal`); } catch {}
-      }
-      tmpDb = new DbCtor(tmpBase, { readOnly: true, timeout: 150 });
-      return fn(tmpDb);
-    } finally {
-      try { tmpDb?.close(); } catch {}
-      for (const sfx of ['', '-wal', '-shm']) {
-        try { rmSync(`${tmpBase}${sfx}`, { force: true }); } catch {}
-      }
-    }
-  }
-
-  const run = (useImmutable) => {
-    let db = null;
-    try {
-      let location = dbPath;
-      if (useImmutable) {
-        location = pathToFileURL(dbPath);
-        location.searchParams.set('immutable', '1');
-      }
-      db = new DbCtor(location, { readOnly: true, timeout: 150 });
-      if (!useImmutable) db.exec('PRAGMA busy_timeout = 150');
-      return fn(db);
-    } finally {
-      if (db) {
-        try {
-          db.close();
-        } catch {}
-      }
-    }
-  };
-
-  if (meta.hasActiveWal) return run(false);
-  try {
-    return run(true);
-  } catch {
-    return run(false);
-  }
 }
 
 function parsePbTimestampMs(buf) {
@@ -216,7 +144,7 @@ export function inspectConversationBgState(
   }
 
   const dbPath = path.join(conversationsDir, `${cid}.db`);
-  const meta = inspectDbFiles(dbPath);
+  const meta = inspectSqliteFiles(dbPath);
   if (!meta) {
     return { kind: 'bg-wait', detail: '', toolName: '', count: 0, tasks: [], degraded: true };
   }
@@ -230,7 +158,6 @@ export function inspectConversationBgState(
   try {
     const rows = withReadOnlyDb(
       dbPath,
-      meta,
       (db) => {
         const hasSteps = Boolean(
           db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'steps' LIMIT 1").get()
@@ -249,7 +176,7 @@ export function inspectConversationBgState(
           .prepare(`SELECT ${selectCols} FROM steps WHERE status IN (1, 2, 8) ORDER BY idx DESC LIMIT 24`)
           .all();
       },
-      DatabaseSyncImpl
+      { meta, tempCopyFallback: 'unc', DatabaseSyncImpl }
     );
 
     let best = null;

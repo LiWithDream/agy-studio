@@ -498,7 +498,10 @@ test('MagaKernel routes subagent-tab-conversation mutations to subagent+stream, 
       const msg = doc.createElement('div');
       msg.textContent = 'step update';
       subConv.appendChild(msg);
-      await new Promise((r) => setTimeout(r, 40));
+      const deadline = Date.now() + 300;
+      while (seenTopics.length === 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
       assert.ok(
         seenTopics.some((t) => t.includes('stream') && t.includes('subagent') && !t.includes('composer')),
         `Expected subagent+stream without composer, got: ${JSON.stringify(seenTopics)}`

@@ -5,6 +5,7 @@
  * and computes Topbar governance chip state (`#agy-conv-project-bar .ag-cpb-gov`).
  */
 import { desktopRpc } from '../../../../studio/shared/rpc-client.mjs';
+import { h } from '../../core/dom-svg.mjs';
 
 export function createProjectGovernanceUi(ctx) {
   const {
@@ -12,7 +13,6 @@ export function createProjectGovernanceUi(ctx) {
     rtState,
     pState,
     pHooks,
-    escapeHtml,
     showProjectsFloatingNotice,
     fetchProjectWorkspaceStatus,
   } = ctx;
@@ -34,132 +34,91 @@ export function createProjectGovernanceUi(ctx) {
     return L('观察记录', 'Observe');
   }
 
-  function buildModeSegHtml(activeMode, attrName, busy) {
+  function buildModeSeg(activeMode, attrName, busy) {
     const modes = [
       ['observe', L('观察', 'Observe')],
       ['protect-main', L('护主干', 'Protect Main')],
       ['worktree-only', L('工作树', 'Worktree')],
     ];
-    return `<div class="ag-pd-wt-policy-seg" role="radiogroup" aria-label="${escapeHtml(L('Git 工作流保护级别', 'Git Workflow tier'))}">
-      ${modes
-        .map(
-          ([m, lbl]) =>
-            `<button type="button" class="ag-pd-wt-policy-btn" role="radio" ${attrName}="${m}" aria-checked="${activeMode === m ? 'true' : 'false'}"${busy ? ' disabled' : ''}>${escapeHtml(lbl)}</button>`
+    return h(
+      'div',
+      { className: 'ag-pd-wt-policy-seg', role: 'radiogroup', 'aria-label': L('Git 工作流保护级别', 'Git Workflow tier') },
+      modes.map(([m, lbl]) =>
+        h('button', { type: 'button', className: 'ag-pd-wt-policy-btn', role: 'radio', [attrName]: m, 'aria-checked': activeMode === m ? 'true' : 'false', disabled: busy }, lbl)
+      )
+    );
+  }
+
+  function buildGateRow(label, gateKey, options, activeVal, busy) {
+    return h(
+      'div',
+      { className: 'ag-pd-wt-policy-row' },
+      h('span', { className: 'ag-pd-wt-policy-lbl' }, label),
+      h(
+        'div',
+        { className: 'ag-pd-wt-policy-seg', role: 'radiogroup', 'aria-label': label },
+        options.map(([val, txt]) =>
+          h('button', { type: 'button', className: 'ag-pd-wt-policy-btn', role: 'radio', 'data-ag-pd-gov-gate': gateKey, 'data-ag-pd-gov-val': val, 'aria-checked': activeVal === val ? 'true' : 'false', disabled: busy }, txt)
         )
-        .join('')}
-    </div>`;
+      )
+    );
   }
 
-  function buildGateRowHtml(label, gateKey, options, activeVal, busy) {
-    return `<div class="ag-pd-wt-policy-row">
-      <span class="ag-pd-wt-policy-lbl">${escapeHtml(label)}</span>
-      <div class="ag-pd-wt-policy-seg" role="radiogroup" aria-label="${escapeHtml(label)}">
-        ${options
-          .map(
-            ([val, txt]) =>
-              `<button type="button" class="ag-pd-wt-policy-btn" role="radio" data-ag-pd-gov-gate="${gateKey}" data-ag-pd-gov-val="${val}" aria-checked="${activeVal === val ? 'true' : 'false'}"${busy ? ' disabled' : ''}>${escapeHtml(txt)}</button>`
-          )
-          .join('')}
-      </div>
-    </div>`;
-  }
-
-  function buildCockpitGovernanceCardHtml({ project, wsStatus, hasLocalDir }) {
-    if (!hasLocalDir || !project?.dirPath) return '';
+  function buildCockpitGovernanceCard({ project, wsStatus, hasLocalDir }) {
+    if (!hasLocalDir || !project?.dirPath) return null;
     const wfPolicy = resolvePolicyBadge(project.dirPath, wsStatus);
-    if (!wfPolicy || wfPolicy.localGuardrailActive || wfPolicy.gitState === 'unknown') return '';
+    if (!wfPolicy || wfPolicy.localGuardrailActive || wfPolicy.gitState === 'unknown') return null;
 
     const effectiveWs = wsStatus || pState.projectsWorkspaceStatusMap?.[project.dirPath] || null;
-    const hasConfirmedGit = Boolean(
-      effectiveWs?.git || (Array.isArray(effectiveWs?.worktrees) && effectiveWs.worktrees.length > 0)
-    );
-
+    const hasConfirmedGit = Boolean(effectiveWs?.git || (Array.isArray(effectiveWs?.worktrees) && effectiveWs.worktrees.length > 0));
     const busy = Boolean(pState.pdWtBusyKey === project.dirPath || pState.pdGovInitBusyByProj?.[project.dirPath]);
-    const showNonGit =
-      wfPolicy.gitState === 'none' &&
-      !hasConfirmedGit &&
-      wfPolicy.source === 'default' &&
-      !isDismissed(project.dirPath, wfPolicy);
+    const showNonGit = wfPolicy.gitState === 'none' && !hasConfirmedGit && wfPolicy.source === 'default' && !isDismissed(project.dirPath, wfPolicy);
 
     if (showNonGit) {
       const initBusy = Boolean(pState.pdGovInitBusyByProj?.[project.dirPath]);
       const initMode = pState.pdGovInitModeByProj?.[project.dirPath] || wfPolicy.mode || 'observe';
       const initLbl = initBusy ? L('初始化中…', 'Initializing…') : L('初始化 Git', 'Init Git');
-      return `<div class="ag-pd-section ag-pd-gov-card" data-ag-pd-gov-card="true" data-kind="nogit">
-        <div class="ag-pd-sec-hdr">
-          <span class="ag-pd-sec-title">${L('协作与保护', 'Governance')}</span>
-          <span class="ag-pd-gov-pill" data-kind="nogit">${escapeHtml(L('未初始化 Git', 'No Git'))}</span>
-        </div>
-        <div class="ag-pd-wt-policy-row">
-          <span class="ag-pd-wt-policy-lbl">${escapeHtml(L('初始级别', 'Tier'))}</span>
-          ${buildModeSegHtml(initMode, 'data-ag-pd-gov-init-mode', busy)}
-        </div>
-        <div class="ag-pd-wt-nudge ag-pd-gov-nudge" data-kind="nogit">
-          <span class="ag-pd-wt-nudge-txt">${escapeHtml(L('当前目录尚未初始化 Git', 'Not a Git repository yet'))}</span>
-          <div class="ag-pd-wt-nudge-acts">
-            <button type="button" class="ag-pd-wt-nudge-btn is-strong" data-ag-pd-gov-init-git="true"${busy ? ' disabled' : ''}>${escapeHtml(initLbl)}</button>
-            <button type="button" class="ag-pd-wt-nudge-btn" data-ag-pd-gov-customize="true"${busy ? ' disabled' : ''}>${escapeHtml(L('对话定制', 'Customize'))}</button>
-            <button type="button" class="ag-pd-wt-nudge-close" data-ag-pd-gov-dismiss="true" aria-label="${escapeHtml(L('忽略提示', 'Dismiss'))}">×</button>
-          </div>
-        </div>
-      </div>`;
+      return h(
+        'div',
+        { className: 'ag-pd-section ag-pd-gov-card', 'data-ag-pd-gov-card': 'true', 'data-kind': 'nogit' },
+        h('div', { className: 'ag-pd-sec-hdr' }, h('span', { className: 'ag-pd-sec-title' }, L('协作与保护', 'Governance')), h('span', { className: 'ag-pd-gov-pill', 'data-kind': 'nogit' }, L('未初始化 Git', 'No Git'))),
+        h('div', { className: 'ag-pd-wt-policy-row' }, h('span', { className: 'ag-pd-wt-policy-lbl' }, L('初始级别', 'Tier')), buildModeSeg(initMode, 'data-ag-pd-gov-init-mode', busy)),
+        h(
+          'div',
+          { className: 'ag-pd-wt-nudge ag-pd-gov-nudge', 'data-kind': 'nogit' },
+          h('span', { className: 'ag-pd-wt-nudge-txt' }, L('当前目录尚未初始化 Git', 'Not a Git repository yet')),
+          h(
+            'div',
+            { className: 'ag-pd-wt-nudge-acts' },
+            h('button', { type: 'button', className: 'ag-pd-wt-nudge-btn is-strong', 'data-ag-pd-gov-init-git': 'true', disabled: busy }, initLbl),
+            h('button', { type: 'button', className: 'ag-pd-wt-nudge-btn', 'data-ag-pd-gov-customize': 'true', disabled: busy }, L('对话定制', 'Customize')),
+            h('button', { type: 'button', className: 'ag-pd-wt-nudge-close', 'data-ag-pd-gov-dismiss': 'true', 'aria-label': L('忽略提示', 'Dismiss') }, '×')
+          )
+        )
+      );
     }
 
     if (wfPolicy.gitState === 'ready' || hasConfirmedGit) {
       const curMode = wfPolicy.mode || 'observe';
       const gates = wfPolicy.gates && typeof wfPolicy.gates === 'object' ? wfPolicy.gates : {};
-      const reviewVal = gates.review || 'inherit';
-      const locksVal = gates.shellLocks || 'hook';
-      const remoteVal = gates.remoteKill || 'guarded';
-      return `<div class="ag-pd-section ag-pd-gov-card is-compact" data-ag-pd-gov-card="true" data-kind="policy">
-        <div class="ag-pd-sec-hdr">
-          <span class="ag-pd-sec-title">${L('协作与保护', 'Governance')}</span>
-          <span class="ag-pd-gov-pill" data-kind="policy">${escapeHtml(formatModeLabel(curMode))}</span>
-        </div>
-        <div class="ag-pd-wt-policy-row">
-          <span class="ag-pd-wt-policy-lbl">${escapeHtml(L('护栏级别', 'Mode'))}</span>
-          ${buildModeSegHtml(curMode, 'data-ag-pd-gov-mode', busy)}
-        </div>
-        ${buildGateRowHtml(
-          L('审查关卡', 'Review'),
-          'review',
-          [
-            ['inherit', L('全局', 'Global')],
-            ['off', L('关', 'Off')],
-            ['semi', L('半自动', 'Semi')],
-            ['auto', L('自动', 'Auto')],
-          ],
-          reviewVal,
-          busy
-        )}
-        ${buildGateRowHtml(
-          L('脚本锁', 'Locks'),
-          'shellLocks',
-          [
-            ['hook', L('Hook', 'Hook')],
-            ['launcher', L('启动器', 'Launcher')],
-          ],
-          locksVal,
-          busy
-        )}
-        ${buildGateRowHtml(
-          L('远端安全', 'Remote'),
-          'remoteKill',
-          [
-            ['guarded', L('共享护栏', 'Guarded')],
-            ['dedicated', L('独占自主', 'Dedicated')],
-          ],
-          remoteVal,
-          busy
-        )}
-        <div class="ag-pd-wt-policy-row">
-          <span class="ag-pd-wt-policy-lbl">${escapeHtml(L('交互定制', 'Interactive'))}</span>
-          <button type="button" class="ag-pd-wt-policy-custom" data-ag-pd-gov-customize="true"${busy ? ' disabled' : ''}>${escapeHtml(L('对话定制 (/grill-me)', 'Customize (/grill-me)'))}</button>
-        </div>
-      </div>`;
+      return h(
+        'div',
+        { className: 'ag-pd-section ag-pd-gov-card is-compact', 'data-ag-pd-gov-card': 'true', 'data-kind': 'policy' },
+        h('div', { className: 'ag-pd-sec-hdr' }, h('span', { className: 'ag-pd-sec-title' }, L('协作与保护', 'Governance')), h('span', { className: 'ag-pd-gov-pill', 'data-kind': 'policy' }, formatModeLabel(curMode))),
+        h('div', { className: 'ag-pd-wt-policy-row' }, h('span', { className: 'ag-pd-wt-policy-lbl' }, L('护栏级别', 'Mode')), buildModeSeg(curMode, 'data-ag-pd-gov-mode', busy)),
+        buildGateRow(L('审查关卡', 'Review'), 'review', [['inherit', L('全局', 'Global')], ['off', L('关', 'Off')], ['semi', L('半自动', 'Semi')], ['auto', L('自动', 'Auto')]], gates.review || 'inherit', busy),
+        buildGateRow(L('脚本锁', 'Locks'), 'shellLocks', [['hook', L('Hook', 'Hook')], ['launcher', L('启动器', 'Launcher')]], gates.shellLocks || 'hook', busy),
+        buildGateRow(L('远端安全', 'Remote'), 'remoteKill', [['guarded', L('共享护栏', 'Guarded')], ['dedicated', L('独占自主', 'Dedicated')]], gates.remoteKill || 'guarded', busy),
+        h(
+          'div',
+          { className: 'ag-pd-wt-policy-row' },
+          h('span', { className: 'ag-pd-wt-policy-lbl' }, L('交互定制', 'Interactive')),
+          h('button', { type: 'button', className: 'ag-pd-wt-policy-custom', 'data-ag-pd-gov-customize': 'true', disabled: busy }, L('对话定制 (/grill-me)', 'Customize (/grill-me)'))
+        )
+      );
     }
 
-    return '';
+    return null;
   }
 
   function bindCockpitGovernanceEvents({ el, project, onRefreshStatus, startNewChatInProject }) {
@@ -350,7 +309,7 @@ export function createProjectGovernanceUi(ctx) {
   }
 
   return {
-    buildCockpitGovernanceCardHtml,
+    buildCockpitGovernanceCard,
     bindCockpitGovernanceEvents,
     getTopbarGovernanceChipState,
     warmProjectGovernanceStatus: fetchProjectWorkspaceStatus,

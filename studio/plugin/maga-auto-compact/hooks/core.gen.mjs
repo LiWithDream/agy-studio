@@ -1,4 +1,4 @@
-// @generated from core/shared@f54b11cf5e378a19279ef94b0a9ec0b87e333381 DO NOT EDIT
+// @generated from core/shared@c18a909fed5f64733ff00ba397cf12576eb79e6e DO NOT EDIT
 // core/shared/auto-compact-core.mjs
 import os2 from "node:os";
 import path2 from "node:path";
@@ -237,23 +237,38 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-var DatabaseSync;
-try {
-  ({ DatabaseSync } = createRequire(import.meta.url)("node:sqlite"));
-} catch {
+var cachedDatabaseSync;
+var databaseSyncLoaded = false;
+function getDatabaseSync() {
+  if (databaseSyncLoaded) return cachedDatabaseSync;
+  databaseSyncLoaded = true;
+  try {
+    ({ DatabaseSync: cachedDatabaseSync } = createRequire(import.meta.url)("node:sqlite"));
+  } catch {
+    cachedDatabaseSync = void 0;
+  }
+  return cachedDatabaseSync;
 }
 var tempCopySeq = 0;
 var SQLITE_RETRYABLE_RE = /malformed|corrupt|busy|locked|disk i\/o|not a database/i;
-function isUncPath(p) {
-  return typeof p === "string" && p.startsWith("\\\\");
+function isUncOrWslSqlitePath(p) {
+  const s = String(p || "");
+  return s.startsWith("\\\\") || s.startsWith("//") || s.startsWith("/mnt/");
 }
-function withTempCopyDb(dbPath, fn, DbCtor, timeout) {
+function needsTempCopyForSqlite(dbPath, { platform = process.platform, forceTempCopy = false } = {}) {
+  if (forceTempCopy === true) return true;
+  const s = String(dbPath || "");
+  if (!s) return false;
+  if (isUncOrWslSqlitePath(s)) return true;
+  return platform === "win32" && /[^\x00-\x7f]/.test(s);
+}
+function withTempCopyDb(dbPath, fn, DbCtor, timeout, tmpDir = os.tmpdir()) {
   tempCopySeq = (tempCopySeq + 1) % 1e5;
-  const tmpBase = path.join(os.tmpdir(), `agy-sqlite-${process.pid}-${Date.now()}-${tempCopySeq}.db`);
+  const tmpBase = path.join(tmpDir, `agy-sqlite-${process.pid}-${Date.now()}-${tempCopySeq}.db`);
   let tmpDb = null;
   try {
     copyFileSync(dbPath, tmpBase);
-    for (const suffix of ["-wal", "-shm"]) {
+    for (const suffix of ["-wal", "-journal"]) {
       if (existsSync(`${dbPath}${suffix}`)) {
         try {
           copyFileSync(`${dbPath}${suffix}`, `${tmpBase}${suffix}`);
@@ -261,15 +276,20 @@ function withTempCopyDb(dbPath, fn, DbCtor, timeout) {
         }
       }
     }
-    tmpDb = new DbCtor(tmpBase, { readOnly: true, timeout });
-    tmpDb.exec(`PRAGMA busy_timeout = ${timeout}`);
+    tmpDb = new DbCtor(tmpBase, { readOnly: false, timeout });
+    if (timeout > 0) {
+      try {
+        tmpDb.exec(`PRAGMA busy_timeout = ${timeout}`);
+      } catch {
+      }
+    }
     return fn(tmpDb);
   } finally {
     try {
       tmpDb?.close();
     } catch {
     }
-    for (const suffix of ["", "-wal", "-shm"]) {
+    for (const suffix of ["", "-wal", "-shm", "-journal"]) {
       try {
         rmSync(`${tmpBase}${suffix}`, { force: true });
       } catch {
@@ -304,16 +324,19 @@ function withReadOnlyDb(dbPath, fn, {
   busyTimeoutMs,
   walTolerant = true,
   immutable = true,
-  tempCopyFallback = false,
+  tempCopyFallback = "unc",
+  platform = process.platform,
+  forceTempCopy = false,
+  tmpDir = os.tmpdir(),
   meta,
-  DatabaseSyncImpl = DatabaseSync
+  DatabaseSyncImpl
 } = {}) {
-  const DbCtor = DatabaseSyncImpl;
+  const DbCtor = DatabaseSyncImpl === void 0 ? getDatabaseSync() : DatabaseSyncImpl;
   if (!DbCtor) throw new Error("sqlite_unavailable");
   const requestedTimeout = Number(busyTimeoutMs ?? timeoutMs ?? 150);
   const timeout = Number.isFinite(requestedTimeout) ? Math.max(0, Math.trunc(requestedTimeout)) : 150;
-  if (tempCopyFallback && isUncPath(dbPath)) {
-    return withTempCopyDb(dbPath, fn, DbCtor, timeout);
+  if (forceTempCopy === true || tempCopyFallback && needsTempCopyForSqlite(dbPath, { platform })) {
+    return withTempCopyDb(dbPath, fn, DbCtor, timeout, tmpDir);
   }
   const options = { readOnly: true, timeout };
   const fileMeta = meta !== void 0 ? meta : inspectSqliteFiles(dbPath);
@@ -355,7 +378,7 @@ function withReadOnlyDb(dbPath, fn, {
           } catch {
           }
           db = null;
-          return withTempCopyDb(dbPath, fn, DbCtor, timeout);
+          return withTempCopyDb(dbPath, fn, DbCtor, timeout, tmpDir);
         }
         throw error;
       }
@@ -766,10 +789,10 @@ function getArgIgnoreCase(argsObj, keyLower) {
 }
 function withStepsTable(cid, opts, requireCols, fn) {
   const safeCid = typeof cid === "string" ? cid.trim() : "";
-  if (!SAFE_CID_RE.test(safeCid) || !DatabaseSync) return null;
+  if (!SAFE_CID_RE.test(safeCid)) return null;
   const dbPath = path2.join(resolveConversationsDir(opts), `${path2.basename(safeCid)}.db`);
   const meta = inspectSqliteFiles(dbPath);
-  if (!meta) return null;
+  if (!meta || !getDatabaseSync()) return null;
   try {
     return withReadOnlyDb(dbPath, (db) => {
       const hasSteps = Boolean(
@@ -828,7 +851,7 @@ function classifyQuietBoundary(cid, prefs = {}, opts = {}) {
     }
     return { quiet: true, reason: "no_db", activeCount: 0, checkpointCount: 0 };
   }
-  if (!DatabaseSync) {
+  if (!getDatabaseSync()) {
     if (opts.requireDb) {
       return { quiet: false, reason: "sqlite_unavailable", activeCount: 0, checkpointCount: 0 };
     }
@@ -1062,7 +1085,6 @@ function writeJsonAtomic(filePath, obj, opts) {
 `, opts);
 }
 export {
-  DatabaseSync,
   clampInt,
   classifyQuietBoundary,
   computeMinEffectiveWaitSec,
@@ -1071,6 +1093,7 @@ export {
   extractPlannerResponseTextFromStepPayload,
   extractToolCallFromStep,
   findHallucinatedSystemTailIndex,
+  getDatabaseSync,
   getSafeCid,
   normalizeScheduleArgs,
   parseGenMetadataContextRow,

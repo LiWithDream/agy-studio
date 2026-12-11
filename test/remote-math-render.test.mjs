@@ -152,6 +152,79 @@ test('XSS and unsafe attribute guards in LaTeX renderer', async () => {
   });
 });
 
+test('Markdown balanced-paren links, multi-backtick code spans, h5/h6 headings, nested \\text{$...$} math & .rc-math-small CSS', async () => {
+  await withDom(({ mdMod, mathMod }) => {
+    // 1. Balanced parentheses in Markdown link URLs
+    const linkNode = mdMod.renderSafeMarkdown(
+      'See [Wiki](https://en.wikipedia.org/wiki/Foo_(bar)) and ([Nested](https://example.test/a_(b_(c)))).'
+    );
+    const links = linkNode.querySelectorAll('a.rc-md-link');
+    assert.equal(links.length, 2, 'expected 2 links with balanced parentheses');
+    assert.equal(links[0].getAttribute('href'), 'https://en.wikipedia.org/wiki/Foo_(bar)');
+    assert.equal(links[0].textContent, 'Wiki');
+    assert.equal(links[1].getAttribute('href'), 'https://example.test/a_(b_(c))');
+    assert.equal(links[1].textContent, 'Nested');
+    assert.ok(linkNode.textContent.includes('(Nested).'), 'surrounding parens stay outside link');
+
+    // 2. Multi-backtick inline code spans (including single outer space trim and table pipes)
+    const codeNode = mdMod.renderSafeMarkdown(
+      'Use ``code with ` tick`` and `` `padded` `` plus ```a `` b```.\n\n| Col | Code |\n| --- | --- |\n| x | `` a | `b` `` |'
+    );
+    const codes = Array.from(codeNode.querySelectorAll('code.rc-md-code')).map((c) => c.textContent);
+    assert.deepEqual(codes, ['code with ` tick', '`padded`', 'a `` b', 'a | `b`']);
+    assert.equal(codeNode.querySelectorAll('.rc-md-table tbody td').length, 2);
+
+    // 3. h5 and h6 headings
+    const hdrNode = mdMod.renderSafeMarkdown('##### Fifth Level\n###### Sixth Level');
+    const hdrs = hdrNode.querySelectorAll('.rc-md-h');
+    assert.equal(hdrs.length, 2);
+    assert.equal(hdrs[0].getAttribute('data-level'), '5');
+    assert.equal(hdrs[0].textContent, 'Fifth Level');
+    assert.equal(hdrs[1].getAttribute('data-level'), '6');
+    assert.equal(hdrs[1].textContent, 'Sixth Level');
+
+    // 4. Nested $...$ inline math inside \text{...} (display, inline, escaped \$, XSS safe)
+    const nestedDisplay = mathMod.renderLatexToMathDom('\\text{for all $x \\in \\mathbb{R}$ and cost \\$5 with $n^2 > 0$}', { display: true });
+    assert.ok(nestedDisplay.querySelector('msup'), 'n^2 inside \\text{$...$} must compile to <msup>');
+    assert.ok(nestedDisplay.textContent.includes('for all '));
+    assert.ok(nestedDisplay.textContent.includes('∈'));
+    assert.ok(nestedDisplay.textContent.includes('ℝ'));
+    assert.ok(nestedDisplay.textContent.includes('$5'));
+
+    const nestedInline = mdMod.renderSafeMarkdown('Piecewise $f(x) = 1 \\text{ if $x^2 > 0$}$ done.');
+    const inlineMath = nestedInline.querySelector('span.rc-md-math-inline > math');
+    assert.ok(inlineMath, 'inline $...$ containing \\text{$...$} must render <math>');
+    assert.ok(inlineMath.querySelector('msup'), 'inner $x^2 > 0$ inside \\text must render <msup>');
+
+    const xssNested = mathMod.renderLatexToMathDom('\\text{safe $<script>alert(1)</script>$}', { display: false });
+    assert.equal(xssNested.querySelector('script'), null, 'nested \\text math must remain Zero-XSS');
+
+    // 5. smallmatrix emits .rc-math-small and timeline.css defines .rc-math-small (zero inline style:)
+    const smallMat = mathMod.renderLatexToMathDom('\\begin{smallmatrix} 1 & 2 \\\\ 3 & 4 \\end{smallmatrix}', { display: false });
+    const tbl = smallMat.querySelector('mtable.rc-math-small');
+    assert.ok(tbl, 'smallmatrix must emit <mtable class="rc-math-small">');
+    assert.equal(tbl.getAttribute('style'), null, 'must never emit inline style attribute');
+    const timelineCss = fs.readFileSync(path.join(PWA_DIR, 'src', 'styles', 'timeline.css'), 'utf8');
+    assert.match(timelineCss, /\.rc-math-small\s*\{[^}]*font-size\s*:/, 'timeline.css must style .rc-math-small');
+
+    // 6. SIZE_DELIM_BASE must never resolve Object.prototype keys (\constructorl / \toStringr)
+    const protoMath = mathMod.renderLatexToMathDom('\\constructorl x + \\toStringr y', { display: false });
+    assert.equal(protoMath.querySelector('mo[minsize]'), null, 'prototype-named commands must not match size delimiters');
+    assert.ok(protoMath.textContent.includes('constructorl'));
+    assert.ok(protoMath.textContent.includes('toStringr'));
+
+    // 7. Unclosed '[' runs must remain O(N) without quadratic rescanning
+    const t0 = performance.now();
+    const openRun = '['.repeat(16384);
+    const bigOpenNode = mdMod.renderSafeMarkdown(openRun);
+    const bigClosedNode = mdMod.renderSafeMarkdown(`${openRun}]`);
+    const elapsedMs = performance.now() - t0;
+    assert.equal(bigOpenNode.textContent.length, 16384);
+    assert.equal(bigClosedNode.textContent.length, 16385);
+    assert.ok(elapsedMs < 100, `16KB unclosed brackets must parse in <100ms (took ${elapsedMs.toFixed(1)}ms)`);
+  });
+});
+
 test('Desktop user/custom.css excludes KaTeX and MathML subtrees and contains zero :has()', () => {
   const css = fs.readFileSync(path.join(REPO, 'user', 'custom.css'), 'utf8');
   assert.equal(css.includes(':has('), false, 'user/custom.css must contain zero :has() rules');

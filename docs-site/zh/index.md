@@ -28,12 +28,12 @@ features:
     details: 按对话隔离 Git Worktree，为每个仓库选择 Git 工作流护栏。
     link: /zh/projects/worktrees-and-governance
     linkText: 工作树与规则
-  - title: 并行子代理
-    details: 分派只读调研、互不重叠的文件修改、反复运行修复与独立复核。
+  - title: 并行子代理与跨模型门禁
+    details: 分派 flash 只读调研与继承主模型的实现、修错及 AC 核验员，配合 300k/420k 两级接力与 Opus High | Codex 双审查员门禁。
     link: /zh/workflows/parallel-subagents
     linkText: 并行协同
-  - title: 长会话接力与手机远程审批
-    details: 断线无痕续跑、趁缓存仍热压缩、多轮压缩后钉住目标与锁边界，并在手机 PWA 或原生 Android 上一键审批。
+  - title: 工作记忆、外观工坊与移动审批
+    details: 跨压缩重锚高信号结论、按仓整理工作区、在桌面外观工坊定制壁纸与主题色，并通过本地回环 PWA 或原生 Android 一键审批。
     link: /zh/remote/remote-control
     linkText: 远程控制
 ---

@@ -4,39 +4,66 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export let DatabaseSync;
-try {
-  ({ DatabaseSync } = createRequire(import.meta.url)('node:sqlite'));
-} catch {}
+let cachedDatabaseSync;
+let databaseSyncLoaded = false;
+
+export function getDatabaseSync() {
+  if (databaseSyncLoaded) return cachedDatabaseSync;
+  databaseSyncLoaded = true;
+  try {
+    ({ DatabaseSync: cachedDatabaseSync } = createRequire(import.meta.url)('node:sqlite'));
+  } catch {
+    cachedDatabaseSync = undefined;
+  }
+  return cachedDatabaseSync;
+}
 
 let tempCopySeq = 0;
 const SQLITE_RETRYABLE_RE = /malformed|corrupt|busy|locked|disk i\/o|not a database/i;
 
-function isUncPath(p) {
-  return typeof p === 'string' && p.startsWith('\\\\');
+export function isUncOrWslSqlitePath(p) {
+  const s = String(p || '');
+  return s.startsWith('\\\\') || s.startsWith('//') || s.startsWith('/mnt/');
 }
 
-function withTempCopyDb(dbPath, fn, DbCtor, timeout) {
+export function needsTempCopyForSqlite(
+  dbPath,
+  { platform = process.platform, forceTempCopy = false } = {}
+) {
+  if (forceTempCopy === true) return true;
+  const s = String(dbPath || '');
+  if (!s) return false;
+  if (isUncOrWslSqlitePath(s)) return true;
+  return platform === 'win32' && /[^\x00-\x7f]/.test(s);
+}
+
+function withTempCopyDb(dbPath, fn, DbCtor, timeout, tmpDir = os.tmpdir()) {
   tempCopySeq = (tempCopySeq + 1) % 100000;
-  const tmpBase = path.join(os.tmpdir(), `agy-sqlite-${process.pid}-${Date.now()}-${tempCopySeq}.db`);
+  const tmpBase = path.join(tmpDir, `agy-sqlite-${process.pid}-${Date.now()}-${tempCopySeq}.db`);
   let tmpDb = null;
   try {
     copyFileSync(dbPath, tmpBase);
-    for (const suffix of ['-wal', '-shm']) {
+    // Copy only -wal and -journal; skip -shm so SQLite cleanly rebuilds it from -wal without stale index corruption
+    for (const suffix of ['-wal', '-journal']) {
       if (existsSync(`${dbPath}${suffix}`)) {
         try {
           copyFileSync(`${dbPath}${suffix}`, `${tmpBase}${suffix}`);
         } catch {}
       }
     }
-    tmpDb = new DbCtor(tmpBase, { readOnly: true, timeout });
-    tmpDb.exec(`PRAGMA busy_timeout = ${timeout}`);
+    // Open the isolated disposable copy read-write so hot -journal recovery and -shm rebuild succeed without touching the live DB
+    tmpDb = new DbCtor(tmpBase, { readOnly: false, timeout });
+    if (timeout > 0) {
+      try {
+        tmpDb.exec(`PRAGMA busy_timeout = ${timeout}`);
+      } catch {}
+    }
     return fn(tmpDb);
   } finally {
     try {
       tmpDb?.close();
     } catch {}
-    for (const suffix of ['', '-wal', '-shm']) {
+    for (const suffix of ['', '-wal', '-shm', '-journal']) {
       try {
         rmSync(`${tmpBase}${suffix}`, { force: true });
       } catch {}
@@ -70,7 +97,8 @@ export function inspectSqliteFiles(dbPath) {
 /**
  * Open a short-lived read-only DB for a synchronous callback.
  * Supports idle ?immutable=1 reads (leaving zero -wal/-shm sidecars), active-WAL fallback,
- * optional UNC / busy temp-copy fallback (`tempCopyFallback: 'unc' | true`), and custom DB ctor.
+ * UNC/WSL/Windows non-ASCII temp-copy fallback by default (`tempCopyFallback: 'unc' | true | false`
+ * or `forceTempCopy: true`), injectable `platform`/`tmpDir`, and custom DB ctor.
  */
 export function withReadOnlyDb(
   dbPath,
@@ -80,17 +108,20 @@ export function withReadOnlyDb(
     busyTimeoutMs,
     walTolerant = true,
     immutable = true,
-    tempCopyFallback = false,
+    tempCopyFallback = 'unc',
+    platform = process.platform,
+    forceTempCopy = false,
+    tmpDir = os.tmpdir(),
     meta,
-    DatabaseSyncImpl = DatabaseSync,
+    DatabaseSyncImpl,
   } = {}
 ) {
-  const DbCtor = DatabaseSyncImpl;
+  const DbCtor = DatabaseSyncImpl === undefined ? getDatabaseSync() : DatabaseSyncImpl;
   if (!DbCtor) throw new Error('sqlite_unavailable');
   const requestedTimeout = Number(busyTimeoutMs ?? timeoutMs ?? 150);
   const timeout = Number.isFinite(requestedTimeout) ? Math.max(0, Math.trunc(requestedTimeout)) : 150;
-  if (tempCopyFallback && isUncPath(dbPath)) {
-    return withTempCopyDb(dbPath, fn, DbCtor, timeout);
+  if (forceTempCopy === true || (tempCopyFallback && needsTempCopyForSqlite(dbPath, { platform }))) {
+    return withTempCopyDb(dbPath, fn, DbCtor, timeout, tmpDir);
   }
   const options = { readOnly: true, timeout };
   const fileMeta = meta !== undefined ? meta : inspectSqliteFiles(dbPath);
@@ -130,7 +161,7 @@ export function withReadOnlyDb(
             db?.close();
           } catch {}
           db = null;
-          return withTempCopyDb(dbPath, fn, DbCtor, timeout);
+          return withTempCopyDb(dbPath, fn, DbCtor, timeout, tmpDir);
         }
         throw error;
       }
@@ -143,4 +174,15 @@ export function withReadOnlyDb(
       } catch {}
     }
   }
+}
+
+/**
+ * Convenience wrapper over `withReadOnlyDb` with UNC/WSL/Windows non-ASCII temp-copy
+ * enabled by default (`tempCopyFallback: 'unc'`).
+ */
+export function withReadOnlySqlite(dbPath, fn, opts = {}) {
+  return withReadOnlyDb(dbPath, fn, {
+    tempCopyFallback: 'unc',
+    ...opts,
+  });
 }

@@ -3,11 +3,40 @@ import path from 'node:path';
 import { GLOBAL_AGENTS_DIR, GLOBAL_SKILLS_DIR, HOME, copyPathRecursiveSync } from '../../env.mjs';
 import { createLocalAgent, createLocalSkill, sanitizeSkillFolderName } from '../../overview-skills.mjs';
 import {
-  isPathInsideDir, openExternalUrl, pickLocalFilesNative, pickLocalFolderNative,
+  isPathInsideDir, normalizePathForCompare, openExternalUrl, pickLocalFilesNative, pickLocalFolderNative,
   resolveLocalProjectDir, revealLocalPath,
 } from '../../projects.mjs';
+import { getRealPathPreserveCase, normalizeRealPath } from '../../../shared/git-paths.mjs';
 import { collectAuthorizedWorktreeRootsAsync, getAuthorizedProjectDirs } from '../../worktrees.mjs';
 import { defineRpc } from '../registry.mjs';
+
+function isSamePath(a, b, platform = process.platform) {
+  if (!a || !b) return false;
+  if (normalizePathForCompare(a, platform) === normalizePathForCompare(b, platform)) return true;
+  if (platform === process.platform) {
+    return normalizeRealPath(a) === normalizeRealPath(b);
+  }
+  return false;
+}
+
+export function isRevealPathAuthorized(
+  rawTarget,
+  { globalAgentsMd = '', allowedRoots = [], platform = process.platform } = {}
+) {
+  if (!rawTarget) return false;
+  const pathMod = platform === 'win32' && process.platform !== 'win32' ? path.win32 : path;
+  const absTarget = pathMod.resolve(String(rawTarget));
+  if (globalAgentsMd && isSamePath(absTarget, globalAgentsMd, platform)) return true;
+  return allowedRoots.some((root) => {
+    if (!root) return false;
+    if (isSamePath(root, absTarget, platform)) return true;
+    if (isPathInsideDir(root, absTarget, { platform })) return true;
+    if (platform === process.platform) {
+      return isPathInsideDir(getRealPathPreserveCase(root), getRealPathPreserveCase(absTarget), { platform });
+    }
+    return false;
+  });
+}
 
 async function importLocalSkillNative() {
   const picked = await pickLocalFolderNative();
@@ -26,7 +55,7 @@ async function importLocalSkillNative() {
   let destDir = path.join(GLOBAL_SKILLS_DIR, destName);
   let idx = 1;
   while (fs.existsSync(destDir)) {
-    if (path.resolve(destDir) === srcDir) {
+    if (isSamePath(destDir, srcDir)) {
       return { ok: true, canceled: false, alreadyInstalled: true, folderName: destName, dirPath: destDir };
     }
     destName = `${baseName}-${idx++}`;
@@ -54,12 +83,12 @@ async function importLocalAgentNative() {
     let destPath = path.join(GLOBAL_AGENTS_DIR, `${destName}.md`);
     let idx = 1;
     while (fs.existsSync(destPath)) {
-      if (path.resolve(destPath) === absSrc) break;
+      if (isSamePath(destPath, absSrc)) break;
       destName = `${stem}-${idx++}`;
       destPath = path.join(GLOBAL_AGENTS_DIR, `${destName}.md`);
     }
     if (!isPathInsideDir(GLOBAL_AGENTS_DIR, destPath)) continue;
-    if (path.resolve(destPath) !== absSrc) fs.copyFileSync(absSrc, destPath);
+    if (!isSamePath(destPath, absSrc)) fs.copyFileSync(absSrc, destPath);
     imported.push({ name: destName, filePath: destPath });
   }
   if (!imported.length) return { ok: false, error: 'invalid_agent_name' };
@@ -100,8 +129,7 @@ async function revealFile(payload) {
     builtinRootDir,
     ...getSafePluginDocRoots(),
   ];
-  const authorized = absTarget === globalAgentsMd ||
-    allowedRoots.some((root) => absTarget === root || isPathInsideDir(root, absTarget));
+  const authorized = isRevealPathAuthorized(absTarget, { globalAgentsMd, allowedRoots });
   if (!authorized) return { ok: false, error: 'path_outside_project' };
   return revealLocalPath(absTarget, { openFolderContents: Boolean(payload.openFolder) });
 }

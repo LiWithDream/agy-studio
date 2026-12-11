@@ -9,22 +9,22 @@
  * - `+ New chat` button scoped directly to the active Project
  */
 import { desktopRpc } from '../../../../studio/shared/rpc-client.mjs';
+import { h, setChildren, strokeSvg, iconChevronDown16 } from '../../core/dom-svg.mjs';
 
 const BAR_ID = 'agy-conv-project-bar';
 const MENU_ID = 'agy-conv-project-menu';
 
-const SVG_CPB_FOLDER =
-  '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4.3a1.1 1.1 0 0 1 1.1-1.1h3.2l1.2 1.3h5.4A1.1 1.1 0 0 1 14 5.6v6.1a1.1 1.1 0 0 1-1.1 1.1H3.1A1.1 1.1 0 0 1 2 11.7V4.3z"/></svg>';
-const SVG_CPB_GLOBE =
-  '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.8"/><path d="M2.4 8h11.2M8 2.2c1.7 1.6 2.6 3.6 2.6 5.8S9.7 12.2 8 13.8C6.3 12.2 5.4 10.2 5.4 8S6.3 3.8 8 2.2z"/></svg>';
-const SVG_CPB_BRANCH =
-  '<svg viewBox="0 0 16 16" width="11.5" height="11.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="4.2" r="1.7"/><circle cx="5" cy="11.8" r="1.7"/><circle cx="11.5" cy="6.2" r="1.7"/><path d="M5 5.9v4.2M11.5 7.9c0 2-1.5 2.4-3.8 2.4H6.7"/></svg>';
-const SVG_CPB_CHEVRON =
-  '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.2L8 9.8l3.5-3.6"/></svg>';
-const SVG_CPB_PLUS =
-  '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true"><path d="M8 3.3v9.4M3.3 8h9.4"/></svg>';
-const SVG_CPB_CHECK =
-  '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 8.4l3.1 3.1 6.5-6.8"/></svg>';
+const iconCpbFolder = (doc) =>
+  strokeSvg(13, ['M2 4.3a1.1 1.1 0 0 1 1.1-1.1h3.2l1.2 1.3h5.4A1.1 1.1 0 0 1 14 5.6v6.1a1.1 1.1 0 0 1-1.1 1.1H3.1A1.1 1.1 0 0 1 2 11.7V4.3z'], { 'stroke-width': '1.45' }, '0 0 16 16', doc);
+const iconCpbGlobe = (doc) =>
+  strokeSvg(13, [['circle', { cx: 8, cy: 8, r: 5.8 }], 'M2.4 8h11.2M8 2.2c1.7 1.6 2.6 3.6 2.6 5.8S9.7 12.2 8 13.8C6.3 12.2 5.4 10.2 5.4 8S6.3 3.8 8 2.2z'], { 'stroke-width': '1.4' }, '0 0 16 16', doc);
+const iconCpbBranch = (doc) =>
+  strokeSvg(11.5, [['circle', { cx: 5, cy: 4.2, r: 1.7 }], ['circle', { cx: 5, cy: 11.8, r: 1.7 }], ['circle', { cx: 11.5, cy: 6.2, r: 1.7 }], 'M5 5.9v4.2M11.5 7.9c0 2-1.5 2.4-3.8 2.4H6.7'], { 'stroke-width': '1.5' }, '0 0 16 16', doc);
+const iconCpbChevron = (doc) => iconChevronDown16(11, '1.7', {}, doc);
+const iconCpbPlus = (doc) =>
+  strokeSvg(12, ['M8 3.3v9.4M3.3 8h9.4'], { 'stroke-width': '1.65', 'stroke-linejoin': null }, '0 0 16 16', doc);
+const iconCpbCheck = (doc) =>
+  strokeSvg(12, ['M3.2 8.4l3.1 3.1 6.5-6.8'], { 'stroke-width': '1.8' }, '0 0 16 16', doc);
 
 function safeDecodeSegment(raw) {
   try {
@@ -285,25 +285,49 @@ export function createConvProjectTopbar(ctx) {
       document.body.appendChild(menu);
     }
 
-    menu.innerHTML =
-      `<div class="ag-cpb-menu-hdr">${escapeHtml(L('跳转项目工作区', 'Switch project workspace'))}</div>` +
-      `<div class="ag-cpb-menu-list">${allProjects
-        .map((p) => {
+    const doc = menu.ownerDocument || document;
+    setChildren(
+      menu,
+      h('div', { doc, className: 'ag-cpb-menu-hdr' }, L('跳转项目工作区', 'Switch project workspace')),
+      h(
+        'div',
+        { doc, className: 'ag-cpb-menu-list' },
+        allProjects.map((p) => {
           const isCur = p.id === activeProject.id;
           const cnt = Array.isArray(p.chats) ? p.chats.length : 0;
-          return `<div class="ag-cpb-menu-row"${isCur ? ' data-current="true"' : ''}>
-            <button type="button" class="ag-cpb-menu-main" data-ag-cpb-pick-proj="${escapeHtml(p.id)}" role="menuitem">
-              <span class="ag-cpb-menu-ico">${p.isRemote ? SVG_CPB_GLOBE : SVG_CPB_FOLDER}</span>
-              <span class="ag-cpb-menu-name">${escapeHtml(p.name)}</span>
-              ${cnt > 0 ? `<span class="ag-cpb-menu-cnt">${cnt}</span>` : ''}
-              ${isCur ? `<span class="ag-cpb-menu-check">${SVG_CPB_CHECK}</span>` : ''}
-            </button>
-            <button type="button" class="ag-cpb-menu-new" data-ag-cpb-new-in-proj="${escapeHtml(p.id)}" title="${escapeHtml(L(`在「${p.name}」中新建对话`, `New chat in ${p.name}`))}" aria-label="${escapeHtml(L('在此项目新建对话', 'New chat in project'))}">${SVG_CPB_PLUS}</button>
-          </div>`;
+          return h(
+            'div',
+            { doc, className: 'ag-cpb-menu-row', ...(isCur ? { 'data-current': 'true' } : {}) },
+            h(
+              'button',
+              { doc, type: 'button', className: 'ag-cpb-menu-main', 'data-ag-cpb-pick-proj': p.id, role: 'menuitem' },
+              h('span', { doc, className: 'ag-cpb-menu-ico' }, p.isRemote ? iconCpbGlobe(doc) : iconCpbFolder(doc)),
+              h('span', { doc, className: 'ag-cpb-menu-name' }, p.name),
+              cnt > 0 && h('span', { doc, className: 'ag-cpb-menu-cnt' }, String(cnt)),
+              isCur && h('span', { doc, className: 'ag-cpb-menu-check' }, iconCpbCheck(doc))
+            ),
+            h(
+              'button',
+              {
+                doc,
+                type: 'button',
+                className: 'ag-cpb-menu-new',
+                'data-ag-cpb-new-in-proj': p.id,
+                title: L(`在「${p.name}」中新建对话`, `New chat in ${p.name}`),
+                'aria-label': L('在此项目新建对话', 'New chat in project'),
+              },
+              iconCpbPlus(doc)
+            )
+          );
         })
-        .join('')}</div>` +
-      `<div class="ag-cpb-menu-sep"></div>` +
-      `<button type="button" class="ag-cpb-menu-footer" data-ag-cpb-menu-all="true">${escapeHtml(L('查看全部项目…', 'View all projects…'))}</button>`;
+      ),
+      h('div', { doc, className: 'ag-cpb-menu-sep' }),
+      h(
+        'button',
+        { doc, type: 'button', className: 'ag-cpb-menu-footer', 'data-ag-cpb-menu-all': 'true' },
+        L('查看全部项目…', 'View all projects…')
+      )
+    );
 
     const r = anchor.getBoundingClientRect();
     const vw = window.innerWidth || 1200;
@@ -583,10 +607,23 @@ export function createConvProjectTopbar(ctx) {
     lastSig = sig;
     bar.setAttribute('aria-label', L('当前对话所属项目', 'Conversation project'));
 
-    const switcherHtml =
+    const doc = bar.ownerDocument || document;
+    const switcherNode =
       allProjects.length > 1
-        ? `<button type="button" class="ag-cpb-switch" data-ag-cpb-act="toggle-menu" aria-expanded="${menuOpen ? 'true' : 'false'}" title="${escapeHtml(L('切换项目', 'Switch project'))}" aria-label="${escapeHtml(L('切换项目', 'Switch project'))}">${SVG_CPB_CHEVRON}</button>`
-        : '';
+        ? h(
+            'button',
+            {
+              doc,
+              type: 'button',
+              className: 'ag-cpb-switch',
+              'data-ag-cpb-act': 'toggle-menu',
+              'aria-expanded': menuOpen ? 'true' : 'false',
+              title: L('切换项目', 'Switch project'),
+              'aria-label': L('切换项目', 'Switch project'),
+            },
+            iconCpbChevron(doc)
+          )
+        : null;
 
     const shortPath = effectiveDirPath ? formatShortHomePath(effectiveDirPath) : project.remoteUrl || '';
     const repoTipParts = [];
@@ -606,40 +643,76 @@ export function createConvProjectTopbar(ctx) {
     const repoTip = repoTipParts.join(' · ');
 
     const gitAct = project.dirPath && worktreeUi ? 'open-wt-menu' : 'open-repo';
-    const wtAttrs =
-      (isProtectedOnMain ? ' data-protected="true"' : '') +
-      (hasCollision ? ' data-collision="true"' : '') +
-      (isVerifyReady ? ' data-verify-ready="true"' : '') +
-      (isLinkedWt ? ' data-worktree="true"' : '');
-    const collisionDot = hasCollision || isVerifyReady ? '<span class="ag-cpb-dot" aria-hidden="true"></span>' : '';
-    const gitHtml = gitBadgeText
-      ? `<button type="button" class="ag-cpb-git" data-ag-cpb-act="${gitAct}"${wtAttrs} title="${escapeHtml(repoTip)}">${branch ? SVG_CPB_BRANCH : SVG_CPB_GLOBE}<span>${escapeHtml(gitBadgeText)}</span>${collisionDot}</button>`
-      : '';
+    const gitNode = gitBadgeText
+      ? h(
+          'button',
+          {
+            doc,
+            type: 'button',
+            className: 'ag-cpb-git',
+            'data-ag-cpb-act': gitAct,
+            ...(isProtectedOnMain ? { 'data-protected': 'true' } : {}),
+            ...(hasCollision ? { 'data-collision': 'true' } : {}),
+            ...(isVerifyReady ? { 'data-verify-ready': 'true' } : {}),
+            ...(isLinkedWt ? { 'data-worktree': 'true' } : {}),
+            title: repoTip,
+          },
+          branch ? iconCpbBranch(doc) : iconCpbGlobe(doc),
+          h('span', { doc }, gitBadgeText),
+          (hasCollision || isVerifyReady) && h('span', { doc, className: 'ag-cpb-dot', 'aria-hidden': 'true' })
+        )
+      : null;
 
-    const draftBadgeHtml = isDraft
-      ? `<span class="ag-cpb-draft-tag">${escapeHtml(L('新对话', 'New draft'))}</span>`
-      : '';
-
-    const newBtnHtml = isDraft
-      ? ''
-      : `<button type="button" class="ag-cpb-new" data-ag-cpb-act="new-chat" title="${escapeHtml(L(`在「${project.name}」中新建对话`, `New conversation in ${project.name}`))}">${SVG_CPB_PLUS}<span class="ag-cpb-new-label">${escapeHtml(L('新对话', 'New chat'))}</span></button>`;
-
-    const govChipHtml = govChip.show
-      ? `<button type="button" class="ag-cpb-gov" data-ag-cpb-act="open-governance" data-kind="${escapeHtml(govChip.kind || 'init')}" title="${escapeHtml(govChip.title || '')}"><span class="ag-cpb-gov-lbl">${escapeHtml(govChip.label || '')}</span></button>`
-      : '';
-
-    const trailingSepHtml = hasNativeConvCrumb ? `<span class="ag-cpb-sep ag-cpb-trail-sep" aria-hidden="true">/</span>` : '';
-
-    bar.innerHTML =
-      `<div class="ag-cpb-proj-capsule">` +
-      `<button type="button" class="ag-cpb-proj" data-ag-cpb-act="open-project" data-proj-id="${escapeHtml(project.id)}" title="${escapeHtml(L(`打开「${project.name}」项目主页`, `Open ${project.name} project`))}">${project.isRemote ? SVG_CPB_GLOBE : SVG_CPB_FOLDER}<span class="ag-cpb-proj-name">${escapeHtml(project.name)}</span></button>` +
-      switcherHtml +
-      `</div>` +
-      gitHtml +
-      draftBadgeHtml +
-      newBtnHtml +
-      govChipHtml +
-      trailingSepHtml;
+    setChildren(
+      bar,
+      h(
+        'div',
+        { doc, className: 'ag-cpb-proj-capsule' },
+        h(
+          'button',
+          {
+            doc,
+            type: 'button',
+            className: 'ag-cpb-proj',
+            'data-ag-cpb-act': 'open-project',
+            'data-proj-id': project.id,
+            title: L(`打开「${project.name}」项目主页`, `Open ${project.name} project`),
+          },
+          project.isRemote ? iconCpbGlobe(doc) : iconCpbFolder(doc),
+          h('span', { doc, className: 'ag-cpb-proj-name' }, project.name)
+        ),
+        switcherNode
+      ),
+      gitNode,
+      isDraft && h('span', { doc, className: 'ag-cpb-draft-tag' }, L('新对话', 'New draft')),
+      !isDraft &&
+        h(
+          'button',
+          {
+            doc,
+            type: 'button',
+            className: 'ag-cpb-new',
+            'data-ag-cpb-act': 'new-chat',
+            title: L(`在「${project.name}」中新建对话`, `New conversation in ${project.name}`),
+          },
+          iconCpbPlus(doc),
+          h('span', { doc, className: 'ag-cpb-new-label' }, L('新对话', 'New chat'))
+        ),
+      govChip.show &&
+        h(
+          'button',
+          {
+            doc,
+            type: 'button',
+            className: 'ag-cpb-gov',
+            'data-ag-cpb-act': 'open-governance',
+            'data-kind': govChip.kind || 'init',
+            title: govChip.title || '',
+          },
+          h('span', { doc, className: 'ag-cpb-gov-lbl' }, govChip.label || '')
+        ),
+      hasNativeConvCrumb && h('span', { doc, className: 'ag-cpb-sep ag-cpb-trail-sep', 'aria-hidden': 'true' }, '/')
+    );
 
     if (menuOpen) renderSwitcherMenu(project, allProjects);
   }

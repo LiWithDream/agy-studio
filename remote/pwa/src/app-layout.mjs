@@ -161,11 +161,11 @@ export function bindGlobalUiListeners({
         state.mobileView = 'list';
         applyLayoutAttrs();
         renderSidebarList();
-        refreshDecisionInbox({ force: false });
+        refreshDecisionInbox();
       } else {
         state.inboxOpen = !state.inboxOpen;
         renderDecisionInbox();
-        if (state.inboxOpen) refreshDecisionInbox({ force: false });
+        if (state.inboxOpen) refreshDecisionInbox();
       }
       return;
     }
@@ -269,7 +269,7 @@ export function buildWorkspaceShellHandlers({
     onToggleInbox: () => {
       state.inboxOpen = !state.inboxOpen;
       renderDecisionInbox();
-      if (state.inboxOpen) refreshDecisionInbox({ force: false });
+      if (state.inboxOpen) refreshDecisionInbox();
     },
     onResizePane: (kind, widthPx, { commit = false } = {}) => {
       const workspaceRefs = getWorkspaceRefs();
@@ -359,7 +359,7 @@ export function buildWorkspaceShellHandlers({
       applyLayoutAttrs();
       renderSidebarList();
       if (tab === 'approvals') {
-        refreshDecisionInbox({ force: false });
+        refreshDecisionInbox();
       } else if (tab === 'overview') {
         renderStudioPanels();
       }

@@ -46,6 +46,8 @@ class KeepAliveService : Service() {
         @Volatile
         private var lastRenderedKey: String = ""
 
+        private val renderLock = Any()
+
         val lastStatusText: String
             get() = lastState.statusText
 
@@ -66,7 +68,10 @@ class KeepAliveService : Service() {
                 ContextCompat.startForegroundService(context, intent)
                 true
             } catch (_: Exception) {
-                isRunning = false
+                synchronized(renderLock) {
+                    isRunning = false
+                    lastRenderedKey = ""
+                }
                 ServerPrefs.setKeepAliveEnabled(context, false)
                 false
             }
@@ -107,21 +112,27 @@ class KeepAliveService : Service() {
         }
 
         private fun notifyIfRunning(context: Context) {
-            if (!isRunning) return
-            val key = renderKeyOf(lastState)
-            if (key == lastRenderedKey) return
-            lastRenderedKey = key
+            val snapshot = synchronized(renderLock) {
+                if (!isRunning) return
+                val current = lastState
+                val key = renderKeyOf(current)
+                if (key == lastRenderedKey) return
+                lastRenderedKey = key
+                current
+            }
             try {
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
                 NotificationHelper.ensureChannels(context)
-                nm.notify(NOTIF_ID, buildNotification(context, lastState))
+                nm.notify(NOTIF_ID, buildNotification(context, snapshot))
             } catch (_: Exception) {
             }
         }
 
         fun stop(context: Context) {
-            isRunning = false
-            lastRenderedKey = ""
+            synchronized(renderLock) {
+                isRunning = false
+                lastRenderedKey = ""
+            }
             try {
                 context.stopService(Intent(context, KeepAliveService::class.java))
             } catch (_: Exception) {
@@ -230,7 +241,10 @@ class KeepAliveService : Service() {
         if (intent?.action == ACTION_STOP) {
             NativeWsWatcher.stop()
             ServerPrefs.setKeepAliveEnabled(this, false)
-            isRunning = false
+            synchronized(renderLock) {
+                isRunning = false
+                lastRenderedKey = ""
+            }
             onStoppedListener?.invoke()
             runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
             stopSelf()
@@ -239,19 +253,26 @@ class KeepAliveService : Service() {
 
         NotificationHelper.ensureChannels(this)
         val statusText = intent?.getStringExtra(EXTRA_STATUS).orEmpty().ifBlank { lastState.statusText }
-        lastState = lastState.copy(statusText = statusText)
-        val notif = buildNotification(this, lastState)
+        val snapshot = lastState.copy(statusText = statusText)
+        lastState = snapshot
+        val notif = buildNotification(this, snapshot)
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
             } else {
                 startForeground(NOTIF_ID, notif)
             }
-            isRunning = true
+            synchronized(renderLock) {
+                isRunning = true
+                lastRenderedKey = renderKeyOf(snapshot)
+            }
             NativeWsWatcher.start(applicationContext)
             START_NOT_STICKY
         } catch (_: Exception) {
-            isRunning = false
+            synchronized(renderLock) {
+                isRunning = false
+                lastRenderedKey = ""
+            }
             NativeWsWatcher.stop()
             ServerPrefs.setKeepAliveEnabled(this, false)
             stopSelf()
@@ -260,7 +281,10 @@ class KeepAliveService : Service() {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        isRunning = false
+        synchronized(renderLock) {
+            isRunning = false
+            lastRenderedKey = ""
+        }
         NativeWsWatcher.stop()
         ServerPrefs.setKeepAliveEnabled(this, false)
         onStoppedListener?.invoke()
@@ -269,7 +293,10 @@ class KeepAliveService : Service() {
     }
 
     override fun onDestroy() {
-        isRunning = false
+        synchronized(renderLock) {
+            isRunning = false
+            lastRenderedKey = ""
+        }
         NativeWsWatcher.stop()
         super.onDestroy()
     }

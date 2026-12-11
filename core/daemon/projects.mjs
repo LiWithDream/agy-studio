@@ -24,12 +24,16 @@ import {
   readTextOrEmpty,
   writeAtomicUtf8
 } from './env.mjs';
+import { withFileLock } from '../shared/git-paths.mjs';
 
-const CASE_INSENSITIVE_FS = process.platform === 'darwin' || process.platform === 'win32';
-
-function normalizePathForCompare(p) {
-  const resolved = path.resolve(String(p || ''));
-  return CASE_INSENSITIVE_FS ? resolved.toLowerCase() : resolved;
+export function normalizePathForCompare(p, platform = process.platform) {
+  const raw = String(p || '');
+  if (!raw) return '';
+  const resolved =
+    platform === 'win32' && process.platform !== 'win32'
+      ? path.win32.resolve(raw)
+      : path.resolve(raw);
+  return platform === 'darwin' || platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
 function resolveRealPathBestEffort(absPath) {
@@ -88,9 +92,13 @@ function getBlockedSystemPrefixes() {
   return prefixes;
 }
 
-export function isPathInsideDir(parentDir, targetPath) {
-  const rel = path.relative(normalizePathForCompare(parentDir), normalizePathForCompare(targetPath));
-  return Boolean(rel && !rel.startsWith('..') && !path.isAbsolute(rel));
+export function isPathInsideDir(parentDir, targetPath, { platform = process.platform } = {}) {
+  const pathMod = platform === 'win32' && process.platform !== 'win32' ? path.win32 : path;
+  const rel = pathMod.relative(
+    normalizePathForCompare(parentDir, platform),
+    normalizePathForCompare(targetPath, platform)
+  );
+  return Boolean(rel && !rel.startsWith('..') && !pathMod.isAbsolute(rel));
 }
 
 export function isSensitiveSourcePath(absPath) {
@@ -144,19 +152,43 @@ export function isSafeProjectDir(absDir) {
   return true;
 }
 
-function recordManagedProjectDir(dirPath, active = true, registryFile = PROJECTS_REGISTRY_FILE) {
-  if (!registryFile) return;
+export function recordManagedProjectDir(
+  dirPath,
+  active = true,
+  registryFile = PROJECTS_REGISTRY_FILE,
+  { platform = process.platform } = {}
+) {
+  if (!registryFile) return { ok: false, error: 'missing_registry_file' };
+  const targetNorm = normalizePathForCompare(dirPath, platform);
   try {
-    const cur = readJsonOrFallback(registryFile, null);
-    const list = new Set(Array.isArray(cur?.dirs) ? cur.dirs : []);
-    if (active) list.add(dirPath);
-    else list.delete(dirPath);
-    if (list.size > 0) {
-      writeAtomicUtf8(registryFile, `${JSON.stringify({ schema: 1, dirs: [...list] }, null, 2)}\n`);
-    } else if (fs.existsSync(registryFile)) {
-      fs.rmSync(registryFile, { force: true });
-    }
-  } catch {}
+    return withFileLock(
+      registryFile,
+      () => {
+        const cur = readJsonOrFallback(registryFile, null);
+        const existing = Array.isArray(cur?.dirs) ? cur.dirs.filter((d) => typeof d === 'string' && d.trim()) : [];
+        const byNorm = new Map();
+        for (const d of existing) {
+          const norm = normalizePathForCompare(d, platform);
+          if (norm && !byNorm.has(norm)) byNorm.set(norm, d);
+        }
+        if (active) {
+          if (targetNorm && !byNorm.has(targetNorm)) byNorm.set(targetNorm, dirPath);
+        } else if (targetNorm) {
+          byNorm.delete(targetNorm);
+        }
+        const nextDirs = Array.from(byNorm.values());
+        if (nextDirs.length > 0) {
+          writeAtomicUtf8(registryFile, `${JSON.stringify({ schema: 1, dirs: nextDirs }, null, 2)}\n`);
+        } else if (fs.existsSync(registryFile)) {
+          fs.rmSync(registryFile, { force: true });
+        }
+        return nextDirs;
+      },
+      { maxWaitMs: 1500, staleMs: 5000, busyError: 'projects_registry_locked' }
+    );
+  } catch (err) {
+    return { ok: false, error: err?.message || 'projects_registry_write_failed' };
+  }
 }
 
 export function getRegisteredProjectDirs() {
@@ -610,11 +642,12 @@ export function readProjectContext(rawDir) {
 
   const rawFolders = Array.isArray(rawMeta?.extraFolders) ? rawMeta.extraFolders : [];
   const extraFolders = [];
-  const seenFolders = new Set([dirPath]);
+  const seenFolders = new Set([normalizePathForCompare(dirPath)]);
   for (const rf of rawFolders) {
     const fp = resolveLocalProjectDir(typeof rf === 'string' ? rf : rf?.absPath);
-    if (!fp || seenFolders.has(fp)) continue;
-    seenFolders.add(fp);
+    const fpNorm = fp ? normalizePathForCompare(fp) : '';
+    if (!fp || seenFolders.has(fpNorm)) continue;
+    seenFolders.add(fpNorm);
     extraFolders.push({
       name: (typeof rf === 'object' && rf?.name) || path.basename(fp) || fp,
       absPath: fp
@@ -805,11 +838,12 @@ export function saveProjectContext(payload, { registryFile = PROJECTS_REGISTRY_F
       ? prevMeta.extraFolders
       : [];
   const nextExtraFolders = [];
-  const seenExtraFolders = new Set([dirPath]);
+  const seenExtraFolders = new Set([normalizePathForCompare(dirPath)]);
   for (const rf of rawExtraFolders) {
     const fp = resolveLocalProjectDir(typeof rf === 'string' ? rf : rf?.absPath);
-    if (!fp || seenExtraFolders.has(fp)) continue;
-    seenExtraFolders.add(fp);
+    const fpNorm = fp ? normalizePathForCompare(fp) : '';
+    if (!fp || seenExtraFolders.has(fpNorm)) continue;
+    seenExtraFolders.add(fpNorm);
     nextExtraFolders.push({
       name: (typeof rf === 'object' && rf?.name) || path.basename(fp) || fp,
       absPath: fp
@@ -941,24 +975,34 @@ export function saveProjectScheduledTask(
       : [];
     let nextWorkspaceUris = [nextUri];
     if (existingUris.length > 0) {
+      const normProjectDirs = new Set([...projectDirs].map((d) => normalizePathForCompare(d)));
       const prevMatchedDir =
         (existing?.folderPath && resolveLocalProjectDir(existing.folderPath)) ||
-        existingUris.map(fromFileUriSafe).find((p) => p && projectDirs.has(p)) ||
+        existingUris.map(fromFileUriSafe).find((p) => p && normProjectDirs.has(normalizePathForCompare(p))) ||
         '';
-      if (prevMatchedDir && folderPath === prevMatchedDir) {
+      const normFolderPath = normalizePathForCompare(folderPath);
+      const normPrevMatched = prevMatchedDir ? normalizePathForCompare(prevMatchedDir) : '';
+      if (normPrevMatched && normFolderPath === normPrevMatched) {
         nextWorkspaceUris = existingUris.slice();
-      } else if (prevMatchedDir) {
+      } else if (normPrevMatched) {
         const replaced = [];
+        const seenUriNorms = new Set();
         let didReplace = false;
         for (const u of existingUris) {
-          if (!didReplace && fromFileUriSafe(u) === prevMatchedDir) {
-            replaced.push(nextUri);
+          const uPath = fromFileUriSafe(u);
+          const uNorm = uPath ? normalizePathForCompare(uPath) : '';
+          if (!didReplace && uNorm && uNorm === normPrevMatched) {
+            if (!seenUriNorms.has(normFolderPath)) {
+              replaced.push(nextUri);
+              seenUriNorms.add(normFolderPath);
+            }
             didReplace = true;
-          } else if (u !== nextUri) {
+          } else if (u !== nextUri && (!uNorm || uNorm !== normFolderPath)) {
             replaced.push(u);
+            if (uNorm) seenUriNorms.add(uNorm);
           }
         }
-        if (!didReplace && !replaced.includes(nextUri)) replaced.unshift(nextUri);
+        if (!didReplace && !seenUriNorms.has(normFolderPath)) replaced.unshift(nextUri);
         nextWorkspaceUris = replaced;
       }
     }
@@ -1081,7 +1125,7 @@ export function deleteProjectScheduledTask(
         if (fs.existsSync(acDir) && fs.readdirSync(acDir).length === 0) fs.rmdirSync(acDir);
       } catch {}
       const agentsText = readTextOrEmpty(path.join(dirPath, 'AGENTS.md'));
-      if (!agentsText.includes(PROJECT_RULE_BEGIN)) recordManagedProjectDir(dirPath, false);
+      if (!agentsText.includes(PROJECT_RULE_BEGIN)) recordManagedProjectDir(dirPath, false, registryFile);
     }
   }
 

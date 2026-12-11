@@ -12,7 +12,7 @@ import { getActiveConfig } from './prefs-bundle.mjs';
 import { extractLatestStepPlanFromOpenDb } from './remote/disk-fallback.mjs';
 
 import { parseProtoFieldsLast as parseProto, readUtf8 } from '../shared/proto-wire.mjs';
-import { DatabaseSync, withReadOnlyDb } from '../shared/sqlite.mjs';
+import { getDatabaseSync, withReadOnlyDb } from '../shared/sqlite.mjs';
 
 function fmtTok(n) {
   const v = Number(n) || 0;
@@ -169,7 +169,7 @@ function rebuildDirIndices(dirState) {
 }
 
 export function scheduleLineageDirScan(conversationsDir, opts = {}) {
-  if (!DatabaseSync || !conversationsDir) return Promise.resolve(null);
+  if (!getDatabaseSync() || !conversationsDir) return Promise.resolve(null);
   const dirState = getOrCreateDirState(conversationsDir);
   if (dirState.inFlight) {
     if (opts && (opts.force || opts.readMetaFn || opts.retryTtlMs !== undefined || opts.chunkSize !== undefined)) {
@@ -373,7 +373,7 @@ export function getLineageStateForTest(conversationsDir) {
 }
 
 function readSummaryParentEdges(conversationsDir, precomputedStat = undefined) {
-  if (!DatabaseSync || !conversationsDir) return new Map();
+  if (!getDatabaseSync() || !conversationsDir) return new Map();
   const sumDbPath = path.join(path.dirname(conversationsDir), 'conversation_summaries.db');
   const info = precomputedStat !== undefined ? precomputedStat : getDbStatByPath(sumDbPath);
   if (!info) return new Map();
@@ -419,7 +419,7 @@ function getMergedParentChildren(parentId, dirByParent, summaryEdges) {
 }
 
 function getDescendantIds(cascadeId, conversationsDir, sumDbStat = undefined) {
-  if (!DatabaseSync || !conversationsDir) return [];
+  if (!getDatabaseSync() || !conversationsDir) return [];
   const dirState = getOrCreateDirState(conversationsDir);
   const summaryEdges = readSummaryParentEdges(conversationsDir, sumDbStat);
 
@@ -519,7 +519,7 @@ function parseRawSummarySubagentMeta(rawSummary) {
 }
 
 function readSubagentSummaries(descendantIds, conversationsDir, precomputedStat = undefined) {
-  if (!DatabaseSync || !Array.isArray(descendantIds) || !descendantIds.length || !conversationsDir) return [];
+  if (!getDatabaseSync() || !Array.isArray(descendantIds) || !descendantIds.length || !conversationsDir) return [];
   const sumDbPath = path.join(path.dirname(conversationsDir), 'conversation_summaries.db');
   const info = precomputedStat !== undefined ? precomputedStat : getDbStatByPath(sumDbPath);
   if (!info) return [];
@@ -568,7 +568,7 @@ function readSubagentSummaries(descendantIds, conversationsDir, precomputedStat 
 }
 
 export function parseConversationMetrics(cascadeId, conversationsDir) {
-  if (!DatabaseSync || !cascadeId || !UUID_RE.test(cascadeId) || !conversationsDir) return null;
+  if (!getDatabaseSync() || !cascadeId || !UUID_RE.test(cascadeId) || !conversationsDir) return null;
   const dbPath = path.join(conversationsDir, `${cascadeId}.db`);
   const statInfo = getDbStatByPath(dbPath);
   if (!statInfo) return { cascadeId, hasData: false };

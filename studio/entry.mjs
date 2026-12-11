@@ -19,6 +19,7 @@ import { cleanupLegacyRow1Pills, createAutonomyPillRuntime } from './modules/aut
 import { createProjectUsageRuntime } from './modules/project-usage.mjs';
 import { createResumeBannerRuntime } from './modules/resume-banner.mjs';
 import { createScrollbarClampRuntime } from './modules/scrollbar-clamp.mjs';
+import { createAppearanceRuntime } from './modules/appearance.mjs';
 import { createStudioPrefsRuntime } from './modules/studio-prefs.mjs';
 import { createStudioSettingsRuntime } from './modules/studio-settings.mjs';
 import { createSubagentFooterRuntime } from './modules/subagent-footer.mjs';
@@ -143,8 +144,10 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
     onPillVisualChange: () => kernel.markDirty('composer', false),
   });
   const scrollbarClamp = createScrollbarClampRuntime();
+  const appearance = createAppearanceRuntime({ studioPrefs });
   const studioSettings = createStudioSettingsRuntime({
     studioPrefs,
+    appearance,
     mountEffortBar,
     mountOrchestratorSwitch,
     motionThemes,
@@ -188,6 +191,7 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
   kernel.register({ id: 'step-plan-bar', ...stepPlanBar });
   kernel.register({ id: 'autonomy-pill', ...autonomyPill });
   kernel.register({ id: 'scrollbar-clamp', ...scrollbarClamp });
+  kernel.register({ id: 'appearance', ...appearance });
   kernel.register({
     id: 'capsule-picker',
     topics: picker.topics,

@@ -558,7 +558,7 @@ test('install-manifest.mjs stays in sync with INSTALL.md, READMEs, and studio/cl
   assert.match(readmeZh, /把下面这句话发给 Antigravity 或 Claude Code/);
 });
 
-test('studio-prefs applies one-time pendingHostSeed via host setPrefValue and clears it; resetAll preserves orchestratorModel', async () => {
+test('studio-prefs applies one-time pendingHostSeed via host setPrefValue and clears it; resetAll preserves orchestratorModel', async (t) => {
   const { createStudioPrefsRuntime } = await import(
     pathToFileURL(path.join(REPO, 'studio', 'modules', 'studio-prefs.mjs')).href
   );
@@ -580,6 +580,13 @@ test('studio-prefs applies one-time pendingHostSeed via host setPrefValue and cl
     },
   };
   const rpcCalls = [];
+  const isClearSeedRpc = (action) => action === 'studio.hostSeed.clear' || action === 'clearPendingHostSeed';
+  let clearSeedCount = 0;
+  const clearSeedWaiters = [];
+  const waitForClearSeedCount = (target) =>
+    clearSeedCount >= target
+      ? Promise.resolve()
+      : new Promise((resolve) => clearSeedWaiters.push({ target, resolve }));
   const lsStore = new Map();
   const prevWin = globalThis.window;
   const prevDoc = globalThis.document;
@@ -602,17 +609,27 @@ test('studio-prefs applies one-time pendingHostSeed via host setPrefValue and cl
     removeEventListener() {},
     __agProjectCall: async (action) => {
       rpcCalls.push(action);
+      if (isClearSeedRpc(action)) {
+        clearSeedCount += 1;
+        for (let i = clearSeedWaiters.length - 1; i >= 0; i -= 1) {
+          if (clearSeedCount >= clearSeedWaiters[i].target) {
+            clearSeedWaiters.splice(i, 1)[0].resolve();
+          }
+        }
+      }
       return { ok: true };
     },
   };
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   let rt = null;
   let rtReload = null;
   try {
     rt = createStudioPrefsRuntime({
       pendingHostSeed: { verboseConversationSteps: false, createdAt: 1700000001 },
     });
-    const isClearSeedRpc = (action) => action === 'studio.hostSeed.clear' || action === 'clearPendingHostSeed';
-    await waitFor(() => rpcCalls.some(isClearSeedRpc), { label: 'studio.hostSeed.clear RPC' });
+    const firstCleared = waitForClearSeedCount(1);
+    t.mock.timers.tick(500);
+    await firstCleared;
     assert.equal(hostState.verboseConversationSteps, false, 'pendingHostSeed applied via host prefStore');
     assert.equal(lsStore.get('agy_host_seed_applied_v1'), '1700000001', 'localStorage marks seed token applied');
     assert.ok(rpcCalls.some(isClearSeedRpc), 'daemon studio.hostSeed.clear RPC invoked once applied');
@@ -622,7 +639,9 @@ test('studio-prefs applies one-time pendingHostSeed via host setPrefValue and cl
     rtReload = createStudioPrefsRuntime({
       pendingHostSeed: { verboseConversationSteps: false, createdAt: 1700000001 },
     });
-    await new Promise((r) => setTimeout(r, 550));
+    const reloadCleared = waitForClearSeedCount(2);
+    t.mock.timers.tick(550);
+    await reloadCleared;
     assert.equal(
       hostState.verboseConversationSteps,
       true,
@@ -634,6 +653,7 @@ test('studio-prefs applies one-time pendingHostSeed via host setPrefValue and cl
   } finally {
     rt?.dispose?.();
     rtReload?.dispose?.();
+    t.mock.timers.reset();
     globalThis.window = prevWin;
     globalThis.document = prevDoc;
     globalThis.localStorage = prevLs;

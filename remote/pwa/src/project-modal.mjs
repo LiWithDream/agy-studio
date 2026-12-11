@@ -15,13 +15,15 @@ function inferFolderBaseName(dirPath) {
 export function openNewProjectModal({
   wsClient,
   canWrite = false,
+  onEnterModal = null,
+  onLeaveModal = null,
   onCreated = null,
   onError = null,
 }) {
   if (typeof document === 'undefined' || !document.body) return null;
   if (!wsClient || !canWrite) return null;
 
-  const existing = document.querySelector('.rc-project-modal-overlay');
+  const existing = document.getElementById('project-modal') || document.querySelector('.rc-project-modal-overlay');
   if (existing) existing.remove();
 
   const local = {
@@ -38,7 +40,7 @@ export function openNewProjectModal({
     createSubdir: '',
   };
 
-  const overlay = el('div', { className: 'rc-modal-backdrop rc-project-modal-overlay' });
+  const overlay = el('div', { id: 'project-modal', className: 'rc-modal-backdrop rc-project-modal-overlay' });
   const card = el('div', {
     className: 'rc-modal-card rc-project-modal',
     role: 'dialog',
@@ -47,9 +49,13 @@ export function openNewProjectModal({
   });
   overlay.appendChild(card);
 
-  const close = () => {
+  let closed = false;
+  const close = ({ fromHistory = false } = {}) => {
+    if (closed) return;
+    closed = true;
     overlay.remove();
     document.removeEventListener('keydown', onKeydown);
+    if (!fromHistory) onLeaveModal?.();
   };
   const onKeydown = (ev) => {
     if (ev.key === 'Escape' && !local.creating) close();
@@ -150,6 +156,7 @@ export function openNewProjectModal({
   );
 
   function syncActionState() {
+    overlay.dataset.busy = local.creating ? '1' : '0';
     upBtn.disabled = local.loading || !local.parentPath || local.creating;
     const canTarget = local.canCreateHere || Boolean(local.createSubdir);
     const hasName = Boolean(local.projectName.trim());
@@ -272,6 +279,7 @@ export function openNewProjectModal({
   }
 
   document.body.appendChild(overlay);
+  onEnterModal?.();
   loadDir('');
-  return { close };
+  return { close, isBusy: () => local.creating };
 }

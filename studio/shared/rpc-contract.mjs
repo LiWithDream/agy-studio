@@ -1,4 +1,5 @@
 const action = (legacy, timeoutMs = 5000) => Object.freeze({ legacy: Object.freeze([legacy]), timeoutMs });
+const canonicalAction = (timeoutMs = 5000) => Object.freeze({ legacy: Object.freeze([]), timeoutMs });
 
 /** Desktop project RPC names, compatibility aliases, and caller timeouts in milliseconds. */
 export const RPC_CONTRACT = Object.freeze({
@@ -12,6 +13,9 @@ export const RPC_CONTRACT = Object.freeze({
   'studio.update.check': action('checkStudioUpdate', 15000),
   'studio.update.start': action('startStudioUpdate', 15000),
   'studio.update.get': action('getStudioUpdateStatus'),
+  'studio.appearance.get': canonicalAction(8000),
+  'studio.appearance.upload': canonicalAction(15000),
+  'studio.appearance.clear': canonicalAction(5000),
   'project.context.list': action('listContexts', 8000),
   'project.context.read': action('readContext', 8000),
   'project.context.save': action('saveContext', 8000),

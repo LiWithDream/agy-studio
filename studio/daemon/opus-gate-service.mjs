@@ -16,7 +16,11 @@ import {
   readJsonOrFallback,
   writeAtomicUtf8,
 } from '../../core/daemon/env.mjs';
-import { DatabaseSync, withReadOnlyDb } from '../../core/shared/sqlite.mjs';
+import {
+  getDatabaseSync,
+  inspectSqliteFiles,
+  withReadOnlySqlite,
+} from '../../core/shared/sqlite.mjs';
 import { checkOpusBudget } from './opus-budget.mjs';
 import { resolveCanonicalRpcAction } from '../shared/rpc-contract.mjs';
 import { auditTestDiffAntiCheat } from './test-anticheat.mjs';
@@ -27,49 +31,80 @@ import {
   selectDiffScopedV4Claims,
 } from './lineage-anchors-v4.mjs';
 
-const subagentDbCache = new Map(); // dbPath -> boolean
+const subagentDbCache = new Map(); // dbPath -> { stamp, value }
 const MAX_SUBAGENT_DB_CACHE = 256;
+
+export function clearSubagentDbCache() {
+  subagentDbCache.clear();
+}
 
 /**
  * Checks whether a conversation ID belongs to a child/subagent session by inspecting
  * its read-only SQLite `trajectory_metadata_blob` (`parentId` field 5 / `rootId` field 6).
+ * Uses UNC-safe read-only SQLite access and an mtime/sidecar-stamped LRU cache (including
+ * non-transient negative reads) so repeated maintenance/inbox ticks avoid re-opening unchanged DBs.
  */
 export function isSubagentConversationFromDb(cid, opts = {}) {
   const safeCid = typeof cid === 'string' ? cid.trim() : '';
-  if (!safeCid || !SAFE_CID_RE.test(safeCid) || !DatabaseSync) return false;
+  const dbCtor = opts.DatabaseSyncImpl || getDatabaseSync();
+  if (!safeCid || !SAFE_CID_RE.test(safeCid) || !dbCtor) return false;
   const conversationsDir =
     opts.conversationsDir ||
     process.env.ANTI_CLAUDE_CONVERSATIONS_DIR ||
     path.join(HOME, '.gemini', 'antigravity', 'conversations');
   const dbPath = path.join(conversationsDir, `${path.basename(safeCid)}.db`);
-  if (subagentDbCache.has(dbPath)) return subagentDbCache.get(dbPath);
-  if (!fs.existsSync(dbPath)) return false;
+  const meta = inspectSqliteFiles(dbPath);
+  if (!meta) {
+    subagentDbCache.delete(dbPath);
+    return false;
+  }
+  const cached = subagentDbCache.get(dbPath);
+  if (cached && cached.stamp === meta.stamp) {
+    subagentDbCache.delete(dbPath);
+    subagentDbCache.set(dbPath, cached);
+    return cached.value;
+  }
 
+  let isChild = false;
+  let cacheable = true;
   try {
-    const isChild = withReadOnlyDb(
+    isChild = withReadOnlySqlite(
       dbPath,
       (db) => {
         const row = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get();
-        if (!row?.data) return null;
-        const meta = parseProtoFields(row.data);
-        const parentVal = meta.get(5);
-        const rootVal = meta.get(6);
+        if (!row?.data) return false;
+        const metaFields = parseProtoFields(row.data);
+        const parentVal = metaFields.get(5);
+        const rootVal = metaFields.get(6);
         const parentId = parentVal instanceof Uint8Array ? Buffer.from(parentVal).toString('utf8').trim() : '';
         const rootId = rootVal instanceof Uint8Array ? Buffer.from(rootVal).toString('utf8').trim() : '';
         return Boolean(parentId || (rootId && rootId !== safeCid));
       },
-      { timeoutMs: 30 }
+      {
+        timeoutMs: 30,
+        platform: opts.platform,
+        forceTempCopy: opts.forceTempCopy,
+        DatabaseSyncImpl: dbCtor,
+      }
     );
-    if (isChild === null) return false;
-    subagentDbCache.set(dbPath, isChild);
+  } catch (err) {
+    const msg = String(err?.message || '').toLowerCase();
+    const code = String(err?.code || '').toUpperCase();
+    if (code === 'ERR_SQLITE_BUSY' || /database is locked|busy/i.test(msg)) {
+      cacheable = false;
+    }
+    isChild = false;
+  }
+
+  if (cacheable) {
+    subagentDbCache.delete(dbPath);
+    subagentDbCache.set(dbPath, { stamp: meta.stamp, value: isChild });
     if (subagentDbCache.size > MAX_SUBAGENT_DB_CACHE) {
       const oldest = subagentDbCache.keys().next().value;
       if (oldest !== undefined) subagentDbCache.delete(oldest);
     }
-    return isChild;
-  } catch {
-    return false;
   }
+  return isChild;
 }
 import {
   buildPinnedHooksJsonForPlugin,

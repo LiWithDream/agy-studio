@@ -72,7 +72,7 @@ import {
   verifyAnchorsHookNodeRuntime,
 } from './daemon/anchors-service.mjs';
 import { isFleetPluginInstalled, syncFleetPlugin } from './daemon/fleet-service.mjs';
-import { isCodexPluginInstalled, probeLocalCodexStatus, syncCodexPlugin } from './daemon/codex-service.mjs';
+import { isCodexPluginInstalled, probeLocalCodexStatus, reconcileCodexPlugin, syncCodexPlugin } from './daemon/codex-service.mjs';
 import { loadStudioPrefs } from '../core/daemon/prefs-bundle.mjs';
 import { collectWinProxyDiagnostics, inspectWinCoreDaemon } from '../core/daemon/win-service.mjs';
 import { evaluateDeployGuard, readDeployMeta } from './deploy-meta.mjs';
@@ -531,10 +531,7 @@ if (isMainModule) {
       const anchorsPluginRes = syncAnchorsPlugin();
       const fleetPluginRes = syncFleetPlugin();
       const studioPrefs = loadStudioPrefs({ migrate: false });
-      const codexPluginRes =
-        studioPrefs.codexPluginEnabled === true
-          ? syncCodexPlugin()
-          : { ok: true, skipped: true, reason: 'opt_in_disabled', installed: isCodexPluginInstalled() };
+      const codexPluginRes = reconcileCodexPlugin(studioPrefs);
       console.log(JSON.stringify({ ok: true, command: 'install', deploy: deployRes, rules: rulesRes, fastIoPlugin: rulesRes, autoRelaunchEnabled: readAutoRelaunchEnabled(), opusGatePlugin: pluginRes, autoCompactPlugin: compactPluginRes, gitWorkflowPlugin: gitWorkflowPluginRes, anchorsPlugin: anchorsPluginRes, fleetPlugin: fleetPluginRes, codexPlugin: codexPluginRes }, null, 2));
     } else if (cmd === 'deploy') {
       const res = await deployStudio({ allowNonMain: allowNonMainDeploy });
@@ -559,9 +556,7 @@ if (isMainModule) {
         ? syncFleetPlugin()
         : { ok: true, skipped: true, reason: 'preview_deploy' };
       const codexPluginRes = shouldSyncPlugins
-        ? studioPrefs.codexPluginEnabled === true
-          ? syncCodexPlugin()
-          : { ok: true, skipped: true, reason: 'opt_in_disabled', installed: isCodexPluginInstalled() }
+        ? reconcileCodexPlugin(studioPrefs)
         : { ok: true, skipped: true, reason: 'preview_deploy' };
       console.log(JSON.stringify({ ...res, fastIoPlugin: fastIoPluginRes, opusGatePlugin: opusGatePluginRes, autoCompactPlugin: compactPluginRes, gitWorkflowPlugin: gitWorkflowPluginRes, anchorsPlugin: anchorsPluginRes, fleetPlugin: fleetPluginRes, codexPlugin: codexPluginRes }, null, 2));
     } else if (cmd === 'doctor') {

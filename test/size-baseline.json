@@ -10,8 +10,8 @@
     "test/": "Hermetic regression test suites; governed by domain splits rather than runtime module ceiling."
   },
   "oversizeRatchet": {},
-  "cssImportantMax": 2888,
-  "userInnerHtmlMax": 46,
+  "cssImportantMax": 2820,
+  "userInnerHtmlMax": 0,
   "runtimeHooksMax": 79,
   "authoredMjsLineExceptions": {
     "test/anchors.test.mjs": 2152,

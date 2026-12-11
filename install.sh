@@ -319,7 +319,7 @@ if [[ "$SHOW_PLAN" -eq 1 ]]; then
     cat <<EOF
 AGY Studio Install Plan (darwin, channel=$CHANNEL, mode=$MODE)
 Install directory: $TARGET_DIR
-Options: fast-io plugin=$FAST_IO_STATUS | auto-relaunch=$RELAUNCH_STATUS
+Options: fast-io plugin=$FAST_IO_STATUS | codex plugin=off (opt-in) | auto-relaunch=$RELAUNCH_STATUS
 
 Will create / manage:
   + ~/.gemini/antigravity/anti-claude/ — AGY Studio runtime bundles (custom.js/css), prefs, and local state
@@ -329,6 +329,12 @@ EOF
     if [[ "$WITH_RULES" -eq 1 && "$NO_RULES" -eq 0 ]]; then
       echo "  + ~/.gemini/config/plugins/maga-fast-io/ — Optional fast-io & progress rhythm rules plugin (--with-rules / -WithRules)"
     fi
+    cat <<EOF
+
+Optional opt-in plugins (off by default):
+  ? ~/.gemini/config/plugins/maga-fast-io/ — Opt-in via --with-rules / -WithRules ($([[ "$WITH_RULES" -eq 1 && "$NO_RULES" -eq 0 ]] && echo enabled || echo off))
+  ? ~/.gemini/config/plugins/maga-codex/ — Opt-in via Settings (codexPluginEnabled; reuses ~/.codex/ auth without copying secrets) (off)
+EOF
     cat <<'EOF'
 
 Will NEVER modify:

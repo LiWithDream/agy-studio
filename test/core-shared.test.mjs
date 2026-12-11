@@ -9,7 +9,14 @@ import { getSafeCid, SAFE_CID_RE, sha1Short } from '../core/shared/cid.mjs';
 import { readJsonSafe, renameWithWinRetry, writeAtomicUtf8, writeJsonAtomic } from '../core/shared/fs-atomic.mjs';
 import { findGitRootsNoSpawn, resolveCommonGitDir, resolveCommonGitDirAsync, verifyLinkedWorktree } from '../core/shared/git-paths.mjs';
 import { redactSensitiveText } from '../core/shared/redact.mjs';
-import { DatabaseSync, inspectSqliteFiles, withReadOnlyDb } from '../core/shared/sqlite.mjs';
+import {
+  getDatabaseSync,
+  inspectSqliteFiles,
+  isUncOrWslSqlitePath,
+  needsTempCopyForSqlite,
+  withReadOnlyDb,
+  withReadOnlySqlite,
+} from '../core/shared/sqlite.mjs';
 import { iterateTranscript, parseTranscriptLine, readTranscriptTail, readTranscriptTailSync, stripThinking, transcriptPaths } from '../core/shared/transcript.mjs';
 import {
   ALLOWED_MEDIA_MIMES,
@@ -115,6 +122,7 @@ test('redaction removes tokens, embedded credentials and private key bodies', ()
 
 test('SQLite reads active WAL and closes connections even when the callback throws', (t) => {
   const dbPath = path.join(tempDir(t), 'conversation #1.db');
+  const DatabaseSync = getDatabaseSync();
   const writer = new DatabaseSync(dbPath);
   try {
     writer.exec("CREATE TABLE sample (name TEXT); INSERT INTO sample VALUES ('idle');");
@@ -146,6 +154,163 @@ test('SQLite reads active WAL and closes connections even when the callback thro
     writer.close();
   }
   assert.throws(() => withReadOnlyDb(path.join(path.dirname(dbPath), 'missing.db'), () => {}), /unable to open/i);
+});
+
+test('SQLite unified helper handles UNC/WSL/win32 non-ASCII paths, forceTempCopy, and -journal sidecar cleanup', (t) => {
+  assert.equal(isUncOrWslSqlitePath('\\\\server\\share\\a.db'), true);
+  assert.equal(isUncOrWslSqlitePath('//server/share/a.db'), true);
+  assert.equal(isUncOrWslSqlitePath('/mnt/c/Users/dev/a.db'), true);
+  assert.equal(isUncOrWslSqlitePath('C:\\Users\\dev\\a.db'), false);
+  assert.equal(needsTempCopyForSqlite('C:\\Users\\测试\\a.db', { platform: 'win32' }), true);
+  assert.equal(needsTempCopyForSqlite('C:\\Users\\测试\\a.db', { platform: 'darwin' }), false);
+  assert.equal(needsTempCopyForSqlite('/tmp/local.db', { forceTempCopy: true }), true);
+
+  const dir = tempDir(t);
+  const customTmpDir = path.join(dir, 'sq-tmp');
+  fs.mkdirSync(customTmpDir, { recursive: true });
+  const dbPath = path.join(dir, 'journaled.db');
+  const DatabaseSync = getDatabaseSync();
+  const writer = new DatabaseSync(dbPath);
+  try {
+    writer.exec("CREATE TABLE items (name TEXT); INSERT INTO items VALUES ('ok');");
+  } finally {
+    writer.close();
+  }
+  fs.writeFileSync(`${dbPath}-journal`, '');
+
+  let openedPath = '';
+  class SpyDatabaseSync extends DatabaseSync {
+    constructor(loc, opts) {
+      openedPath = String(loc);
+      super(loc, opts);
+    }
+  }
+  const count = withReadOnlyDb(
+    dbPath,
+    (db) => db.prepare('SELECT count(*) AS count FROM items').get().count,
+    { forceTempCopy: true, tmpDir: customTmpDir, DatabaseSyncImpl: SpyDatabaseSync }
+  );
+  assert.equal(count, 1);
+  assert.equal(path.dirname(openedPath), customTmpDir);
+  assert.deepEqual(fs.readdirSync(customTmpDir), [], 'temp-copy DB and -wal/-shm/-journal sidecars must be cleaned up');
+
+  const countAlias = withReadOnlySqlite(
+    dbPath,
+    (db) => db.prepare('SELECT count(*) AS count FROM items').get().count,
+    { forceTempCopy: true, tmpDir: customTmpDir }
+  );
+  assert.equal(countAlias, 1);
+  assert.deepEqual(fs.readdirSync(customTmpDir), []);
+});
+
+test('SQLite temp-copy skips stale -shm, recovers hot -journal read-write without mutating live DB, and defaults to unc fallback', (t) => {
+  const dir = tempDir(t);
+  const customTmpDir = path.join(dir, 'sq-tmp');
+  fs.mkdirSync(customTmpDir, { recursive: true });
+  const DatabaseSync = getDatabaseSync();
+
+  // 1. Stale/corrupt -shm alongside active -wal: temp-copy skips -shm and SQLite rebuilds it cleanly
+  const walLivePath = path.join(dir, 'wal-live.db');
+  const walSnapPath = path.join(dir, 'wal-stale-shm.db');
+  const walWriter = new DatabaseSync(walLivePath);
+  try {
+    walWriter.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; CREATE TABLE kv (k TEXT, v TEXT); INSERT INTO kv VALUES ('a', 'from_wal');");
+    fs.copyFileSync(walLivePath, walSnapPath);
+    fs.copyFileSync(`${walLivePath}-wal`, `${walSnapPath}-wal`);
+    // Poison -shm with garbage bytes to prove temp-copy skips copying -shm
+    fs.writeFileSync(`${walSnapPath}-shm`, Buffer.alloc(32768, 0xff));
+  } finally {
+    walWriter.close();
+  }
+
+  let shmExistedAtOpen = null;
+  let tempOpenReadOnly = null;
+  class TempCopySpyDb extends DatabaseSync {
+    constructor(loc, opts) {
+      shmExistedAtOpen = fs.existsSync(`${loc}-shm`);
+      tempOpenReadOnly = opts?.readOnly;
+      super(loc, opts);
+    }
+  }
+  const walVal = withReadOnlyDb(
+    walSnapPath,
+    (db) => db.prepare("SELECT v FROM kv WHERE k = 'a'").get()?.v,
+    { forceTempCopy: true, tmpDir: customTmpDir, DatabaseSyncImpl: TempCopySpyDb }
+  );
+  assert.equal(walVal, 'from_wal');
+  assert.equal(shmExistedAtOpen, false, 'withTempCopyDb must NOT copy stale -shm sidecar');
+  assert.equal(tempOpenReadOnly, false, 'disposable temp copy must open readOnly: false for recovery/-shm rebuild');
+  assert.deepEqual(fs.readdirSync(customTmpDir), [], 'all temp-copy files (-db/-wal/-shm/-journal) must be removed in finally');
+
+  // 2. Genuine hot rollback -journal: temp-copy recovers cleanly while live DB + -journal stay untouched
+  const hotSrcPath = path.join(dir, 'hot-src.db');
+  const hotDbPath = path.join(dir, 'hot-crash.db');
+  const hotWriter = new DatabaseSync(hotSrcPath);
+  try {
+    hotWriter.exec('PRAGMA page_size = 4096; PRAGMA cache_size = 1; PRAGMA journal_mode = DELETE;');
+    hotWriter.exec("CREATE TABLE items (name TEXT, pad BLOB); INSERT INTO items VALUES ('committed', zeroblob(4096));");
+    hotWriter.exec('BEGIN IMMEDIATE;');
+    hotWriter.exec("INSERT INTO items VALUES ('uncommitted', randomblob(16384));");
+    assert.ok(fs.existsSync(`${hotSrcPath}-journal`) && fs.statSync(`${hotSrcPath}-journal`).size > 0, 'fixture must create a hot rollback journal');
+    fs.copyFileSync(hotSrcPath, hotDbPath);
+    fs.copyFileSync(`${hotSrcPath}-journal`, `${hotDbPath}-journal`);
+    hotWriter.exec('ROLLBACK;');
+  } finally {
+    hotWriter.close();
+  }
+  const origHotDbBytes = fs.readFileSync(hotDbPath);
+  const origHotJournalBytes = fs.readFileSync(`${hotDbPath}-journal`);
+
+  // Confirm the fixture genuinely fails under readOnly: true (proving readOnly: false temp-copy recovery is required)
+  const roProbe = new DatabaseSync(hotDbPath, { readOnly: true });
+  try {
+    assert.throws(() => roProbe.prepare('SELECT name FROM items').all(), /readonly/i);
+  } finally {
+    roProbe.close();
+  }
+
+  const recoveredNames = withReadOnlyDb(
+    hotDbPath,
+    (db) => db.prepare('SELECT name FROM items ORDER BY name').all().map((r) => r.name),
+    { forceTempCopy: true, tmpDir: customTmpDir }
+  );
+  assert.deepEqual(recoveredNames, ['committed'], 'temp-copy must roll back hot -journal cleanly');
+  assert.deepEqual(fs.readFileSync(hotDbPath), origHotDbBytes, 'live DB must never be mutated');
+  assert.deepEqual(fs.readFileSync(`${hotDbPath}-journal`), origHotJournalBytes, 'live -journal must never be mutated');
+  assert.deepEqual(fs.readdirSync(customTmpDir), [], 'all temp files must be cleaned up after hot-journal recovery');
+
+  // 3. Default tempCopyFallback = 'unc' automatically protects Windows non-ASCII paths; explicit false opts out
+  const nonAsciiPath = path.join(dir, '测试-win.db');
+  const naWriter = new DatabaseSync(nonAsciiPath);
+  try {
+    naWriter.exec("CREATE TABLE t (n INT); INSERT INTO t VALUES (7);");
+  } finally {
+    naWriter.close();
+  }
+  const openedLocations = [];
+  class LocationSpyDb extends DatabaseSync {
+    constructor(loc, opts) {
+      openedLocations.push({ loc: String(loc), readOnly: opts?.readOnly });
+      super(loc, opts);
+    }
+  }
+  const defaultFallbackVal = withReadOnlyDb(
+    nonAsciiPath,
+    (db) => db.prepare('SELECT n FROM t').get().n,
+    { platform: 'win32', tmpDir: customTmpDir, DatabaseSyncImpl: LocationSpyDb }
+  );
+  assert.equal(defaultFallbackVal, 7);
+  assert.equal(path.dirname(openedLocations.at(-1).loc), customTmpDir, 'withReadOnlyDb must default tempCopyFallback to unc');
+  assert.deepEqual(fs.readdirSync(customTmpDir), []);
+
+  const optOutVal = withReadOnlyDb(
+    nonAsciiPath,
+    (db) => db.prepare('SELECT n FROM t').get().n,
+    { tempCopyFallback: false, platform: 'win32', tmpDir: customTmpDir, DatabaseSyncImpl: LocationSpyDb }
+  );
+  assert.equal(optOutVal, 7);
+  assert.notEqual(path.dirname(openedLocations.at(-1).loc), customTmpDir, 'explicit tempCopyFallback: false must opt out of temp copy');
+  assert.equal(openedLocations.at(-1).readOnly, true);
 });
 
 test('transcript readers preserve UTF-8 and offsets while dropping private reasoning', async (t) => {

@@ -16,7 +16,6 @@ import {
   readJsonOrFallback,
   writeAtomicUtf8,
 } from '../../core/daemon/env.mjs';
-import { DatabaseSync, withReadOnlyDb } from '../../core/shared/sqlite.mjs';
 import { parseProtoFieldsLast as parseProtoMap, readUtf8 } from './lib/proto-wire.mjs';
 import { resolveCanonicalRpcAction } from '../shared/rpc-contract.mjs';
 import {
@@ -24,6 +23,7 @@ import {
   readCompletedCheckpointWatermark,
   readValidCheckpointCount,
 } from '../../core/shared/auto-compact-core.mjs';
+import { getDatabaseSync, withReadOnlySqlite } from '../../core/shared/sqlite.mjs';
 import {
   extractPluginHookNodeBin,
   getPluginTargetDir as resolveManagedPluginTargetDir,
@@ -576,7 +576,7 @@ function decodeToolNameFromStepPayload(buf) {
 export function verifyLiveScheduleStepDecoder(
   conversationsDir = path.join(os.homedir(), '.gemini', 'antigravity', 'conversations')
 ) {
-  if (!DatabaseSync || !conversationsDir || !fs.existsSync(conversationsDir)) {
+  if (!getDatabaseSync() || !conversationsDir || !fs.existsSync(conversationsDir)) {
     return { status: 'no_samples', checkedRows: 0, decodedOk: 0, scheduleRows: 0 };
   }
   let candidates = [];
@@ -602,24 +602,23 @@ export function verifyLiveScheduleStepDecoder(
   for (const item of candidates) {
     if (checkedRows >= 10) break;
     try {
-      withReadOnlyDb(
+      const rows = withReadOnlySqlite(
         item.full,
-        (db) => {
-          const rows = db
+        (db) =>
+          db
             .prepare('SELECT step_payload FROM steps WHERE step_type = 132 AND step_payload IS NOT NULL ORDER BY idx DESC LIMIT 5')
-            .all();
-          for (const r of rows) {
-            if (checkedRows >= 10) break;
-            checkedRows += 1;
-            const name = decodeToolNameFromStepPayload(r.step_payload);
-            if (/^[a-z][a-z0-9_]{1,64}$/i.test(name)) {
-              decodedOk += 1;
-              if (name === 'schedule') scheduleRows += 1;
-            }
-          }
-        },
+            .all(),
         { timeoutMs: 30 }
       );
+      for (const r of rows) {
+        if (checkedRows >= 10) break;
+        checkedRows += 1;
+        const name = decodeToolNameFromStepPayload(r.step_payload);
+        if (/^[a-z][a-z0-9_]{1,64}$/i.test(name)) {
+          decodedOk += 1;
+          if (name === 'schedule') scheduleRows += 1;
+        }
+      }
     } catch {}
   }
 

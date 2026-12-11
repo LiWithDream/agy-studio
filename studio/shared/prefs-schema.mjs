@@ -52,6 +52,33 @@ const UI_MODULE_KEYS = [
 const VALID_CJK_SCALES = new Set(['94.5', '95', '100']);
 const LEGACY_ORCHESTRATOR_STYLES = new Set(['c-matrix', 'c-louver', 'c-spark', 'nebula', 'beam', 'orb']);
 
+export const APPEARANCE_WALLPAPER_IDS = Object.freeze([
+  'none',
+  'wp-01',
+  'wp-02',
+  'wp-03',
+  'wp-04',
+  'wp-05',
+  'wp-06',
+  'wp-07',
+  'wp-08',
+  'wp-09',
+  'wp-10',
+  'custom',
+]);
+
+export const APPEARANCE_RADIUS_SCALES = Object.freeze(['compact', 'default', 'rounded']);
+
+export const APPEARANCE_ACCENT_IDS = Object.freeze([
+  'default',
+  'terracotta',
+  'indigo',
+  'emerald',
+  'rose',
+  'amber',
+  'mono',
+]);
+
 export const DEFAULT_STUDIO_PREFS = Object.freeze({
   // Models & Thinking
   modelEffortPicker: true,
@@ -117,6 +144,12 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   maintenanceDigestEnabled: true,
   // Appearance & Motion
   motionLevel: 'full',
+  appearanceWallpaper: 'none',
+  appearanceWallpaperOpacity: 35,
+  appearanceWallpaperBlur: 8,
+  appearanceWallpaperDim: 35,
+  appearanceRadiusScale: 'default',
+  appearanceAccent: 'default',
   uiModules: DEFAULT_UI_MODULES,
   cjkFontScale: null,
   uiState: Object.freeze({}),
@@ -141,6 +174,9 @@ export const STUDIO_PREFS_ENUMS = {
   anchorsMode: new Set(['off', 'semi']),
   fleetVerifyMode: new Set(['off', 'semi', 'auto']),
   motionLevel: new Set(['full', 'reduced', 'off']),
+  appearanceWallpaper: new Set(APPEARANCE_WALLPAPER_IDS),
+  appearanceRadiusScale: new Set(APPEARANCE_RADIUS_SCALES),
+  appearanceAccent: new Set(APPEARANCE_ACCENT_IDS),
 };
 
 export const VALID_EFFORT_TIERS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'extra', 'max']);
@@ -149,6 +185,11 @@ export function clampInt(val, min, max, fallback) {
   const n = Number(val);
   if (!Number.isFinite(n)) return fallback;
   return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+function clampOptInt(val, min, max, fallback) {
+  if (val === null || val === undefined || val === '' || typeof val === 'boolean') return fallback;
+  return clampInt(val, min, max, fallback);
 }
 
 export function sanitizeSidebarCapInt(val, min, max, fallback) {
@@ -514,6 +555,12 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     fleetVerifyMode,
     maintenanceDigestEnabled: boolOr('maintenanceDigestEnabled', def.maintenanceDigestEnabled !== false),
     motionLevel: enumOr('motionLevel', def.motionLevel),
+    appearanceWallpaper: enumOr('appearanceWallpaper', def.appearanceWallpaper ?? 'none'),
+    appearanceWallpaperOpacity: clampOptInt(src.appearanceWallpaperOpacity, 0, 100, def.appearanceWallpaperOpacity ?? 35),
+    appearanceWallpaperBlur: clampOptInt(src.appearanceWallpaperBlur, 0, 32, def.appearanceWallpaperBlur ?? 8),
+    appearanceWallpaperDim: clampOptInt(src.appearanceWallpaperDim, 0, 85, def.appearanceWallpaperDim ?? 35),
+    appearanceRadiusScale: enumOr('appearanceRadiusScale', def.appearanceRadiusScale ?? 'default'),
+    appearanceAccent: enumOr('appearanceAccent', def.appearanceAccent ?? 'default'),
     uiModules: { ...DEFAULT_UI_MODULES, ...pickBooleans(def.uiModules, UI_MODULE_KEYS), ...ui.uiModules },
     cjkFontScale: ui.cjkFontScale ?? null,
     uiState: ui.uiState,

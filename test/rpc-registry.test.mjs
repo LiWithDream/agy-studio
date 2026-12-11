@@ -110,6 +110,8 @@ test('boot registers every contract action and dispatches each surviving alias t
     entry.legacy.map((alias) => [alias, name])));
   assert.deepEqual(Object.fromEntries(aliases), LEGACY_ACTIONS);
   for (const [name, entry] of Object.entries(RPC_CONTRACT)) {
+    assert.ok(resolveRpc(name), `${name}: canonical action must be registered`);
+    if (entry.legacy.length === 0) continue;
     assert.equal(LEGACY_ACTIONS[entry.legacy[0]], name, `${name}: primary fallback legacy[0] must match b7f5238 action`);
   }
   assert.equal(resolveRpc('getCodexStatus'), resolveRpc('codex.status'));

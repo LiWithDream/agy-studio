@@ -12,6 +12,7 @@ import {
   DEFAULT_STUDIO_PREFS,
   STUDIO_PREFS_ENUMS,
   STUDIO_PREFS_SCHEMA_VERSION,
+  sanitizeStudioPrefs,
 } from '../../studio/shared/prefs-schema.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -20,10 +21,23 @@ const DOCS_SITE_DIR = path.resolve(path.dirname(__filename), '..');
 const BEGIN_MARK = '<!-- BEGIN GENERATED:PREFS -->';
 const END_MARK = '<!-- END GENERATED:PREFS -->';
 
+function isRetiredNoopPref(key, defVal) {
+  if (typeof defVal !== 'boolean') return false;
+  return sanitizeStudioPrefs({ [key]: !defVal })[key] === defVal;
+}
+
 function fmtVal(v) {
   if (v === null || v === undefined) return '`null`';
   if (typeof v === 'object') return `\`${JSON.stringify(v)}\``;
   return `\`${String(v)}\``;
+}
+
+function fmtAllowed(key, defVal) {
+  const enumSet = STUDIO_PREFS_ENUMS[key];
+  if (enumSet) return [...enumSet].map((x) => `\`${x}\``).join(' · ');
+  if (defVal === null) return '`string` · `null`';
+  if (Array.isArray(defVal)) return '`array`';
+  return `\`${typeof defVal}\``;
 }
 
 export function renderPrefsMarkdown(lang = 'en') {
@@ -52,13 +66,8 @@ export function renderPrefsMarkdown(lang = 'en') {
   lines.push(isZh ? '| 配置键 | 默认值 | 可选枚举 / 说明 |' : '| Key | Default | Allowed Values / Type |');
   lines.push('| :--- | :--- | :--- |');
   for (const [key, defVal] of Object.entries(DEFAULT_STUDIO_PREFS)) {
-    const enumSet = STUDIO_PREFS_ENUMS[key];
-    const allowed = enumSet
-      ? [...enumSet].map((x) => `\`${x}\``).join(' · ')
-      : Array.isArray(defVal)
-        ? '`array`'
-        : `\`${typeof defVal}\``;
-    lines.push(`| \`${key}\` | ${fmtVal(defVal)} | ${allowed} |`);
+    if (isRetiredNoopPref(key, defVal)) continue;
+    lines.push(`| \`${key}\` | ${fmtVal(defVal)} | ${fmtAllowed(key, defVal)} |`);
   }
   return lines.join('\n');
 }

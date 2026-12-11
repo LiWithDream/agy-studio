@@ -79,9 +79,20 @@ function findInlineDollarClose(line, openIdx) {
   if (openIdx + 1 >= line.length) return -1;
   const afterOpen = line[openIdx + 1];
   if (/\s/.test(afterOpen) || afterOpen === '$') return -1;
+  let braceDepth = 0;
   for (let j = openIdx + 1; j < line.length; j++) {
-    if (line[j] === '`') return -1;
-    if (line[j] !== '$' || isEscapedAt(line, j)) continue;
+    const ch = line[j];
+    if (ch === '`') return -1;
+    if (ch === '{' && !isEscapedAt(line, j)) {
+      braceDepth += 1;
+      continue;
+    }
+    if (ch === '}' && !isEscapedAt(line, j) && braceDepth > 0) {
+      braceDepth -= 1;
+      continue;
+    }
+    if (braceDepth > 0) continue;
+    if (ch !== '$' || isEscapedAt(line, j)) continue;
     if (line[j + 1] === '$') continue;
     if (/\s/.test(line[j - 1])) continue;
     const afterClose = line[j + 1] || '';
@@ -89,6 +100,54 @@ function findInlineDollarClose(line, openIdx) {
     return j;
   }
   return -1;
+}
+
+function parseMarkdownLink(src, startIdx, closeBracket) {
+  if (closeBracket <= startIdx + 1 || src[closeBracket + 1] !== '(') return null;
+  const label = src.slice(startIdx + 1, closeBracket);
+  if (label.includes('\n')) return null;
+  const urlStart = closeBracket + 2;
+  let parenDepth = 0;
+  for (let j = urlStart; j < src.length; j += 1) {
+    const c = src[j];
+    if (/\s/.test(c)) return null;
+    if (c === '\\' && j + 1 < src.length) {
+      j += 1;
+      continue;
+    }
+    if (c === '(') {
+      parenDepth += 1;
+    } else if (c === ')') {
+      if (parenDepth === 0) {
+        if (j === urlStart) return null;
+        return { label, href: src.slice(urlStart, j), raw: src.slice(startIdx, j + 1), end: j + 1 };
+      }
+      parenDepth -= 1;
+    }
+  }
+  return null;
+}
+
+function parseInlineCodeSpan(src, startIdx) {
+  let tickEnd = startIdx;
+  while (tickEnd < src.length && src[tickEnd] === '`') tickEnd += 1;
+  const tickLen = tickEnd - startIdx;
+  let search = tickEnd;
+  while (search < src.length) {
+    const idx = src.indexOf('`', search);
+    if (idx === -1) return { tickEnd, matched: false };
+    let runEnd = idx;
+    while (runEnd < src.length && src[runEnd] === '`') runEnd += 1;
+    if (runEnd - idx === tickLen) {
+      let text = src.slice(tickEnd, idx);
+      if (text.length >= 2 && text.startsWith(' ') && text.endsWith(' ') && /[^ ]/.test(text)) {
+        text = text.slice(1, -1);
+      }
+      return { matched: true, text, end: runEnd };
+    }
+    search = runEnd;
+  }
+  return { tickEnd, matched: false };
 }
 
 function findClosingLatexDelim(line, startIdx, delim) {
@@ -145,6 +204,8 @@ function appendInlineMarkdown(parent, line, depth = 0, mdOpts = null) {
   const src = String(line ?? '');
   let pos = 0;
   let plainStart = 0;
+  let nextCloseBracket = -2;
+  let badCloseBracket = -1;
 
   const flushPlain = (endIdx) => {
     if (endIdx > plainStart) {
@@ -187,14 +248,16 @@ function appendInlineMarkdown(parent, line, depth = 0, mdOpts = null) {
     }
 
     if (ch === '`') {
-      const m = /^`([^`\n]+)`/.exec(src.slice(pos));
-      if (m) {
+      const codeSpan = parseInlineCodeSpan(src, pos);
+      if (codeSpan.matched) {
         flushPlain(pos);
-        parent.appendChild(el('code', { className: 'rc-md-code', text: m[1] }));
-        pos += m[0].length;
+        parent.appendChild(el('code', { className: 'rc-md-code', text: codeSpan.text }));
+        pos = codeSpan.end;
         plainStart = pos;
         continue;
       }
+      pos = codeSpan.tickEnd;
+      continue;
     }
 
     if (ch === '$') {
@@ -220,13 +283,19 @@ function appendInlineMarkdown(parent, line, depth = 0, mdOpts = null) {
     }
 
     if (ch === '[') {
-      const m = /^\[([^\]\n]+)\]\(([^)\s]+)\)/.exec(src.slice(pos));
-      if (m) {
-        flushPlain(pos);
-        appendLinkToken(parent, m[1], m[2], m[0], mdOpts);
-        pos += m[0].length;
-        plainStart = pos;
-        continue;
+      if (nextCloseBracket !== -1 && nextCloseBracket <= pos) {
+        nextCloseBracket = src.indexOf(']', pos + 1);
+      }
+      if (nextCloseBracket > pos + 1 && nextCloseBracket !== badCloseBracket) {
+        const link = parseMarkdownLink(src, pos, nextCloseBracket);
+        if (link) {
+          flushPlain(pos);
+          appendLinkToken(parent, link.label, link.href, link.raw, mdOpts);
+          pos = link.end;
+          plainStart = pos;
+          continue;
+        }
+        badCloseBracket = nextCloseBracket;
       }
     }
 
@@ -286,7 +355,7 @@ function parseTableCells(line) {
   if (inner.endsWith('|') && !inner.endsWith('\\|')) inner = inner.slice(0, -1);
   const cells = [];
   let cur = '';
-  let inCode = false;
+  let codeTickLen = 0;
   let mathEnd = -1;
   for (let idx = 0; idx < inner.length; idx++) {
     const ch = inner[idx];
@@ -296,11 +365,19 @@ function parseTableCells(line) {
       continue;
     }
     if (mathEnd === -1 && ch === '`' && !isEscapedAt(inner, idx)) {
-      if (inCode || inner.indexOf('`', idx + 1) !== -1) inCode = !inCode;
-      cur += ch;
+      let runEnd = idx;
+      while (runEnd < inner.length && inner[runEnd] === '`') runEnd += 1;
+      const runLen = runEnd - idx;
+      if (codeTickLen === 0) {
+        if (parseInlineCodeSpan(inner, idx).matched) codeTickLen = runLen;
+      } else if (runLen === codeTickLen) {
+        codeTickLen = 0;
+      }
+      cur += inner.slice(idx, runEnd);
+      idx = runEnd - 1;
       continue;
     }
-    if (!inCode && ch === '$' && !isEscapedAt(inner, idx)) {
+    if (codeTickLen === 0 && ch === '$' && !isEscapedAt(inner, idx)) {
       if (mathEnd !== -1) {
         if (idx === mathEnd) mathEnd = -1;
       } else if (inner[idx + 1] !== '$') {
@@ -310,7 +387,7 @@ function parseTableCells(line) {
       cur += ch;
       continue;
     }
-    if (!inCode && mathEnd === -1 && ch === '|') {
+    if (codeTickLen === 0 && mathEnd === -1 && ch === '|') {
       cells.push(cur.trim());
       cur = '';
     } else {
@@ -465,10 +542,10 @@ export function renderSafeMarkdown(text, mdOpts = null) {
       continue;
     }
 
-    const hdrMatch = /^\s*(#{1,4})\s+(.+)$/.exec(line);
+    const hdrMatch = /^\s*(#{1,6})\s+(.+)$/.exec(line);
     if (hdrMatch) {
       flushParagraph();
-      const lvl = Math.min(4, hdrMatch[1].length);
+      const lvl = hdrMatch[1].length;
       const h = el('div', { className: 'rc-md-h', 'data-level': String(lvl) });
       appendInlineMarkdown(h, hdrMatch[2], 0, mdOpts);
       root.appendChild(h);

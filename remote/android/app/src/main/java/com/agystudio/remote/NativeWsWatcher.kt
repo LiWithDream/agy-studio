@@ -168,7 +168,12 @@ object NativeWsWatcher {
             isDaemon = true
         }
         workerThread = t
-        t.start()
+        try {
+            t.start()
+        } catch (_: Throwable) {
+            workerThread = null
+            runningFlag.set(false)
+        }
     }
 
     fun stop() {
@@ -297,76 +302,91 @@ object NativeWsWatcher {
 
     private fun runLoop() {
         var backoffMs = 2_000L
-        while (runningFlag.get()) {
-            if (appInForeground) {
-                synchronized(fgLock) {
-                    while (runningFlag.get() && appInForeground) {
-                        try {
-                            fgLock.wait(60_000L)
-                        } catch (_: InterruptedException) {
-                            break
+        try {
+            while (runningFlag.get()) {
+                if (appInForeground) {
+                    synchronized(fgLock) {
+                        while (runningFlag.get() && appInForeground) {
+                            try {
+                                fgLock.wait(60_000L)
+                            } catch (_: InterruptedException) {
+                                break
+                            }
                         }
                     }
-                }
-                backoffMs = 2_000L
-                continue
-            }
-
-            if (authHalted) {
-                synchronized(fgLock) {
-                    while (runningFlag.get() && !appInForeground && authHalted) {
-                        try {
-                            fgLock.wait(60_000L)
-                        } catch (_: InterruptedException) {
-                            break
-                        }
-                    }
-                }
-                backoffMs = 2_000L
-                continue
-            }
-
-            val ctx = appCtx ?: break
-            val deviceId = ServerPrefs.getDeviceId(ctx)
-            val serverUrl = ServerPrefs.getServerUrl(ctx).trimEnd('/')
-            if (deviceId.isEmpty() || serverUrl.isEmpty() || serverUrl.contains("example.invalid")) {
-                connHint = "待同步"
-                pushKeepAliveIfBackground(ctx)
-                sleepInterruptibly(8_000L)
-                continue
-            }
-
-            try {
-                networkChangedFlag = false
-                seeded = false
-                connHint = "连接中"
-                pushKeepAliveIfBackground(ctx)
-                val connectedOk = connectAndReadSession(ctx, serverUrl, deviceId)
-                if (connectedOk) {
                     backoffMs = 2_000L
+                    continue
                 }
-            } catch (_: InterruptedException) {
-                if (!runningFlag.get()) break
-            } catch (_: Exception) {
-                // Handled via backoff below
-            } finally {
-                closeActiveSocket()
-            }
 
-            if (!runningFlag.get() || appInForeground || authHalted) continue
-            if (networkChangedFlag) {
-                networkChangedFlag = false
-                backoffMs = 2_000L
-                continue
+                if (authHalted) {
+                    synchronized(fgLock) {
+                        while (runningFlag.get() && !appInForeground && authHalted) {
+                            try {
+                                fgLock.wait(60_000L)
+                            } catch (_: InterruptedException) {
+                                break
+                            }
+                        }
+                    }
+                    backoffMs = 2_000L
+                    continue
+                }
+
+                val ctx = appCtx ?: break
+                val deviceId = ServerPrefs.getDeviceId(ctx)
+                val serverUrl = ServerPrefs.getServerUrl(ctx).trimEnd('/')
+                if (deviceId.isEmpty() || serverUrl.isEmpty() || serverUrl.contains("example.invalid")) {
+                    connHint = "待同步"
+                    pushKeepAliveIfBackground(ctx)
+                    sleepInterruptibly(8_000L)
+                    continue
+                }
+
+                try {
+                    networkChangedFlag = false
+                    if (lastEpoch.isEmpty() || lastSeq <= 0L) {
+                        seeded = false
+                    }
+                    connHint = "连接中"
+                    pushKeepAliveIfBackground(ctx)
+                    val connectedOk = connectAndReadSession(ctx, serverUrl, deviceId)
+                    if (connectedOk) {
+                        backoffMs = 2_000L
+                    }
+                } catch (_: InterruptedException) {
+                    if (!runningFlag.get()) break
+                } catch (_: Exception) {
+                    // Handled via backoff below
+                } catch (_: Throwable) {
+                    // Exit loop on JVM Error so finally clears runningFlag instead of permanently wedging watcher
+                    break
+                } finally {
+                    closeActiveSocket()
+                }
+
+                if (!runningFlag.get() || appInForeground || authHalted) continue
+                if (networkChangedFlag) {
+                    networkChangedFlag = false
+                    backoffMs = 2_000L
+                    continue
+                }
+                connHint = "重连中"
+                pushKeepAliveIfBackground(ctx)
+                sleepInterruptibly(backoffMs)
+                if (networkChangedFlag) {
+                    networkChangedFlag = false
+                    backoffMs = 2_000L
+                } else {
+                    backoffMs = (backoffMs * 2L).coerceAtMost(30_000L)
+                }
             }
-            connHint = "重连中"
-            pushKeepAliveIfBackground(ctx)
-            sleepInterruptibly(backoffMs)
-            if (networkChangedFlag) {
-                networkChangedFlag = false
-                backoffMs = 2_000L
-            } else {
-                backoffMs = (backoffMs * 2L).coerceAtMost(30_000L)
+        } catch (_: Throwable) {
+            // Ensure unexpected Throwable never leaks past finally cleanup
+        } finally {
+            closeActiveSocket()
+            if (workerThread === Thread.currentThread()) {
+                workerThread = null
+                runningFlag.set(false)
             }
         }
     }
@@ -492,9 +512,10 @@ object NativeWsWatcher {
             }
             is ChallengeResult.TransientError -> return false
         }
-        // Keep cold-welcome (lastSeq=0, lastEpoch="") until Phase 3 adds server-side
-        // watcher replay filtering & watcherConvoSigs seeding on replayed ring items.
-        val signedText = "maga-remote/1:hello:$nonce:$deviceId:0:"
+        // Send tracked lastSeq/lastEpoch when available for incremental ring replay on reconnect
+        val helloSeq = if (lastEpoch.isNotEmpty() && lastSeq > 0L) lastSeq else 0L
+        val helloEpoch = if (helloSeq > 0L) lastEpoch else ""
+        val signedText = "maga-remote/1:hello:$nonce:$deviceId:$helloSeq:$helloEpoch"
         val sig = NativeCrypto.signP1363Base64Url(signedText) ?: return false
 
         val socket: Socket = if (isTls) {
@@ -566,15 +587,15 @@ object NativeWsWatcher {
         }
         if (acceptHeader != expectedAccept) return false
 
-        // Cold-welcome handshake (lastSeq=0, lastEpoch="") matching signedText until Phase 3 watcher replay filtering lands.
+        // Handshake sends tracked lastSeq/lastEpoch matching signedText for incremental replay
         val hello = JSONObject().apply {
             put("type", "hello")
             put("protocol", "maga-remote/1")
             put("deviceId", deviceId)
             put("nonce", nonce)
             put("signature", sig)
-            put("lastSeq", 0)
-            put("lastEpoch", "")
+            put("lastSeq", helloSeq)
+            put("lastEpoch", helloEpoch)
             put("watcher", true)
             if (CompanionSocketClient.isAvailable()) {
                 put("capabilities", JSONArray().put("companion_rpc"))
@@ -709,6 +730,17 @@ object NativeWsWatcher {
                 connHint = ""
                 authHaltReason = ""
                 authExpiredNotified = false
+                val overflowed =
+                    msg.optBoolean("overflow", false) ||
+                        msg.optBoolean("resyncRequired", false) ||
+                        msg.optBoolean("replayOverflow", false)
+                if (overflowed) {
+                    lastEpoch = ""
+                    lastSeq = 0L
+                    seeded = false
+                    closeActiveSocket()
+                    return false
+                }
                 lastEpoch = msg.optString("epoch", "").trim()
                 lastSeq = msg.optLong("seq", 0L).coerceAtLeast(0L)
                 ingestProjects(msg.optJSONArray("projects"))
@@ -731,6 +763,10 @@ object NativeWsWatcher {
                 if (epoch.isNotEmpty()) {
                     if (lastEpoch.isNotEmpty() && epoch != lastEpoch) {
                         lastSeq = 0L
+                        lastEpoch = ""
+                        seeded = false
+                        closeActiveSocket()
+                        return false
                     }
                     lastEpoch = epoch
                 }
@@ -742,7 +778,18 @@ object NativeWsWatcher {
                 return false
             }
             "deltas" -> {
-                if (msg.optBoolean("overflow", false) || msg.optBoolean("resyncRequired", false)) {
+                if (msg.optBoolean("overflow", false) ||
+                    msg.optBoolean("resyncRequired", false) ||
+                    msg.optBoolean("replayOverflow", false)
+                ) {
+                    lastSeq = 0L
+                    lastEpoch = ""
+                    seeded = false
+                    closeActiveSocket()
+                    return false
+                }
+                val epoch = msg.optString("epoch", "").trim()
+                if (epoch.isNotEmpty() && lastEpoch.isNotEmpty() && epoch != lastEpoch) {
                     lastSeq = 0L
                     lastEpoch = ""
                     seeded = false
@@ -753,11 +800,7 @@ object NativeWsWatcher {
                 connHint = ""
                 authHaltReason = ""
                 authExpiredNotified = false
-                val epoch = msg.optString("epoch", "").trim()
                 if (epoch.isNotEmpty()) {
-                    if (lastEpoch.isNotEmpty() && epoch != lastEpoch) {
-                        lastSeq = 0L
-                    }
                     lastEpoch = epoch
                 }
                 val envelopeSeq = msg.optLong("seq", -1L)
@@ -945,7 +988,7 @@ object NativeWsWatcher {
     }
 
     private fun isRunningStatus(status: String): Boolean {
-        return status.contains("RUN") || status.contains("BUSY") || status.contains("WAIT") || status.contains("PEND")
+        return status.contains("RUN") || status.contains("BUSY") || status.contains("PEND")
     }
 
     private fun emitCompletionNotification(ctx: Context, rec: ConvoRec) {

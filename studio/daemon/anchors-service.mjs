@@ -44,6 +44,7 @@ import {
   redistillLineageCharter,
   runSerializedCharterOp,
   syncAndBuildLineageCharter,
+  syncAndBuildLineageCharterSerialized,
   updateLineageCharterSerialized,
 } from './lineage-charter.mjs';
 import {
@@ -411,7 +412,7 @@ export function getAnchorsStatus(payload = {}, opts = {}) {
         opts,
       });
     } else {
-      const cached = readCachedLineageCharterPreview(cid, paths, { gitRoots });
+      const cached = readCachedLineageCharterPreview(cid, paths, { gitRoots, worktreePath: opts.worktreePath || '' });
       if (cached.hit && cached.preview) {
         charterPreview = cached.preview;
         if (!cached.fresh && opts.persist !== false) {
@@ -725,7 +726,7 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
     resolveRepoGitRoots(typeof payload.repoRoot === 'string' ? payload.repoRoot.trim() : '') ||
     resolveRepoGitRoots(status.repoRoot);
 
-  const charter = syncAndBuildLineageCharter(cid, paths, {
+  const charter = await syncAndBuildLineageCharterSerialized(cid, paths, {
     gitRoots: validatedRoots,
     cleanNextStep,
     waitForInput: payload.waitForInput === true,

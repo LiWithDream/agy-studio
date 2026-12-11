@@ -556,12 +556,13 @@ test('Frontend cockpit UI, suggestions controller & MAGA settings integration', 
     };
 
     // Static fallback when no AI suggestions loaded
-    const staticHtml = wsUi.buildQuickActionsStripHtml({
+    const staticEl = wsUi.buildQuickActionsStrip({
       project,
       hasLocalDir: true,
       wsStatus: { ok: true, git: { changedFiles: 1 }, scripts: ['test'], recentCommits: [{ hash: 'a' }] },
       instructions: 'rules',
     });
+    const staticHtml = staticEl?.outerHTML || '';
     assert.match(staticHtml, /Review changes \(1\)/);
     assert.match(staticHtml, /Run tests/);
 
@@ -571,7 +572,7 @@ test('Frontend cockpit UI, suggestions controller & MAGA settings integration', 
     assert.equal(rpcCalls.filter((c) => c.action === 'project.suggestions.get' || c.action === 'getProjectSuggestions').length, 2);
     assert.equal(ctx.pState.projectSuggestionsMap['/tmp/repo'].suggestions.length, 1);
 
-    const aiHtml = wsUi.buildQuickActionsStripHtml({
+    const aiEl = wsUi.buildQuickActionsStrip({
       project,
       hasLocalDir: true,
       wsStatus: { ok: true, git: { changedFiles: 2 }, scripts: ['test'], recentCommits: [] },
@@ -579,6 +580,7 @@ test('Frontend cockpit UI, suggestions controller & MAGA settings integration', 
       aiSuggestionsState: ctx.pState.projectSuggestionsMap['/tmp/repo'],
       isLoadingAi: false,
     });
+    const aiHtml = aiEl?.outerHTML || '';
     assert.match(aiHtml, /data-mode="ai" data-count="1"/);
     assert.match(aiHtml, /ag-pd-quick-pills/);
     assert.match(aiHtml, /ag-pd-quick-pill is-ai/);

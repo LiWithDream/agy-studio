@@ -1,10 +1,10 @@
 package com.agystudio.remote
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.os.Build
 import android.util.Base64
 import android.webkit.CookieManager
 import org.json.JSONArray
@@ -78,6 +78,7 @@ object NativeWsWatcher {
         Thread(r, "AGY-CompanionRpc").apply { isDaemon = true }
     }
 
+    @SuppressLint("StaticFieldLeak")
     @Volatile
     private var appCtx: Context? = null
     @Volatile
@@ -248,7 +249,7 @@ object NativeWsWatcher {
     }
 
     private fun registerNetworkCallback(ctx: Context) {
-        if (networkCallbackRegistered || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
+        if (networkCallbackRegistered) return
         val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         runCatching {
             val active = cm.activeNetwork

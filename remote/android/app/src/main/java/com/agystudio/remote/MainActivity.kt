@@ -68,6 +68,20 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
     companion object {
         @Volatile
         var isInForeground: Boolean = false
+
+        private fun resolveUniqueDownloadFile(dir: File, fileName: String): File {
+            val dot = fileName.lastIndexOf('.')
+            val hasExt = dot > 0 && dot < fileName.length - 1
+            val base = if (hasExt) fileName.substring(0, dot) else fileName
+            val ext = if (hasExt) fileName.substring(dot) else ""
+            var candidate = File(dir, fileName)
+            var idx = 1
+            while (candidate.exists() && idx <= 999) {
+                candidate = File(dir, "$base ($idx)$ext")
+                idx += 1
+            }
+            return candidate
+        }
     }
 
     private lateinit var rootContainer: FrameLayout
@@ -210,12 +224,16 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
             statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT)
         )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        if (Build.VERSION.SDK_INT in Build.VERSION_CODES.P until Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            @Suppress("DEPRECATION")
             window.navigationBarDividerColor = Color.TRANSPARENT
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
-            window.isStatusBarContrastEnforced = false
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                @Suppress("DEPRECATION")
+                window.isStatusBarContrastEnforced = false
+            }
         }
         syncSystemBarIconAppearance()
     }
@@ -474,7 +492,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
         }
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
+    @SuppressLint("SetJavaScriptEnabled", "RestrictedApi")
     private fun configureWebView(targetWebView: WebView) {
         val cookieManager = CookieManager.getInstance()
         cookieManager.setAcceptCookie(true)
@@ -1396,7 +1414,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
         val safeName = fileName
             .replace(Regex("[\\\\/:*?\"<>|\\r\\n\\u0000]+"), "_")
             .trim()
-            .ifEmpty { "download.bin" }
+            .let { if (it.isEmpty() || it == "." || it == "..") "download.bin" else it }
             .take(120)
         val effectiveMime = mimeType.trim().ifEmpty { "application/octet-stream" }
         val cookies = CookieManager.getInstance().getCookie(trimmedUrl).orEmpty()
@@ -1490,20 +1508,6 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
             }
         }
         return true
-    }
-
-    private fun resolveUniqueDownloadFile(dir: File, fileName: String): File {
-        val dot = fileName.lastIndexOf('.')
-        val hasExt = dot > 0 && dot < fileName.length - 1
-        val base = if (hasExt) fileName.substring(0, dot) else fileName
-        val ext = if (hasExt) fileName.substring(dot) else ""
-        var candidate = File(dir, fileName)
-        var idx = 1
-        while (candidate.exists() && idx <= 999) {
-            candidate = File(dir, "$base ($idx)$ext")
-            idx += 1
-        }
-        return candidate
     }
 
     @SuppressLint("MissingPermission")

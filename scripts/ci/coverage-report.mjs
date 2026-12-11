@@ -140,12 +140,25 @@ export function runTestCoverage({
   const fd = fs.openSync(tapTmp, 'w');
   let res;
   try {
-    res = spawnSync(process.execPath, ['--test', '--test-reporter=tap', ...testFiles], {
-      cwd: repoRoot,
-      env: { ...process.env, NODE_V8_COVERAGE: covDir },
-      stdio: ['ignore', fd, fd],
-      windowsHide: true,
-    });
+    const childEnv = { ...process.env, NODE_V8_COVERAGE: covDir };
+    for (const key of [
+      'ANTIGRAVITY_LS_ADDRESS',
+      'ANTIGRAVITY_CSRF_TOKEN',
+      'ANTIGRAVITY_CONVERSATION_ID',
+      'ANTIGRAVITY_PROJECT_ID',
+    ]) {
+      delete childEnv[key];
+    }
+    res = spawnSync(
+      process.execPath,
+      ['--import', './test/hermetic-preload.mjs', '--test', '--test-reporter=tap', ...testFiles],
+      {
+        cwd: repoRoot,
+        env: childEnv,
+        stdio: ['ignore', fd, fd],
+        windowsHide: true,
+      }
+    );
   } finally {
     fs.closeSync(fd);
   }

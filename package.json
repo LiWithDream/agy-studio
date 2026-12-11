@@ -8,7 +8,7 @@
   },
   "scripts": {
     "build": "npm run build:hooks && npm run build:user && npm run build:remote",
-    "test": "npm run build && node --test \"test/*.test.mjs\"",
+    "test": "npm run build && node --import ./test/hermetic-preload.mjs --test \"test/*.test.mjs\"",
     "test:invariants": "node --test test/invariants.static.test.mjs test/ultra-quality-invariants.test.mjs test/architecture.invariants.test.mjs",
     "test:smoke": "node scripts/ci/smoke-prebuilt.mjs",
     "test:ui:chrome": "node scripts/ui-e2e/run.mjs",

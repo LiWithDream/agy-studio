@@ -501,3 +501,76 @@ test('INV-08: Android static security, manifest placeholder hygiene, scheme-esca
   assert.match(updaterKt, /MessageDigest/);
   assert.match(updaterKt, /!activity\.isFinishing\s*&&\s*!activity\.isDestroyed|act\.isFinishing\s*\|\|\s*act\.isDestroyed/);
 });
+
+test('INV-09: Hermetic LS isolation — no || env fallback on lsAddress/csrfToken, npm test & coverage strip live LS creds, and handoff tests never hit live LS', () => {
+  // 1. Production modules must honor explicit empty-string opts.lsAddress / opts.csrfToken (never `opts.lsAddress || process.env.ANTIGRAVITY_LS_ADDRESS`)
+  const prodFiles = gitLsFiles(['*.mjs']).filter((f) => f.startsWith('core/') || f.startsWith('studio/'));
+  for (const rel of prodFiles) {
+    const src = fs.readFileSync(path.join(REPO, rel), 'utf8');
+    assert.equal(
+      /\bopts\.lsAddress\s*\|\|\s*process\.env\.ANTIGRAVITY_LS_ADDRESS\b/.test(src),
+      false,
+      `${rel} must use !== undefined or ?? (not ||) for opts.lsAddress so explicit '' disables live LS env fallback`
+    );
+    assert.equal(
+      /\bopts\.csrfToken\s*\|\|\s*process\.env\.ANTIGRAVITY_CSRF_TOKEN\b/.test(src),
+      false,
+      `${rel} must use !== undefined or ?? (not ||) for opts.csrfToken so explicit '' disables live LS env fallback`
+    );
+  }
+
+  // 2. Test runner & coverage runner must preload test/hermetic-preload.mjs scrubbing live Antigravity LS env vars
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO, 'package.json'), 'utf8'));
+  assert.match(
+    String(pkg.scripts?.test || ''),
+    /--import\s+\.\/test\/hermetic-preload\.mjs\b/,
+    'package.json scripts.test must preload ./test/hermetic-preload.mjs'
+  );
+  const preloadSrc = fs.readFileSync(path.join(REPO, 'test/hermetic-preload.mjs'), 'utf8');
+  assert.match(preloadSrc, /ANTIGRAVITY_LS_ADDRESS/);
+  assert.match(preloadSrc, /ANTIGRAVITY_CSRF_TOKEN/);
+  const covSrc = fs.readFileSync(path.join(REPO, 'scripts/ci/coverage-report.mjs'), 'utf8');
+  assert.match(covSrc, /hermetic-preload\.mjs/);
+  assert.match(covSrc, /ANTIGRAVITY_LS_ADDRESS/);
+
+  // 3. Every createMilestoneHandoff(..., opts) call in test/*.test.mjs with userInitiated: true must guard against live LS HTTP calls
+  const testFiles = gitLsFiles(['test/*.test.mjs']);
+  for (const rel of testFiles) {
+    const src = fs.readFileSync(path.join(REPO, rel), 'utf8');
+    let idx = 0;
+    while ((idx = src.indexOf('createMilestoneHandoff(', idx)) !== -1) {
+      let depth = 0;
+      let start = idx + 'createMilestoneHandoff('.length;
+      let i = start;
+      let q = '';
+      for (; i < src.length; i += 1) {
+        const ch = src[i];
+        if (q) {
+          if (ch === '\\') { i += 1; continue; }
+          if (ch === q) q = '';
+          continue;
+        }
+        if (ch === "'" || ch === '"' || ch === '`') { q = ch; continue; }
+        if (ch === '(') depth += 1;
+        else if (ch === ')') {
+          if (depth === 0) break;
+          depth -= 1;
+        }
+      }
+      const callBody = src.slice(start, i);
+      if (/\buserInitiated\s*:\s*true\b/.test(callBody)) {
+        const isGuarded =
+          /\bpromptOnly\s*:\s*true\b/.test(callBody) ||
+          /\bpreferRendererLaunch\s*:\s*true\b/.test(callBody) ||
+          /\bfetchImpl\b/.test(callBody) ||
+          /\blsAddress\s*:\s*['"]['"]/.test(callBody);
+        assert.equal(
+          isGuarded,
+          true,
+          `${rel} calls createMilestoneHandoff with userInitiated: true without promptOnly/preferRendererLaunch/fetchImpl/lsAddress:'' guard`
+        );
+      }
+      idx = i + 1;
+    }
+  }
+});

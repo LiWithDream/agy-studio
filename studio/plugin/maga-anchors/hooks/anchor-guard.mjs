@@ -52,8 +52,18 @@ export function evaluateOptInRepoEscort(...args) { return loadModSync('reanchor'
 export function evaluatePostCompactionReanchor(...args) { return loadModSync('reanchor').evaluatePostCompactionReanchor(...args); }
 const ANCHOR_RECORD_DIRECT_TOOL_RE =
   /^(?:(?:default_api:)?(?:mcp_maga-anchors(?:_maga-anchors)?_anchor_record|maga-anchors[:/.]anchor_record)|anchor_record)$/;
+const ANCHOR_NOMINATION_ID_RE = /"nominationId"\s*:\s*"(nom:[0-9a-f]{8,24})"/i;
+const ANCHOR_RECEIPT_MARKER = 'Nomination received; daemon verifies trajectory authority';
 function mayBeAnchorRecordTool(toolName) {
   return toolName === 'call_mcp_tool' || ANCHOR_RECORD_DIRECT_TOOL_RE.test(toolName);
+}
+function extractNominationIdFromToolResult(outText, toolResult) {
+  if (toolResult && typeof toolResult === 'object') {
+    const direct = String(toolResult.nominationId || '').trim();
+    if (/^nom:[0-9a-f]{8,24}$/i.test(direct)) return direct.toLowerCase();
+  }
+  const m = String(outText || '').match(ANCHOR_NOMINATION_ID_RE);
+  return m?.[1] ? m[1].toLowerCase() : '';
 }
 
 const FILE_EDIT_TOOLS = new Set(['edit_file', 'write_file', 'write_to_file', 'replace_file_content', 'multi_replace_file_content']);
@@ -907,7 +917,14 @@ export function evaluateActionLoopPostToolUse(payload, opts = {}) {
       const reanchorMod = loadModSync('reanchor');
       if (reanchorMod.isAnchorRecordToolCall(payload?.toolCall)) {
         if (reanchorMod.recordAnchorToolPostUse(cid, payload, paths, state, opts)) dirty = true;
-        if (!isChildConversation(cid, payload, opts)) loadModSync('pulse-adoption').recordAnchorAdoptionCall(paths, cid, { ...opts, now });
+        if (!isChildConversation(cid, payload, opts)) {
+          const callKey = extractNominationIdFromToolResult(outText, payload?.toolResult);
+          loadModSync('pulse-adoption').recordAnchorAdoptionCall(paths, cid, {
+            ...opts,
+            now,
+            ...(callKey ? { callKey } : {}),
+          });
+        }
       }
     }
     // 30-min deduplicated consent: if user approved a lockedFile edit and it succeeded,
@@ -996,7 +1013,7 @@ export function evaluateActionLoopPostToolUse(payload, opts = {}) {
  */
 export function scanTranscriptTailForCheckpoints(transcriptFullPath, { byteOffset = 0 } = {}) {
   if (!transcriptFullPath || !fs.existsSync(transcriptFullPath)) {
-    return { nextByteOffset: 0, checkpointCount: 0 };
+    return { nextByteOffset: 0, checkpointCount: 0, anchorNominationIds: [] };
   }
   const st = fs.statSync(transcriptFullPath);
   let startOffset = Number(byteOffset) >= 0 ? Number(byteOffset) : 0;
@@ -1005,7 +1022,7 @@ export function scanTranscriptTailForCheckpoints(transcriptFullPath, { byteOffse
     startOffset = 0;
   }
   if (st.size === startOffset) {
-    return { nextByteOffset: startOffset, checkpointCount: 0 };
+    return { nextByteOffset: startOffset, checkpointCount: 0, anchorNominationIds: [] };
   }
   if (st.size - startOffset > MAX_TAIL_READ_BYTES) {
     startOffset = st.size - MAX_TAIL_READ_BYTES;
@@ -1024,20 +1041,20 @@ export function scanTranscriptTailForCheckpoints(transcriptFullPath, { byteOffse
     } catch {}
   }
   if (bytesRead <= 0) {
-    return { nextByteOffset: startOffset, checkpointCount: 0 };
+    return { nextByteOffset: startOffset, checkpointCount: 0, anchorNominationIds: [] };
   }
 
   const validSlice = buf.subarray(0, bytesRead);
   const lastNl = validSlice.lastIndexOf(0x0a);
   if (lastNl === -1) {
-    return { nextByteOffset: startOffset, checkpointCount: 0 };
+    return { nextByteOffset: startOffset, checkpointCount: 0, anchorNominationIds: [] };
   }
 
   let sliceStart = 0;
   if (skippedPrefix) {
     const firstNl = validSlice.indexOf(0x0a);
     if (firstNl === -1 || firstNl >= lastNl) {
-      return { nextByteOffset: startOffset + lastNl + 1, checkpointCount: 0 };
+      return { nextByteOffset: startOffset + lastNl + 1, checkpointCount: 0, anchorNominationIds: [] };
     }
     sliceStart = firstNl + 1;
   }
@@ -1047,16 +1064,28 @@ export function scanTranscriptTailForCheckpoints(transcriptFullPath, { byteOffse
   const lines = textChunk.split('\n').filter(Boolean);
 
   let checkpointCount = 0;
+  const anchorNominationIdSet = new Set();
   for (const line of lines) {
     try {
       const parsed = JSON.parse(line);
-      if (parsed && typeof parsed === 'object' && parsed.type === 'CHECKPOINT') {
-        checkpointCount += 1;
+      if (parsed && typeof parsed === 'object') {
+        if (parsed.type === 'CHECKPOINT') {
+          checkpointCount += 1;
+        } else if (
+          parsed.type === 'GENERIC' &&
+          typeof parsed.content === 'string' &&
+          parsed.content.includes('"nominationId"') &&
+          parsed.content.includes('"received":true') &&
+          parsed.content.includes(ANCHOR_RECEIPT_MARKER)
+        ) {
+          const m = parsed.content.match(ANCHOR_NOMINATION_ID_RE);
+          if (m?.[1]) anchorNominationIdSet.add(m[1].toLowerCase());
+        }
       }
     } catch {}
   }
 
-  return { nextByteOffset, checkpointCount };
+  return { nextByteOffset, checkpointCount, anchorNominationIds: Array.from(anchorNominationIdSet) };
 }
 
 function parseProtoFields(buf) {
@@ -1339,6 +1368,7 @@ export function evaluateStopBoundary(payload, opts = {}) {
     if (fs.existsSync(fallback)) transcriptFullPath = fallback;
   }
 
+  let observedAnchorNominations = [];
   if (transcriptFullPath) {
     const prevByteOffset = Number(state.byteOffset) || 0;
     const scanRes = scanTranscriptTailForCheckpoints(transcriptFullPath, { byteOffset: prevByteOffset });
@@ -1348,11 +1378,24 @@ export function evaluateStopBoundary(payload, opts = {}) {
     } else {
       state.transcriptCheckpoints = (Number(state.transcriptCheckpoints) || 0) + scanRes.checkpointCount;
     }
+    if (Array.isArray(scanRes.anchorNominationIds) && scanRes.anchorNominationIds.length > 0) {
+      observedAnchorNominations = scanRes.anchorNominationIds;
+    }
   }
 
   // 2. Queue compaction generation `G >= 3` zero-model-token inline user notice for PreInvocation delivery
   //    (StopHookResult schema only permits `{}` or `{ decision: "continue", reason }`)
   const compactionGen = Math.max(sqlGen, Number(state.transcriptCheckpoints) || 0);
+  if (observedAnchorNominations.length > 0) {
+    const stopNow = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+    const pulseAdoptionMod = loadModSync('pulse-adoption');
+    for (const nomId of observedAnchorNominations) {
+      pulseAdoptionMod.recordAnchorAdoptionCall(paths, cid, { ...opts, now: stopNow, callKey: nomId });
+    }
+    if (Number(state.lastAnchorRecordEpoch ?? -1) < compactionGen) {
+      state.lastAnchorRecordEpoch = compactionGen;
+    }
+  }
   const zh = isZhUiConfigured(paths, opts);
   if (compactionGen >= 3 && (Number(state.lastNudgedCompactionGen) || 0) < compactionGen) {
     state.lastNudgedCompactionGen = compactionGen;

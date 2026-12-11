@@ -577,12 +577,19 @@ export function normalizePassiveMilestone(raw) {
 export function mergePassiveMilestones(existingMilestones, incomingMilestones, dismissedIds = [], limit = MAX_PASSIVE_MILESTONES) {
   const dismissedSet = dismissedIds instanceof Set ? dismissedIds : new Set(Array.isArray(dismissedIds) ? dismissedIds : []);
   const cap = Math.max(1, Math.min(12, Math.floor(Number(limit) || MAX_PASSIVE_MILESTONES)));
+  const incomingNorm = (Array.isArray(incomingMilestones) ? incomingMilestones : [])
+    .map((m) => normalizePassiveMilestone(m))
+    .filter((m) => m && !dismissedSet.has(m.id));
+  const incomingKeys = new Set(incomingNorm.map((m) => normalizeMilestoneTitleKey(m.title)));
+  const hasIncoming = incomingNorm.length > 0;
   const byTitle = new Map();
   const absorb = (arr, isIncoming) => {
     for (let i = 0; i < (Array.isArray(arr) ? arr.length : 0); i += 1) {
-      const norm = normalizePassiveMilestone(arr[i]);
+      const norm = isIncoming ? arr[i] : normalizePassiveMilestone(arr[i]);
       if (!norm || dismissedSet.has(norm.id)) continue;
       const key = normalizeMilestoneTitleKey(norm.title);
+      // Drop superseded non-done ghost steps from replaced older plans once a newer plan is active.
+      if (!isIncoming && hasIncoming && !incomingKeys.has(key) && norm.status !== 'done') continue;
       const prev = byTitle.get(key);
       if (!prev) {
         byTitle.set(key, { ms: norm, isIncoming, seq: i });
@@ -600,7 +607,7 @@ export function mergePassiveMilestones(existingMilestones, incomingMilestones, d
     }
   };
   absorb(existingMilestones, false);
-  absorb(incomingMilestones, true);
+  absorb(incomingNorm, true);
 
   const entries = [...byTitle.values()];
   if (entries.length <= cap) {

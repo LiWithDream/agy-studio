@@ -664,6 +664,15 @@ export function collectVerifiedLineageSignalsForLearn({
   const tier0Candidates = [];
   for (const it of uncovItems) {
     if (isDisallowedLearnTier0Item(it)) continue;
+    if (it.kind === 'quant_anchor') {
+      tier0Candidates.push({
+        ...it,
+        tier: 'tier0_candidate',
+        classification: 'reference_metric',
+        isRecurring: false,
+      });
+      continue;
+    }
     const isRepoDeadEnd = it.kind === 'verified_dead_end' && it.scope === 'repo';
     const isCorroborated = it.chatCount >= 2;
     if (isRepoDeadEnd || isCorroborated) {
@@ -678,13 +687,6 @@ export function collectVerifiedLineageSignalsForLearn({
         ...it,
         tier: 'tier0_candidate',
         classification: 'candidate',
-        isRecurring: false,
-      });
-    } else if (it.kind === 'quant_anchor') {
-      tier0Candidates.push({
-        ...it,
-        tier: 'tier0_candidate',
-        classification: 'reference_metric',
         isRecurring: false,
       });
     }

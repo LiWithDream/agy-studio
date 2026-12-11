@@ -357,9 +357,26 @@ test('3. Passive update_steps milestones, set_goal set/clear, dismiss_v4_items, 
     assert.equal(msPrimary.find((m) => m.title === '阶段 2：存储层')?.status, 'done');
     assert.equal(msPrimary.some((m) => m.title === '阶段 6：Learn 桥接' && m.status === 'active'), true);
 
-    const mergedCap = mergePassiveMilestones(
+    // Replacing an older plan drops superseded active/pending ghosts while preserving done phases,
+    // and enforces the cap of 6 across done + new incoming steps.
+    const mergedDropGhosts = mergePassiveMilestones(
       msPrimary,
       [{ title: '阶段 9：发布校验', status: 'active', stepIdx: 10, updatedAtMs: Date.now() }],
+      [],
+      MAX_PASSIVE_MILESTONES
+    );
+    assert.equal(mergedDropGhosts.length, 4, '3 old done + 1 new active (old active/pending dropped)');
+    assert.equal(mergedDropGhosts.some((m) => m.title === '阶段 9：发布校验'), true);
+    assert.equal(mergedDropGhosts.some((m) => m.title === '阶段 6：Learn 桥接'), false);
+
+    const mergedCap = mergePassiveMilestones(
+      msPrimary,
+      [
+        { title: '阶段 9：发布校验', status: 'active', stepIdx: 10, updatedAtMs: Date.now() },
+        { title: '阶段 10：灰度监控', status: 'pending', stepIdx: 10, updatedAtMs: Date.now() },
+        { title: '阶段 11：文档同步', status: 'pending', stepIdx: 10, updatedAtMs: Date.now() },
+        { title: '阶段 12：收尾清理', status: 'pending', stepIdx: 10, updatedAtMs: Date.now() },
+      ],
       [],
       MAX_PASSIVE_MILESTONES
     );
@@ -700,5 +717,93 @@ test('6. JSDOM 4-section Task Lineage ("任务谱系") card + top bar: Chinese n
     globalThis.document = prevDoc;
     globalThis.location = prevLoc;
     dom.window.close();
+  }
+});
+
+test('Opus P1 regressions: cross-session quant_anchor stays reference_metric & replaced plan drops ghost active/pending milestones', () => {
+  // P1-2: replaced plan must drop superseded active/pending milestones while keeping completed ones
+  const merged = mergePassiveMilestones(
+    [
+      { id: 'ms:old-done', title: '完成旧阶段基线核查', status: 'done', stepIdx: 10, updatedAtMs: 1000 },
+      { id: 'ms:ghost-active', title: '旧计划遗留的进行中步骤', status: 'active', stepIdx: 12, updatedAtMs: 1200 },
+      { id: 'ms:ghost-pending', title: '旧计划遗留的待办步骤', status: 'pending', stepIdx: 14, updatedAtMs: 1400 },
+    ],
+    [
+      { id: 'ms:new-active', title: '执行新计划核心改造', status: 'active', stepIdx: 20, updatedAtMs: 2000 },
+      { id: 'ms:new-pending', title: '新计划验收上线', status: 'pending', stepIdx: 20, updatedAtMs: 2000 },
+    ],
+    [],
+    6
+  );
+  const titles = merged.map((m) => `${m.status}:${m.title}`);
+  assert.equal(titles.includes('done:完成旧阶段基线核查'), true);
+  assert.equal(titles.includes('active:执行新计划核心改造'), true);
+  assert.equal(titles.includes('pending:新计划验收上线'), true);
+  assert.equal(titles.some((t) => t.includes('旧计划遗留')), false, 'superseded active/pending ghosts must be dropped');
+
+  // P1-1: quant_anchor corroborated across >=2 sessions must NEVER be promoted into tier0Verified
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-v42-opus-p1-'));
+  try {
+    const repo = path.join(root, 'repo');
+    const stateDir = path.join(root, 'state');
+    const brainDir = path.join(root, 'brain');
+    const conversationsDir = path.join(root, 'conversations');
+    fs.mkdirSync(repo, { recursive: true });
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.mkdirSync(brainDir, { recursive: true });
+    fs.mkdirSync(conversationsDir, { recursive: true });
+    execFileSync('git', ['init', '-b', 'main'], { cwd: repo, stdio: 'ignore' });
+    const realRepo = fs.realpathSync.native(repo);
+    const now = Date.now();
+    for (const cid of ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222']) {
+      const storageKey = buildLineageStorageKey(cid, realRepo);
+      const docPath = getLineageV4FilePath(stateDir, storageKey);
+      fs.mkdirSync(path.dirname(docPath), { recursive: true });
+      fs.writeFileSync(
+        docPath,
+        JSON.stringify({
+          schema: 4,
+          cid,
+          storageKey,
+          worktreePath: realRepo,
+          verifiedRepoRoot: realRepo.toLowerCase(),
+          v4Items: [
+            {
+              id: `v4:quant_anchor:${cid.slice(0, 8)}`,
+              kind: 'quant_anchor',
+              scope: 'session',
+              source: 'anchor_record',
+              cid,
+              statement: '双视图验证均值达到 56.03',
+              metricOrKey: 'dual_view_avg4',
+              value: '56.03',
+              evidenceRef: 'eval_run_42',
+              stepIdx: 10,
+              createdAtMs: now - 1000,
+            },
+          ],
+          dismissedIds: [],
+          resolvedIds: [],
+        }),
+        'utf8'
+      );
+    }
+    const res = collectVerifiedLineageSignalsForLearn({
+      repoRoot: realRepo,
+      stateDir,
+      brainDir,
+      conversationsDir,
+      windowStartMs: now - 86400 * 1000,
+      nowMs: now,
+      excludeCids: new Set(),
+      primaryParentCheckFn: () => ({ ok: true, isPrimary: true }),
+    });
+    assert.equal(res.tier0Verified.length, 0, 'cross-session quant_anchor must never be promoted to tier0Verified');
+    assert.equal(res.tier0Candidates.length, 1);
+    assert.equal(res.tier0Candidates[0].classification, 'reference_metric');
+    assert.equal(res.tier0Candidates[0].isRecurring, false);
+    assert.equal(res.tier0Candidates[0].chatCount, 2);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

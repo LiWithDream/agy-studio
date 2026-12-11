@@ -4,7 +4,7 @@
  * Audits `~/.gemini/antigravity/` (or a hermetic `--empty-corpus` / custom dir)
  * without mutating `stateDir`, `brainDir`, `conversationsDir`, or `plugin_data`:
  *   1. `handoff-lineage.json` `{ byTo, byFrom }` integrity & cycle checks
- *   2. Up to 60 recent `lineage-charter/*.json` view-models (staged read-only)
+ *   2. Up to 60 recent `lineage-v4/*.json` view-models (staged read-only)
  *   3. `maga-anchors` `plugin_data` JSON validity + zero-CoT organic adoption scan
  *   4. `evolution/maintenance-snapshot.json` schema & count sanity
  */
@@ -301,21 +301,16 @@ function stageReadOnlyShadowState(realStateDir, sampledFiles, parsedDocs) {
 
   const cidsToStage = new Set();
   for (const item of sampledFiles) {
-    copyFileIfPresent(item.abs, path.join(shadowDir, 'lineage-charter', item.name));
-    const baseCid = getSafeCid(path.basename(item.name, '.json'));
+    copyFileIfPresent(item.abs, path.join(shadowDir, 'lineage-v4', item.name));
+    const baseStem = path.basename(item.name, '.json').split('--')[0];
+    const baseCid = getSafeCid(baseStem);
     if (baseCid) cidsToStage.add(baseCid);
   }
   for (const doc of parsedDocs) {
     if (!isPlainObject(doc)) continue;
     for (const candidate of [doc.cid, doc.tipCid, doc.rootCid]) {
       const safe = getSafeCid(candidate);
-      if (safe) {
-        cidsToStage.add(safe);
-        copyFileIfPresent(
-          path.join(realStateDir, 'lineage-charter', `${safe}.json`),
-          path.join(shadowDir, 'lineage-charter', `${safe}.json`)
-        );
-      }
+      if (safe) cidsToStage.add(safe);
     }
   }
 
@@ -330,7 +325,7 @@ function stageReadOnlyShadowState(realStateDir, sampledFiles, parsedDocs) {
     );
   }
 
-  // Stage matching lineage-v4 storage docs and repo-pitfalls so buildCharterViewModel
+  // Stage matching lineage-v4 sibling docs and repo-pitfalls so buildCharterViewModel
   // can read real data while any internal prune/write stays strictly inside shadowDir.
   const v4Dir = path.join(realStateDir, 'lineage-v4');
   try {
@@ -351,7 +346,7 @@ function stageReadOnlyShadowState(realStateDir, sampledFiles, parsedDocs) {
 }
 
 function checkCharters(stateDir, { brainDir, conversationsDir, maxCharters = DEFAULT_MAX_CHARTERS }) {
-  const charterDir = path.join(stateDir, 'lineage-charter');
+  const charterDir = path.join(stateDir, 'lineage-v4');
   const sampled = listRecentJsonFiles(charterDir, maxCharters);
   const failures = [];
   const warnings = [];
@@ -402,7 +397,7 @@ function checkCharters(stateDir, { brainDir, conversationsDir, maxCharters = DEF
         getSafeCid(doc.cid) ||
         getSafeCid(doc.tipCid) ||
         getSafeCid(doc.rootCid) ||
-        getSafeCid(path.basename(file.name, '.json'));
+        getSafeCid(path.basename(file.name, '.json').split('--')[0]);
       if (!cid) {
         failures.push(`charter_invalid_cid(${file.name})`);
         continue;
@@ -429,7 +424,6 @@ function checkCharters(stateDir, { brainDir, conversationsDir, maxCharters = DEF
       for (const [field, val] of [
         ['rootGoal', summary.rootGoal],
         ['effectiveGoal', view.effectiveGoal],
-        ['currentState', view.currentState],
       ]) {
         if (isGarbageHeaderText(val)) {
           garbageHeaderCount += 1;

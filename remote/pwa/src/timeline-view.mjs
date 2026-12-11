@@ -6,6 +6,7 @@ import { SILENT_RESUME_SENTINEL } from '../../shared/protocol.mjs';
 import { splitHallucinatedSystemTail } from '../../../studio/shared/eos-leak-guard.mjs';
 import {
   appendNodes,
+  btn,
   buildTimelineLoadingSkeleton,
   clearNode,
   copyTextWithFeedback,
@@ -37,8 +38,30 @@ export { renderSafeMarkdown, renderWaitingCards };
 
 const timelineCacheMap = new WeakMap();
 
+const SLOT_RESET = {
+  historyEl: null,
+  streamEl: null,
+  liveEl: null,
+  historySig: '',
+  lastStepsRef: null,
+  execById: null,
+  planArgsById: null,
+  lastPlannerText: '',
+  lastToolCategory: '',
+  hasLiveStreamCard: false,
+  streamCid: '',
+  streamText: '',
+  streamThinking: '',
+  streamLeakLines: 0,
+  streamLeakPreview: '',
+  streamNodes: null,
+  liveSig: '',
+  lastSnapRef: null,
+  lastConvsRef: null,
+};
+
 function makeTimelineSlot(name) {
-  const slot = el('div', { className: `rc-timeline-${name}`, 'data-timeline-slot': name });
+  const slot = el(`div.rc-timeline-${name}`, { 'data-timeline-slot': name });
   if (slot.style) slot.style.display = 'contents';
   return slot;
 }
@@ -46,69 +69,20 @@ function makeTimelineSlot(name) {
 function getTimelineCache(timelineEl) {
   let cache = timelineCacheMap.get(timelineEl);
   if (!cache) {
-    cache = {
-      mode: '',
-      cid: '',
-      nextBeforeIdx: null,
-      wtProjectId: '',
-      headerSig: '',
-      historyEl: null,
-      streamEl: null,
-      liveEl: null,
-      historySig: '',
-      lastStepsRef: null,
-      execById: null,
-      planArgsById: null,
-      lastPlannerText: '',
-      lastToolCategory: '',
-      hasLiveStreamCard: false,
-      streamCid: '',
-      streamText: '',
-      streamThinking: '',
-      streamLeakLines: 0,
-      streamLeakPreview: '',
-      streamNodes: null,
-      liveSig: '',
-      lastSnapRef: null,
-      lastConvsRef: null,
-      callbacks: {},
-    };
+    cache = { mode: '', cid: '', nextBeforeIdx: null, wtProjectId: '', headerSig: '', callbacks: {}, ...SLOT_RESET };
     timelineCacheMap.set(timelineEl, cache);
   }
   return cache;
 }
 
-function resetTimelineSlots(cache) {
-  cache.historyEl = null;
-  cache.streamEl = null;
-  cache.liveEl = null;
-  cache.historySig = '';
-  cache.lastStepsRef = null;
-  cache.execById = null;
-  cache.planArgsById = null;
-  cache.lastPlannerText = '';
-  cache.lastToolCategory = '';
-  cache.hasLiveStreamCard = false;
-  cache.streamCid = '';
-  cache.streamText = '';
-  cache.streamThinking = '';
-  cache.streamLeakLines = 0;
-  cache.streamLeakPreview = '';
-  cache.streamNodes = null;
-  cache.liveSig = '';
-  cache.lastSnapRef = null;
-  cache.lastConvsRef = null;
-}
+const resetTimelineSlots = (cache) => Object.assign(cache, SLOT_RESET);
 
 function ensureTimelineSlots(timelineEl, cache) {
   if (
     cache.mode === 'ready' &&
-    cache.historyEl &&
-    cache.streamEl &&
-    cache.liveEl &&
-    cache.historyEl.parentNode === timelineEl &&
-    cache.streamEl.parentNode === timelineEl &&
-    cache.liveEl.parentNode === timelineEl
+    cache.historyEl?.parentNode === timelineEl &&
+    cache.streamEl?.parentNode === timelineEl &&
+    cache.liveEl?.parentNode === timelineEl
   ) {
     return { historyEl: cache.historyEl, streamEl: cache.streamEl, liveEl: cache.liveEl };
   }
@@ -117,13 +91,8 @@ function ensureTimelineSlots(timelineEl, cache) {
   const historyEl = makeTimelineSlot('history');
   const streamEl = makeTimelineSlot('stream');
   const liveEl = makeTimelineSlot('live');
-  timelineEl.appendChild(historyEl);
-  timelineEl.appendChild(streamEl);
-  timelineEl.appendChild(liveEl);
-  cache.mode = 'ready';
-  cache.historyEl = historyEl;
-  cache.streamEl = streamEl;
-  cache.liveEl = liveEl;
+  appendNodes(timelineEl, historyEl, streamEl, liveEl);
+  Object.assign(cache, { mode: 'ready', historyEl, streamEl, liveEl });
   return { historyEl, streamEl, liveEl };
 }
 
@@ -132,13 +101,8 @@ function buildStepTailSig(steps) {
   if (n === 0) return '0';
   const first = steps[0];
   const last = steps[n - 1];
-  const fTxtLen = first?.text ? String(first.text).length : 0;
-  const lTxtLen = last?.text ? String(last.text).length : 0;
-  const lThinkLen = last?.thinking ? String(last.thinking).length : 0;
-  const lTcLen = Array.isArray(last?.toolCalls) ? last.toolCalls.length : 0;
   const lEos = last?.eosLeak ? `${last.eosLeak.lines || 1}:${String(last.eosLeak.preview || '').length}` : '';
-  const lErr = last?.error ? 1 : 0;
-  return `${n}|${first?.idx ?? ''}:${first?.status ?? ''}:${fTxtLen}|${last?.idx ?? ''}:${last?.type ?? ''}:${last?.status ?? ''}:${lTxtLen}:${lThinkLen}:${lTcLen}:${lEos}:${lErr}`;
+  return `${n}|${first?.idx ?? ''}:${first?.status ?? ''}:${first?.text ? String(first.text).length : 0}|${last?.idx ?? ''}:${last?.type ?? ''}:${last?.status ?? ''}:${last?.text ? String(last.text).length : 0}:${last?.thinking ? String(last.thinking).length : 0}:${Array.isArray(last?.toolCalls) ? last.toolCalls.length : 0}:${lEos}:${last?.error ? 1 : 0}`;
 }
 
 function patchStreamSlot(streamEl, cache, { cid, hasLiveStreamCard, visibleStreamText, visibleStreamThinking, streamLeak }) {
@@ -147,13 +111,7 @@ function patchStreamSlot(streamEl, cache, { cid, hasLiveStreamCard, visibleStrea
       if (cache.streamCid) captureOpenDetailsFromDom(streamEl, cache.streamCid);
       clearNode(streamEl);
     }
-    cache.hasLiveStreamCard = false;
-    cache.streamCid = cid;
-    cache.streamText = '';
-    cache.streamThinking = '';
-    cache.streamLeakLines = 0;
-    cache.streamLeakPreview = '';
-    cache.streamNodes = null;
+    Object.assign(cache, { hasLiveStreamCard: false, streamCid: cid, streamText: '', streamThinking: '', streamLeakLines: 0, streamLeakPreview: '', streamNodes: null });
     return;
   }
 
@@ -162,8 +120,7 @@ function patchStreamSlot(streamEl, cache, { cid, hasLiveStreamCard, visibleStrea
   if (
     cache.hasLiveStreamCard &&
     cache.streamCid === cid &&
-    cache.streamNodes &&
-    cache.streamNodes.card.parentNode === streamEl &&
+    cache.streamNodes?.card.parentNode === streamEl &&
     cache.streamText === visibleStreamText &&
     cache.streamThinking === visibleStreamThinking &&
     cache.streamLeakLines === leakLines &&
@@ -175,67 +132,35 @@ function patchStreamSlot(streamEl, cache, { cid, hasLiveStreamCard, visibleStrea
   if (!cache.streamNodes || cache.streamCid !== cid || cache.streamNodes.card.parentNode !== streamEl) {
     if (cache.streamCid) captureOpenDetailsFromDom(streamEl, cache.streamCid);
     clearNode(streamEl);
-    const head = el(
-      'div',
-      { className: 'rc-stream-head' },
-      el('span', { className: 'rc-pulse' }),
-      el('span', { text: '实时生成流' })
-    );
-    const card = el('div', { className: 'rc-stream-card' }, head);
+    const head = el('div.rc-stream-head', el('span.rc-pulse'), el('span', '实时生成流'));
+    const card = el('div.rc-stream-card', head);
     streamEl.appendChild(card);
-    cache.streamNodes = {
-      card,
-      head,
-      thinkingEl: null,
-      thinkingSummary: null,
-      thinkingPre: null,
-      mdNode: null,
-      leakEl: null,
-      leakSummary: null,
-      leakPre: null,
-    };
-    cache.streamText = '';
-    cache.streamThinking = '';
-    cache.streamLeakLines = 0;
-    cache.streamLeakPreview = '';
+    cache.streamNodes = { card, head, thinkingEl: null, thinkingSummary: null, thinkingPre: null, mdNode: null, leakEl: null, leakSummary: null, leakPre: null };
+    Object.assign(cache, { streamText: '', streamThinking: '', streamLeakLines: 0, streamLeakPreview: '' });
   }
 
   const sn = cache.streamNodes;
-
   if (visibleStreamThinking) {
+    const thinkLbl = `实时思考 (${visibleStreamThinking.length} 字)`;
     if (!sn.thinkingEl) {
-      sn.thinkingSummary = el('summary', {
-        className: 'rc-activity-summary',
-        text: `实时思考 (${visibleStreamThinking.length} 字)`,
-      });
-      sn.thinkingPre = el('pre', { className: 'rc-pre', text: visibleStreamThinking });
-      sn.thinkingEl = makeTrackedDetails(
-        { className: 'rc-activity-group' },
-        'stream-thinking',
-        cid,
-        sn.thinkingSummary,
-        el('div', { className: 'rc-activity-body' }, sn.thinkingPre)
-      );
+      sn.thinkingSummary = el('summary.rc-activity-summary', thinkLbl);
+      sn.thinkingPre = el('pre.rc-pre', visibleStreamThinking);
+      sn.thinkingEl = makeTrackedDetails({ className: 'rc-activity-group' }, 'stream-thinking', cid, sn.thinkingSummary, el('div.rc-activity-body', sn.thinkingPre));
       sn.card.insertBefore(sn.thinkingEl, sn.head.nextSibling);
     } else if (visibleStreamThinking !== cache.streamThinking) {
-      sn.thinkingSummary.textContent = `实时思考 (${visibleStreamThinking.length} 字)`;
+      sn.thinkingSummary.textContent = thinkLbl;
       sn.thinkingPre.textContent = visibleStreamThinking;
     }
   } else if (sn.thinkingEl) {
     sn.thinkingEl.remove();
-    sn.thinkingEl = null;
-    sn.thinkingSummary = null;
-    sn.thinkingPre = null;
+    sn.thinkingEl = sn.thinkingSummary = sn.thinkingPre = null;
   }
 
   if (visibleStreamText) {
     if (visibleStreamText !== cache.streamText || !sn.mdNode) {
       const nextMd = renderSafeMarkdown(visibleStreamText);
-      if (sn.mdNode && sn.mdNode.parentNode === sn.card) {
-        sn.card.replaceChild(nextMd, sn.mdNode);
-      } else {
-        sn.card.insertBefore(nextMd, sn.leakEl || null);
-      }
+      if (sn.mdNode?.parentNode === sn.card) sn.card.replaceChild(nextMd, sn.mdNode);
+      else sn.card.insertBefore(nextMd, sn.leakEl || null);
       sn.mdNode = nextMd;
     }
   } else if (sn.mdNode) {
@@ -244,42 +169,39 @@ function patchStreamSlot(streamEl, cache, { cid, hasLiveStreamCard, visibleStrea
   }
 
   if (streamLeak) {
+    const leakLbl = `已自动折叠模型越界续写片段（约 ${leakLines} 行）`;
     if (!sn.leakEl) {
-      sn.leakSummary = el('summary', {
-        className: 'rc-activity-summary',
-        text: `已自动折叠模型越界续写片段（约 ${leakLines} 行）`,
-      });
-      sn.leakPre = el('pre', { className: 'rc-pre', text: leakPreview });
-      sn.leakEl = makeTrackedDetails(
-        { className: 'rc-activity-group rc-eos-leak-fold' },
-        'eosleak:stream',
-        cid,
-        sn.leakSummary,
-        el('div', { className: 'rc-activity-body' }, sn.leakPre)
-      );
+      sn.leakSummary = el('summary.rc-activity-summary', leakLbl);
+      sn.leakPre = el('pre.rc-pre', leakPreview);
+      sn.leakEl = makeTrackedDetails({ className: 'rc-activity-group rc-eos-leak-fold' }, 'eosleak:stream', cid, sn.leakSummary, el('div.rc-activity-body', sn.leakPre));
       sn.card.appendChild(sn.leakEl);
     } else {
-      if (leakLines !== cache.streamLeakLines) {
-        sn.leakSummary.textContent = `已自动折叠模型越界续写片段（约 ${leakLines} 行）`;
-      }
-      if (leakPreview !== cache.streamLeakPreview) {
-        sn.leakPre.textContent = leakPreview;
-      }
+      if (leakLines !== cache.streamLeakLines) sn.leakSummary.textContent = leakLbl;
+      if (leakPreview !== cache.streamLeakPreview) sn.leakPre.textContent = leakPreview;
     }
   } else if (sn.leakEl) {
     sn.leakEl.remove();
-    sn.leakEl = null;
-    sn.leakSummary = null;
-    sn.leakPre = null;
+    sn.leakEl = sn.leakSummary = sn.leakPre = null;
   }
 
-  cache.hasLiveStreamCard = true;
-  cache.streamCid = cid;
-  cache.streamText = visibleStreamText;
-  cache.streamThinking = visibleStreamThinking;
-  cache.streamLeakLines = leakLines;
-  cache.streamLeakPreview = leakPreview;
+  Object.assign(cache, { hasLiveStreamCard: true, streamCid: cid, streamText: visibleStreamText, streamThinking: visibleStreamThinking, streamLeakLines: leakLines, streamLeakPreview: leakPreview });
 }
+
+const STEP_ROLE_MAP = {
+  USER_INPUT: ['用户', 'user'],
+  14: ['用户', 'user'],
+  PLANNER_RESPONSE: ['助手', 'assistant'],
+  15: ['助手', 'assistant'],
+  TOOL_CALL: ['工具调用', 'tool'],
+  GENERIC: ['工具调用', 'tool'],
+  132: ['工具调用', 'tool'],
+  ERROR_MESSAGE: ['错误', 'error'],
+  17: ['错误', 'error'],
+  CHECKPOINT: ['上下文已压缩', 'checkpoint'],
+  23: ['上下文已压缩', 'checkpoint'],
+  SYSTEM_MESSAGE: ['系统', 'system'],
+  101: ['系统', 'system'],
+};
 
 export function renderStepCard(
   step,
@@ -287,43 +209,13 @@ export function renderStepCard(
 ) {
   const typeStr = String(step.type || 'STEP');
   const statusInfo = normalizeStepStatus(step.status);
-
-  let roleLabel = typeStr;
-  let roleAttr = 'system';
-  if (typeStr === 'USER_INPUT' || typeStr === '14') {
-    roleLabel = '用户';
-    roleAttr = 'user';
-  } else if (typeStr === 'PLANNER_RESPONSE' || typeStr === '15') {
-    roleLabel = '助手';
-    roleAttr = 'assistant';
-  } else if (typeStr === 'TOOL_CALL' || typeStr === 'GENERIC' || typeStr === '132') {
-    roleLabel = '工具调用';
-    roleAttr = 'tool';
-  } else if (typeStr === 'ERROR_MESSAGE' || typeStr === '17') {
-    roleLabel = '错误';
-    roleAttr = 'error';
-  } else if (typeStr === 'CHECKPOINT' || typeStr === '23') {
-    roleLabel = '上下文已压缩';
-    roleAttr = 'checkpoint';
-  } else if (typeStr === 'SYSTEM_MESSAGE' || typeStr === '101') {
-    roleLabel = '系统';
-    roleAttr = 'system';
-  }
+  const [roleLabel, roleAttr] = Object.hasOwn(STEP_ROLE_MAP, typeStr) ? STEP_ROLE_MAP[typeStr] : [typeStr, 'system'];
 
   if (roleAttr === 'checkpoint' && compact) {
-    return el(
-      'div',
-      { className: 'rc-checkpoint-divider', 'data-type': typeStr, 'data-role': 'checkpoint' },
-      el('span', { className: 'rc-checkpoint-label', text: '上下文已压缩 (/compact)' })
-    );
+    return el('div.rc-checkpoint-divider', { 'data-type': typeStr, 'data-role': 'checkpoint' }, el('span.rc-checkpoint-label', '上下文已压缩 (/compact)'));
   }
-
   if (roleAttr === 'user' && compact && String(step.text || '').startsWith(SILENT_RESUME_SENTINEL)) {
-    return el(
-      'div',
-      { className: 'rc-checkpoint-divider', 'data-type': typeStr, 'data-role': 'user' },
-      el('span', { className: 'rc-checkpoint-label', text: '已触发静默续跑' })
-    );
+    return el('div.rc-checkpoint-divider', { 'data-type': typeStr, 'data-role': 'user' }, el('span.rc-checkpoint-label', '已触发静默续跑'));
   }
 
   const isDoneStep = statusInfo.label === 'DONE';
@@ -334,33 +226,24 @@ export function renderStepCard(
       (Array.isArray(step.toolCalls) && step.toolCalls.length > 0) ||
       step.mediaCount > 0
   );
-  const isCompactEmptyError = compact && roleAttr === 'error' && !hasVisibleErrorBody;
-  const card = el('article', {
-    className: 'rc-step',
+  const card = el('article.rc-step', {
     'data-type': typeStr,
     'data-role': roleAttr,
     ...(compact ? { 'data-compact': 'true' } : {}),
-    ...(isCompactEmptyError ? { 'data-empty': 'true' } : {}),
+    ...(compact && roleAttr === 'error' && !hasVisibleErrorBody ? { 'data-empty': 'true' } : {}),
   });
 
   const useCompactChatBubble = compact && (roleAttr === 'user' || roleAttr === 'assistant');
-
   if (!useCompactChatBubble) {
     card.appendChild(
       el(
-        'div',
-        { className: 'rc-step-head' },
-        el('span', { className: 'rc-step-role', text: `${roleLabel} #${step.idx ?? '?'}` }),
+        'div.rc-step-head',
+        el('span.rc-step-role', `${roleLabel} #${step.idx ?? '?'}`),
         el(
-          'div',
-          { className: 'rc-dock-group' },
-          step.createdAt ? el('span', { className: 'rc-step-time', text: formatTime(step.createdAt) }) : null,
+          'div.rc-dock-group',
+          step.createdAt ? el('span.rc-step-time', formatTime(step.createdAt)) : null,
           !isDoneStep || !compact
-            ? el('span', {
-                className: `rc-pill rc-step-status-pill${isDoneStep ? ' is-done' : ''}`,
-                'data-tone': statusInfo.tone,
-                text: statusInfo.label,
-              })
+            ? el(`span.rc-pill.rc-step-status-pill${isDoneStep ? '.is-done' : ''}`, { 'data-tone': statusInfo.tone }, statusInfo.label)
             : null
         )
       )
@@ -374,15 +257,8 @@ export function renderStepCard(
         { className: compact ? 'rc-activity-group' : 'rc-details' },
         `think:${step.idx ?? 'x'}`,
         cid,
-        el('summary', {
-          className: compact ? 'rc-activity-summary' : undefined,
-          text: compact ? `思考过程 (${thinkingText.length} 字)` : `Thinking 思考过程 (${thinkingText.length} 字符，点击展开)`,
-        }),
-        el(
-          'div',
-          { className: compact ? 'rc-activity-body' : 'rc-details-body' },
-          el('pre', { className: 'rc-pre', text: thinkingText })
-        )
+        el(compact ? 'summary.rc-activity-summary' : 'summary', compact ? `思考过程 (${thinkingText.length} 字)` : `Thinking 思考过程 (${thinkingText.length} 字符，点击展开)`),
+        el(compact ? 'div.rc-activity-body' : 'div.rc-details-body', el('pre.rc-pre', thinkingText))
       )
     );
   }
@@ -400,13 +276,7 @@ export function renderStepCard(
 
   if (step.mediaCount > 0) {
     const namesHint = Array.isArray(step.mediaNames) && step.mediaNames.length > 0 ? step.mediaNames.join(', ') : '';
-    card.appendChild(
-      el('div', {
-        className: 'rc-step-media-badge',
-        ...(namesHint ? { title: namesHint } : {}),
-        text: `🖼 附带 ${step.mediaCount} 张图片`,
-      })
-    );
+    card.appendChild(el('div.rc-step-media-badge', namesHint ? { title: namesHint } : {}, `🖼 附带 ${step.mediaCount} 张图片`));
   }
 
   let displayText = step.text ? String(step.text) : '';
@@ -415,75 +285,46 @@ export function renderStepCard(
     const split = splitHallucinatedSystemTail(displayText);
     if (split.hasLeak) {
       displayText = split.cleanText;
-      displayEosLeak = {
-        lines: Math.max(1, Number(split.leakedLines || 1)),
-        preview: split.leakedText.slice(0, 2048),
-      };
+      displayEosLeak = { lines: Math.max(1, Number(split.leakedLines || 1)), preview: split.leakedText.slice(0, 2048) };
     }
   }
 
   if (displayText) {
-    const mdOpts = onOpenArtifact || onDownloadFile ? { onOpenArtifact, onDownloadFile } : null;
-    card.appendChild(renderSafeMarkdown(displayText, mdOpts));
+    card.appendChild(renderSafeMarkdown(displayText, onOpenArtifact || onDownloadFile ? { onOpenArtifact, onDownloadFile } : null));
   }
 
   if (roleAttr === 'assistant' && displayEosLeak) {
     const leakLines = Math.max(1, Number(displayEosLeak.lines || 1));
-    const leakPreview = String(displayEosLeak.preview || '');
     card.appendChild(
       makeTrackedDetails(
         { className: 'rc-activity-group rc-eos-leak-fold' },
         `eosleak:${step.idx ?? 'x'}`,
         cid,
-        el('summary', {
-          className: 'rc-activity-summary',
-          text: `已自动折叠模型越界续写片段（约 ${leakLines} 行）`,
-        }),
-        el(
-          'div',
-          { className: compact ? 'rc-activity-body' : 'rc-details-body' },
-          el('pre', { className: 'rc-pre', text: leakPreview })
-        )
+        el('summary.rc-activity-summary', `已自动折叠模型越界续写片段（约 ${leakLines} 行）`),
+        el(compact ? 'div.rc-activity-body' : 'div.rc-details-body', el('pre.rc-pre', String(displayEosLeak.preview || '')))
       )
     );
   }
 
   if ((!compact || roleAttr !== 'assistant') && Array.isArray(step.toolCalls) && step.toolCalls.length > 0) {
-    for (const tc of step.toolCalls) {
-      card.appendChild(buildToolDetailsRow(tc));
-    }
+    for (const tc of step.toolCalls) card.appendChild(buildToolDetailsRow(tc));
   }
 
   if (step.error) {
-    const errText = typeof step.error === 'string' ? step.error : JSON.stringify(step.error, null, 2);
-    card.appendChild(el('pre', { className: 'rc-pre', text: errText }));
+    card.appendChild(el('pre.rc-pre', typeof step.error === 'string' ? step.error : JSON.stringify(step.error, null, 2)));
   }
 
-  const showAssistantCopy =
-    useCompactChatBubble && roleAttr === 'assistant' && Boolean(String(displayText || '').trim());
+  const showAssistantCopy = useCompactChatBubble && roleAttr === 'assistant' && Boolean(String(displayText || '').trim());
   if (useCompactChatBubble && (step.createdAt || !isDoneStep || showAssistantCopy)) {
     const copyReplyBtn = showAssistantCopy
-      ? el('button', {
-          type: 'button',
-          className: 'rc-step-copy',
-          title: '复制整条回复',
-          text: '复制',
-          onClick: () => copyTextWithFeedback(copyReplyBtn, displayText),
-        })
+      ? btn('rc-step-copy', '复制', () => copyTextWithFeedback(copyReplyBtn, displayText), { title: '复制整条回复' })
       : null;
     card.appendChild(
       el(
-        'div',
-        { className: 'rc-step-foot' },
+        'div.rc-step-foot',
         copyReplyBtn,
-        !isDoneStep
-          ? el('span', {
-              className: 'rc-pill rc-step-status-pill',
-              'data-tone': statusInfo.tone,
-              text: statusInfo.label,
-            })
-          : null,
-        step.createdAt ? el('span', { className: 'rc-step-time', text: formatTime(step.createdAt) }) : null
+        !isDoneStep ? el('span.rc-pill.rc-step-status-pill', { 'data-tone': statusInfo.tone }, statusInfo.label) : null,
+        step.createdAt ? el('span.rc-step-time', formatTime(step.createdAt)) : null
       )
     );
   }
@@ -535,16 +376,16 @@ export function renderDetailTimeline({
     cache.headerSig = '';
     refs.timeline.appendChild(
       el(
-        'div',
-        { className: 'rc-empty rc-empty-card' },
-        el('div', { className: 'rc-empty-title', text: 'AGY Studio Remote 工作台' }),
-        el('div', { text: '从左侧选择一个会话以查看消息时间线、工具调用与实时流。' }),
+        'div.rc-empty.rc-empty-card',
+        el('div.rc-empty-title', 'AGY Studio Remote 工作台'),
+        el('div', '从左侧选择一个会话以查看消息时间线、工具调用与实时流。'),
         el(
-          'div',
-          { className: 'rc-empty-shortcuts rc-desktop-only' },
-          el('span', { className: 'rc-kbd-hint' }, el('kbd', { className: 'rc-kbd', text: '⌘K' }), '搜索会话'),
-          el('span', { className: 'rc-kbd-hint' }, el('kbd', { className: 'rc-kbd', text: '⌘B' }), '切换侧栏'),
-          el('span', { className: 'rc-kbd-hint' }, el('kbd', { className: 'rc-kbd', text: '⌘.' }), '切换概览')
+          'div.rc-empty-shortcuts.rc-desktop-only',
+          ...[
+            ['⌘K', '搜索会话'],
+            ['⌘B', '切换侧栏'],
+            ['⌘.', '切换概览'],
+          ].map(([k, lbl]) => el('span.rc-kbd-hint', el('kbd.rc-kbd', k), lbl))
         )
       )
     );
@@ -552,19 +393,19 @@ export function renderDetailTimeline({
   }
 
   const titleText = convo?.title || convo?.summary || cid;
-  if (refs.detailTitle.textContent !== titleText) {
-    refs.detailTitle.textContent = titleText;
-  }
+  if (refs.detailTitle.textContent !== titleText) refs.detailTitle.textContent = titleText;
   const turnActive = isConversationTurnActive(convo, snap, streamEntry);
   const bgActive = !turnActive && hasBackgroundTasks(convo, snap);
   const runInfo = bgActive ? { label: '后台任务', tone: 'info' } : normalizeRunStatus(snap?.status ?? convo?.status);
   const wtMeta = state.studioOverview?.worktreeByCid?.[cid] || null;
-  const connBadge = (() => {
-    if (state.wsStatus === 'connected' && state.hostAttached) return { tone: 'ok', text: '在线' };
-    if (state.wsStatus === 'connected' && !state.hostAttached) return { tone: 'warn', text: '仅历史' };
-    if (state.wsStatus === 'connecting' || state.wsStatus === 'reconnecting') return { tone: 'warn', text: '重连中' };
-    return { tone: 'danger', text: '离线' };
-  })();
+  const connBadge =
+    state.wsStatus === 'connected'
+      ? state.hostAttached
+        ? { tone: 'ok', text: '在线' }
+        : { tone: 'warn', text: '仅历史' }
+      : state.wsStatus === 'connecting' || state.wsStatus === 'reconnecting'
+        ? { tone: 'warn', text: '重连中' }
+        : { tone: 'danger', text: '离线' };
   cache.cid = cid;
   cache.wtProjectId = wtMeta?.projectId || '';
   const headerSig = `${cid}|${runInfo.tone}|${runInfo.label}|${connBadge.tone}|${connBadge.text}|${wtMeta?.branch || ''}|${cache.wtProjectId}|${onOpenGitDiff ? 1 : 0}|${snap?.source || ''}`;
@@ -572,48 +413,33 @@ export function renderDetailTimeline({
     clearNode(refs.detailSub);
     appendNodes(
       refs.detailSub,
-      el('span', { className: 'rc-pill', 'data-tone': runInfo.tone, text: runInfo.label }),
-      el('button', {
-        type: 'button',
-        className: 'rc-pill rc-detail-conn-pill rc-mobile-only',
+      el('span.rc-pill', { 'data-tone': runInfo.tone }, runInfo.label),
+      btn('rc-pill rc-detail-conn-pill rc-mobile-only', connBadge.text, (ev) => cache.callbacks.onTapConnStatus?.(ev), {
         'data-tone': connBadge.tone,
         title: '连接与宿主状态',
-        text: connBadge.text,
-        onClick: (ev) => cache.callbacks.onTapConnStatus?.(ev),
       }),
-      el('span', { className: 'rc-mono rc-detail-cid', text: cid.slice(0, 13) }),
+      el('span.rc-mono.rc-detail-cid', cid.slice(0, 13)),
       wtMeta?.branch
         ? onOpenGitDiff
-          ? el('button', {
-              type: 'button',
-              className: 'rc-pill rc-branch-pill is-clickable',
-              'data-tone': 'info',
-              title: '查看当前分支 Git 变更与 Diff',
-              text: `⎇ ${wtMeta.branch}`,
-              onClick: () => cache.callbacks.onOpenGitDiff?.({ cascadeId: cache.cid, projectId: cache.wtProjectId }),
-            })
-          : el('span', { className: 'rc-pill rc-branch-pill', 'data-tone': 'info', text: `⎇ ${wtMeta.branch}` })
+          ? btn(
+              'rc-pill rc-branch-pill is-clickable',
+              `⎇ ${wtMeta.branch}`,
+              () => cache.callbacks.onOpenGitDiff?.({ cascadeId: cache.cid, projectId: cache.wtProjectId }),
+              { 'data-tone': 'info', title: '查看当前分支 Git 变更与 Diff' }
+            )
+          : el('span.rc-pill.rc-branch-pill', { 'data-tone': 'info' }, `⎇ ${wtMeta.branch}`)
         : null,
-      snap?.source ? el('span', { className: 'rc-detail-source', text: `来源: ${snap.source}` }) : null
+      snap?.source ? el('span.rc-detail-source', `来源: ${snap.source}`) : null
     );
     cache.headerSig = headerSig;
   }
 
   const prevCid = refs.timeline.getAttribute('data-rendered-cid');
   const prevScrollTop = prevCid === cid ? refs.timeline.scrollTop : 0;
-  const wasNearBottom =
-    prevCid !== cid ||
-    refs.timeline.scrollHeight - refs.timeline.scrollTop - refs.timeline.clientHeight < 110;
+  const wasNearBottom = prevCid !== cid || refs.timeline.scrollHeight - refs.timeline.scrollTop - refs.timeline.clientHeight < 110;
 
   const activeEl = refs.timeline.ownerDocument?.activeElement || null;
-  if (
-    activeEl &&
-    activeEl.classList?.contains('rc-ask-writein') &&
-    refs.timeline.contains(activeEl) &&
-    prevCid === cid
-  ) {
-    return;
-  }
+  if (activeEl?.classList?.contains('rc-ask-writein') && refs.timeline.contains(activeEl) && prevCid === cid) return;
   refs.timeline.setAttribute('data-rendered-cid', cid);
 
   if (state.snapshotLoading && !snap) {
@@ -630,7 +456,7 @@ export function renderDetailTimeline({
     clearNode(refs.timeline);
     resetTimelineSlots(cache);
     cache.mode = 'error';
-    refs.timeline.appendChild(el('div', { className: 'rc-error-banner', text: state.snapshotError }));
+    refs.timeline.appendChild(el('div.rc-error-banner', state.snapshotError));
     return;
   }
 
@@ -705,26 +531,22 @@ export function renderDetailTimeline({
     if (snap?.hasMore && nextBeforeIdxVal > 0 && onLoadOlder) {
       histFrag.appendChild(
         el(
-          'div',
-          { className: 'rc-load-older-wrap' },
-          el(
-            'button',
-            {
-              type: 'button',
-              className: 'rc-btn is-sm rc-load-older-btn',
-              'data-loading': loadingOlder ? 'true' : 'false',
-              disabled: Boolean(loadingOlder),
-              onClick: () => cache.callbacks.onLoadOlder?.(cache.cid, cache.nextBeforeIdx),
-            },
-            loadingOlder ? el('span', { className: 'rc-mini-spinner', 'aria-hidden': 'true' }) : null,
-            el('span', { text: loadingOlder ? '正在加载更早消息…' : `加载更早消息（步骤 #${nextBeforeIdxVal} 之前）` })
+          'div.rc-load-older-wrap',
+          btn(
+            'rc-btn is-sm rc-load-older-btn',
+            [
+              loadingOlder ? el('span.rc-mini-spinner', { 'aria-hidden': 'true' }) : null,
+              el('span', loadingOlder ? '正在加载更早消息…' : `加载更早消息（步骤 #${nextBeforeIdxVal} 之前）`),
+            ],
+            () => cache.callbacks.onLoadOlder?.(cache.cid, cache.nextBeforeIdx),
+            { 'data-loading': loadingOlder ? 'true' : 'false', disabled: Boolean(loadingOlder) }
           )
         )
       );
     }
 
     if (showEmptyPlaceholder) {
-      histFrag.appendChild(el('div', { className: 'rc-empty', text: '该会话暂无可显示步骤。' }));
+      histFrag.appendChild(el('div.rc-empty', '该会话暂无可显示步骤。'));
     } else if (steps.length > 0) {
       let activityBatch = [];
       let errorBatch = [];
@@ -887,29 +709,18 @@ export function renderDetailTimeline({
     }
 
     for (const sub of subWaitingList) {
-      if (!sub || !sub.id || !Array.isArray(sub.waitingSteps) || sub.waitingSteps.length === 0) continue;
+      if (!sub?.id || !Array.isArray(sub.waitingSteps) || sub.waitingSteps.length === 0) continue;
       const firstW = sub.waitingSteps[0];
       liveFrag.appendChild(
         el(
-          'div',
-          { className: 'rc-waiting-card' },
+          'div.rc-waiting-card',
           el(
-            'div',
-            { className: 'rc-waiting-head' },
-            el('span', { text: `⏳ 子代理等待审批 · ${sub.title || sub.summary || sub.id.slice(0, 8)}` }),
-            el('span', { className: 'rc-pill', 'data-tone': 'warn', text: `${sub.waitingSteps.length} 项` })
+            'div.rc-waiting-head',
+            el('span', `⏳ 子代理等待审批 · ${sub.title || sub.summary || sub.id.slice(0, 8)}`),
+            el('span.rc-pill', { 'data-tone': 'warn' }, `${sub.waitingSteps.length} 项`)
           ),
-          firstW?.commandLine ? el('pre', { className: 'rc-pre', text: String(firstW.commandLine) }) : null,
-          el(
-            'div',
-            { className: 'rc-dock-group' },
-            el('button', {
-              type: 'button',
-              className: 'rc-btn is-sm',
-              text: '查看并实时跟踪该子代理',
-              onClick: () => delegatedSelect(sub.id),
-            })
-          )
+          firstW?.commandLine ? el('pre.rc-pre', String(firstW.commandLine)) : null,
+          el('div.rc-dock-group', btn('rc-btn is-sm', '查看并实时跟踪该子代理', () => delegatedSelect(sub.id)))
         )
       );
     }

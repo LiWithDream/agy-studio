@@ -8,6 +8,8 @@
  *   without ever double-submitting.
  */
 
+import { hasIndexKey } from '../../core/runtime-ctx.mjs';
+
 const RACE_EFFORT_NORM = {
   low: 'Low',
   medium: 'Medium',
@@ -48,14 +50,6 @@ function normalizeFolderForCompare(rawPath, decodeFn = defaultDecodeFileUri) {
   const cleaned = String(decoded || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
   if (!cleaned) return '';
   return isCaseInsensitivePlatform() ? cleaned.toLowerCase() : cleaned;
-}
-
-function hasIndexKey(col, id) {
-  if (!col || !id) return false;
-  if (typeof col.has === 'function') return col.has(id);
-  if (Array.isArray(col)) return col.includes(id);
-  if (typeof col === 'object') return Object.prototype.hasOwnProperty.call(col, id);
-  return false;
 }
 
 function sameModelOption(a, b) {

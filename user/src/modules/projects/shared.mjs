@@ -244,7 +244,6 @@ export function createProjectSharedContext(rt, modelApi) {
     isSidebarVisibleSummary: getSidebarHook('isSidebarVisibleSummary'),
     isSummaryPinned: getSidebarHook('isSummaryPinned'),
     classifySidebarConversation: getSidebarHook('classifySidebarConversation'),
-    renderRunningGlyphHtml: getSidebarHook('renderRunningGlyphHtml'),
     formatRunningStatusTooltip: getSidebarHook('formatRunningStatusTooltip'),
     formatRunningPillText: getSidebarHook('formatRunningPillText'),
     formatRunningBreakdownTooltip: getSidebarHook('formatRunningBreakdownTooltip'),
@@ -258,7 +257,5 @@ export function createProjectSharedContext(rt, modelApi) {
     extractDroppedContextMentions: getSidebarHook('extractDroppedContextMentions'),
     attachConversationDragTransfer: getSidebarHook('attachConversationDragTransfer'),
     attachFileDragTransfer: getSidebarHook('attachFileDragTransfer'),
-    getSidebarListHost: getSidebarHook('getSidebarListHost'),
-    syncRecentSection: getSidebarHook('syncRecentSection'),
   };
 }

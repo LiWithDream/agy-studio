@@ -107,7 +107,8 @@ export function createAutonomyFxController({ studioPrefs, motionThemes, isDispos
     fxMediaReduced = Boolean(typeof window === 'object' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
     const staticOnly = motionLevel === 'off' || fxMediaReduced;
 
-    if (fxCanvas === canvas && fxActiveModel === model && (fxRaf || fxDelayTimer || fxTickFn || staticOnly)) {
+    const isHidden = typeof document === 'object' && Boolean(document.hidden);
+    if (fxCanvas === canvas && fxActiveModel === model && (fxRaf || fxDelayTimer || (fxTickFn && isHidden) || staticOnly)) {
       if (staticOnly) {
         if (fxRaf || fxDelayTimer || fxTickFn) stopFxLoop();
         paintFxFrame(canvas, model, true);
@@ -149,7 +150,16 @@ export function createAutonomyFxController({ studioPrefs, motionThemes, isDispos
       fxRaf = 0;
       fxDelayTimer = setTimeout(() => {
         fxDelayTimer = 0;
-        if (!disposedNow() && fxCanvas === canvas && canvas.isConnected && !(typeof document === 'object' && document.hidden) && !fxRaf) {
+        if (fxCanvas !== canvas) return;
+        if (disposedNow() || !canvas.isConnected) {
+          stopFxLoop();
+          return;
+        }
+        if (typeof document === 'object' && document.hidden) {
+          fxLastTs = 0;
+          return;
+        }
+        if (!fxRaf) {
           fxRaf = requestAnimationFrame(tickFx);
         }
       }, Math.max(4, Math.ceil(waitMs)));
@@ -157,7 +167,8 @@ export function createAutonomyFxController({ studioPrefs, motionThemes, isDispos
 
     const tickFx = (ts) => {
       fxRaf = 0;
-      if (disposedNow() || fxCanvas !== canvas || !canvas.isConnected) {
+      if (fxCanvas !== canvas) return;
+      if (disposedNow() || !canvas.isConnected) {
         stopFxLoop();
         return;
       }
@@ -222,7 +233,11 @@ export function createAutonomyFxController({ studioPrefs, motionThemes, isDispos
       fxLastTs = 0;
       return;
     }
-    if (fxCanvas && fxActiveModel && fxTickFn && !fxRaf && !fxDelayTimer && fxCanvas.isConnected && typeof requestAnimationFrame === 'function') {
+    if (fxCanvas && !fxCanvas.isConnected) {
+      stopFxLoop();
+      return;
+    }
+    if (fxCanvas && fxActiveModel && fxTickFn && !fxRaf && !fxDelayTimer && typeof requestAnimationFrame === 'function') {
       const curPrefs = studioPrefs?.get?.() || {};
       const curMotion = curPrefs.motionLevel || 'full';
       fxMediaReduced = Boolean(typeof window === 'object' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
@@ -230,6 +245,9 @@ export function createAutonomyFxController({ studioPrefs, motionThemes, isDispos
         fxLastTs = 0;
         fxLastDrawTs = 0;
         fxRaf = requestAnimationFrame(fxTickFn);
+      } else {
+        paintFxFrame(fxCanvas, fxActiveModel, false);
+        stopFxLoop();
       }
     }
   };

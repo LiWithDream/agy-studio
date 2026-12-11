@@ -16,6 +16,10 @@ import { buildRuntimeScript, getActiveConfig, getBundleHash } from './prefs-bund
 const NON_HOST_SKIP_TTL_MS = 15000;
 const INJECT_BACKOFF_BASE_MS = 1000;
 const INJECT_BACKOFF_MAX_MS = 60000;
+const REVERIFY_NAV_DELAY_MS = 60;
+const REVERIFY_RETRY_DELAY_MS = 200;
+const MAX_REVERIFY_LOADING_RETRIES = 20;
+const PROBE_LOADING_DELAY_MS = 150;
 
 export function isAllowedOrigin(rawUrl) {
   const s = String(rawUrl || '');
@@ -107,29 +111,61 @@ export async function attachTarget(page, endpoint, opts = {}) {
   const readOnly = Boolean(opts && opts.readOnly);
   const nowFn = typeof opts?.now === 'function' ? opts.now : Date.now;
   const bundleHashFn = typeof opts?.getBundleHash === 'function' ? opts.getBundleHash : getBundleHash;
+  const WebSocketCtor = opts?.WebSocket || globalThis.WebSocket;
+  const maxReverifyRetries =
+    Number.isInteger(opts?.maxReverifyRetries) && opts.maxReverifyRetries >= 0
+      ? opts.maxReverifyRetries
+      : MAX_REVERIFY_LOADING_RETRIES;
+  const reverifyNavDelayMs =
+    Number.isFinite(opts?.reverifyNavDelayMs) && opts.reverifyNavDelayMs >= 0
+      ? opts.reverifyNavDelayMs
+      : REVERIFY_NAV_DELAY_MS;
+  const reverifyRetryDelayMs =
+    Number.isFinite(opts?.reverifyRetryDelayMs) && opts.reverifyRetryDelayMs >= 0
+      ? opts.reverifyRetryDelayMs
+      : REVERIFY_RETRY_DELAY_MS;
+  const probeLoadingDelayMs =
+    Number.isFinite(opts?.probeLoadingDelayMs) && opts.probeLoadingDelayMs >= 0
+      ? opts.probeLoadingDelayMs
+      : PROBE_LOADING_DELAY_MS;
+  const openTimeoutMs =
+    Number.isFinite(opts?.openTimeoutMs) && opts.openTimeoutMs > 0 ? opts.openTimeoutMs : 2000;
+  const defaultSendTimeoutMs =
+    Number.isFinite(opts?.sendTimeoutMs) && opts.sendTimeoutMs > 0 ? opts.sendTimeoutMs : 4000;
   const wsUrl = String(page.webSocketDebuggerUrl || '').replace(/^ws:\/\/localhost:/i, 'ws://127.0.0.1:');
   if (!wsUrl) return;
 
   let ws;
   try {
-    ws = new WebSocket(wsUrl);
+    ws = new WebSocketCtor(wsUrl);
   } catch {
     return;
   }
 
   let nextId = 1;
   let closed = false;
+  let reverifyTimer = null;
+  let hostSessionGen = 0;
+  let lastClosedSessionGen = 0;
   const pending = new Map();
+
+  const clearReverifyTimer = () => {
+    if (reverifyTimer) {
+      clearTimeout(reverifyTimer);
+      reverifyTimer = null;
+    }
+  };
 
   const failAll = (reason) => {
     closed = true;
+    clearReverifyTimer();
     for (const [, p] of pending) p.reject(new Error(reason));
     pending.clear();
   };
 
-  const send = (method, params = {}, timeoutMs = 4000) =>
+  const send = (method, params = {}, timeoutMs = defaultSendTimeoutMs) =>
     new Promise((resolve, reject) => {
-      if (closed || ws.readyState !== WebSocket.OPEN) return reject(new Error('ws_not_open'));
+      if (closed || ws.readyState !== (WebSocketCtor.OPEN ?? 1)) return reject(new Error('ws_not_open'));
       const id = nextId++;
       const timer = setTimeout(() => {
         pending.delete(id);
@@ -147,6 +183,23 @@ export async function attachTarget(page, endpoint, opts = {}) {
         reject(err);
       }
     });
+
+  const markHostConfirmed = (contextId) => {
+    entry.trustedContextId = contextId;
+    if (!entry.hostConfirmed) {
+      hostSessionGen += 1;
+      entry.hostConfirmed = true;
+    }
+  };
+
+  const notifyHostTargetClosedOnce = () => {
+    if (entry.type !== 'page') return;
+    if (hostSessionGen <= 0 || lastClosedSessionGen === hostSessionGen) return;
+    lastClosedSessionGen = hostSessionGen;
+    try {
+      runtimeState.onHostTargetClosed?.(entry);
+    } catch {}
+  };
 
   const entry = {
     id: page.id,
@@ -181,10 +234,8 @@ export async function attachTarget(page, endpoint, opts = {}) {
       entry.injectFailCount = 0;
       entry.injectFailBundleHash = '';
       entry.nextInjectRetryAt = 0;
-      if (wasConfirmed && entry.type === 'page') {
-        try {
-          runtimeState.onHostTargetClosed?.(entry);
-        } catch {}
+      if (wasConfirmed) {
+        notifyHostTargetClosedOnce();
       }
     },
     isAuthorizedBindingCaller(executionContextId) {
@@ -228,7 +279,7 @@ export async function attachTarget(page, endpoint, opts = {}) {
       if (!probeRes) return 'error';
       probeKind = probeRes?.result?.result?.value || 'non_host';
       if (probeKind !== 'loading') break;
-      await new Promise((r) => setTimeout(r, 150));
+      await new Promise((r) => setTimeout(r, probeLoadingDelayMs));
     }
     return probeKind;
   };
@@ -410,10 +461,10 @@ export async function attachTarget(page, endpoint, opts = {}) {
     }
   };
 
-  entry.reverifyAfterNavigation = async (gen) => {
+  entry.reverifyAfterNavigation = async (gen, attempt = 0) => {
     if (closed || gen !== entry.navGen) return;
     if (!isAllowedOrigin(entry.url)) {
-      skippedNonHostTargets.set(page.id, { origin: getOriginKey(entry.url), expiresAt: Date.now() + NON_HOST_SKIP_TTL_MS });
+      skippedNonHostTargets.set(page.id, { origin: getOriginKey(entry.url), expiresAt: nowFn() + NON_HOST_SKIP_TTL_MS });
       try {
         ws.close();
       } catch {}
@@ -423,19 +474,30 @@ export async function attachTarget(page, endpoint, opts = {}) {
     const probeKind = await probeHostKind(candidateCtxId);
     if (closed || gen !== entry.navGen) return;
     if (probeKind === 'loading') {
-      setTimeout(() => entry.reverifyAfterNavigation(gen).catch(() => {}), 200).unref?.();
+      if (attempt >= maxReverifyRetries) {
+        try {
+          ws.close();
+        } catch {}
+        return;
+      }
+      clearReverifyTimer();
+      reverifyTimer = setTimeout(() => {
+        reverifyTimer = null;
+        entry.reverifyAfterNavigation(gen, attempt + 1).catch(() => {});
+      }, reverifyRetryDelayMs);
+      reverifyTimer.unref?.();
       return;
     }
     if (probeKind !== 'host' && probeKind !== 'swarm') {
-      skippedNonHostTargets.set(page.id, { origin: getOriginKey(entry.url), expiresAt: Date.now() + NON_HOST_SKIP_TTL_MS });
+      skippedNonHostTargets.set(page.id, { origin: getOriginKey(entry.url), expiresAt: nowFn() + NON_HOST_SKIP_TTL_MS });
       try {
         ws.close();
       } catch {}
       return;
     }
-    entry.trustedContextId =
-      (entry.mainFrameId && entry.defaultContextByFrame.get(entry.mainFrameId)) ?? candidateCtxId ?? null;
-    entry.hostConfirmed = true;
+    markHostConfirmed(
+      (entry.mainFrameId && entry.defaultContextByFrame.get(entry.mainFrameId)) ?? candidateCtxId ?? null
+    );
     if (readOnly) return;
     entry.rpcToken = page.type === 'page' ? crypto.randomBytes(24).toString('hex') : '';
     entry.rpcSessionId = page.type === 'page' ? crypto.randomBytes(12).toString('hex') : '';
@@ -493,14 +555,17 @@ export async function attachTarget(page, endpoint, opts = {}) {
       return;
     }
     if (msg.method === 'Page.frameNavigated' && !msg.params?.frame?.parentId) {
+      clearReverifyTimer();
       entry.revokeHostAuth();
       const nextFrameId = msg.params?.frame?.id;
       if (nextFrameId) entry.mainFrameId = nextFrameId;
       entry.updateTargetUrl(msg.params?.frame?.url || entry.url);
       const gen = ++entry.navGen;
-      setTimeout(() => {
-        entry.reverifyAfterNavigation(gen).catch(() => {});
-      }, 60);
+      reverifyTimer = setTimeout(() => {
+        reverifyTimer = null;
+        entry.reverifyAfterNavigation(gen, 0).catch(() => {});
+      }, reverifyNavDelayMs);
+      reverifyTimer.unref?.();
       return;
     }
     if (!entry.hostConfirmed) return;
@@ -582,11 +647,8 @@ export async function attachTarget(page, endpoint, opts = {}) {
     if (attachedTargets.get(page.id) === entry) {
       attachedTargets.delete(page.id);
       targetThemeModes.delete(page.id);
-      if (entry.type === 'page') {
-        try {
-          runtimeState.onHostTargetClosed?.(entry);
-        } catch {}
-      }
+      entry.revokeHostAuth();
+      notifyHostTargetClosedOnce();
       if (attachedTargets.size === 0 && typeof runtimeState.wakeMacBootstrap === 'function') {
         runtimeState.wakeMacBootstrap();
       }
@@ -596,7 +658,7 @@ export async function attachTarget(page, endpoint, opts = {}) {
 
   try {
     await new Promise((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error('ws_open_timeout')), 2000);
+      const t = setTimeout(() => reject(new Error('ws_open_timeout')), openTimeoutMs);
       ws.addEventListener('open', () => (clearTimeout(t), resolve()), { once: true });
       ws.addEventListener('close', () => (clearTimeout(t), reject(new Error('ws_closed'))), { once: true });
       ws.addEventListener('error', () => (clearTimeout(t), reject(new Error('ws_error'))), { once: true });
@@ -620,16 +682,16 @@ export async function attachTarget(page, endpoint, opts = {}) {
     }
 
     if (probeKind !== 'host' && probeKind !== 'swarm') {
-      skippedNonHostTargets.set(page.id, { origin: getOriginKey(page.url), expiresAt: Date.now() + NON_HOST_SKIP_TTL_MS });
+      skippedNonHostTargets.set(page.id, { origin: getOriginKey(page.url), expiresAt: nowFn() + NON_HOST_SKIP_TTL_MS });
       try {
         ws.close();
       } catch {}
       return;
     }
 
-    entry.trustedContextId =
-      (entry.mainFrameId && entry.defaultContextByFrame.get(entry.mainFrameId)) ?? candidateCtxId ?? null;
-    entry.hostConfirmed = true;
+    markHostConfirmed(
+      (entry.mainFrameId && entry.defaultContextByFrame.get(entry.mainFrameId)) ?? candidateCtxId ?? null
+    );
     attachedTargets.set(page.id, entry);
 
     if (readOnly) return;
@@ -643,9 +705,11 @@ export async function attachTarget(page, endpoint, opts = {}) {
     await entry.injectNow();
     await entry.syncMetricsForSession(true);
   } catch {
+    clearReverifyTimer();
     if (attachedTargets.get(page.id) === entry) {
       attachedTargets.delete(page.id);
       targetThemeModes.delete(page.id);
+      entry.revokeHostAuth();
     }
     try {
       ws.close();

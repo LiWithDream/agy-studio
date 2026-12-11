@@ -110,7 +110,7 @@ body[data-agy-font] {
   --agy-lineage-border: color-mix(in srgb, #B83A6B 28%, transparent);
   --agy-accent: #2F75C3;
   --agy-accent-fg: #FFFFFF;
-  --agy-accent-link: #2F75C3;
+  --agy-accent-link: #1D5AA8;
   --agy-accent-soft: rgba(47, 117, 195, 0.11);
   --agy-accent-border: rgba(47, 117, 195, 0.28);
   --agy-accent-selection: rgba(47, 117, 195, 0.20);

@@ -9,6 +9,7 @@
  * - `+ New chat` button scoped directly to the active Project
  */
 import { desktopRpc } from '../../../../studio/shared/rpc-client.mjs';
+import { hasIndexKey } from '../../core/runtime-ctx.mjs';
 import { h, setChildren, strokeSvg, iconChevronDown16 } from '../../core/dom-svg.mjs';
 
 const BAR_ID = 'agy-conv-project-bar';
@@ -32,14 +33,6 @@ function safeDecodeSegment(raw) {
   } catch {
     return raw;
   }
-}
-
-function hasIndexKey(col, id) {
-  if (!col || !id) return false;
-  if (typeof col.has === 'function') return col.has(id);
-  if (Array.isArray(col)) return col.includes(id);
-  if (typeof col === 'object') return Object.prototype.hasOwnProperty.call(col, id);
-  return false;
 }
 
 export function createConvProjectTopbar(ctx) {

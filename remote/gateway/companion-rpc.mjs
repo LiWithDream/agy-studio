@@ -47,8 +47,10 @@ export function createCompanionRpcBridge({
   requestTimeoutMs = 12000,
   platform = process.platform,
   now = Date.now,
+  netImpl = net,
 } = {}) {
   let server = null;
+  let startingPromise = null;
   let closed = false;
   const pending = new Map();
 
@@ -300,30 +302,78 @@ export function createCompanionRpcBridge({
 
   async function start() {
     if (server || !sockPath) return;
+    if (startingPromise) return startingPromise;
     closed = false;
     const isPipe = isWindowsNamedPipe(sockPath);
-    if (!isPipe) {
-      ensureRemoteDir(path.dirname(sockPath), 0o700, { platform });
-      rejectIfSymlink(sockPath);
-      try {
-        fs.rmSync(sockPath, { force: true });
-      } catch {}
-    }
 
-    server = net.createServer(attachLocalConnection);
-    await new Promise((resolve, reject) => {
-      const onErr = (err) => reject(err);
-      server.once('error', onErr);
-      server.listen(sockPath, () => {
-        server.off('error', onErr);
-        if (!isPipe && isPosixPermsEnforced(platform)) {
+    const runStart = async () => {
+      if (!isPipe) {
+        ensureRemoteDir(path.dirname(sockPath), 0o700, { platform });
+        rejectIfSymlink(sockPath);
+        try {
+          fs.rmSync(sockPath, { force: true });
+        } catch {}
+      }
+
+      const candidate = netImpl.createServer(attachLocalConnection);
+      const cleanupFailedServer = () => {
+        if (server === candidate) server = null;
+        try {
+          candidate.removeAllListeners?.();
+          candidate.on?.('error', () => {});
+        } catch {}
+        try {
+          candidate.close?.();
+        } catch {}
+        if (!isPipe) {
           try {
-            fs.chmodSync(sockPath, 0o600);
+            rejectIfSymlink(sockPath);
+            fs.rmSync(sockPath, { force: true });
           } catch {}
         }
-        resolve();
+      };
+
+      await new Promise((resolve, reject) => {
+        let settled = false;
+        const onErr = (err) => {
+          if (settled) return;
+          settled = true;
+          candidate.off?.('listening', onListening);
+          cleanupFailedServer();
+          reject(err);
+        };
+        const onListening = () => {
+          if (settled) return;
+          settled = true;
+          candidate.off?.('error', onErr);
+          if (closed) {
+            cleanupFailedServer();
+            reject(new Error('Companion bridge closed during startup'));
+            return;
+          }
+          if (!isPipe && isPosixPermsEnforced(platform)) {
+            try {
+              fs.chmodSync(sockPath, 0o600);
+            } catch {}
+          }
+          candidate.on?.('error', () => {});
+          server = candidate;
+          resolve();
+        };
+        candidate.once('error', onErr);
+        candidate.once('listening', onListening);
+        try {
+          candidate.listen(sockPath);
+        } catch (err) {
+          onErr(err);
+        }
       });
+    };
+
+    startingPromise = runStart().finally(() => {
+      startingPromise = null;
     });
+    return startingPromise;
   }
 
   async function close() {

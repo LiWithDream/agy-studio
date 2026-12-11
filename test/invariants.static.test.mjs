@@ -191,14 +191,16 @@ test('L0 Static: bundle-size budget ratchet prevents silent desktop/PWA bloat', 
       buildUserCustomJs({ writeToRepo: false }),
       buildRemotePwa({ outDir: remoteDist }),
     ]);
+    const { bundleBytesMax } = JSON.parse(readSrc('test/size-baseline.json'));
     const budgets = [
-      ['studio-entry IIFE', Buffer.byteLength(studioIife), 940_000], // 850,318 B
-      ['studio/styles/*.css', studioStylesBytes, 560_000], // 512,632 B
-      ['user/custom.js', user.bytes, 1_195_000], // 1,103,643 B
-      ['remote/pwa/dist/app.js', remote.files['app.js'], 415_000], // 370,780 B
-      ['remote/pwa/dist/styles.css', remote.files['styles.css'], 132_000], // 121,790 B
+      ['studio-entry IIFE', Buffer.byteLength(studioIife), bundleBytesMax['studio-entry IIFE']],
+      ['studio/styles/*.css', studioStylesBytes, bundleBytesMax['studio/styles/*.css']],
+      ['user/custom.js', user.bytes, bundleBytesMax['user/custom.js']],
+      ['remote/pwa/dist/app.js', remote.files['app.js'], bundleBytesMax['remote/pwa/dist/app.js']],
+      ['remote/pwa/dist/styles.css', remote.files['styles.css'], bundleBytesMax['remote/pwa/dist/styles.css']],
     ];
     for (const [name, bytes, cap] of budgets) {
+      assert.ok(Number.isInteger(cap) && cap > 0, `Missing positive bundleBytesMax cap for ${name} in test/size-baseline.json`);
       assert.ok(Number.isInteger(bytes) && bytes > 0 && bytes <= cap, `${name} (${bytes} B) exceeds the ${cap} B budget or is empty`);
     }
   } finally {

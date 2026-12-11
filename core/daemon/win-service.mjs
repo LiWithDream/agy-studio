@@ -347,19 +347,41 @@ export function buildWinStartupVbs(nodePath, daemonScript, userDir) {
   return `Set sh = CreateObject("WScript.Shell")\r\nsh.Run ${cmdExpr}, 0, False\r\n`;
 }
 
-function decodeVbsExpr(expr) {
-  const tokens = String(expr || '').split(/\s*&\s*/);
+export function decodeVbsExpr(expr) {
+  const s = String(expr || '');
   let out = '';
-  for (const tok of tokens) {
-    const t = tok.trim();
-    if (!t) continue;
-    if (t.startsWith('"') && t.endsWith('"') && t.length >= 2) {
-      out += t.slice(1, -1).replace(/""/g, '"');
-    } else {
-      const cm = t.match(/^ChrW\((\d+)\)$/i);
-      if (cm) {
-        out += String.fromCharCode(parseInt(cm[1], 10));
+  let i = 0;
+  const len = s.length;
+
+  while (i < len) {
+    while (i < len && (/\s/.test(s[i]) || s[i] === '&')) i += 1;
+    if (i >= len) break;
+
+    if (s[i] === '"') {
+      i += 1;
+      while (i < len) {
+        if (s[i] === '"') {
+          if (i + 1 < len && s[i + 1] === '"') {
+            out += '"';
+            i += 2;
+          } else {
+            i += 1;
+            break;
+          }
+        } else {
+          out += s[i];
+          i += 1;
+        }
       }
+      continue;
+    }
+
+    const start = i;
+    while (i < len && s[i] !== '&') i += 1;
+    const tok = s.slice(start, i).trim();
+    const cm = tok.match(/^ChrW?\(\s*(\d+)\s*\)$/i);
+    if (cm) {
+      out += String.fromCharCode(parseInt(cm[1], 10));
     }
   }
   return out;
@@ -515,6 +537,17 @@ function sleepSync(ms) {
   }
 }
 
+function readPidFileSafe(pidFile, { fsImpl = fs, existsSyncFn = (p) => fsImpl.existsSync(p) } = {}) {
+  try {
+    if (!existsSyncFn(pidFile)) return null;
+    const raw = fsImpl.readFileSync(pidFile, 'utf8');
+    const parsed = parseInt(String(raw || '').trim(), 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 export function stopWinDaemonGracefully({
   pidFile = PID_FILE,
   stopFile = STOP_SIGNAL_FILE,
@@ -523,20 +556,25 @@ export function stopWinDaemonGracefully({
   isMatchingPidFn = isOwnDaemonProcess,
   killFn = process.kill,
   sleepFn = sleepSync,
+  nowFn = Date.now,
   fsImpl = fs,
 } = {}) {
   let stopped = false;
-  if (fsImpl.existsSync(pidFile)) {
-    const pid = parseInt(fsImpl.readFileSync(pidFile, 'utf8').trim(), 10);
+  let hadPidFile = false;
+  try {
+    hadPidFile = Boolean(fsImpl.existsSync(pidFile));
+  } catch {}
+  if (hadPidFile) {
+    const pid = readPidFileSafe(pidFile, { fsImpl, existsSyncFn: () => true });
     if (pid > 0 && isMatchingPidFn(pid)) {
       stopped = true;
       if (!noKill) {
         try {
           if (fsImpl === fs) requestCooperativeStop(pid, { stopFile });
-          else writeTextViaFs(stopFile, `${JSON.stringify({ targetPid: pid, requestedAt: Date.now() })}\n`, fsImpl);
+          else writeTextViaFs(stopFile, `${JSON.stringify({ targetPid: pid, requestedAt: nowFn() })}\n`, fsImpl);
         } catch {}
-        const deadline = Date.now() + Math.max(200, timeoutMs);
-        while (Date.now() < deadline) {
+        const deadline = nowFn() + Math.max(200, timeoutMs);
+        while (nowFn() < deadline) {
           if (!isMatchingPidFn(pid)) break;
           sleepFn(150);
         }
@@ -790,13 +828,9 @@ export function inspectWinCoreDaemon({
   existsSyncFn = (p) => fsImpl.existsSync(p),
 } = {}) {
   let pidAlive = false;
-  let pid = null;
-  if (existsSyncFn(pidFile)) {
-    const parsed = parseInt(fsImpl.readFileSync(pidFile, 'utf8').trim(), 10);
-    if (parsed > 0) {
-      pid = parsed;
-      pidAlive = isMatchingPidFn(parsed);
-    }
+  const pid = readPidFileSafe(pidFile, { fsImpl, existsSyncFn });
+  if (pid > 0) {
+    pidAlive = isMatchingPidFn(pid);
   }
 
   let parsed = { nodePath: null, scriptPath: null, userDir: null };

@@ -450,11 +450,11 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-claude-sidebar-project
   width: 5px !important;
   height: 5px !important;
   border-radius: 999px !important;
-  background-color: #2F75C3 !important;
+  background-color: var(--agy-accent, #2F75C3) !important;
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-sidebar-projects .ag-sbp-refresh-btn[data-stale="1"]::after {
-  background-color: #60A5FA !important;
+  background-color: var(--agy-accent-link, #60A5FA) !important;
 }
 
 /* Floating Project Sort Menu */
@@ -512,11 +512,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-claude-sidebar-project
 #ag-sbp-sort-menu .ag-sbp-sm-check {
   font-size: 12px;
   font-weight: 600;
-  color: #2F75C3;
-}
-
-:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-sbp-sort-menu .ag-sbp-sm-check {
-  color: #60A5FA;
+  color: var(--agy-accent-link, #2F75C3);
 }
 
 #ag-sbp-sort-menu .ag-sbp-sm-sep {
@@ -550,16 +546,12 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-claude-sidebar-project
   padding: 1px 4px;
   border-radius: 4px;
   font-size: 11px;
-  color: #2F75C3;
+  color: var(--agy-accent-link, #2F75C3);
   cursor: pointer;
 }
 
-:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-sbp-sort-menu .ag-sbp-sm-now {
-  color: #60A5FA;
-}
-
 #ag-sbp-sort-menu .ag-sbp-sm-now:hover {
-  background-color: rgba(47, 117, 195, 0.1);
+  background-color: var(--agy-accent-soft, rgba(47, 117, 195, 0.11));
 }
 
 #ag-sbp-sort-menu .ag-sbp-sm-cd-pills {
@@ -579,21 +571,15 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-claude-sidebar-project
 }
 
 #ag-sbp-sort-menu .ag-sbp-sm-cd-pill[data-active="true"] {
-  background-color: rgba(47, 117, 195, 0.12);
-  border-color: rgba(47, 117, 195, 0.3);
-  color: #2F75C3;
+  background-color: var(--agy-accent-soft, rgba(47, 117, 195, 0.11));
+  border-color: var(--agy-accent-border, rgba(47, 117, 195, 0.28));
+  color: var(--agy-accent-link, #2F75C3);
   font-weight: 500;
 }
 
-:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-sbp-sort-menu .ag-sbp-sm-cd-pill {
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-sbp-sort-menu .ag-sbp-sm-cd-pill:not([data-active="true"]) {
   border-color: rgba(255, 255, 255, 0.12);
   color: #A8A7A1;
-}
-
-:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-sbp-sort-menu .ag-sbp-sm-cd-pill[data-active="true"] {
-  background-color: rgba(96, 165, 250, 0.16);
-  border-color: rgba(96, 165, 250, 0.34);
-  color: #7BB7F8;
 }
 
 /* 5-State Running Indicators (Subagent Bot, Timer Clock, Command Terminal, Bg-Wait Dot) */

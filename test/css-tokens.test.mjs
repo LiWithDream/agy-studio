@@ -4,7 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { buildStudioBundle, STYLE_FILES } from '../studio/build.mjs';
+import { buildStudioBundle, stripCssComments, STYLE_FILES } from '../studio/build.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(__dirname, '..');
@@ -208,4 +208,60 @@ test('Disciplined !important reduction on isolated Studio containers without mas
     false,
     '#agy-conv-project-menu rules must not require !important'
   );
+});
+
+test('Dark base rules in topbar-worktree.css use zero-specificity :where() so attribute modifiers win in dark mode', () => {
+  const css = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'topbar-worktree.css'), 'utf8');
+
+  const pairs = [
+    {
+      darkBase: ':where(html[data-ag-theme-mode="dark"] body, body.dark) #agy-conv-project-bar .ag-cpb-git {',
+      darkHover: ':where(html[data-ag-theme-mode="dark"] body, body.dark) #agy-conv-project-bar .ag-cpb-git:hover {',
+      forbiddenIs: ':is(html[data-ag-theme-mode="dark"] body, body.dark) #agy-conv-project-bar .ag-cpb-git {',
+      modifier: '#agy-conv-project-bar .ag-cpb-git[data-worktree="true"] {',
+    },
+    {
+      darkBase: ':where(html[data-ag-theme-mode="dark"] body, body.dark) #agy-conv-project-bar .ag-cpb-gov {',
+      forbiddenIs: ':is(html[data-ag-theme-mode="dark"] body, body.dark) #agy-conv-project-bar .ag-cpb-gov {',
+      modifier: '#agy-conv-project-bar .ag-cpb-gov[data-kind="down"] {',
+    },
+    {
+      darkBase: ':where(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-pd-gov-pill {',
+      forbiddenIs: ':is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-pd-gov-pill {',
+      modifier: '#ag-claude-projects-view .ag-pd-gov-pill[data-kind="down"] {',
+    },
+  ];
+
+  for (const { darkBase, darkHover, forbiddenIs, modifier } of pairs) {
+    assert.equal(css.includes(forbiddenIs), false, `Must not use high-specificity :is() dark base: ${forbiddenIs}`);
+    const baseIdx = css.indexOf(darkBase);
+    const modIdx = css.indexOf(modifier);
+    assert.ok(baseIdx !== -1, `Expected zero-specificity dark base rule: ${darkBase}`);
+    assert.ok(modIdx > baseIdx, `Expected modifier rule (${modifier}) to appear after dark base rule`);
+    if (darkHover) {
+      const hoverIdx = css.indexOf(darkHover);
+      assert.ok(hoverIdx > baseIdx && hoverIdx < modIdx, `Expected dark hover rule (${darkHover}) between base and modifier`);
+    }
+  }
+});
+
+test('stripCssComments preserves /* inside double/single-quoted strings and data URLs while stripping real comments', () => {
+  const input = [
+    '/* leading comment with "quotes" and \'apostrophe\' */',
+    '.a { content: "/* keep double */"; background: url("data:image/svg+xml,/*keep-svg*/"); } /* inline */',
+    ".b { content: '/* keep single */'; font-family: \"a\\\"/* keep escaped */\"; }",
+    '/* multi',
+    '   line comment */',
+    '.c { color: red; }',
+  ].join('\n');
+
+  const out = stripCssComments(input);
+  assert.equal(out.includes('leading comment'), false);
+  assert.equal(out.includes('inline'), false);
+  assert.equal(out.includes('multi'), false);
+  assert.ok(out.includes('content: "/* keep double */";'));
+  assert.ok(out.includes('url("data:image/svg+xml,/*keep-svg*/")'));
+  assert.ok(out.includes("content: '/* keep single */';"));
+  assert.ok(out.includes('font-family: "a\\"/* keep escaped */";'));
+  assert.ok(out.includes('.c { color: red; }'));
 });

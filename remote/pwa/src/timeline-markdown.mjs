@@ -3,7 +3,7 @@
  * Strict invariant: NEVER use unsafe HTML injection APIs; build DOM with createElement + textContent only.
  */
 import { renderLatexToMathDom } from './math-render.mjs';
-import { copyTextWithFeedback, el } from './ui-helpers.mjs';
+import { btn, copyTextWithFeedback, el } from './ui-helpers.mjs';
 
 const DISPLAY_ENV_RE =
   /^\s*\\begin\{(equation\*?|align\*?|aligned|gather\*?|cases|dcases|rcases|array|matrix|pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|smallmatrix)\}/;
@@ -217,39 +217,19 @@ function isClosingFence(line, fenceChar, fenceLen) {
 
 function appendLinkToken(parent, label, href, rawMatch, mdOpts) {
   if (/^https?:\/\//i.test(href)) {
-    parent.appendChild(
-      el('a', {
-        className: 'rc-md-link',
-        href,
-        target: '_blank',
-        rel: 'noopener noreferrer',
-        text: label,
-      })
-    );
+    parent.appendChild(el('a.rc-md-link', { href, target: '_blank', rel: 'noopener noreferrer' }, label));
   } else if (/^file:\/\//i.test(href)) {
     const artifactRef = mdOpts?.onOpenArtifact ? extractBrainArtifactFromFileUrl(href) : null;
     if (artifactRef) {
       parent.appendChild(
-        el('button', {
-          type: 'button',
-          className: 'rc-md-artifact-link',
+        btn('rc-md-artifact-link', `📄 ${label}`, () => mdOpts.onOpenArtifact(artifactRef.cascadeId, artifactRef.fileName), {
           title: `查看文档 ${artifactRef.fileName}`,
-          text: `📄 ${label}`,
-          onClick: () => mdOpts.onOpenArtifact(artifactRef.cascadeId, artifactRef.fileName),
         })
       );
     } else if (mdOpts?.onDownloadFile) {
-      parent.appendChild(
-        el('button', {
-          type: 'button',
-          className: 'rc-md-file-dl',
-          title: `下载 ${label}`,
-          text: `⬇ ${label}`,
-          onClick: () => mdOpts.onDownloadFile(href),
-        })
-      );
+      parent.appendChild(btn('rc-md-file-dl', `⬇ ${label}`, () => mdOpts.onDownloadFile(href), { title: `下载 ${label}` }));
     } else {
-      parent.appendChild(el('code', { className: 'rc-md-file', text: label }));
+      parent.appendChild(el('code.rc-md-file', label));
     }
   } else {
     parent.appendChild(document.createTextNode(rawMatch));
@@ -279,6 +259,21 @@ function appendInlineMarkdown(parent, line, depth = 0, mdOpts = null) {
     if (endIdx > plainStart) parent.appendChild(document.createTextNode(src.slice(plainStart, endIdx)));
   };
 
+  const tryLatex = (openLen, closeIdx, closeLen, display) => {
+    if (closeIdx <= pos + openLen || !src.slice(pos + openLen, closeIdx).trim()) return false;
+    flushPlain(pos);
+    parent.appendChild(renderLatexToMathDom(src.slice(pos + openLen, closeIdx), { display }));
+    pos = closeIdx + closeLen;
+    plainStart = pos;
+    return true;
+  };
+
+  const fillChild = (node, inner) => {
+    if (depth < 4) appendInlineMarkdown(node, inner, depth + 1, mdOpts);
+    else node.textContent = inner;
+    return node;
+  };
+
   while (pos < src.length) {
     const ch = src[pos];
 
@@ -291,33 +286,15 @@ function appendInlineMarkdown(parent, line, depth = 0, mdOpts = null) {
         plainStart = pos;
         continue;
       }
-      if (nextCh === '(') {
-        const closeIdx = findClosingLatexDelim(src, pos + 2, '\\)');
-        if (closeIdx > pos + 2 && src.slice(pos + 2, closeIdx).trim()) {
-          flushPlain(pos);
-          parent.appendChild(renderLatexToMathDom(src.slice(pos + 2, closeIdx), { display: false }));
-          pos = closeIdx + 2;
-          plainStart = pos;
-          continue;
-        }
-      }
-      if (nextCh === '[') {
-        const closeIdx = findClosingLatexDelim(src, pos + 2, '\\]');
-        if (closeIdx > pos + 2 && src.slice(pos + 2, closeIdx).trim()) {
-          flushPlain(pos);
-          parent.appendChild(renderLatexToMathDom(src.slice(pos + 2, closeIdx), { display: true }));
-          pos = closeIdx + 2;
-          plainStart = pos;
-          continue;
-        }
-      }
+      if (nextCh === '(' && tryLatex(2, findClosingLatexDelim(src, pos + 2, '\\)'), 2, false)) continue;
+      if (nextCh === '[' && tryLatex(2, findClosingLatexDelim(src, pos + 2, '\\]'), 2, true)) continue;
     }
 
     if (ch === '`') {
       const codeSpan = parseInlineCodeSpan(src, pos);
       if (codeSpan.matched) {
         flushPlain(pos);
-        parent.appendChild(el('code', { className: 'rc-md-code', text: codeSpan.text }));
+        parent.appendChild(el('code.rc-md-code', codeSpan.text));
         pos = codeSpan.end;
         plainStart = pos;
         continue;
@@ -329,17 +306,9 @@ function appendInlineMarkdown(parent, line, depth = 0, mdOpts = null) {
     if ((ch === 'h' || ch === 'H') && (src[pos + 1] === 't' || src[pos + 1] === 'T')) {
       const m = BARE_URL_START_RE.exec(src.slice(pos));
       const cleanUrl = m ? trimTrailingUrlPunct(m[0]) : '';
-      if (cleanUrl && cleanUrl.length >= 10) {
+      if (cleanUrl.length >= 10) {
         flushPlain(pos);
-        parent.appendChild(
-          el('a', {
-            className: 'rc-md-link',
-            href: cleanUrl,
-            target: '_blank',
-            rel: 'noopener noreferrer',
-            text: cleanUrl,
-          })
-        );
+        parent.appendChild(el('a.rc-md-link', { href: cleanUrl, target: '_blank', rel: 'noopener noreferrer' }, cleanUrl));
         pos += cleanUrl.length;
         plainStart = pos;
         continue;
@@ -347,25 +316,11 @@ function appendInlineMarkdown(parent, line, depth = 0, mdOpts = null) {
     }
 
     if (ch === '$') {
-      if (src[pos + 1] === '$') {
-        const closeIdx = findClosingLatexDelim(src, pos + 2, '$$');
-        if (closeIdx > pos + 2 && src.slice(pos + 2, closeIdx).trim()) {
-          flushPlain(pos);
-          parent.appendChild(renderLatexToMathDom(src.slice(pos + 2, closeIdx), { display: true }));
-          pos = closeIdx + 2;
-          plainStart = pos;
-          continue;
-        }
-      } else {
-        const closeIdx = findInlineDollarClose(src, pos);
-        if (closeIdx > pos + 1 && src.slice(pos + 1, closeIdx).trim()) {
-          flushPlain(pos);
-          parent.appendChild(renderLatexToMathDom(src.slice(pos + 1, closeIdx), { display: false }));
-          pos = closeIdx + 1;
-          plainStart = pos;
-          continue;
-        }
-      }
+      const ok =
+        src[pos + 1] === '$'
+          ? tryLatex(2, findClosingLatexDelim(src, pos + 2, '$$'), 2, true)
+          : tryLatex(1, findInlineDollarClose(src, pos), 1, false);
+      if (ok) continue;
     }
 
     if (ch === '[') {
@@ -383,20 +338,9 @@ function appendInlineMarkdown(parent, line, depth = 0, mdOpts = null) {
       const { match: emMatch, skipTo } = matchEmphasis(src, pos, ch, getLinkAt);
       if (emMatch) {
         flushPlain(pos);
-        if (emMatch.delimLen === 3) {
-          const strong = el('strong');
-          const em = el('em');
-          if (depth < 4) appendInlineMarkdown(em, emMatch.inner, depth + 1, mdOpts);
-          else em.textContent = emMatch.inner;
-          strong.appendChild(em);
-          parent.appendChild(strong);
-        } else {
-          const tag = emMatch.delimLen === 2 ? 'strong' : 'em';
-          const node = el(tag);
-          if (depth < 4) appendInlineMarkdown(node, emMatch.inner, depth + 1, mdOpts);
-          else node.textContent = emMatch.inner;
-          parent.appendChild(node);
-        }
+        parent.appendChild(
+          emMatch.delimLen === 3 ? el('strong', fillChild(el('em'), emMatch.inner)) : fillChild(el(emMatch.delimLen === 2 ? 'strong' : 'em'), emMatch.inner)
+        );
         pos = emMatch.end;
         plainStart = pos;
         continue;
@@ -409,10 +353,7 @@ function appendInlineMarkdown(parent, line, depth = 0, mdOpts = null) {
       const m = /^~~([^~\n]+)~~/.exec(src.slice(pos));
       if (m) {
         flushPlain(pos);
-        const del = el('del', { className: 'rc-md-del' });
-        if (depth < 4) appendInlineMarkdown(del, m[1], depth + 1, mdOpts);
-        else del.textContent = m[1];
-        parent.appendChild(del);
+        parent.appendChild(fillChild(el('del.rc-md-del'), m[1]));
         pos += m[0].length;
         plainStart = pos;
         continue;
@@ -488,39 +429,25 @@ function parseTableAlignments(line) {
   return aligns;
 }
 
+const BLOCK_MATH_DELIMS = [
+  [/^\s*\$\$(.+?)\$\$\s*$/, /^\s*\$\$(.*)$/, '$$', /^(.*?)\$\$\s*$/],
+  [/^\s*\\\[(.+?)\\\]\s*$/, /^\s*\\\[(.*)$/, '\\]', /^(.*?)\\\]\s*$/],
+];
+
 function tryConsumeBlockMath(lines, startIdx) {
   const line = lines[startIdx];
-
-  const singleDollar = /^\s*\$\$(.+?)\$\$\s*$/.exec(line);
-  if (singleDollar && singleDollar[1].trim()) {
-    return { latex: singleDollar[1], nextIdx: startIdx + 1 };
-  }
-
-  const singleBracket = /^\s*\\\[(.+?)\\\]\s*$/.exec(line);
-  if (singleBracket && singleBracket[1].trim()) {
-    return { latex: singleBracket[1], nextIdx: startIdx + 1 };
-  }
-
-  const multiDollarStart = /^\s*\$\$(.*)$/.exec(line);
-  if (multiDollarStart && !multiDollarStart[1].includes('$$')) {
-    for (let j = startIdx + 1; j < lines.length; j++) {
-      const endMatch = /^(.*?)\$\$\s*$/.exec(lines[j]);
-      if (endMatch) {
-        const body = [multiDollarStart[1], ...lines.slice(startIdx + 1, j), endMatch[1]].join('\n').trim();
-        if (body) return { latex: body, nextIdx: j + 1 };
-        break;
-      }
-    }
-  }
-
-  const multiBracketStart = /^\s*\\\[(.*)$/.exec(line);
-  if (multiBracketStart && !multiBracketStart[1].includes('\\]')) {
-    for (let j = startIdx + 1; j < lines.length; j++) {
-      const endMatch = /^(.*?)\\\]\s*$/.exec(lines[j]);
-      if (endMatch) {
-        const body = [multiBracketStart[1], ...lines.slice(startIdx + 1, j), endMatch[1]].join('\n').trim();
-        if (body) return { latex: body, nextIdx: j + 1 };
-        break;
+  for (const [singleRe, startRe, closeTok, endRe] of BLOCK_MATH_DELIMS) {
+    const single = singleRe.exec(line);
+    if (single && single[1].trim()) return { latex: single[1], nextIdx: startIdx + 1 };
+    const multi = startRe.exec(line);
+    if (multi && !multi[1].includes(closeTok)) {
+      for (let j = startIdx + 1; j < lines.length; j++) {
+        const endMatch = endRe.exec(lines[j]);
+        if (endMatch) {
+          const body = [multi[1], ...lines.slice(startIdx + 1, j), endMatch[1]].join('\n').trim();
+          if (body) return { latex: body, nextIdx: j + 1 };
+          break;
+        }
       }
     }
   }
@@ -544,15 +471,14 @@ function tryConsumeBlockMath(lines, startIdx) {
 }
 
 export function renderSafeMarkdown(text, mdOpts = null) {
-  const root = el('div', { className: 'rc-md' });
-  const src = String(text ?? '').replace(/\r\n?/g, '\n');
-  const lines = src.split('\n');
+  const root = el('div.rc-md');
+  const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n');
   let i = 0;
   let paraLines = [];
 
   const flushParagraph = () => {
     if (paraLines.length === 0) return;
-    const p = el('p', { className: 'rc-md-p' });
+    const p = el('p.rc-md-p');
     paraLines.forEach((ln, idx) => {
       if (idx > 0) p.appendChild(document.createElement('br'));
       appendInlineMarkdown(p, ln, 0, mdOpts);
@@ -578,25 +504,8 @@ export function renderSafeMarkdown(text, mdOpts = null) {
       }
       if (i < lines.length) i += 1;
       const codeText = codeLines.join('\n');
-      const copyBtn = el('button', {
-        type: 'button',
-        className: 'rc-code-copy',
-        text: '复制',
-        onClick: () => copyTextWithFeedback(copyBtn, codeText),
-      });
-      root.appendChild(
-        el(
-          'div',
-          { className: 'rc-code-block' },
-          el(
-            'div',
-            { className: 'rc-code-head' },
-            el('span', { className: 'rc-code-lang', text: lang || 'code' }),
-            copyBtn
-          ),
-          el('pre', { className: 'rc-pre', text: codeText })
-        )
-      );
+      const copyBtn = btn('rc-code-copy', '复制', () => copyTextWithFeedback(copyBtn, codeText));
+      root.appendChild(el('div.rc-code-block', el('div.rc-code-head', el('span.rc-code-lang', lang || 'code'), copyBtn), el('pre.rc-pre', codeText)));
       continue;
     }
 
@@ -616,7 +525,7 @@ export function renderSafeMarkdown(text, mdOpts = null) {
 
     if (/^\s*(?:---+|\*\*\*+)\s*$/.test(line)) {
       flushParagraph();
-      root.appendChild(el('hr', { className: 'rc-md-hr' }));
+      root.appendChild(el('hr.rc-md-hr'));
       i += 1;
       continue;
     }
@@ -624,8 +533,7 @@ export function renderSafeMarkdown(text, mdOpts = null) {
     const hdrMatch = /^\s*(#{1,6})\s+(.+)$/.exec(line);
     if (hdrMatch) {
       flushParagraph();
-      const lvl = hdrMatch[1].length;
-      const h = el('div', { className: 'rc-md-h', 'data-level': String(lvl) });
+      const h = el('div.rc-md-h', { 'data-level': String(hdrMatch[1].length) });
       appendInlineMarkdown(h, hdrMatch[2], 0, mdOpts);
       root.appendChild(h);
       i += 1;
@@ -635,7 +543,7 @@ export function renderSafeMarkdown(text, mdOpts = null) {
     const quoteMatch = /^\s*>\s?(.*)$/.exec(line);
     if (quoteMatch) {
       flushParagraph();
-      const q = el('div', { className: 'rc-md-quote' });
+      const q = el('div.rc-md-quote');
       appendInlineMarkdown(q, quoteMatch[1], 0, mdOpts);
       root.appendChild(q);
       i += 1;
@@ -645,17 +553,10 @@ export function renderSafeMarkdown(text, mdOpts = null) {
     const listMatch = /^(\s*)(?:([-*])|(\d+\.))\s+(.+)$/.exec(line);
     if (listMatch) {
       flushParagraph();
-      const depth = Math.min(2, Math.floor((listMatch[1] || '').length / 2));
-      const marker = listMatch[3] || '•';
-      const bodyEl = el('div', { className: 'rc-md-li-body' });
+      const bodyEl = el('div.rc-md-li-body');
       appendInlineMarkdown(bodyEl, listMatch[4], 0, mdOpts);
       root.appendChild(
-        el(
-          'div',
-          { className: 'rc-md-li', 'data-depth': String(depth) },
-          el('span', { className: 'rc-md-li-marker', text: marker }),
-          bodyEl
-        )
+        el('div.rc-md-li', { 'data-depth': String(Math.min(2, Math.floor((listMatch[1] || '').length / 2))) }, el('span.rc-md-li-marker', listMatch[3] || '•'), bodyEl)
       );
       i += 1;
       continue;
@@ -666,33 +567,25 @@ export function renderSafeMarkdown(text, mdOpts = null) {
       const aligns = parseTableAlignments(lines[i + 1]);
       if (headerCells && aligns && headerCells.length >= 1 && headerCells.length === aligns.length) {
         flushParagraph();
-        const theadRow = el('tr');
-        headerCells.forEach((cellText, colIdx) => {
-          const th = el('th', { 'data-align': aligns[colIdx] });
-          appendInlineMarkdown(th, cellText, 0, mdOpts);
-          theadRow.appendChild(th);
-        });
+        const mkRow = (tag, cells) =>
+          el(
+            'tr',
+            ...aligns.map((al, colIdx) => {
+              const cell = el(tag, { 'data-align': al });
+              appendInlineMarkdown(cell, cells[colIdx] ?? '', 0, mdOpts);
+              return cell;
+            })
+          );
+        const theadRow = mkRow('th', headerCells);
         const tbody = el('tbody');
         i += 2;
         while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
           const rowCells = parseTableCells(lines[i]);
           if (!rowCells || rowCells.length === 0) break;
-          const tr = el('tr');
-          for (let colIdx = 0; colIdx < aligns.length; colIdx++) {
-            const td = el('td', { 'data-align': aligns[colIdx] });
-            appendInlineMarkdown(td, rowCells[colIdx] ?? '', 0, mdOpts);
-            tr.appendChild(td);
-          }
-          tbody.appendChild(tr);
+          tbody.appendChild(mkRow('td', rowCells));
           i += 1;
         }
-        root.appendChild(
-          el(
-            'div',
-            { className: 'rc-md-table-wrap' },
-            el('table', { className: 'rc-md-table' }, el('thead', {}, theadRow), tbody)
-          )
-        );
+        root.appendChild(el('div.rc-md-table-wrap', el('table.rc-md-table', el('thead', theadRow), tbody)));
         continue;
       }
     }

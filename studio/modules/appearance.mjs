@@ -18,6 +18,20 @@ const RANGE_SPECS = {
   appearanceWallpaperDim: ['dim', 0, 85, 35, (n) => (n / 100).toFixed(2)],
 };
 
+const VALID_WP_TONES = new Set(['dark', 'light', 'both']);
+const DEFAULT_PRESET_TONES = Object.freeze({
+  'wp-01': 'dark',
+  'wp-02': 'both',
+  'wp-03': 'dark',
+  'wp-04': 'light',
+  'wp-05': 'dark',
+  'wp-06': 'dark',
+  'wp-07': 'light',
+  'wp-08': 'dark',
+  'wp-09': 'dark',
+  'wp-10': 'both',
+});
+
 export function setAppearanceRangeVar(el, key, val, prefix = '--agy-wp-') {
   const s = RANGE_SPECS[key];
   if (el && s) setStyle(el, `${prefix}${s[0]}`, s[4](clampInt(val, s[1], s[2], s[3])));
@@ -38,12 +52,25 @@ export function createAppearanceRuntime({ studioPrefs, rpc = desktopRpc, doc: do
   let activeWp = 'none';
   let inFlightWp = '';
   const cache = new Map();
+  const tones = new Map();
   const missing = new Set();
   const state = { thumbs: {}, hasCustom: false, loaded: false, loading: false };
   const getDoc = () => docArg || (typeof document === 'object' ? document : null);
   const canRpc = () => Boolean(!disposed && rpc?.isAvailable?.());
   const readPrefs = () => studioPrefs?.get?.() || {};
   const fail = (error) => ({ ok: false, error });
+
+  const recordTone = (id, mode) => {
+    if (id && VALID_WP_TONES.has(mode)) tones.set(id, mode);
+  };
+  const recordPresetTones = (presets) => {
+    if (!Array.isArray(presets)) return;
+    for (const item of presets) recordTone(item?.id, item?.mode);
+  };
+  const resolveTone = (wp) => {
+    if (!wp || wp === 'none' || wp === 'custom') return null;
+    return tones.get(wp) || DEFAULT_PRESET_TONES[wp] || null;
+  };
 
   const setThumb = (id, url) => {
     if (!id) return;
@@ -79,7 +106,10 @@ export function createAppearanceRuntime({ studioPrefs, rpc = desktopRpc, doc: do
 
   function disableBg() {
     const doc = getDoc();
-    if (doc?.documentElement) setAttr(doc.documentElement, 'data-agy-wallpaper', null);
+    if (doc?.documentElement) {
+      setAttr(doc.documentElement, 'data-agy-wallpaper', null);
+      setAttr(doc.documentElement, 'data-agy-wp-tone', null);
+    }
     const img = doc?.getElementById?.(APPEARANCE_BG_IMG_ID);
     if (img?.hasAttribute?.('src')) img.removeAttribute('src');
   }
@@ -92,6 +122,7 @@ export function createAppearanceRuntime({ studioPrefs, rpc = desktopRpc, doc: do
     if (!img) return;
     if (img.getAttribute('src') !== url) img.setAttribute('src', url);
     setAttr(doc.documentElement, 'data-agy-wallpaper', 'on');
+    setAttr(doc.documentElement, 'data-agy-wp-tone', resolveTone(wp));
   }
 
   function apply(prefsInput) {
@@ -119,6 +150,8 @@ export function createAppearanceRuntime({ studioPrefs, rpc = desktopRpc, doc: do
       if (seq === loadSeq) inFlightWp = '';
       if (disposed || seq !== loadSeq || activeWp !== wp) return;
       if (typeof res?.hasCustom === 'boolean') state.hasCustom = res.hasCustom;
+      recordTone(wp, res?.mode);
+      recordPresetTones(res?.presets);
       if (res?.ok && res.dataUrl) {
         setThumb(wp, res.dataUrl);
         mountUrl(wp, res.dataUrl);
@@ -142,7 +175,10 @@ export function createAppearanceRuntime({ studioPrefs, rpc = desktopRpc, doc: do
       state.hasCustom = Boolean(res.hasCustom);
       setThumb('custom', res.customDataUrl || '');
       if (!res.hasCustom && !res.customDataUrl) missing.add('custom');
-      for (const item of res.presets || []) if (item?.id && item.dataUrl) setThumb(item.id, item.dataUrl);
+      for (const item of res.presets || []) {
+        recordTone(item?.id, item?.mode);
+        if (item?.id && item.dataUrl) setThumb(item.id, item.dataUrl);
+      }
       state.loaded = true;
       if (activeWp !== 'none' && cache.has(activeWp)) mountUrl(activeWp, cache.get(activeWp));
       return state;
@@ -209,10 +245,11 @@ export function createAppearanceRuntime({ studioPrefs, rpc = desktopRpc, doc: do
       doc?.getElementById?.(APPEARANCE_BG_ID)?.remove?.();
       const root = doc?.documentElement;
       if (root) {
-        for (const a of ['data-agy-wallpaper', 'data-agy-radius', 'data-agy-accent']) setAttr(root, a, null);
+        for (const a of ['data-agy-wallpaper', 'data-agy-wp-tone', 'data-agy-radius', 'data-agy-accent']) setAttr(root, a, null);
         for (const s of Object.values(RANGE_SPECS)) setStyle(root, `--agy-wp-${s[0]}`, '');
       }
       cache.clear();
+      tones.clear();
       missing.clear();
     },
   };

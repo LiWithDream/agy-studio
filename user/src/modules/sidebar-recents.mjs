@@ -22,6 +22,7 @@ import {
 } from './sidebar-dnd.mjs';
 import { createSidebarRecentRowMenu } from './sidebar/recent-row-menu.mjs';
 import { createSidebarHideNativeProjects } from './sidebar/hide-native-projects.mjs';
+import { hasIndexKey } from '../core/runtime-ctx.mjs';
 import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
 import { createDomKit } from '../../../studio/shared/dom-kit.mjs';
 import {
@@ -473,14 +474,6 @@ export function createSidebarRecentsModule(rt) {
     }
     if (/run_command|command/i.test(tool)) return 'terminal';
     return 'bell';
-  }
-
-  function hasIndexKey(idxCol, id) {
-    if (!idxCol || !id) return false;
-    if (typeof idxCol.has === 'function') return idxCol.has(id);
-    if (Array.isArray(idxCol)) return idxCol.includes(id);
-    if (typeof idxCol === 'object') return Object.prototype.hasOwnProperty.call(idxCol, id);
-    return false;
   }
 
   function getIndexSize(idxCol) {

@@ -507,11 +507,17 @@ export function createStudioSettingsRuntime({
     document.removeEventListener('click', onDocClickCapture, true);
     document.documentElement?.removeAttribute?.('data-agy-maga-settings-open');
     document.getElementById(TRIGGER_ID)?.remove();
-    document.getElementById(DRAWER_ID)?.remove();
+    const drawer = drawerEl || document.getElementById(DRAWER_ID);
+    drawer?.querySelector?.(`#${ROOT_ID}`)?.__agyMsDispose?.();
+    drawer?.__agyMsDispose?.();
+    drawer?.remove();
     const panel = document.getElementById(PANEL_ID);
     if (panel) {
       panel.removeAttribute('data-agy-maga-host');
-      panel.querySelector(`#${ROOT_ID}`)?.remove();
+      const panelRoot = panel.querySelector(`#${ROOT_ID}`);
+      panelRoot?.__agyMsDispose?.();
+      panel.__agyMsDispose?.();
+      panelRoot?.remove();
     }
     if (typeof window === 'object' && window.__agyStudioSettings === api) {
       window.__agyStudioSettings = null;

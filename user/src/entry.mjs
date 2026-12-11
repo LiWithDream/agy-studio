@@ -44,7 +44,7 @@ import { createRemoteTapModule } from './modules/remote-tap.mjs';
   const sidebarRecents = createSidebarRecentsModule(rt);
   const sidebarProjects = createSidebarProjectsModule(rt);
 
-  // Register SVG icons & sidebar hooks before creating projects module
+  // Register cross-module sidebar hooks before creating projects module
   Object.assign(hooks, {
     activeReactFiber: inlineUndo.activeReactFiber,
     composerHasExistingDraft: inlineUndo.composerHasExistingDraft,
@@ -57,18 +57,10 @@ import { createRemoteTapModule } from './modules/remote-tap.mjs';
     closeQuotaPopover: metricsQuota.closeQuotaPopover,
     renderQuotaPopoverBody: metricsQuota.renderQuotaPopoverBody,
     updateComposerRingVisuals: metricsQuota.updateComposerRingVisuals,
-    discoverQuotaService: metricsQuota.discoverQuotaService,
-    fetchQuotaSummary: metricsQuota.fetchQuotaSummary,
 
     applyUiI18nState: i18n.applyUiI18nState,
     teardownCodeBlocks: stepStream.teardownCodeBlocks,
 
-    RECENT_PIN_SVG: sidebarRecents.RECENT_PIN_SVG,
-    RECENT_MORE_SVG: sidebarRecents.RECENT_MORE_SVG,
-    RECENT_FOLDER_SVG: sidebarRecents.RECENT_FOLDER_SVG,
-    RECENT_RENAME_SVG: sidebarRecents.RECENT_RENAME_SVG,
-    RECENT_ARCHIVE_SVG: sidebarRecents.RECENT_ARCHIVE_SVG,
-    RECENT_TRASH_SVG: sidebarRecents.RECENT_TRASH_SVG,
     syncSidebarEnhancements: sidebarRecents.syncSidebarEnhancements,
     syncSidebarHideNativeProjects: sidebarRecents.syncSidebarHideNativeProjects,
     isSummaryPinned: sidebarRecents.isSummaryPinned,
@@ -78,11 +70,8 @@ import { createRemoteTapModule } from './modules/remote-tap.mjs';
     getSidebarListHost: sidebarRecents.getSidebarListHost,
     navigateSidebarConversation: sidebarRecents.navigateSidebarConversation,
     closeRecentRowMenu: sidebarRecents.closeRecentRowMenu,
-    syncRecentSection: sidebarRecents.syncRecentSection,
     scheduleSidebarSync: sidebarRecents.scheduleSidebarSync,
     classifySidebarConversation: sidebarRecents.classifySidebarConversation,
-    pendingGlyphSvg: sidebarRecents.pendingGlyphSvg,
-    renderRunningGlyphHtml: sidebarRecents.renderRunningGlyphHtml,
     formatRunningStatusTooltip: sidebarRecents.formatRunningStatusTooltip,
     formatRunningPillText: sidebarRecents.formatRunningPillText,
     formatRunningBreakdownTooltip: sidebarRecents.formatRunningBreakdownTooltip,
@@ -115,7 +104,6 @@ import { createRemoteTapModule } from './modules/remote-tap.mjs';
     formatShortHomePath: projects.formatShortHomePath,
     resolveProjectsStoreAndBindings: projects.resolveProjectsStoreAndBindings,
     collectNativeProjects: projects.collectNativeProjects,
-    openConversationFromProject: projects.openConversationFromProject,
     startNewChatInProjectById: projects.startNewChatInProjectById,
     syncConvProjectTopbar: projects.syncConvProjectTopbar,
     showProjectsFloatingNotice: projects.showProjectsFloatingNotice,
@@ -136,7 +124,6 @@ import { createRemoteTapModule } from './modules/remote-tap.mjs';
     syncOverviewPanel: overviewPanel.syncOverviewPanel,
     teardownOverviewPanel: overviewPanel.teardownOverviewPanel,
 
-    reconcileSettingsPanel: settingsHost.reconcileSettingsPanel,
     syncSettingsStatsGroup: settingsHost.syncSettingsStatsGroup,
     updateSettingsNavLabel: settingsHost.updateSettingsNavLabel,
   });

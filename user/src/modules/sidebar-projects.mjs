@@ -11,6 +11,7 @@ import {
 } from './sidebar-status.mjs';
 import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
 import { createDomKit } from '../../../studio/shared/dom-kit.mjs';
+import { hasIndexKey } from '../core/runtime-ctx.mjs';
 import {
   setChildren,
   strokeSvg,
@@ -235,14 +236,6 @@ export function resolveSidebarProjectOrder(projects, snapshot = null, opts = {})
     didReorder: false,
     hasPendingDrift,
   };
-}
-
-function hasIndexKey(idxCol, id) {
-  if (!idxCol || !id) return false;
-  if (typeof idxCol.has === 'function') return idxCol.has(id);
-  if (Array.isArray(idxCol)) return idxCol.includes(id);
-  if (typeof idxCol === 'object') return Object.prototype.hasOwnProperty.call(idxCol, id);
-  return false;
 }
 
 export function createSidebarProjectsModule(rt) {
@@ -826,8 +819,8 @@ export function createSidebarProjectsModule(rt) {
     }
     if (it.project) tipParts.push(`${L('所属项目：', 'Project: ')}${it.project}`);
     if (wtBranch) tipParts.push(`Worktree: ${wtBranch}`);
-    const pinIcon = renderIcon(typeof hooks.RECENT_PIN_SVG === 'function' ? hooks.RECENT_PIN_SVG : iconRecentPin, doc);
-    const moreIcon = renderIcon(typeof hooks.RECENT_MORE_SVG === 'function' ? hooks.RECENT_MORE_SVG : iconRecentMore, doc);
+    const pinIcon = renderIcon(iconRecentPin, doc);
+    const moreIcon = renderIcon(iconRecentMore, doc);
     const mainInner = isRenaming
       ? kh('input', { type: 'text', className: 'ag-sbp-rename-input', 'data-ag-sbp-rename-input': it.id, 'data-orig-title': it.title, value: it.title })
       : kh('div', { className: 'ag-sbp-title' }, it.title);

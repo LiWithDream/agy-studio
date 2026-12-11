@@ -40,8 +40,11 @@ export function execFileResult(file, args, options) {
   });
 }
 
-export function canStartCdpBootstrap(platform) {
-  return process.platform === platform && !RUN_ONCE && !NO_CDP_BOOTSTRAP;
+export function canStartCdpBootstrap(
+  platform,
+  { currentPlatform = process.platform, runOnce = RUN_ONCE, noCdpBootstrap = NO_CDP_BOOTSTRAP } = {}
+) {
+  return currentPlatform === platform && !runOnce && !noCdpBootstrap;
 }
 
 export function filterLaunchExtraArgs(tokens, { caseInsensitive = false, skipMacPsn = false } = {}) {
@@ -157,12 +160,12 @@ export async function waitForCdpRelaunchReady({
   }
 }
 
-export function waitPortAndSync(portFile, triesLeft = 40) {
+export function waitPortAndSync(portFile, triesLeft = 40, retryMs = 150) {
   if (readPort(portFile) > 0) {
     runtimeState.syncFn?.().catch(() => {});
     return;
   }
-  if (triesLeft > 0) setTimeout(() => waitPortAndSync(portFile, triesLeft - 1), 150).unref();
+  if (triesLeft > 0) setTimeout(() => waitPortAndSync(portFile, triesLeft - 1, retryMs), retryMs).unref();
 }
 
 function isPidAlive(pid) {
@@ -188,14 +191,22 @@ export function startCdpBootstrapLoop({
   stopProcess,
   onStopFailed,
   waitAndRelaunch,
+  intentFile = RELAUNCH_INTENT_FILE,
+  conversationsDir = path.join(HOME, '.gemini', 'antigravity', 'conversations'),
+  currentPlatform = process.platform,
+  nowFn = Date.now,
+  activeConfigFn = getActiveConfig,
+  rebuildBundleFn = rebuildBundleIfNeeded,
+  readPortFn = readPort,
 }) {
-  if (!canStartCdpBootstrap(platform)) return;
-  const convDir = path.join(HOME, '.gemini', 'antigravity', 'conversations');
+  if (!canStartCdpBootstrap(platform, { currentPlatform })) return null;
+  const convDir = conversationsDir;
   const isWin = platform === 'win32';
   const skipLabel = isWin ? 'Skipping Windows auto-relaunch' : 'Skipping auto-relaunch';
   const targetLabel = isWin ? 'fresh Windows Antigravity' : 'fresh Antigravity';
   const failedLabel = isWin ? 'Windows relaunch did not complete' : 'Relaunch did not complete';
 
+  let stopped = false;
   let busy = false;
   let lastAttemptAt = 0;
   const attemptedPids = new Map();
@@ -204,21 +215,23 @@ export function startCdpBootstrapLoop({
   let pollTimer = null;
 
   const scheduleNext = (delayMs) => {
-    if (runtimeState.shuttingDown) return;
+    if (stopped || runtimeState.shuttingDown) return;
     if (pollTimer) clearTimeout(pollTimer);
     pollTimer = setTimeout(checkFreshLaunch, delayMs);
     pollTimer.unref?.();
   };
 
+  let wakeFn = null;
   if (wakeRuntimeKey) {
-    runtimeState[wakeRuntimeKey] = () => {
+    wakeFn = () => {
       emptyStreak = 0;
-      if (!busy && !runtimeState.shuttingDown) scheduleNext(activePollDelayMs);
+      if (!stopped && !busy && !runtimeState.shuttingDown) scheduleNext(activePollDelayMs);
     };
+    runtimeState[wakeRuntimeKey] = wakeFn;
   }
 
   const computeNextDelay = (procs) => {
-    const activeConfig = getActiveConfig();
+    const activeConfig = activeConfigFn();
     if (!activeConfig.enabled || attachedTargets.size > 0) return 15000;
     if (activeConfig.autoRelaunch === false) return 6000;
     if (procs.some((p) => p.hasCdp)) return 6000;
@@ -233,28 +246,29 @@ export function startCdpBootstrapLoop({
   };
 
   const recoverInterruptedRelaunch = async () => {
-    const intent = readJsonOrFallback(RELAUNCH_INTENT_FILE, null);
+    const intent = readJsonOrFallback(intentFile, null);
     if (!intent || typeof intent.startedAt !== 'number') return;
     if (matchIntent && !matchIntent(intent)) return;
-    removeFileQuietly(RELAUNCH_INTENT_FILE);
-    if (Date.now() - intent.startedAt > 30000) return;
-    if ((await queryMainProcs()).length > 0) return;
+    removeFileQuietly(intentFile);
+    if (nowFn() - intent.startedAt > 30000) return;
+    const existing = await queryMainProcs();
+    if (Array.isArray(existing) && existing.length > 0) return;
     await recoverIntent(intent, Array.isArray(intent.extraArgs) ? intent.extraArgs : []);
   };
 
   const checkFreshLaunch = () => {
-    if (busy || runtimeState.shuttingDown) return;
-    rebuildBundleIfNeeded();
-    const activeConfig = getActiveConfig();
+    if (stopped || busy || runtimeState.shuttingDown) return;
+    rebuildBundleFn();
+    const activeConfig = activeConfigFn();
     const preDecision = decideBootstrapAutoRelaunchAction({
       enabled: activeConfig.enabled,
       autoRelaunch: activeConfig.autoRelaunch,
-      port: readPort(portFile),
+      port: readPortFn(portFile),
       attachedCount: attachedTargets.size,
     });
     if (preDecision.action === 'skip_poll') return scheduleNext(preDecision.delayMs);
 
-    const now = Date.now();
+    const now = nowFn();
     if (now - lastAttemptAt < 2500) return scheduleNext(1000);
     for (const [pid, ts] of attemptedPids.entries()) {
       if (now - ts > 120000) attemptedPids.delete(pid);
@@ -263,13 +277,17 @@ export function startCdpBootstrapLoop({
     if (recentAttempts.length >= 3) return scheduleNext(5000);
 
     busy = true;
-    queryMainProcs().then(async (procs) => {
-      let nextDelay = computeNextDelay(procs);
-      try {
+    let nextDelay = (Array.isArray(emptyDelays) && emptyDelays[0]) || activePollDelayMs || 1500;
+    Promise.resolve()
+      .then(() => queryMainProcs())
+      .then(async (rawProcs) => {
+        if (stopped || runtimeState.shuttingDown) return;
+        const procs = Array.isArray(rawProcs) ? rawProcs : [];
+        nextDelay = computeNextDelay(procs);
         const postDecision = decideBootstrapAutoRelaunchAction({
           enabled: activeConfig.enabled,
           autoRelaunch: activeConfig.autoRelaunch,
-          port: readPort(portFile),
+          port: readPortFn(portFile),
           attachedCount: attachedTargets.size,
           procs,
         });
@@ -290,7 +308,7 @@ export function startCdpBootstrapLoop({
         const candidate = procs.find((p) => !p.hasCdp && !attemptedPids.has(p.pid) && p.age <= 35);
         if (!candidate) return;
         if (candidate.hasCustomProfile || candidate.hasAmbiguousArgs) {
-          attemptedPids.set(candidate.pid, Date.now());
+          attemptedPids.set(candidate.pid, nowFn());
           console.log(`[Anti-Claude Daemon] ${skipLabel} for PID ${candidate.pid} (custom launch arguments detected)`);
           return;
         }
@@ -304,7 +322,7 @@ export function startCdpBootstrapLoop({
         const targetPid = candidate.pid;
         const extraArgs = Array.isArray(candidate.extraArgs) ? candidate.extraArgs : [];
         const prep = await prepareCandidate(candidate, extraArgs);
-        const startTs = Date.now();
+        const startTs = nowFn();
         lastAttemptAt = startTs;
         attemptedPids.set(targetPid, startTs);
         recentAttempts.push(startTs);
@@ -314,19 +332,21 @@ export function startCdpBootstrapLoop({
 
         const doRelaunch = async () => {
           try {
-            writeAtomicUtf8(RELAUNCH_INTENT_FILE, `${JSON.stringify({ ...prep.intentPayload, startedAt: Date.now() })}\n`);
+            writeAtomicUtf8(intentFile, `${JSON.stringify({ ...prep.intentPayload, startedAt: nowFn() })}\n`);
           } catch {}
 
-          if (!(await stopProcess(targetPid))) {
-            removeFileQuietly(RELAUNCH_INTENT_FILE);
-            onStopFailed?.(targetPid);
-            return;
-          }
+          try {
+            if (!(await stopProcess(targetPid))) {
+              onStopFailed?.(targetPid);
+              return;
+            }
 
-          const outcome = await waitAndRelaunch({ targetPid, isProcessAlive: isPidAlive, prep });
-          removeFileQuietly(RELAUNCH_INTENT_FILE);
-          if (!outcome.relaunched) {
-            console.warn(`[Anti-Claude Daemon] ${failedLabel} for PID ${targetPid} (reason=${outcome.reason || 'unknown'})`);
+            const outcome = await waitAndRelaunch({ targetPid, isProcessAlive: isPidAlive, prep });
+            if (!outcome?.relaunched) {
+              console.warn(`[Anti-Claude Daemon] ${failedLabel} for PID ${targetPid} (reason=${outcome?.reason || 'unknown'})`);
+            }
+          } finally {
+            removeFileQuietly(intentFile);
           }
         };
 
@@ -335,14 +355,30 @@ export function startCdpBootstrapLoop({
         });
         await runtimeState.activeRelaunchPromise;
         nextDelay = 1200;
-      } finally {
+      })
+      .catch((err) => {
+        console.warn(`[Anti-Claude Daemon] CDP bootstrap poll error: ${err?.message || err}`);
+      })
+      .finally(() => {
         busy = false;
         scheduleNext(nextDelay);
-      }
-    });
+      });
   };
 
   recoverInterruptedRelaunch()
     .catch(() => {})
     .finally(() => checkFreshLaunch());
+
+  return {
+    stop() {
+      stopped = true;
+      if (pollTimer) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+      if (wakeRuntimeKey && runtimeState[wakeRuntimeKey] === wakeFn) {
+        runtimeState[wakeRuntimeKey] = null;
+      }
+    },
+  };
 }

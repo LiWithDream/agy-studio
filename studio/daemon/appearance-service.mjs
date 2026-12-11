@@ -30,6 +30,7 @@ export const BUILTIN_WALLPAPER_PRESETS = Object.freeze([
 ]);
 
 const BUILTIN_ID_SET = new Set(BUILTIN_WALLPAPER_PRESETS.map((p) => p.id));
+const BUILTIN_BY_ID = new Map(BUILTIN_WALLPAPER_PRESETS.map((p) => [p.id, p]));
 const CUSTOM_EXTS = Object.freeze(['png', 'jpg', 'jpeg', 'webp']);
 const MAX_CACHE_ENTRIES = 24;
 const dataUrlCache = new Map();
@@ -227,10 +228,12 @@ export function getAppearanceWallpaper(payload = {}, opts = {}) {
   if (!entry) {
     return { ok: false, error: 'wallpaper_not_found', id: rawId, found: false, hasCustom };
   }
+  const presetMeta = BUILTIN_BY_ID.get(rawId);
   return {
     ok: true,
     id: rawId,
     found: true,
+    mode: presetMeta?.mode || 'both',
     dataUrl: entry.dataUrl,
     mime: entry.mime,
     bytes: entry.bytes,

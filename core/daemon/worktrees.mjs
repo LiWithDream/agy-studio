@@ -21,6 +21,7 @@ import {
   getRegisteredProjectDirs,
   resolveLocalProjectDir,
 } from './projects.mjs';
+import { resolveCanonicalRpcAction } from '../../studio/shared/rpc-contract.mjs';
 import {
   ACTIVE_CID_TTL_MS,
   ALLOWED_WORKTREE_TYPES,
@@ -595,7 +596,8 @@ export async function isAuthorizedWorktreePathAsync(candidateDir, opts = {}) {
 }
 
 export async function handleWorktreeRpc(action, payload = {}, opts = {}) {
-  if (action === 'listRepoWorktrees') {
+  const canonicalAction = resolveCanonicalRpcAction(action);
+  if (canonicalAction === 'git.worktree.list') {
     return listRepoWorktreesAsync(payload?.dirPath, {
       force: Boolean(payload?.force),
       includeStats: Boolean(payload?.includeStats),
@@ -603,15 +605,15 @@ export async function handleWorktreeRpc(action, payload = {}, opts = {}) {
       convWtDir: opts.convWtDir || CONV_WORKTREES_DIR,
     });
   }
-  if (action === 'getConvWorktreeMap') {
+  if (canonicalAction === 'git.worktreeBindings.get') {
     return loadConversationWorktreeMap({ convWtDir: opts.convWtDir || CONV_WORKTREES_DIR });
   }
-  if (action === 'bindConversationWorktree') {
+  if (canonicalAction === 'git.worktreeBinding.set') {
     return setConversationWorktreeBindingAsync(payload?.dirPath, payload?.cid, payload?.worktreePath || '', {
       convWtDir: opts.convWtDir || CONV_WORKTREES_DIR,
     });
   }
-  if (action === 'createRepoWorktree') {
+  if (canonicalAction === 'git.worktree.create') {
     return createRepoWorktreeAsync(payload?.dirPath, {
       type: payload?.type,
       slug: payload?.slug,
@@ -624,7 +626,7 @@ export async function handleWorktreeRpc(action, payload = {}, opts = {}) {
       convWtDir: opts.convWtDir || CONV_WORKTREES_DIR,
     });
   }
-  if (action === 'removeRepoWorktree') {
+  if (canonicalAction === 'git.worktree.remove') {
     return removeRepoWorktreeAsync(payload?.dirPath, {
       worktreePath: payload?.worktreePath,
       deleteBranch: Boolean(payload?.deleteBranch),

@@ -843,6 +843,8 @@ export function createRemoteTapModule(rt, modelApi = null) {
       }
     }
 
+    const lastStepIdx = total > 0 ? total - 1 : null;
+
     return {
       ok: true,
       cascadeId: cid,
@@ -851,6 +853,8 @@ export function createRemoteTapModule(rt, modelApi = null) {
       turnActive,
       backgroundRunning,
       steps,
+      totalSteps: total,
+      lastStepIdx,
       ...(Array.isArray(activeStepIndices) ? { activeStepIndices } : {}),
       ...(activeOlderTasks.length > 0 ? { activeOlderTasks } : {}),
       ...(latestStepPlan ? { latestStepPlan } : {}),

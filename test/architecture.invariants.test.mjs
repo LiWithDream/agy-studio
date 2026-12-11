@@ -5,6 +5,12 @@ import test from 'node:test';
 import { build, transformSync } from 'esbuild';
 import { buildHookCore } from '../studio/build-hooks.mjs';
 import * as protocol from '../remote/shared/protocol.mjs';
+import { STATE_REGISTRY } from '../studio/daemon/state-gc.mjs';
+import {
+  COMPAT_SHIMS,
+  RPC_CONTRACT,
+  RPC_LEGACY_ALIAS_REMOVE_IN,
+} from '../studio/shared/rpc-contract.mjs';
 import { RUNTIME_HOOK_KEYS } from '../user/src/core/runtime-ctx.mjs';
 import { REPO, gitLsFiles, readSrc } from './helpers/repo.mjs';
 
@@ -258,7 +264,7 @@ test('Plugin hooks.json schema stays valid for tool and non-tool lifecycle event
 test('Tracked authored ESM stays below 1500 lines', () => {
   // Existing large tests and vendored snapshots are capped individually in the size baseline.
   const exceptions = new Map(Object.entries(baseline.authoredMjsLineExceptions));
-  for (const file of tracked.filter((entry) => entry.endsWith('.mjs') && !entry.endsWith('.gen.mjs'))) {
+  for (const file of tracked.filter((entry) => entry.endsWith('.mjs') && !entry.endsWith('.gen.mjs') && existsSync(path.join(REPO, entry)))) {
     const lines = countLines(file);
     if (exceptions.has(file)) {
       assert.ok(lines >= 1500, `Remove the line exception for ${file}`);
@@ -269,4 +275,56 @@ test('Tracked authored ESM stays below 1500 lines', () => {
     }
   }
   assert.deepEqual([...exceptions.keys()], [], 'Remove stale line exceptions');
+});
+
+test('Compat-Expiry Invariant: every compatibility shim declares a future SemVer removal target', () => {
+  const pkgVersion = String(JSON.parse(readSrc('package.json')).version || '').trim();
+  const baseRe = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+  const strictRe = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+  const parseTuple = (raw, re, label) => {
+    const match = re.exec(String(raw || '').trim());
+    assert.ok(match, `${label}: invalid SemVer '${raw}'`);
+    return [Number(match[1]), Number(match[2]), Number(match[3])];
+  };
+  const compareTuple = (a, b) => (a[0] - b[0]) || (a[1] - b[1]) || (a[2] - b[2]);
+
+  const currentTuple = parseTuple(pkgVersion, baseRe, 'package.json version');
+  assert.ok(Array.isArray(COMPAT_SHIMS), 'COMPAT_SHIMS must be an array');
+  const seenIds = new Set();
+  for (const shim of COMPAT_SHIMS) {
+    assert.ok(shim && typeof shim === 'object', 'COMPAT_SHIMS entry must be an object');
+    assert.ok(typeof shim.id === 'string' && shim.id.trim().length > 0, 'COMPAT_SHIMS entry must declare non-empty id');
+    assert.equal(seenIds.has(shim.id), false, `Duplicate COMPAT_SHIMS id: ${shim.id}`);
+    seenIds.add(shim.id);
+    assert.ok(typeof shim.note === 'string' && shim.note.trim().length > 0, `${shim.id}: missing non-empty note`);
+    assert.ok(Array.isArray(shim.locations) && shim.locations.length > 0, `${shim.id}: missing locations`);
+    for (const loc of shim.locations) {
+      assert.ok(existsSync(path.join(REPO, loc)), `${shim.id}: declared location does not exist: ${loc}`);
+    }
+    const removeTuple = parseTuple(shim.removeIn, strictRe, `${shim.id}.removeIn`);
+    assert.ok(
+      compareTuple(removeTuple, currentTuple) > 0,
+      `Compat shim '${shim.id}' expired (removeIn=${shim.removeIn} <= package.json=${pkgVersion}). Delete the shim in [${shim.locations.join(', ')}] and remove its COMPAT_SHIMS entry.`
+    );
+  }
+
+  const hasLegacyRpcAliases = Object.values(RPC_CONTRACT).some(
+    (spec) => Array.isArray(spec?.legacy) && spec.legacy.length > 0
+  );
+  if (hasLegacyRpcAliases) {
+    parseTuple(RPC_LEGACY_ALIAS_REMOVE_IN, strictRe, 'RPC_LEGACY_ALIAS_REMOVE_IN');
+    const rpcShim = COMPAT_SHIMS.find((s) => s.id === 'rpc-legacy-boundary-aliases');
+    assert.ok(rpcShim, 'RPC_CONTRACT contains legacy aliases without a tracked rpc-legacy-boundary-aliases COMPAT_SHIMS entry');
+    assert.equal(rpcShim.removeIn, RPC_LEGACY_ALIAS_REMOVE_IN, 'rpc-legacy-boundary-aliases removeIn must match RPC_LEGACY_ALIAS_REMOVE_IN');
+  }
+
+  assert.ok(Array.isArray(STATE_REGISTRY), 'STATE_REGISTRY must be an array');
+  for (const entry of STATE_REGISTRY) {
+    if (!entry || typeof entry !== 'object' || !('removeIn' in entry) || entry.removeIn === undefined) continue;
+    const removeTuple = parseTuple(entry.removeIn, strictRe, `STATE_REGISTRY[${entry.name}].removeIn`);
+    assert.ok(
+      compareTuple(removeTuple, currentTuple) > 0,
+      `Transitional STATE_REGISTRY entry '${entry.name}' expired (removeIn=${entry.removeIn} <= package.json=${pkgVersion}). Retire or remove it in studio/daemon/state-gc.mjs (${entry.owner}).`
+    );
+  }
 });

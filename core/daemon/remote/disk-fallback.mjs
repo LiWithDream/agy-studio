@@ -438,8 +438,20 @@ function normalizeTranscriptToolCalls(rawList) {
 
 export function applySnapshotByteBudget(snapshot, maxBytes = MAX_SNAPSHOT_BYTES) {
   if (!snapshot || !Array.isArray(snapshot.steps)) return snapshot;
+  const rawLastIdx = snapshot.steps.length > 0 ? Number(snapshot.steps[snapshot.steps.length - 1]?.idx) : -1;
+  const hasValidLastIdx = Number.isInteger(rawLastIdx) && rawLastIdx >= 0;
   const out = {
     ...snapshot,
+    ...(Number.isInteger(snapshot.totalSteps) && snapshot.totalSteps >= 0
+      ? { totalSteps: snapshot.totalSteps }
+      : hasValidLastIdx
+        ? { totalSteps: Math.max(snapshot.steps.length, rawLastIdx + 1) }
+        : {}),
+    ...(Number.isInteger(snapshot.lastStepIdx) && snapshot.lastStepIdx >= 0
+      ? { lastStepIdx: snapshot.lastStepIdx }
+      : hasValidLastIdx
+        ? { lastStepIdx: rawLastIdx }
+        : {}),
     streamingText: snapshot.streamingText ? truncateText(snapshot.streamingText, 64 * 1024) : ''
   };
   if (!out.latestStepPlan) {
@@ -558,6 +570,8 @@ export function readConversationSnapshotFromDisk(
   let activeOlderTasks = [];
   let latestStepPlan = null;
   let dbCheckedPlan = false;
+  let authoritativeTotalSteps = null;
+  let authoritativeLastStepIdx = null;
 
   if (safeDb && DatabaseSync) {
     let db = null;
@@ -624,6 +638,24 @@ export function readConversationSnapshotFromDisk(
               .all(fetchLimit + 1);
         const rawHasMore = rows.length > fetchLimit;
         const decodedAll = (rawHasMore ? rows.slice(0, fetchLimit) : rows).reverse().map(mapRowToStep);
+        if (!hasBefore) {
+          const tailIdx = decodedAll.length > 0 ? Number(decodedAll[decodedAll.length - 1].idx) : -1;
+          if (Number.isInteger(tailIdx) && tailIdx >= 0) {
+            authoritativeLastStepIdx = tailIdx;
+            authoritativeTotalSteps = tailIdx + 1;
+          } else {
+            authoritativeTotalSteps = 0;
+          }
+        } else {
+          const maxRow = db.prepare('SELECT MAX(idx) AS maxIdx FROM steps').get();
+          const maxIdx = Number(maxRow?.maxIdx);
+          if (Number.isInteger(maxIdx) && maxIdx >= 0) {
+            authoritativeLastStepIdx = maxIdx;
+            authoritativeTotalSteps = maxIdx + 1;
+          } else {
+            authoritativeTotalSteps = 0;
+          }
+        }
         if (!hasBefore && rawLimit !== null && requestedLimit < decodedAll.length) {
           steps = selectAdaptiveInitialTail(decodedAll, requestedLimit, adaptiveExpandCap);
           hasMore = rawHasMore || steps.length < decodedAll.length;
@@ -686,6 +718,11 @@ export function readConversationSnapshotFromDisk(
     const fallbackTxMap = getTxMap();
     if (fallbackTxMap.size > 0) {
       let entries = Array.from(fallbackTxMap.values()).sort((a, b) => a.step_index - b.step_index);
+      const allTxLastIdx = entries.length > 0 ? Number(entries[entries.length - 1].step_index) : -1;
+      if (Number.isInteger(allTxLastIdx) && allTxLastIdx >= 0) {
+        authoritativeLastStepIdx = allTxLastIdx;
+        authoritativeTotalSteps = allTxLastIdx + 1;
+      }
       if (hasBefore) entries = entries.filter((tx) => tx.step_index < beforeIdx);
       hasMore = entries.length > requestedLimit;
       const slice = hasMore ? entries.slice(-requestedLimit) : entries;
@@ -725,7 +762,16 @@ export function readConversationSnapshotFromDisk(
     latestStepPlan = extractLatestStepPlanFromDisk(cascadeId, { antigravityDir });
   }
 
-  const totalSteps = !hasBefore && steps.length > 0 ? Number(steps[steps.length - 1].idx) + 1 : null;
+  const lastStepIdx = Number.isInteger(authoritativeLastStepIdx)
+    ? authoritativeLastStepIdx
+    : !hasBefore && steps.length > 0 && Number.isInteger(Number(steps[steps.length - 1].idx))
+      ? Number(steps[steps.length - 1].idx)
+      : null;
+  const totalSteps = Number.isInteger(authoritativeTotalSteps)
+    ? authoritativeTotalSteps
+    : Number.isInteger(lastStepIdx)
+      ? lastStepIdx + 1
+      : null;
 
   return applySnapshotByteBudget({
     cascadeId,
@@ -735,6 +781,7 @@ export function readConversationSnapshotFromDisk(
     backgroundRunning: status === 'IDLE' && Array.isArray(activeStepIndices) && activeStepIndices.length > 0,
     steps,
     ...(Number.isInteger(totalSteps) ? { totalSteps } : {}),
+    ...(Number.isInteger(lastStepIdx) ? { lastStepIdx } : {}),
     ...(Array.isArray(activeStepIndices) ? { activeStepIndices } : {}),
     ...(activeOlderTasks.length > 0 ? { activeOlderTasks } : {}),
     ...(latestStepPlan ? { latestStepPlan } : {}),

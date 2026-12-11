@@ -24,6 +24,7 @@ import {
 } from '../../core/daemon/env.mjs';
 import { execGitAsync } from '../../core/daemon/git-exec.mjs';
 import { resolveLocalProjectDir } from '../../core/daemon/projects.mjs';
+import { resolveCanonicalRpcAction } from '../shared/rpc-contract.mjs';
 import { readConversationListFromDisk } from '../../core/daemon/remote/disk-fallback.mjs';
 import {
   CONV_WORKTREES_DIR,
@@ -776,13 +777,14 @@ export function getLearnPackStatus(payload = {}, opts = {}) {
 }
 
 export async function handleLearnPackRpc(action, payload = {}, opts = {}) {
-  if (action === 'buildLearnPack') {
+  const canonicalAction = resolveCanonicalRpcAction(action);
+  if (canonicalAction === 'project.learnPack.build') {
     return buildLearnPackAsync(payload, opts);
   }
-  if (action === 'recordLearnPackSession') {
+  if (canonicalAction === 'project.learnSession.record') {
     return recordLearnPackSession(payload, opts);
   }
-  if (action === 'getLearnPackStatus') {
+  if (canonicalAction === 'getLearnPackStatus') {
     return getLearnPackStatus(payload, opts);
   }
   return { ok: false, error: `unknown_learn_action:${action}` };

@@ -138,18 +138,22 @@ export function evaluate(event, ctx) {
   if (lowerTool === 'invoke_subagent') {
     if (st) resetParentPollStreak(st, ctx);
     const typeName = String(args?.TypeName ?? args?.typeName ?? '').trim();
-    if (!MODEL_GUARD_CONFIG.INHERITING_SUBAGENT_TYPES.has(typeName.toLowerCase())) {
-      return null;
+    if (MODEL_GUARD_CONFIG.INHERITING_SUBAGENT_TYPES.has(typeName.toLowerCase())) {
+      const parentModel =
+        String(payload?.modelName || '').trim() || readLatestPlannerModel(payload?.transcriptPath);
+      if (MODEL_GUARD_CONFIG.OPUS_MODEL_RE.test(parentModel)) {
+        return {
+          decision: 'ask',
+          reason:
+            `[MAGA Fleet · Opus Subagent Guard] Active parent runs on Claude Opus and \`${typeName}\` uses \`model: inherit\`, which will burn Opus quota. ` +
+            'Confirm only if intentional, or switch parent to Gemini Neon before delegating.',
+        };
+      }
     }
-    const parentModel =
-      String(payload?.modelName || '').trim() || readLatestPlannerModel(payload?.transcriptPath);
-    if (MODEL_GUARD_CONFIG.OPUS_MODEL_RE.test(parentModel)) {
-      return {
-        decision: 'ask',
-        reason:
-          `[MAGA Fleet · Opus Subagent Guard] Active parent runs on Claude Opus and \`${typeName}\` uses \`model: inherit\`, which will burn Opus quota. ` +
-          'Confirm only if intentional, or switch parent to Gemini Neon before delegating.',
-      };
+    if (st && (st.exploreIgnoredCount > 0 || st.exploreMuted)) {
+      st.exploreIgnoredCount = 0;
+      st.exploreMuted = false;
+      ctx.persistAfterInvocation = true;
     }
     return null;
   }

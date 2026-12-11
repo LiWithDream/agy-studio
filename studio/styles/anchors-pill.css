@@ -939,14 +939,6 @@
   color: var(--agy-lineage-accent, #F28AB3);
 }
 
-.agy-am-cp-rev {
-  padding: 0 4px;
-  border-radius: 4px;
-  font-size: 9.5px;
-  font-weight: 600 !important;
-  background: color-mix(in srgb, var(--agy-lineage-accent, #B83A6B) 16%, transparent);
-}
-
 .agy-am-cp-btn {
   margin-left: auto;
   padding: 2px 7px;

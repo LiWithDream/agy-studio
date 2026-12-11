@@ -126,10 +126,31 @@ export function ensureFleetNudgeState(conv) {
         ? String(src.editFanoutEpoch)
         : '';
   const rawPollStreak = Number(src.parentPollStreak);
+  const ctx200kSent = Boolean(src.ctx200kSent);
+  const ctx300kSent = Boolean(src.ctx300kSent);
+  const rawCtxCount = Number(src.ctxNudgeCount);
+  const ctxNudgeCount =
+    Number.isFinite(rawCtxCount) && rawCtxCount >= 0
+      ? Math.floor(rawCtxCount)
+      : (ctx200kSent ? 1 : 0) + (ctx300kSent ? 1 : 0);
+  const ctxBandsSent = Array.isArray(src.ctxBandsSent)
+    ? [...new Set(src.ctxBandsSent.map((b) => String(b || '').trim()).filter(Boolean))].slice(-16)
+    : [];
+  const rawCompactionGen = Number(src.lastCompactionGen);
+  const lastCompactionGen = Number.isFinite(rawCompactionGen) && rawCompactionGen >= 0 ? Math.floor(rawCompactionGen) : 0;
+  const rawExploreIgnored = Number(src.exploreIgnoredCount);
+  const exploreIgnoredCount = Number.isFinite(rawExploreIgnored) && rawExploreIgnored >= 0 ? Math.floor(rawExploreIgnored) : 0;
+  const exploreDelegationEpoch = typeof src.exploreDelegationEpoch === 'string' ? src.exploreDelegationEpoch : '';
   const state = {
-    ctx200kSent: Boolean(src.ctx200kSent),
-    ctx300kSent: Boolean(src.ctx300kSent),
+    ctx200kSent,
+    ctx300kSent,
+    ctxNudgeCount,
+    ctxBandsSent,
+    lastCompactionGen,
     plannerScoutEpoch,
+    exploreIgnoredCount,
+    exploreMuted: Boolean(src.exploreMuted) || exploreIgnoredCount >= 2,
+    exploreDelegationEpoch,
     lastCheckpointEpoch,
     editFanoutEpoch,
     pendingNudge: typeof src.pendingNudge === 'string' ? src.pendingNudge : '',
@@ -453,14 +474,24 @@ function computeEditFanoutStats(rawPaths, cwd = '', fsModule = fs) {
   return { fileCount: distinctFiles.size, dirCount: topLevelDirs.size };
 }
 
+const CTX_NUDGE_BAND_TOKENS = 50_000;
+const CTX_NUDGE_MAX_PER_EPOCH = 2;
+const EXPLORE_AUTO_MUTE_LIMIT = 2;
+const ALLOWED_EXPLORE_BOUNDARIES = new Set(['user', 'enter_plan_mode', 'start', 'exit_plan_mode', 'invoke_subagent', 'swarm']);
+
 /**
  * Single-channel `PreInvocation` delegation nudge:
  * 0) One-shot `pendingNudge` queued by PreToolUse fleet guards (anti-polling / reuse cap).
- * 1) Context >= 200k / >= 300k while recent 10 planner steps are >=70% noisy `run_command`/`read_file` with 0 subagents.
- * 2) Read-spin check: >=5 pure explore steps after `enter_plan_mode`, or >=6 after `user`/`start` boundary.
- * 3) Multi-file inline edit fan-out check: >=6 distinct files across >=2 top-level areas without delegation.
+ * 1) Context >= 200k: deduped per 50k band + cid-hash, capped at <=2 fires per compaction epoch.
+ * 2) Multi-file inline edit fan-out check: >=6 distinct files across >=2 top-level areas without delegation.
+ * 3) Consolidated inline-work Exploration check: counts read/search/command AND inline edit/write steps,
+ *    auto-mutes after 2 ignored nudges without delegation, and resets on delegation or compaction.
  */
-export function evaluateFleetPreInvocationNudge(conv, transcriptPath, { fsModule = fs, onStateChange, cwd = '' } = {}) {
+export function evaluateFleetPreInvocationNudge(
+  conv,
+  transcriptPath,
+  { fsModule = fs, onStateChange, cwd = '', cid = '', compactionGen, checkpointCount } = {}
+) {
   const st = ensureFleetNudgeState(conv);
   const markChanged = () => {
     if (typeof onStateChange === 'function') onStateChange();
@@ -478,7 +509,7 @@ export function evaluateFleetPreInvocationNudge(conv, transcriptPath, { fsModule
   const rows = parseRowsTail(transcriptPath, fsModule);
   if (!rows.length) return null;
 
-  // Detect latest completed compaction checkpoint and evaluate token pressure strictly after it.
+  // Detect latest completed compaction checkpoint / compaction generation advance and reset epoch caps.
   let lastCpIdx = -1;
   let cpEpoch = '';
   for (let i = rows.length - 1; i >= 0; i -= 1) {
@@ -489,10 +520,24 @@ export function evaluateFleetPreInvocationNudge(conv, transcriptPath, { fsModule
       break;
     }
   }
+  let compactionAdvanced = false;
   if (cpEpoch && cpEpoch !== st.lastCheckpointEpoch) {
     st.lastCheckpointEpoch = cpEpoch;
+    compactionAdvanced = true;
+  }
+  const rawGen = compactionGen ?? checkpointCount;
+  if (Number.isInteger(rawGen) && rawGen > st.lastCompactionGen) {
+    st.lastCompactionGen = rawGen;
+    compactionAdvanced = true;
+  }
+  if (compactionAdvanced) {
     st.ctx200kSent = false;
     st.ctx300kSent = false;
+    st.ctxNudgeCount = 0;
+    st.ctxBandsSent = [];
+    st.exploreIgnoredCount = 0;
+    st.exploreMuted = false;
+    st.exploreDelegationEpoch = '';
     markChanged();
   }
 
@@ -500,61 +545,35 @@ export function evaluateFleetPreInvocationNudge(conv, transcriptPath, { fsModule
   const plannerRows = rowsAfterCp.filter((r) => r.type === 'PLANNER_RESPONSE');
   if (!plannerRows.length) return null;
 
-  // 1. Context-pressure one-shot check (200k & 300k bands)
-  let latestTokens = 0;
-  for (let i = plannerRows.length - 1; i >= 0; i -= 1) {
-    const tok = getPromptContextTokens(plannerRows[i]);
-    if (tok > 0) {
-      latestTokens = tok;
+  // Reset exploration auto-mute whenever a new `invoke_subagent` / `swarm` call appears in the current epoch.
+  let latestDelegationKey = '';
+  for (let i = rowsAfterCp.length - 1; i >= 0; i -= 1) {
+    const r = rowsAfterCp[i];
+    if (r.type !== 'PLANNER_RESPONSE') continue;
+    const delTc = getRowToolCalls(r).find((tc) => {
+      const n = String(tc?.name || '');
+      return n === 'invoke_subagent' || n === 'swarm';
+    });
+    if (delTc) {
+      latestDelegationKey = String(buildBoundaryEpochKey(r, String(delTc.name), delTc));
       break;
     }
   }
-
-  const recent10 = plannerRows.slice(-10);
-  const recentHasSubagent = recent10.some((r) =>
-    getRowToolCalls(r).some((tc) => tc?.name === 'invoke_subagent' || tc?.name === 'swarm')
-  );
-  const noisyCount = recent10.filter((r) =>
-    getRowToolCalls(r).some((tc) => tc?.name === 'run_command' || tc?.name === 'read_file')
-  ).length;
-  const noisyRatio = recent10.length > 0 ? noisyCount / recent10.length : 0;
-
-  if (latestTokens >= 300_000 && !st.ctx300kSent && recent10.length >= 6 && noisyRatio >= 0.7 && !recentHasSubagent) {
-    st.ctx200kSent = true;
-    st.ctx300kSent = true;
+  if (latestDelegationKey && latestDelegationKey !== st.exploreDelegationEpoch) {
+    st.exploreDelegationEpoch = latestDelegationKey;
+    if (st.exploreIgnoredCount > 0 || st.exploreMuted) {
+      st.exploreIgnoredCount = 0;
+      st.exploreMuted = false;
+    }
     markChanged();
-    return {
-      injectSteps: [
-        {
-          systemMessage: {
-            systemMessage:
-              `[MAGA Fleet · Context ${Math.round(latestTokens / 1000)}k] Main context is heavily loaded while recent steps are mostly inline reads/commands. ` +
-              'Offload parallel disjoint edits to `worker`, log mining/research to `scout`, and iterative run->fix checks to `runner` via `invoke_subagent` (delegating steps IS executing the plan).',
-          },
-        },
-      ],
-    };
-  }
-  if (latestTokens >= 200_000 && !st.ctx200kSent && recent10.length >= 6 && noisyRatio >= 0.7 && !recentHasSubagent) {
-    st.ctx200kSent = true;
-    markChanged();
-    return {
-      injectSteps: [
-        {
-          systemMessage: {
-            systemMessage:
-              `[MAGA Fleet · Context ${Math.round(latestTokens / 1000)}k] Main context passed 200k during heavy inline exploration/command runs. ` +
-              'Delegate parallel disjoint edits to `worker`, further exploration to `scout`, or test/smoke loops to `runner` via `invoke_subagent` so the parent stays clean.',
-          },
-        },
-      ],
-    };
   }
 
-  // 2. Planner / pre-edit read-spin check (>=5 after enter_plan_mode, >=6 after user/start)
+  // Compute current inline-work streak (reads/search/commands AND inline edits/writes).
   let boundaryIdx = cpEpoch ? `cp:${cpEpoch}` : 0;
   let boundaryKind = 'start';
   let exploreStreak = 0;
+  let editStepsInStreak = 0;
+  let exploreOnlyStepsInStreak = 0;
   for (let i = rowsAfterCp.length - 1; i >= 0; i -= 1) {
     const r = rowsAfterCp[i];
     if (PLAN_BOUNDARY_TYPES.has(r.type)) {
@@ -569,10 +588,11 @@ export function evaluateFleetPreInvocationNudge(conv, transcriptPath, { fsModule
     let hitBoundaryTool = false;
     let neutralCount = 0;
     let hasExplore = false;
+    let hasEdit = false;
     let hasOther = false;
     for (const tc of tcs) {
       const name = String(tc?.name || '');
-      if (PLAN_BOUNDARY_TOOLS.has(name) || EDIT_TOOLS.has(name)) {
+      if (PLAN_BOUNDARY_TOOLS.has(name)) {
         boundaryIdx = buildBoundaryEpochKey(r, name, tc);
         boundaryKind = name;
         hitBoundaryTool = true;
@@ -580,6 +600,10 @@ export function evaluateFleetPreInvocationNudge(conv, transcriptPath, { fsModule
       }
       if (isNeutralPlannerToolCall(tc)) {
         neutralCount += 1;
+        continue;
+      }
+      if (EDIT_TOOLS.has(name)) {
+        hasEdit = true;
         continue;
       }
       if (!PLAN_EXPLORE_TOOLS.has(name)) {
@@ -594,38 +618,72 @@ export function evaluateFleetPreInvocationNudge(conv, transcriptPath, { fsModule
         hasExplore = true;
       }
     }
-    if (hitBoundaryTool || hasOther) break;
+    if (hitBoundaryTool) break;
+    if (hasOther) {
+      boundaryIdx = buildBoundaryEpochKey(r, 'other', tcs[0]);
+      break;
+    }
     if (neutralCount === tcs.length) continue;
-    if (hasExplore) exploreStreak += 1;
-    else break;
+    if (hasExplore || hasEdit) {
+      exploreStreak += 1;
+      if (hasEdit) editStepsInStreak += 1;
+      if (hasExplore) exploreOnlyStepsInStreak += 1;
+    } else {
+      break;
+    }
   }
 
-  const minExploreStreak = boundaryKind === 'enter_plan_mode' ? 5 : 6;
+  // 1. Context-pressure check: 50k token band + cid-hash dedupe, capped at <=2 fires per compaction epoch.
+  let latestTokens = 0;
+  for (let i = plannerRows.length - 1; i >= 0; i -= 1) {
+    const tok = getPromptContextTokens(plannerRows[i]);
+    if (tok > 0) {
+      latestTokens = tok;
+      break;
+    }
+  }
+
+  const recent10 = plannerRows.slice(-10);
+  const recentHasSubagent = recent10.some((r) =>
+    getRowToolCalls(r).some((tc) => tc?.name === 'invoke_subagent' || tc?.name === 'swarm')
+  );
+  const noisyCount = recent10.filter((r) =>
+    getRowToolCalls(r).some((tc) => tc?.name === 'run_command' || tc?.name === 'read_file' || EDIT_TOOLS.has(tc?.name))
+  ).length;
+  const noisyRatio = recent10.length > 0 ? noisyCount / recent10.length : 0;
+
   if (
-    (boundaryKind === 'user' || boundaryKind === 'enter_plan_mode' || boundaryKind === 'start') &&
-    exploreStreak >= minExploreStreak &&
-    st.plannerScoutEpoch !== boundaryIdx
+    latestTokens >= 200_000 &&
+    st.ctxNudgeCount < CTX_NUDGE_MAX_PER_EPOCH &&
+    recent10.length >= 6 &&
+    noisyRatio >= 0.7 &&
+    !recentHasSubagent
   ) {
-    st.plannerScoutEpoch = boundaryIdx;
-    markChanged();
-    const msg =
-      boundaryKind === 'enter_plan_mode'
-        ? `[MAGA Fleet · Plan Exploration] ${exploreStreak} consecutive inline read/search steps without delegation. ` +
-          'Fan out 2-3 parallel `scout` subagents (`model: "flash"`) when there are multiple independent branch/log/codebase lookup targets and include `scout`/`runner`/`worker` steps in your `exit_plan_mode` plan.'
-        : `[MAGA Fleet · Exploration] ${exploreStreak} consecutive inline read/search/command steps without delegation. ` +
-          'Fan out 2-3 parallel `scout` subagents (`model: "flash"`) for independent multi-file/log/doc lookup targets or `runner` for iterative checks.';
-    return {
-      injectSteps: [
-        {
-          systemMessage: {
-            systemMessage: msg,
-          },
-        },
-      ],
-    };
+    const effectiveCid = String(cid || conv?.__cid || conv?.cid || '').trim();
+    const cidHash = sha1Short(effectiveCid || transcriptPath || 'session', 8);
+    const band = Math.floor(latestTokens / CTX_NUDGE_BAND_TOKENS);
+    const bandKey = `${cidHash}:${band}`;
+    if (!st.ctxBandsSent.includes(bandKey)) {
+      st.ctxNudgeCount += 1;
+      st.ctxBandsSent = [...st.ctxBandsSent, bandKey].slice(-16);
+      st.ctx200kSent = true;
+      if (latestTokens >= 300_000) st.ctx300kSent = true;
+      st.plannerScoutEpoch = boundaryIdx;
+      markChanged();
+      const ctxK = Math.round(latestTokens / 1000);
+      const msg =
+        latestTokens >= 300_000
+          ? `[MAGA Fleet · Context ${ctxK}k] Main context is heavily loaded while recent steps are mostly inline reads/commands/edits. ` +
+            'Offload parallel disjoint edits to `worker`, log mining/research to `scout`, and iterative run->fix checks to `runner` via `invoke_subagent` (delegating steps IS executing the plan).'
+          : `[MAGA Fleet · Context ${ctxK}k] Main context passed ${band * 50}k during heavy inline exploration/command/edit runs. ` +
+            'Delegate parallel disjoint edits to `worker`, further exploration to `scout`, or test/smoke loops to `runner` via `invoke_subagent` so the parent stays clean.';
+      return {
+        injectSteps: [{ systemMessage: { systemMessage: msg } }],
+      };
+    }
   }
 
-  // 3. Multi-file inline edit fan-out check (>=6 distinct files across >=2 top-level areas without delegation)
+  // 2. Multi-file inline edit fan-out check (>=6 distinct files across >=2 top-level areas without delegation).
   let editBoundaryIdx = cpEpoch ? `cp:${cpEpoch}` : 'start';
   const rawEditedPaths = [];
   for (let i = rowsAfterCp.length - 1; i >= 0; i -= 1) {
@@ -654,6 +712,7 @@ export function evaluateFleetPreInvocationNudge(conv, transcriptPath, { fsModule
     const { fileCount, dirCount } = computeEditFanoutStats(rawEditedPaths, cwd, fsModule);
     if (fileCount >= 6 && dirCount >= 2) {
       st.editFanoutEpoch = editBoundaryIdx;
+      st.plannerScoutEpoch = boundaryIdx;
       markChanged();
       return {
         injectSteps: [
@@ -667,6 +726,35 @@ export function evaluateFleetPreInvocationNudge(conv, transcriptPath, { fsModule
         ],
       };
     }
+  }
+
+  // 3. Consolidated Exploration check (read/search/command + inline edits/writes; auto-mutes after 2 ignored nudges).
+  const hasOnlyEdits = editStepsInStreak > 0 && exploreOnlyStepsInStreak === 0;
+  const minExploreStreak = boundaryKind === 'enter_plan_mode' ? 5 : hasOnlyEdits ? 8 : 6;
+  if (
+    !st.exploreMuted &&
+    st.exploreIgnoredCount < EXPLORE_AUTO_MUTE_LIMIT &&
+    ALLOWED_EXPLORE_BOUNDARIES.has(boundaryKind) &&
+    exploreStreak >= minExploreStreak &&
+    st.plannerScoutEpoch !== boundaryIdx
+  ) {
+    st.plannerScoutEpoch = boundaryIdx;
+    st.exploreIgnoredCount += 1;
+    st.exploreMuted = st.exploreIgnoredCount >= EXPLORE_AUTO_MUTE_LIMIT;
+    markChanged();
+    const stepKinds = editStepsInStreak > 0 ? 'read/search/command/edit' : 'read/search/command';
+    const msg =
+      `[MAGA Fleet · Exploration] ${exploreStreak} consecutive inline ${stepKinds} steps without delegation. ` +
+      'Fan out 2-3 parallel `scout` subagents (`model: "flash"`) for independent multi-file/log/doc lookup targets, `worker` for disjoint edits, or `runner` for iterative checks.';
+    return {
+      injectSteps: [
+        {
+          systemMessage: {
+            systemMessage: msg,
+          },
+        },
+      ],
+    };
   }
 
   return null;

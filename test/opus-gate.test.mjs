@@ -713,11 +713,11 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
       {}
     );
 
-    // Semantic DISCUSS_PENDING marker in Lineage Charter fires 2nd auto review
-    fs.mkdirSync(path.join(dirs.stateDir, 'lineage-charter'), { recursive: true });
+    // Semantic DISCUSS_PENDING marker in Lineage v4 fires 2nd auto review (legacy lineage-charter/ ignored)
+    fs.mkdirSync(path.join(dirs.stateDir, 'lineage-v4'), { recursive: true });
     fs.writeFileSync(
-      path.join(dirs.stateDir, 'lineage-charter', `${cid}.json`),
-      JSON.stringify({ schema: 1, rootCid: cid, phase: 'DISCUSS_PENDING', revision: 2 })
+      path.join(dirs.stateDir, 'lineage-v4', `${cid}.json`),
+      JSON.stringify({ schema: 4, cid, rootCid: cid, phase: 'DISCUSS_PENDING', revision: 2 })
     );
     const auto2 = evaluateHookEvent(
       { hookEventName: 'Stop', conversationId: cid, terminationReason: 'NO_TOOL_CALL' },
@@ -3258,7 +3258,7 @@ test('gate-check & buildBoostHandoffBrief resolve 2-hop byTo/byFrom lineage, v3 
 
     writePrefs(dirs, { opusGateMode: 'auto', opusGateModel: 'opus' });
     writeQuota(dirs, { claude: { fiveHourRemainingPct: 90, weeklyRemainingPct: 90 } }, 996_000);
-    fs.mkdirSync(path.join(dirs.stateDir, 'lineage-charter'), { recursive: true });
+    fs.mkdirSync(path.join(dirs.stateDir, 'lineage-v4'), { recursive: true });
     fs.mkdirSync(dirs.proposalsDir, { recursive: true });
 
     // Real production handoff-lineage.json schema ({ schema: 1, byFrom, byTo }) across 2 hops
@@ -3278,9 +3278,10 @@ test('gate-check & buildBoostHandoffBrief resolve 2-hop byTo/byFrom lineage, v3 
       'utf8'
     );
     fs.writeFileSync(
-      path.join(dirs.stateDir, 'lineage-charter', `${hop0}.json`),
+      path.join(dirs.stateDir, 'lineage-v4', `${hop0}.json`),
       JSON.stringify({
-        schema: 1,
+        schema: 4,
+        cid: hop0,
         rootCid: hop0,
         phase: 'DISCUSS_PENDING',
         revision: 4,
@@ -3297,13 +3298,63 @@ test('gate-check & buildBoostHandoffBrief resolve 2-hop byTo/byFrom lineage, v3 
       'utf8'
     );
 
-    // 1. Stop hook on hop2 walks 2 hops back to hop0 charter and detects DISCUSS_PENDING
+    // 1. Stop hook on hop2 walks 2 hops back to hop0 v4 doc and detects DISCUSS_PENDING
     const stopRes = evaluateHookEvent(
       { hookEventName: 'Stop', conversationId: hop2, terminationReason: 'NO_TOOL_CALL' },
       hookOpts()
     );
     assert.equal(stopRes.decision, 'continue');
     assert.match(stopRes.reason || '', /\[MAGA Review Gate · plan\].*DISCUSS_PENDING/);
+
+    // Verify <cid>--<wtHash>.json cachedStatusPreview.summary.phase & handoff-lineage edgeMeta.phase trigger DISCUSS_PENDING
+    const cidV4Preview = 'conv_v4_preview_discuss';
+    fs.writeFileSync(
+      path.join(dirs.stateDir, 'lineage-v4', `${cidV4Preview}--wt1234.json`),
+      JSON.stringify({
+        schema: 4,
+        cid: cidV4Preview,
+        rootCid: cidV4Preview,
+        revision: 1,
+        cachedStatusPreview: { summary: { phase: 'DISCUSS_PENDING' } },
+      }),
+      'utf8'
+    );
+    const stopPreview = evaluateHookEvent(
+      { hookEventName: 'Stop', conversationId: cidV4Preview, terminationReason: 'NO_TOOL_CALL' },
+      hookOpts()
+    );
+    assert.equal(stopPreview.decision, 'continue');
+    assert.match(stopPreview.reason || '', /\[MAGA Review Gate · plan\].*DISCUSS_PENDING/);
+
+    // Legacy lineage-charter/ alone must NOT trigger DISCUSS_PENDING; handoff-lineage edgeMeta.phase MUST trigger
+    const cidLegacyIgnored = 'conv_legacy_ignored_dp';
+    fs.mkdirSync(path.join(dirs.stateDir, 'lineage-charter'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dirs.stateDir, 'lineage-charter', `${cidLegacyIgnored}.json`),
+      JSON.stringify({ schema: 1, rootCid: cidLegacyIgnored, phase: 'DISCUSS_PENDING', revision: 3 }),
+      'utf8'
+    );
+    assert.deepEqual(
+      evaluateHookEvent({ hookEventName: 'Stop', conversationId: cidLegacyIgnored, terminationReason: 'NO_TOOL_CALL' }, hookOpts()),
+      {}
+    );
+    const cidEdgeRoot = 'conv_edge_root_nodoc';
+    const cidEdgeDiscuss = 'conv_edge_discuss_dp';
+    fs.writeFileSync(
+      path.join(dirs.stateDir, 'handoff-lineage.json'),
+      JSON.stringify({
+        schema: 1,
+        byFrom: { [cidEdgeRoot]: [{ toCid: cidEdgeDiscuss, ts: 3000, phase: 'DISCUSS_PENDING' }] },
+        byTo: { [cidEdgeDiscuss]: { fromCid: cidEdgeRoot, ts: 3000, phase: 'DISCUSS_PENDING' } },
+      }),
+      'utf8'
+    );
+    const stopEdge = evaluateHookEvent(
+      { hookEventName: 'Stop', conversationId: cidEdgeDiscuss, terminationReason: 'NO_TOOL_CALL' },
+      hookOpts()
+    );
+    assert.equal(stopEdge.decision, 'continue');
+    assert.match(stopEdge.reason || '', /\[MAGA Review Gate · plan\].*DISCUSS_PENDING/);
 
     // Cycle guard: corrupted cycle in byTo terminates safely without infinite loop
     const cycleA = 'conv_cycle_a';
@@ -3362,9 +3413,10 @@ test('gate-check & buildBoostHandoffBrief resolve 2-hop byTo/byFrom lineage, v3 
 
     // Also verify userGoalOverride + charter.guardrails[].rule fallback when derivedSummary absent (on hop0 itself)
     fs.writeFileSync(
-      path.join(dirs.stateDir, 'lineage-charter', `${hop0}.json`),
+      path.join(dirs.stateDir, 'lineage-v4', `${hop0}.json`),
       JSON.stringify({
-        schema: 1,
+        schema: 4,
+        cid: hop0,
         rootCid: hop0,
         userGoalOverride: 'User pinned v3 goal override',
         guardrails: [{ hopCid: hop0, stepIdx: 1, rule: 'Stay inside sibling worktree' }],

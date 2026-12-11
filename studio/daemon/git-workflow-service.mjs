@@ -22,6 +22,7 @@ import {
   verifyPluginHookNodeRuntime,
 } from './plugin-sync.mjs';
 import { resolveLocalProjectDir } from '../../core/daemon/projects.mjs';
+import { resolveCanonicalRpcAction } from '../shared/rpc-contract.mjs';
 import { getAuthorizedProjectDirs, isAuthorizedProjectDir } from '../../core/daemon/worktrees.mjs';
 import {
   hasValidLocalGuardrail,
@@ -37,6 +38,7 @@ import {
   sanitizeLocalOnlyPaths,
   sanitizeProjectGates,
 } from '../../core/shared/repo-profile.mjs';
+import { writeFileAtomicAsync } from '../../core/shared/fs-atomic.mjs';
 import {
   findGitRootsNoSpawn,
   inspectGitMarkerNoSpawn,
@@ -44,6 +46,7 @@ import {
   normalizePolicyKey,
   resolveCommonGitDirAsync,
   withFileLock,
+  withFileLockAsync,
 } from '../../core/shared/git-paths.mjs';
 
 const PLUGIN_NAME = 'maga-git-workflow';
@@ -88,6 +91,14 @@ export const GIT_WORKFLOW_ACTIONS = new Set([
 
 function withPolicyLock(policyFile, fn, { maxWaitMs = 400 } = {}) {
   return withFileLock(policyFile, fn, {
+    maxWaitMs,
+    staleMs: LOCK_STALE_MS,
+    busyError: 'policy_locked',
+  });
+}
+
+function withPolicyLockAsync(policyFile, asyncFn, { maxWaitMs = 400 } = {}) {
+  return withFileLockAsync(policyFile, asyncFn, {
     maxWaitMs,
     staleMs: LOCK_STALE_MS,
     busyError: 'policy_locked',
@@ -174,6 +185,31 @@ function normalizeOverrideReason(value, review) {
   return (review === 'semi' ? reason.replace(/^evolution:\s*/i, '') : reason).slice(0, 200);
 }
 
+function buildNormalizedPolicyDoc(current, next) {
+  const cleanProjects = {};
+  for (const [k, v] of Object.entries(next.projects || {})) {
+    const normalized = normalizeProjectPolicyEntry(k, v);
+    if (normalized) cleanProjects[k] = normalized;
+  }
+  return {
+    schema: 1,
+    defaultMode: VALID_WORKFLOW_MODES.includes(next.defaultMode) ? next.defaultMode : 'observe',
+    blockForcePushProtected: next.blockForcePushProtected !== false,
+    blockPushTags: next.blockPushTags === true,
+    projects: cleanProjects,
+  };
+}
+
+function clonePolicyForMutation(current) {
+  return {
+    schema: 1,
+    defaultMode: current.defaultMode,
+    blockForcePushProtected: current.blockForcePushProtected,
+    blockPushTags: current.blockPushTags,
+    projects: { ...(current.projects || {}) },
+  };
+}
+
 export function saveGitWorkflowPolicyMutation(mutator, opts = {}) {
   const policyFile = getPolicyFilePath(opts);
   const maxWaitMs = opts.lockMaxWaitMs ?? opts.maxWaitMs ?? 400;
@@ -181,27 +217,30 @@ export function saveGitWorkflowPolicyMutation(mutator, opts = {}) {
     policyFile,
     () => {
       const current = loadGitWorkflowPolicy(opts);
-      const cloned = {
-        schema: 1,
-        defaultMode: current.defaultMode,
-        blockForcePushProtected: current.blockForcePushProtected,
-        blockPushTags: current.blockPushTags,
-        projects: { ...(current.projects || {}) },
-      };
+      const cloned = clonePolicyForMutation(current);
       const next = mutator(cloned) || cloned;
-      const cleanProjects = {};
-      for (const [k, v] of Object.entries(next.projects || {})) {
-        const normalized = normalizeProjectPolicyEntry(k, v);
-        if (normalized) cleanProjects[k] = normalized;
-      }
-      const finalDoc = {
-        schema: 1,
-        defaultMode: VALID_WORKFLOW_MODES.includes(next.defaultMode) ? next.defaultMode : 'observe',
-        blockForcePushProtected: next.blockForcePushProtected !== false,
-        blockPushTags: next.blockPushTags === true,
-        projects: cleanProjects,
-      };
+      const finalDoc = buildNormalizedPolicyDoc(current, next);
       writeAtomicUtf8(policyFile, `${JSON.stringify(finalDoc, null, 2)}\n`);
+      return finalDoc;
+    },
+    { maxWaitMs }
+  );
+}
+
+export async function saveGitWorkflowPolicyMutationAsync(mutator, opts = {}) {
+  const policyFile = getPolicyFilePath(opts);
+  const maxWaitMs = opts.lockMaxWaitMs ?? opts.maxWaitMs ?? 400;
+  return withPolicyLockAsync(
+    policyFile,
+    async () => {
+      const current = loadGitWorkflowPolicy(opts);
+      const cloned = clonePolicyForMutation(current);
+      const next = (await mutator(cloned)) || cloned;
+      const finalDoc = buildNormalizedPolicyDoc(current, next);
+      await writeFileAtomicAsync(policyFile, `${JSON.stringify(finalDoc, null, 2)}\n`, {
+        followSymlink: true,
+        preserveMode: true,
+      });
       return finalDoc;
     },
     { maxWaitMs }
@@ -404,7 +443,7 @@ export async function setGitWorkflowPolicy(payload = {}, opts = {}) {
     return { ok: false, error: 'missing_policy_update' };
   }
 
-  const lockRes = saveGitWorkflowPolicyMutation(
+  const lockRes = await saveGitWorkflowPolicyMutationAsync(
     (draft) => {
       if (typeof payload.defaultMode === 'string' && VALID_WORKFLOW_MODES.includes(payload.defaultMode)) {
         draft.defaultMode = payload.defaultMode;
@@ -583,14 +622,14 @@ export async function initProjectGit(payload = {}, opts = {}) {
 }
 
 export async function handleGitWorkflowRpc(action, payload = {}, opts = {}) {
-  switch (action) {
-    case 'getGitWorkflowPolicy':
+  switch (resolveCanonicalRpcAction(action)) {
+    case 'git.policy.get':
       return getGitWorkflowStatus(payload, opts);
-    case 'setGitWorkflowPolicy':
+    case 'git.policy.set':
       return setGitWorkflowPolicy(payload, opts);
-    case 'syncGitWorkflowPlugin':
+    case 'git.plugin.sync':
       return syncGitWorkflowPlugin(payload, opts);
-    case 'initProjectGit':
+    case 'git.repo.init':
       return initProjectGit(payload, opts);
     default:
       return { ok: false, error: 'unknown_git_workflow_action' };

@@ -1,4 +1,4 @@
-// @generated from core/shared@9f9e4a09b5441830f044019136a889bef7ad78ab DO NOT EDIT
+// @generated from core/shared@1d2b1efbad5abd2659c04122f519b16e984f8107 DO NOT EDIT
 // core/shared/git-paths.mjs
 import { execFile } from "node:child_process";
 import crypto2 from "node:crypto";
@@ -148,6 +148,204 @@ function withFileLock(targetFile, fn, { maxWaitMs = 400, staleMs = 5e3, busyErro
       fs2.rmSync(lockPath, { force: true });
     } catch {
     }
+  }
+}
+function sleepLockAsync(ms) {
+  const delay = Math.max(0, Number(ms) || 0);
+  return new Promise((resolve) => setTimeout(resolve, delay));
+}
+async function readLockOwnerAsync(resolvedLockPath) {
+  try {
+    const raw = await fs2.promises.readFile(resolvedLockPath, "utf8");
+    const trimmed = raw.trim();
+    if (!trimmed) return { raw: "", token: "", createdAt: 0, pid: 0 };
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object") {
+        return {
+          raw: trimmed,
+          token: typeof parsed.token === "string" ? parsed.token : "",
+          createdAt: Number(parsed.createdAt) || 0,
+          pid: Number(parsed.pid) || 0
+        };
+      }
+    } catch {
+    }
+    return { raw: trimmed, token: "", createdAt: 0, pid: 0 };
+  } catch (err) {
+    if (err?.code === "ENOENT") return null;
+    return { raw: "", token: "", createdAt: 0, pid: 0, readError: err };
+  }
+}
+async function withEvictGuardAsync(resolvedLockPath, staleMs, fn) {
+  const evictPath = `${resolvedLockPath}.evict`;
+  const evictToken = crypto2.randomBytes(8).toString("hex");
+  const evictPayload = `${JSON.stringify({ pid: process.pid, token: evictToken, createdAt: Date.now() })}
+`;
+  let acquired = false;
+  try {
+    const fh = await fs2.promises.open(evictPath, "wx");
+    try {
+      await fh.writeFile(evictPayload, "utf8");
+    } finally {
+      await fh.close();
+    }
+    acquired = true;
+  } catch (err) {
+    if (err?.code === "EEXIST") {
+      try {
+        const st = await fs2.promises.stat(evictPath);
+        if (Date.now() - st.mtimeMs > Math.max(staleMs, 5e3)) {
+          await fs2.promises.unlink(evictPath).catch(() => {
+          });
+        }
+      } catch {
+      }
+    }
+    return false;
+  }
+  try {
+    return await fn();
+  } finally {
+    if (acquired) {
+      try {
+        const cur = await readLockOwnerAsync(evictPath);
+        if (cur && cur.token === evictToken) {
+          await fs2.promises.unlink(evictPath).catch(() => {
+          });
+        }
+      } catch {
+      }
+    }
+  }
+}
+async function tryEvictStaleLockAsync(resolvedLockPath, expectedOwner, staleMs) {
+  return withEvictGuardAsync(resolvedLockPath, staleMs, async () => {
+    let st;
+    try {
+      st = await fs2.promises.stat(resolvedLockPath);
+    } catch {
+      return true;
+    }
+    const current = await readLockOwnerAsync(resolvedLockPath);
+    if (!current) return true;
+    if (current.readError) return false;
+    if (current.token !== expectedOwner.token || current.raw !== expectedOwner.raw) {
+      return false;
+    }
+    const birthMs = current.createdAt > 0 ? Math.min(st.mtimeMs, current.createdAt) : st.mtimeMs;
+    if (Date.now() - birthMs <= staleMs) {
+      return false;
+    }
+    try {
+      await fs2.promises.unlink(resolvedLockPath);
+      return true;
+    } catch (err) {
+      return err?.code === "ENOENT";
+    }
+  });
+}
+async function releaseOwnedLockAsync(resolvedLockPath, ownerToken, acquiredAtMs, staleMs) {
+  const unlinkIfOwned = async () => {
+    const current = await readLockOwnerAsync(resolvedLockPath);
+    if (!current || current.token !== ownerToken) return false;
+    await fs2.promises.unlink(resolvedLockPath).catch(() => {
+    });
+    return true;
+  };
+  try {
+    if (Date.now() - acquiredAtMs >= Math.max(0, staleMs - 250)) {
+      const guarded = await withEvictGuardAsync(resolvedLockPath, staleMs, unlinkIfOwned);
+      if (guarded !== false) return;
+      await sleepLockAsync(5);
+      await withEvictGuardAsync(resolvedLockPath, staleMs, unlinkIfOwned);
+      return;
+    }
+    await unlinkIfOwned();
+  } catch {
+  }
+}
+async function withFileLockAsync(lockPath, asyncFn, {
+  maxWaitMs = 400,
+  staleMs = 5e3,
+  busyError = "file_locked",
+  backoffMs = 10,
+  maxBackoffMs = 50,
+  sleepFn = null
+} = {}) {
+  const rawPath = String(lockPath || "");
+  const resolvedLockPath = rawPath.endsWith(".lock") ? rawPath : `${rawPath}.lock`;
+  await fs2.promises.mkdir(path2.dirname(resolvedLockPath), { recursive: true });
+  const waitAsync = typeof sleepFn === "function" ? sleepFn : sleepLockAsync;
+  const waitBudgetMs = Math.max(0, Number(maxWaitMs) || 0);
+  const effectiveStaleMs = Math.max(1, Number(staleMs) || 5e3);
+  const baseBackoff = Math.max(1, Number(backoffMs) || 10);
+  const capBackoff = Math.max(baseBackoff, Number(maxBackoffMs) || 50);
+  const deadline = Date.now() + waitBudgetMs;
+  const ownerToken = crypto2.randomBytes(12).toString("hex");
+  let acquired = false;
+  let acquiredAtMs = 0;
+  let lockError = "";
+  let attempt = 0;
+  while (true) {
+    const nowAttempt = Date.now();
+    const ownerPayload = `${JSON.stringify({ pid: process.pid, token: ownerToken, createdAt: nowAttempt })}
+`;
+    try {
+      const fh = await fs2.promises.open(resolvedLockPath, "wx");
+      try {
+        await fh.writeFile(ownerPayload, "utf8");
+      } catch (writeErr) {
+        await fh.close().catch(() => {
+        });
+        await fs2.promises.unlink(resolvedLockPath).catch(() => {
+        });
+        throw writeErr;
+      }
+      await fh.close();
+      acquired = true;
+      acquiredAtMs = nowAttempt;
+      break;
+    } catch (err) {
+      if (err?.code !== "EEXIST") {
+        lockError = `${busyError}_error:${err?.code || "unknown"}`;
+        break;
+      }
+      let evicted = false;
+      try {
+        const st = await fs2.promises.stat(resolvedLockPath);
+        const owner = await readLockOwnerAsync(resolvedLockPath);
+        if (owner === null) {
+          continue;
+        }
+        if (!owner.readError) {
+          const birthMs = owner.createdAt > 0 ? Math.min(st.mtimeMs, owner.createdAt) : st.mtimeMs;
+          if (Date.now() - birthMs > effectiveStaleMs) {
+            evicted = await tryEvictStaleLockAsync(resolvedLockPath, owner, effectiveStaleMs);
+          }
+        }
+      } catch (statErr) {
+        if (statErr?.code === "ENOENT") continue;
+      }
+      if (evicted) continue;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      const delay = Math.min(remaining, Math.min(capBackoff, Math.round(baseBackoff * Math.pow(1.25, Math.min(attempt, 8)))));
+      attempt += 1;
+      await waitAsync(delay);
+    }
+  }
+  if (!acquired) {
+    return {
+      ok: false,
+      error: lockError || busyError,
+      retryable: !lockError
+    };
+  }
+  try {
+    return { ok: true, value: await asyncFn() };
+  } finally {
+    await releaseOwnedLockAsync(resolvedLockPath, ownerToken, acquiredAtMs, effectiveStaleMs);
   }
 }
 function execGitAsyncWithRaw(absDir, args, timeoutMs = 4e3) {
@@ -1008,6 +1206,30 @@ function findGitRootsNoSpawn(startDir, opts = {}) {
 function resolveCommonGitDir(dirPath, opts = {}) {
   return findGitRootsNoSpawn(dirPath, { maxDepth: Infinity, ...opts });
 }
+function resolveGitWorktreeRootFromPath(candidatePath) {
+  if (!candidatePath || typeof candidatePath !== "string" || !path2.isAbsolute(candidatePath)) return null;
+  let cur = candidatePath;
+  const realpath = fs2.realpathSync.native || fs2.realpathSync;
+  try {
+    const st = fs2.statSync(cur, { throwIfNoEntry: false });
+    if (!st) {
+      cur = path2.dirname(cur);
+      if (!fs2.existsSync(cur)) return null;
+    } else if (!st.isDirectory()) {
+      cur = path2.dirname(cur);
+    }
+    cur = realpath(cur);
+  } catch {
+    return null;
+  }
+  const roots = findGitRootsNoSpawn(cur, { maxDepth: 24 });
+  if (!roots) return null;
+  return {
+    topLevel: roots.topLevel,
+    mainRoot: roots.mainRoot,
+    isLinkedWorktree: Boolean(roots.topLevel !== roots.mainRoot)
+  };
+}
 function verifyLinkedWorktree(roots, { fsImpl = fs2, platform = process.platform } = {}) {
   if (!roots?.isLinkedWorktree) return false;
   const pathMod = platform === "win32" ? path2.win32 : path2;
@@ -1335,6 +1557,7 @@ export {
   removeRepoWorktreeCore,
   resolveCommonGitDir,
   resolveCommonGitDirAsync,
+  resolveGitWorktreeRootFromPath,
   resolveProjectGates,
   resolveProjectMode,
   resolveRepoPolicyForDir,
@@ -1343,5 +1566,6 @@ export {
   sanitizeProjectGates,
   verifyLinkedWorktree,
   withFileLock,
+  withFileLockAsync,
   writeAtomicUtf8
 };

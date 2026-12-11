@@ -20,6 +20,7 @@ import {
 } from '../../core/daemon/env.mjs';
 import { execGitAsync } from '../../core/daemon/git-exec.mjs';
 import { resolveLocalProjectDir } from '../../core/daemon/projects.mjs';
+import { resolveCanonicalRpcAction } from '../shared/rpc-contract.mjs';
 import { readConversationListFromDisk } from '../../core/daemon/remote/disk-fallback.mjs';
 import {
   CONV_WORKTREES_DIR,
@@ -48,8 +49,29 @@ export const MAINTENANCE_RPC_ACTIONS = new Set([
 ]);
 
 const VALID_LOOPBACK_HOST_RE = /^127\.0\.0\.1:\d+$|^localhost:\d+$/i;
+const DISABLED_RECHECK_MS = 60_000;
+const CADENCE_CACHE_MAX = 32;
 const inFlightTicks = new Map();
 const cadenceCache = new Map();
+
+function setCadenceCacheEntry(stateDir, entry) {
+  const key = path.resolve(String(stateDir || ''));
+  if (!key) return;
+  if (cadenceCache.has(key)) cadenceCache.delete(key);
+  if (cadenceCache.size >= CADENCE_CACHE_MAX) {
+    const oldest = cadenceCache.keys().next().value;
+    if (oldest !== undefined) cadenceCache.delete(oldest);
+  }
+  cadenceCache.set(key, entry);
+}
+
+export function invalidateMaintenanceSchedule(stateDir = '') {
+  if (!stateDir) {
+    cadenceCache.clear();
+    return;
+  }
+  cadenceCache.delete(path.resolve(String(stateDir)));
+}
 
 function resolveNow(opts = {}) {
   const raw = typeof opts.now === 'function' ? opts.now() : opts.now;
@@ -613,7 +635,7 @@ export function snoozeMaintenanceDigest(payload = {}, opts = {}) {
   const snoozedUntilMs = clear ? 0 : now + days * DAILY_CADENCE_MS;
   fs.mkdirSync(paths.evolutionDir, { recursive: true });
   writeAtomicUtf8(paths.snoozeFile, `${JSON.stringify({ schema: 1, snoozedUntilMs, days, updatedAt: now }, null, 2)}\n`);
-  cadenceCache.delete(paths.stateDir);
+  invalidateMaintenanceSchedule(paths.stateDir);
   return { ok: true, snoozed: snoozedUntilMs > now, snoozedUntilMs };
 }
 
@@ -626,21 +648,28 @@ export async function runMaintenanceTick(opts = {}) {
     persist &&
     !opts.force &&
     !opts.forceCadence &&
-    opts.now === undefined &&
-    !opts.prefs &&
-    !opts.fsImpl;
+    !opts.prefs;
 
   if (canUseFastCache) {
     const cached = cadenceCache.get(paths.stateDir);
     if (cached) {
-      const nowFast = Date.now();
-      const prefsSt = statFileWithOpts(paths.studioPrefsFile, opts, fsImpl);
-      const snapSt = statFileWithOpts(paths.snapshotFile, opts, fsImpl);
-      const prefsMtime = Number(prefsSt?.mtimeMs) || 0;
-      const snapMtime = Number(snapSt?.mtimeMs) || 0;
-      if (prefsMtime === cached.prefsMtime && snapMtime === cached.snapMtime) {
-        if (!cached.enabled) return { ok: true, skipped: 'disabled', enabled: false };
-        if (nowFast < cached.nextDueAt) return { ok: true, skipped: 'cadence', enabled: true };
+      const nowFast = resolveNow(opts);
+      const withinWindow =
+        nowFast < cached.nextDueAt &&
+        (opts.now === undefined || nowFast >= cached.baseTimeMs);
+      if (withinWindow) {
+        return cached.enabled
+          ? { ok: true, skipped: 'cadence', enabled: true }
+          : { ok: true, skipped: 'disabled', enabled: false };
+      }
+      if (!cached.enabled && nowFast >= cached.nextDueAt) {
+        const prefsSt = statFileWithOpts(paths.studioPrefsFile, opts, fsImpl);
+        const prefsMtime = Number(prefsSt?.mtimeMs) || 0;
+        if (prefsMtime === cached.prefsMtime) {
+          cached.baseTimeMs = nowFast;
+          cached.nextDueAt = nowFast + DISABLED_RECHECK_MS;
+          return { ok: true, skipped: 'disabled', enabled: false };
+        }
       }
     }
   }
@@ -648,11 +677,13 @@ export async function runMaintenanceTick(opts = {}) {
   const prefs = loadMergedStudioPrefs(opts);
   if (prefs.maintenanceDigestEnabled === false && opts.force !== true) {
     if (canUseFastCache) {
+      const nowDisabled = resolveNow(opts);
       const prefsSt = statFileWithOpts(paths.studioPrefsFile, opts, fsImpl);
       const snapSt = statFileWithOpts(paths.snapshotFile, opts, fsImpl);
-      cadenceCache.set(paths.stateDir, {
+      setCadenceCacheEntry(paths.stateDir, {
         enabled: false,
-        nextDueAt: 0,
+        baseTimeMs: nowDisabled,
+        nextDueAt: nowDisabled + DISABLED_RECHECK_MS,
         prefsMtime: Number(prefsSt?.mtimeMs) || 0,
         snapMtime: Number(snapSt?.mtimeMs) || 0,
       });
@@ -679,8 +710,9 @@ export async function runMaintenanceTick(opts = {}) {
       if (canUseFastCache) {
         const prefsSt = statFileWithOpts(paths.studioPrefsFile, opts, fsImpl);
         const snapSt = statFileWithOpts(paths.snapshotFile, opts, fsImpl);
-        cadenceCache.set(paths.stateDir, {
+        setCadenceCacheEntry(paths.stateDir, {
           enabled: true,
+          baseTimeMs: prevSnapshot.generatedAtMs,
           nextDueAt: prevSnapshot.generatedAtMs + DAILY_CADENCE_MS,
           prefsMtime: Number(prefsSt?.mtimeMs) || 0,
           snapMtime: Number(snapSt?.mtimeMs) || 0,
@@ -843,17 +875,19 @@ export async function runMaintenanceTick(opts = {}) {
     if (persist) {
       fs.mkdirSync(paths.evolutionDir, { recursive: true });
       writeAtomicUtf8(paths.snapshotFile, `${JSON.stringify(nextSnapshot, null, 2)}\n`);
-      if (canUseFastCache) {
+      if (!opts.prefs) {
         const prefsSt = statFileWithOpts(paths.studioPrefsFile, opts, fsImpl);
         const snapSt = statFileWithOpts(paths.snapshotFile, opts, fsImpl);
-        cadenceCache.set(paths.stateDir, {
-          enabled: prefs.maintenanceDigestEnabled !== false,
-          nextDueAt: now + DAILY_CADENCE_MS,
+        const isEnabled = prefs.maintenanceDigestEnabled !== false;
+        setCadenceCacheEntry(paths.stateDir, {
+          enabled: isEnabled,
+          baseTimeMs: now,
+          nextDueAt: isEnabled ? now + DAILY_CADENCE_MS : now + DISABLED_RECHECK_MS,
           prefsMtime: Number(prefsSt?.mtimeMs) || 0,
           snapMtime: Number(snapSt?.mtimeMs) || 0,
         });
       } else {
-        cadenceCache.delete(paths.stateDir);
+        invalidateMaintenanceSchedule(paths.stateDir);
       }
     }
     return buildDigest(nextSnapshot, snooze, prefs, now);
@@ -991,7 +1025,7 @@ export async function archiveStaleConversations(payload = {}, opts = {}) {
     snapshot.actionableCount = computeActionableCount(snapshot);
     fs.mkdirSync(paths.evolutionDir, { recursive: true });
     writeAtomicUtf8(paths.snapshotFile, `${JSON.stringify(snapshot, null, 2)}\n`);
-    cadenceCache.delete(paths.stateDir);
+    invalidateMaintenanceSchedule(paths.stateDir);
   }
 
   return {
@@ -1005,8 +1039,9 @@ export async function archiveStaleConversations(payload = {}, opts = {}) {
 }
 
 export async function handleMaintenanceRpc(action, payload = {}, opts = {}) {
-  if (action === 'getMaintenanceDigest') return getMaintenanceDigest(opts);
-  if (action === 'refreshMaintenanceDigest') {
+  const canonicalAction = resolveCanonicalRpcAction(action);
+  if (canonicalAction === 'maintenance.digest.get') return getMaintenanceDigest(opts);
+  if (canonicalAction === 'maintenance.digest.refresh') {
     const tickRes = await runMaintenanceTick({
       ...opts,
       forceCadence: true,
@@ -1016,11 +1051,11 @@ export async function handleMaintenanceRpc(action, payload = {}, opts = {}) {
     const digest = getMaintenanceDigest(opts);
     return tickRes?.skipped === 'disabled' ? { ...digest, skipped: 'disabled' } : digest;
   }
-  if (action === 'snoozeMaintenanceDigest') {
+  if (canonicalAction === 'maintenance.digest.snooze') {
     const res = snoozeMaintenanceDigest(payload, opts);
     return { ...getMaintenanceDigest(opts), ...res };
   }
-  if (action === 'archiveStaleConversations') {
+  if (canonicalAction === 'maintenance.conversations.archive') {
     return archiveStaleConversations(payload, opts);
   }
   return { ok: false, error: `unknown_maintenance_action:${action}` };

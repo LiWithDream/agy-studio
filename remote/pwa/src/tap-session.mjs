@@ -16,6 +16,39 @@ import {
 import { UUID_RE, isRunningStatus, mergeSummariesDelta, reconcilePreservedOlderSteps } from './ui-helpers.mjs';
 import { createIdempotencyKey, createRemoteWsClient } from './ws-client.mjs';
 
+function toFiniteNonNegInt(val) {
+  if (val === null || val === undefined || val === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : null;
+}
+
+export function getSnapshotTotalSteps(snap) {
+  if (!snap || typeof snap !== 'object') return 0;
+  if (Number.isInteger(snap.totalSteps) && snap.totalSteps >= 0) return snap.totalSteps;
+  if (Number.isInteger(snap.lastStepIdx) && snap.lastStepIdx >= 0) return snap.lastStepIdx + 1;
+  const steps = Array.isArray(snap.steps) ? snap.steps : [];
+  if (steps.length === 0) return 0;
+  let maxIdx = -1;
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const idx = steps[i]?.idx;
+    if (Number.isInteger(idx) && idx > maxIdx) maxIdx = idx;
+  }
+  return maxIdx >= 0 ? Math.max(steps.length, maxIdx + 1) : steps.length;
+}
+
+export function getSnapshotLastStepIdx(snap) {
+  if (!snap || typeof snap !== 'object') return -1;
+  if (Number.isInteger(snap.lastStepIdx) && snap.lastStepIdx >= 0) return snap.lastStepIdx;
+  if (Number.isInteger(snap.totalSteps) && snap.totalSteps > 0) return snap.totalSteps - 1;
+  const steps = Array.isArray(snap.steps) ? snap.steps : [];
+  let maxIdx = -1;
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const idx = steps[i]?.idx;
+    if (Number.isInteger(idx) && idx > maxIdx) maxIdx = idx;
+  }
+  return maxIdx;
+}
+
 export function createTapSessionController({
   state,
   alertManager,
@@ -40,12 +73,174 @@ export function createTapSessionController({
   syncComposerControls,
 }) {
   let wsClient = null;
-  let snapshotRefreshTimer = null;
-  let pendingForceOverview = false;
   let studioOverviewSeq = 0;
   let lastOverviewRefreshAt = 0;
   let lastBgInboxRefreshAt = 0;
   let studioOverviewRetryTimer = null;
+  let selectionGeneration = 0;
+  let maxObservedConnGen = 0;
+  let activeDesiredCid = '';
+  let streamRenderRafId = 0;
+  let streamRenderScheduled = false;
+  const acceptedHeadSerialByCid = new Map();
+  const headRefreshByCid = new Map();
+
+  function getCurrentConnectionGeneration() {
+    const gen = wsClient?.getStats?.()?.connectionGeneration;
+    return Number.isInteger(gen) ? gen : null;
+  }
+
+  function cancelScheduledStreamRender() {
+    if (streamRenderRafId && typeof cancelAnimationFrame === 'function') {
+      try {
+        cancelAnimationFrame(streamRenderRafId);
+      } catch {}
+    }
+    streamRenderRafId = 0;
+    streamRenderScheduled = false;
+  }
+
+  function scheduleStreamTimelineRender() {
+    if (typeof requestAnimationFrame === 'function') {
+      if (streamRenderScheduled) return;
+      streamRenderScheduled = true;
+      streamRenderRafId = requestAnimationFrame(() => {
+        streamRenderRafId = 0;
+        streamRenderScheduled = false;
+        renderDetailTimeline();
+      });
+      return;
+    }
+    renderDetailTimeline();
+  }
+
+  function getHeadRefreshEntry(cid) {
+    let entry = headRefreshByCid.get(cid);
+    if (!entry) {
+      entry = {
+        inFlight: null,
+        inFlightConnGen: null,
+        inFlightSelGen: 0,
+        externalInFlightConnGen: null,
+        externalInFlightSelGen: 0,
+        dirty: false,
+        dirtyMinTotalSteps: 0,
+        dirtyUncovered: false,
+        dirtyForceOverview: false,
+        dirtyLimit: 60,
+        timer: null,
+        hasPendingHint: false,
+        pendingMinTotalSteps: 0,
+        pendingUncovered: false,
+        pendingForceOverview: false,
+      };
+      headRefreshByCid.set(cid, entry);
+    }
+    return entry;
+  }
+
+  function clearHeadTimer(entry) {
+    if (entry?.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+  }
+
+  function clearHeadDirty(entry) {
+    if (!entry) return;
+    entry.dirty = false;
+    entry.dirtyMinTotalSteps = 0;
+    entry.dirtyUncovered = false;
+    entry.dirtyForceOverview = false;
+    entry.dirtyLimit = 60;
+  }
+
+  function clearHeadPending(entry) {
+    if (!entry) return;
+    entry.hasPendingHint = false;
+    entry.pendingMinTotalSteps = 0;
+    entry.pendingUncovered = false;
+    entry.pendingForceOverview = false;
+  }
+
+  function clearAllHeadRefreshes() {
+    for (const entry of headRefreshByCid.values()) {
+      clearHeadTimer(entry);
+    }
+    headRefreshByCid.clear();
+  }
+
+  function clearExternalInFlight(cid, { connGen = getCurrentConnectionGeneration(), selGen = selectionGeneration } = {}) {
+    if (!cid) return false;
+    const entry = headRefreshByCid.get(cid);
+    if (!entry || entry.externalInFlightConnGen === null) return false;
+    const connMatches = connGen === null || entry.externalInFlightConnGen <= connGen;
+    const selMatches = !Number.isInteger(selGen) || entry.externalInFlightSelGen <= selGen;
+    if (!connMatches || !selMatches) return false;
+    entry.externalInFlightConnGen = null;
+    entry.externalInFlightSelGen = 0;
+    return true;
+  }
+
+  function isHeadRefreshActive(entry, connGen, selGen) {
+    if (!entry) return false;
+    if (entry.inFlight) {
+      const sameSel = entry.inFlightSelGen === selGen;
+      const sameConn = connGen === null || entry.inFlightConnGen === null || entry.inFlightConnGen === connGen;
+      if (sameSel && sameConn) return true;
+    }
+    if (entry.externalInFlightConnGen !== null) {
+      const sameSel = entry.externalInFlightSelGen === selGen;
+      const sameConn = connGen === null || entry.externalInFlightConnGen === connGen;
+      if (sameSel && sameConn) return true;
+    }
+    return false;
+  }
+
+  function markHeadDirty(entry, { minTotalSteps = 0, uncovered = false, forceOverview = false, limit = 60 } = {}) {
+    entry.dirty = true;
+    if (minTotalSteps > entry.dirtyMinTotalSteps) entry.dirtyMinTotalSteps = minTotalSteps;
+    if (uncovered) entry.dirtyUncovered = true;
+    if (forceOverview) entry.dirtyForceOverview = true;
+    if (limit > entry.dirtyLimit) entry.dirtyLimit = limit;
+  }
+
+  function doesSnapCoverDirty(entry, snap) {
+    if (!entry.dirty) return true;
+    if (entry.dirtyUncovered) return false;
+    if (!snap || typeof snap !== 'object') return false;
+    if (entry.dirtyMinTotalSteps > 0) {
+      return getSnapshotTotalSteps(snap) >= entry.dirtyMinTotalSteps;
+    }
+    return true;
+  }
+
+  function noteSelectedSnapshotInvalidation(cid, { minTotalSteps = 0, uncovered = false } = {}) {
+    if (!cid) return;
+    const entry = getHeadRefreshEntry(cid);
+    entry.hasPendingHint = true;
+    if (minTotalSteps > entry.pendingMinTotalSteps) entry.pendingMinTotalSteps = minTotalSteps;
+    if (uncovered) entry.pendingUncovered = true;
+  }
+
+  function maybeRunTrailingHeadRefresh(cid, entry, completedSnap, { connGen, selGen }) {
+    if (!entry || !entry.dirty) return;
+    const covered = doesSnapCoverDirty(entry, completedSnap);
+    const forceOv = entry.dirtyForceOverview;
+    const limit = entry.dirtyLimit || 60;
+    clearHeadDirty(entry);
+    if (covered) return;
+    if (!wsClient || state.selectedId !== cid || selGen !== selectionGeneration) return;
+    const liveConnGen = getCurrentConnectionGeneration();
+    if (connGen !== null && liveConnGen !== null && liveConnGen !== connGen) return;
+    runCoalescedHeadRefresh(cid, {
+      limit,
+      forceOverview: forceOv,
+      refreshOverview: forceOv,
+      showLoading: false,
+      coalesce: true,
+    });
+  }
 
   function clearStudioOverviewRetry() {
     if (studioOverviewRetryTimer) {
@@ -56,12 +251,13 @@ export function createTapSessionController({
 
   function dispose() {
     clearStudioOverviewRetry();
-    if (snapshotRefreshTimer) {
-      clearTimeout(snapshotRefreshTimer);
-      snapshotRefreshTimer = null;
-    }
-    pendingForceOverview = false;
+    cancelScheduledStreamRender();
+    clearAllHeadRefreshes();
     studioOverviewSeq += 1;
+    selectionGeneration += 1;
+    maxObservedConnGen = 0;
+    activeDesiredCid = '';
+    acceptedHeadSerialByCid.clear();
     if (wsClient) {
       wsClient.dispose();
       wsClient = null;
@@ -140,8 +336,33 @@ export function createTapSessionController({
       });
   }
 
-  function applySnapshot(cascadeId, snap) {
-    if (!cascadeId || !snap) return;
+  function applySnapshot(cascadeId, snap, meta = null) {
+    if (!cascadeId || !snap || typeof snap !== 'object') return false;
+    const requestedCid = typeof meta?.requestedCid === 'string' && meta.requestedCid ? meta.requestedCid : cascadeId;
+    if (requestedCid !== cascadeId) return false;
+    if (typeof snap.cascadeId === 'string' && snap.cascadeId.trim() && snap.cascadeId.trim() !== requestedCid) {
+      return false;
+    }
+    if (meta && typeof meta === 'object') {
+      if (Number.isInteger(meta.connectionGeneration)) {
+        const liveConnGen = getCurrentConnectionGeneration();
+        if (liveConnGen !== null) {
+          if (meta.connectionGeneration !== liveConnGen) return false;
+        } else if (meta.connectionGeneration < maxObservedConnGen) {
+          return false;
+        } else {
+          maxObservedConnGen = meta.connectionGeneration;
+        }
+      }
+      if (Number.isInteger(meta.selectionGeneration) && meta.selectionGeneration !== selectionGeneration) {
+        return false;
+      }
+      if (!meta.isPagination && Number.isInteger(meta.requestSerial)) {
+        const prevSerial = acceptedHeadSerialByCid.get(cascadeId) || 0;
+        if (meta.requestSerial <= prevSerial) return false;
+        acceptedHeadSerialByCid.set(cascadeId, meta.requestSerial);
+      }
+    }
     const prev = state.snapshots.get(cascadeId);
     let nextSnap = snap;
     if (
@@ -168,33 +389,64 @@ export function createTapSessionController({
       }
     }
     state.snapshots.set(cascadeId, nextSnap);
+    if (!meta?.isPagination) {
+      const metaConnGen = Number.isInteger(meta?.connectionGeneration)
+        ? meta.connectionGeneration
+        : getCurrentConnectionGeneration();
+      const metaSelGen = Number.isInteger(meta?.selectionGeneration) ? meta.selectionGeneration : selectionGeneration;
+      clearExternalInFlight(cascadeId, { connGen: metaConnGen, selGen: metaSelGen });
+    }
     if (state.selectedId === cascadeId) {
       state.resumeState = nextSnap.resumeState ?? null;
     }
     if (isRunningStatus(nextSnap.status) && typeof nextSnap.streamingText === 'string' && nextSnap.streamingText) {
-      const steps = Array.isArray(nextSnap.steps) ? nextSnap.steps : [];
-      const lastIdx = steps.length > 0 ? steps[steps.length - 1].idx : 0;
+      const lastIdx = getSnapshotLastStepIdx(nextSnap);
       state.streams.set(cascadeId, {
-        stepIdx: lastIdx,
+        stepIdx: lastIdx >= 0 ? lastIdx : 0,
         text: nextSnap.streamingText,
         thinkingText: '',
         status: nextSnap.status || '',
-        stepCount: steps.length,
+        stepCount: getSnapshotTotalSteps(nextSnap),
         updatedAt: Date.now(),
       });
     } else {
       state.streams.delete(cascadeId);
     }
+    return true;
   }
 
   async function handleLoadOlderMessages(cascadeId, beforeIdx) {
     if (!wsClient || !cascadeId || !Number.isInteger(beforeIdx) || beforeIdx <= 0) return;
     if (state.loadingOlderCid === cascadeId) return;
+    const selGen = selectionGeneration;
+    let pageMeta = null;
     state.loadingOlderCid = cascadeId;
     if (state.selectedId === cascadeId) renderDetailTimeline();
     try {
-      const older = await wsClient.fetchSnapshot(cascadeId, { beforeIdx, limit: 80 });
-      if (state.selectedId !== cascadeId) return;
+      const older = await wsClient.fetchSnapshot(cascadeId, {
+        beforeIdx,
+        limit: 80,
+        onMeta: (m) => {
+          pageMeta = m;
+        },
+      });
+      if (
+        !older ||
+        typeof older !== 'object' ||
+        (typeof older.cascadeId === 'string' && older.cascadeId.trim() && older.cascadeId.trim() !== cascadeId)
+      ) {
+        return;
+      }
+      const liveConnGen = getCurrentConnectionGeneration();
+      if (
+        pageMeta &&
+        Number.isInteger(pageMeta.connectionGeneration) &&
+        liveConnGen !== null &&
+        pageMeta.connectionGeneration !== liveConnGen
+      ) {
+        return;
+      }
+      if (state.selectedId !== cascadeId || selGen !== selectionGeneration) return;
       const cur = state.snapshots.get(cascadeId);
       const refs = getWorkspaceRefs?.();
       const prevScrollHeight = refs?.timeline?.scrollHeight || 0;
@@ -203,20 +455,34 @@ export function createTapSessionController({
         ? reconcilePreservedOlderSteps(older?.steps, { activeStepIndices: cur.activeStepIndices })
         : older?.steps;
       const mergedSteps = mergeStepsByIdx(olderReconciled, cur?.steps);
+      const mergedTotalSteps = Number.isInteger(cur?.totalSteps)
+        ? cur.totalSteps
+        : Number.isInteger(older?.totalSteps)
+          ? older.totalSteps
+          : undefined;
+      const mergedLastStepIdx = Number.isInteger(cur?.lastStepIdx)
+        ? cur.lastStepIdx
+        : Number.isInteger(older?.lastStepIdx)
+          ? older.lastStepIdx
+          : undefined;
       state.snapshots.set(cascadeId, {
         ...(cur || older),
+        cascadeId,
         steps: mergedSteps,
+        ...(mergedTotalSteps !== undefined ? { totalSteps: mergedTotalSteps } : {}),
+        ...(mergedLastStepIdx !== undefined ? { lastStepIdx: mergedLastStepIdx } : {}),
         hasMore: Boolean(older?.hasMore),
         nextBeforeIdx: older?.hasMore && Number.isInteger(older?.nextBeforeIdx) ? older.nextBeforeIdx : null,
       });
       state.loadingOlderCid = '';
+      cancelScheduledStreamRender();
       renderDetailTimeline();
       if (refs?.timeline) {
         const delta = Math.max(0, refs.timeline.scrollHeight - prevScrollHeight);
         refs.timeline.scrollTop = prevScrollTop + delta;
       }
     } catch (err) {
-      if (state.selectedId === cascadeId) {
+      if (state.selectedId === cascadeId && selGen === selectionGeneration) {
         state.loadingOlderCid = '';
         state.actionError = `加载更早消息失败：${err?.message || '请稍后重试'}`;
         renderDetailTimeline();
@@ -230,50 +496,182 @@ export function createTapSessionController({
     }
   }
 
-  async function fetchAndRenderSnapshot(cascadeId) {
-    if (!wsClient || !cascadeId) return;
-    state.snapshotLoading = true;
-    state.snapshotError = '';
-    if (state.selectedId === cascadeId) renderDetailTimeline();
-    try {
-      const snap = await wsClient.fetchSnapshot(cascadeId, { limit: 40 });
-      applySnapshot(cascadeId, snap);
-    } catch (err) {
-      if (state.selectedId === cascadeId) {
-        state.snapshotError = String(err?.message || '获取会话快照失败');
+  function runCoalescedHeadRefresh(
+    cascadeId,
+    {
+      limit = 60,
+      forceOverview = false,
+      refreshOverview = false,
+      showLoading = false,
+      coalesce = true,
+      minTotalSteps = 0,
+      uncovered = true,
+      forceUncovered = false,
+    } = {}
+  ) {
+    if (!wsClient || !cascadeId) return Promise.resolve(false);
+    const entry = getHeadRefreshEntry(cascadeId);
+    const selGen = selectionGeneration;
+    const connGen = getCurrentConnectionGeneration();
+
+    clearHeadTimer(entry);
+    const effMinTotalSteps = Math.max(minTotalSteps, entry.pendingMinTotalSteps);
+    const effUncovered = Boolean(uncovered || entry.pendingUncovered);
+    const effForceOverview = Boolean(forceOverview || entry.pendingForceOverview);
+    clearHeadPending(entry);
+
+    if (coalesce && isHeadRefreshActive(entry, connGen, selGen)) {
+      const isSameReconnectSync =
+        !forceUncovered &&
+        entry.externalInFlightConnGen !== null &&
+        entry.externalInFlightConnGen === connGen &&
+        entry.externalInFlightSelGen === selGen;
+      if (!isSameReconnectSync && (effUncovered || effMinTotalSteps > 0)) {
+        markHeadDirty(entry, {
+          minTotalSteps: effMinTotalSteps,
+          uncovered: effUncovered,
+          forceOverview: effForceOverview,
+          limit,
+        });
       }
-    } finally {
+      return entry.inFlight || Promise.resolve(false);
+    }
+
+    if (refreshOverview && (effForceOverview || Date.now() - lastOverviewRefreshAt > 1200)) {
+      refreshStudioOverview(cascadeId);
+    }
+
+    let snapMeta = null;
+    if (showLoading) {
+      state.snapshotLoading = true;
+      state.snapshotError = '';
       if (state.selectedId === cascadeId) {
-        state.snapshotLoading = false;
+        cancelScheduledStreamRender();
         renderDetailTimeline();
-        renderStudioPanels();
-        syncComposerControls();
       }
     }
+
+    const jobPromise = (async () => {
+      let completedSnap = null;
+      let applied = false;
+      try {
+        const snap = await wsClient.fetchSnapshot(cascadeId, {
+          limit,
+          trackHead: true,
+          onMeta: (m) => {
+            snapMeta = m;
+          },
+        });
+        completedSnap = snap;
+        const meta = snapMeta || {
+          ...(connGen !== null ? { connectionGeneration: connGen } : {}),
+          selectionGeneration: selGen,
+          requestedCid: cascadeId,
+        };
+        applied = applySnapshot(cascadeId, snap, meta);
+        if (!showLoading && applied && state.selectedId === cascadeId && selGen === selectionGeneration) {
+          state.snapshotLoading = false;
+          cancelScheduledStreamRender();
+          renderDetailTimeline();
+          syncComposerControls();
+        }
+        return applied;
+      } catch (err) {
+        if (
+          showLoading &&
+          state.selectedId === cascadeId &&
+          selGen === selectionGeneration &&
+          (connGen === null || connGen === getCurrentConnectionGeneration())
+        ) {
+          state.snapshotError = String(err?.message || '获取会话快照失败');
+        }
+        return false;
+      } finally {
+        if (
+          showLoading &&
+          state.selectedId === cascadeId &&
+          selGen === selectionGeneration &&
+          (connGen === null || connGen === getCurrentConnectionGeneration())
+        ) {
+          state.snapshotLoading = false;
+          cancelScheduledStreamRender();
+          renderDetailTimeline();
+          renderStudioPanels();
+          syncComposerControls();
+        }
+        if (entry.inFlight === jobPromise) {
+          entry.inFlight = null;
+          entry.inFlightConnGen = null;
+          entry.inFlightSelGen = 0;
+          maybeRunTrailingHeadRefresh(cascadeId, entry, applied ? completedSnap : null, { connGen, selGen });
+        }
+      }
+    })();
+
+    entry.inFlight = jobPromise;
+    entry.inFlightConnGen = connGen;
+    entry.inFlightSelGen = selGen;
+    return jobPromise;
+  }
+
+  async function fetchAndRenderSnapshot(cascadeId, opts = {}) {
+    if (!wsClient || !cascadeId) return;
+    await runCoalescedHeadRefresh(cascadeId, {
+      limit: Number.isInteger(opts?.limit) ? opts.limit : 40,
+      forceOverview: Boolean(opts?.forceOverview),
+      refreshOverview: false,
+      showLoading: opts?.showLoading !== undefined ? Boolean(opts.showLoading) : true,
+      coalesce: Boolean(opts?.coalesce),
+      uncovered: opts?.uncovered !== undefined ? Boolean(opts.uncovered) : true,
+      forceUncovered: Boolean(opts?.forceUncovered),
+    });
   }
 
   function scheduleSelectedSnapshotRefresh({ forceOverview = false } = {}) {
-    if (!state.selectedId) return;
-    if (forceOverview) pendingForceOverview = true;
-    if (snapshotRefreshTimer) return;
-    snapshotRefreshTimer = setTimeout(() => {
-      snapshotRefreshTimer = null;
-      const forceOv = pendingForceOverview;
-      pendingForceOverview = false;
-      if (state.selectedId && wsClient) {
-        const targetId = state.selectedId;
-        if (forceOv || Date.now() - lastOverviewRefreshAt > 1200) refreshStudioOverview(targetId);
-        wsClient
-          .fetchSnapshot(targetId, { limit: 60 })
-          .then((snap) => {
-            applySnapshot(targetId, snap);
-            if (state.selectedId === targetId) {
-              renderDetailTimeline();
-              syncComposerControls();
-            }
-          })
-          .catch(() => {});
+    const targetId = state.selectedId;
+    if (!targetId) return;
+    const entry = getHeadRefreshEntry(targetId);
+    const selGen = selectionGeneration;
+    const connGen = getCurrentConnectionGeneration();
+    const minTotalSteps = entry.pendingMinTotalSteps;
+    const uncovered = Boolean(entry.pendingUncovered || forceOverview || !entry.hasPendingHint || minTotalSteps <= 0);
+    const effForceOverview = Boolean(forceOverview || entry.pendingForceOverview);
+    clearHeadPending(entry);
+
+    if (isHeadRefreshActive(entry, connGen, selGen)) {
+      markHeadDirty(entry, { minTotalSteps, uncovered, forceOverview: effForceOverview, limit: 60 });
+      return;
+    }
+
+    if (effForceOverview) entry.pendingForceOverview = true;
+    if (minTotalSteps > entry.pendingMinTotalSteps) entry.pendingMinTotalSteps = minTotalSteps;
+    if (uncovered) entry.pendingUncovered = true;
+    if (entry.timer) return;
+
+    entry.timer = setTimeout(() => {
+      entry.timer = null;
+      const forceOv = entry.pendingForceOverview;
+      const reqMinSteps = entry.pendingMinTotalSteps;
+      const reqUncovered = entry.pendingUncovered;
+      clearHeadPending(entry);
+      if (!wsClient || state.selectedId !== targetId || selGen !== selectionGeneration) return;
+      const liveConnGen = getCurrentConnectionGeneration();
+      if (isHeadRefreshActive(entry, liveConnGen, selGen)) {
+        markHeadDirty(entry, { minTotalSteps: reqMinSteps, uncovered: reqUncovered, forceOverview: forceOv, limit: 60 });
+        return;
       }
+      if (!reqUncovered && reqMinSteps > 0 && getSnapshotTotalSteps(state.snapshots.get(targetId)) >= reqMinSteps) {
+        return;
+      }
+      runCoalescedHeadRefresh(targetId, {
+        limit: 60,
+        forceOverview: forceOv,
+        refreshOverview: true,
+        showLoading: false,
+        coalesce: true,
+        minTotalSteps: reqMinSteps,
+        uncovered: reqUncovered,
+      });
     }, 450);
   }
 
@@ -302,43 +700,117 @@ export function createTapSessionController({
       state.actionNotice = '';
       resetCancelConfirm();
     }
+    if (state.selectedId && state.selectedId !== cascadeId) {
+      const prevEntry = headRefreshByCid.get(state.selectedId);
+      if (prevEntry) {
+        clearHeadTimer(prevEntry);
+        clearHeadPending(prevEntry);
+        clearHeadDirty(prevEntry);
+      }
+    }
+    selectionGeneration += 1;
+    const selGen = selectionGeneration;
     state.selectedId = cascadeId;
+    activeDesiredCid = cascadeId;
     state.mobileView = 'detail';
     alertManager.markRead(cascadeId);
     if (!skipHistoryPush) mobileHistory.enterDetail(cascadeId);
     state.snapshotError = '';
     state.snapshotLoading = !state.snapshots.has(cascadeId);
+    cancelScheduledStreamRender();
     renderWorkspace();
 
     if (!wsClient) return;
+    const connGen = getCurrentConnectionGeneration();
+    const entry = getHeadRefreshEntry(cascadeId);
+    clearHeadTimer(entry);
+    clearHeadPending(entry);
+    clearHeadDirty(entry);
+    let watchMeta = null;
     // Dispatch snapshot & watch FIRST so timeline payload is never queued behind secondary metadata RPCs
-    const watchPromise = wsClient.watchConversation(cascadeId);
+    const watchPromise = wsClient.watchConversation(cascadeId, {
+      selectionGeneration: selGen,
+      onMeta: (m) => {
+        watchMeta = m;
+      },
+    });
+    const isConnected = wsClient.getStats?.()?.connected !== false;
+    if (isConnected) {
+      entry.inFlight = watchPromise;
+      entry.inFlightConnGen = connGen;
+      entry.inFlightSelGen = selGen;
+    }
     refreshStudioOverview(cascadeId);
     refreshModels(cascadeId);
+    let resolvedSnap = null;
+    let appliedSnap = false;
     try {
       const snap = await watchPromise;
-      if (snap && state.selectedId === cascadeId) {
-        applySnapshot(cascadeId, snap);
+      resolvedSnap = snap;
+      const meta = watchMeta || {
+        ...(connGen !== null ? { connectionGeneration: connGen } : {}),
+        selectionGeneration: selGen,
+        requestedCid: cascadeId,
+      };
+      if (
+        snap &&
+        state.selectedId === cascadeId &&
+        selGen === selectionGeneration &&
+        (connGen === null || connGen === getCurrentConnectionGeneration())
+      ) {
+        const applied = applySnapshot(cascadeId, snap, meta);
+        appliedSnap = applied;
+        if (applied) {
+          state.snapshotLoading = false;
+          cancelScheduledStreamRender();
+          renderDetailTimeline();
+          syncComposerControls();
+          if (snap.resumeState === undefined) {
+            wsClient
+              .fetchResumeState(cascadeId)
+              .then((rs) => {
+                if (
+                  state.selectedId === cascadeId &&
+                  selGen === selectionGeneration &&
+                  (connGen === null || connGen === getCurrentConnectionGeneration()) &&
+                  rs
+                ) {
+                  state.resumeState = rs;
+                  syncComposerControls();
+                }
+              })
+              .catch(() => {});
+          }
+        }
+      } else if (
+        !snap &&
+        state.selectedId === cascadeId &&
+        selGen === selectionGeneration &&
+        state.snapshots.has(cascadeId) &&
+        state.snapshotLoading
+      ) {
         state.snapshotLoading = false;
+        cancelScheduledStreamRender();
         renderDetailTimeline();
         syncComposerControls();
-        if (snap.resumeState === undefined) {
-          wsClient
-            .fetchResumeState(cascadeId)
-            .then((rs) => {
-              if (state.selectedId === cascadeId && rs) {
-                state.resumeState = rs;
-                syncComposerControls();
-              }
-            })
-            .catch(() => {});
-        }
       }
     } catch (err) {
-      if (state.selectedId === cascadeId) {
+      if (
+        state.selectedId === cascadeId &&
+        selGen === selectionGeneration &&
+        (connGen === null || connGen === getCurrentConnectionGeneration())
+      ) {
         state.snapshotLoading = false;
         state.snapshotError = String(err?.message || '加载会话失败');
+        cancelScheduledStreamRender();
         renderDetailTimeline();
+      }
+    } finally {
+      if (entry.inFlight === watchPromise) {
+        entry.inFlight = null;
+        entry.inFlightConnGen = null;
+        entry.inFlightSelGen = 0;
+        maybeRunTrailingHeadRefresh(cascadeId, entry, appliedSnap ? resolvedSnap : null, { connGen, selGen });
       }
     }
   }
@@ -356,7 +828,14 @@ export function createTapSessionController({
     refreshDecisionInbox({ force: Boolean(manual) });
     refreshModels(state.selectedId);
     if (state.selectedId) {
-      jobs.push(fetchAndRenderSnapshot(state.selectedId).catch(() => {}));
+      jobs.push(
+        fetchAndRenderSnapshot(state.selectedId, {
+          coalesce: true,
+          showLoading: !state.snapshots.has(state.selectedId),
+          uncovered: true,
+          forceUncovered: Boolean(manual),
+        }).catch(() => {})
+      );
     }
     return Promise.allSettled(jobs).then(() => true);
   }
@@ -409,11 +888,26 @@ export function createTapSessionController({
         const changedArr = Array.isArray(data.changed) ? data.changed : [];
         const removedArr = Array.isArray(data.removed) ? data.removed : [];
         const summariesObj = data.summaries && typeof data.summaries === 'object' ? data.summaries : null;
-        const affectsSelected =
-          changedArr.some((c) => c && (c.id === sel || c.parentConversationId === sel)) ||
-          removedArr.includes(sel) ||
-          Boolean(summariesObj && (sel in summariesObj || Object.values(summariesObj).some((p) => p?.parentConversationId === sel)));
+        const selChangedItem =
+          changedArr.find((c) => c && c.id === sel) || (summariesObj && summariesObj[sel]) || null;
+        const subagentChanged =
+          changedArr.some((c) => c && c.parentConversationId === sel) ||
+          Boolean(summariesObj && Object.values(summariesObj).some((p) => p?.parentConversationId === sel));
+        const affectsSelected = Boolean(selChangedItem) || removedArr.includes(sel) || subagentChanged;
         if (affectsSelected) {
+          const summaryStepCount = toFiniteNonNegInt(selChangedItem?.stepCount);
+          const curSnap = state.snapshots.get(sel);
+          const summaryUncovered =
+            removedArr.includes(sel) ||
+            subagentChanged ||
+            summaryStepCount === null ||
+            summaryStepCount <= 0 ||
+            Boolean(selChangedItem?.waitingSteps?.length) ||
+            Boolean(selChangedItem?.status && curSnap?.status && selChangedItem.status !== curSnap.status);
+          noteSelectedSnapshotInvalidation(sel, {
+            minTotalSteps: summaryStepCount !== null && summaryStepCount > 0 ? summaryStepCount : 0,
+            uncovered: summaryUncovered,
+          });
           scheduleSelectedSnapshotRefresh();
         }
       }
@@ -462,6 +956,7 @@ export function createTapSessionController({
         stUpper === 'ERROR' ||
         stUpper === 'CANCELED';
 
+      const incomingStepCount = toFiniteNonNegInt(data.stepCount);
       if (isFinished) {
         state.streams.delete(cid);
       } else {
@@ -470,18 +965,32 @@ export function createTapSessionController({
           text: nextText,
           thinkingText: nextThinking,
           status: data.status || '',
-          stepCount: Number.isFinite(Number(data.stepCount)) ? Number(data.stepCount) : null,
+          stepCount: incomingStepCount,
           updatedAt: Date.now(),
         });
       }
       if (cid === state.selectedId) {
         const snap = state.snapshots.get(cid);
-        const stepAdvanced = Number.isFinite(Number(data.stepCount)) && snap && data.stepCount > (snap.steps?.length || 0);
+        const snapTotalSteps = getSnapshotTotalSteps(snap);
+        const snapLastStepIdx = getSnapshotLastStepIdx(snap);
+        const stepCountAdvanced = incomingStepCount !== null && snap && incomingStepCount > snapTotalSteps;
+        const stepIdxAdvanced =
+          Number.isInteger(incomingStepIdx) && snap && snapLastStepIdx >= 0 && incomingStepIdx > snapLastStepIdx;
+        const stepAdvanced = Boolean(stepCountAdvanced || stepIdxAdvanced);
         if (isFinished) syncComposerControls();
         if (gapDetected || isFinished || stepAdvanced) {
+          const demandedSteps = Math.max(
+            incomingStepCount !== null ? incomingStepCount : 0,
+            Number.isInteger(incomingStepIdx) ? incomingStepIdx + 1 : 0
+          );
+          noteSelectedSnapshotInvalidation(cid, {
+            minTotalSteps: demandedSteps,
+            uncovered: Boolean(gapDetected || isFinished),
+          });
           scheduleSelectedSnapshotRefresh({ forceOverview: isFinished });
+          if (!isFinished) scheduleStreamTimelineRender();
         } else {
-          renderDetailTimeline();
+          scheduleStreamTimelineRender();
         }
       }
     }
@@ -498,12 +1007,31 @@ export function createTapSessionController({
       wsClient.dispose();
       wsClient = null;
     }
+    acceptedHeadSerialByCid.clear();
+    clearAllHeadRefreshes();
+    cancelScheduledStreamRender();
+    maxObservedConnGen = 0;
+    activeDesiredCid = '';
     renderWorkspace();
     wsClient = createRemoteWsClient(state.identity, {
+      initialSelectionGeneration: selectionGeneration,
       onStatus: (status, detail) => {
         state.wsStatus = status;
         state.wsDetail = detail || '';
-        if (status !== 'connected') state.wsRttMs = null;
+        if (status !== 'connected') {
+          state.wsRttMs = null;
+          for (const entry of headRefreshByCid.values()) {
+            entry.externalInFlightConnGen = null;
+            entry.externalInFlightSelGen = 0;
+            clearHeadTimer(entry);
+          }
+        } else if (activeDesiredCid && activeDesiredCid === state.selectedId) {
+          const connGen = getCurrentConnectionGeneration();
+          const entry = getHeadRefreshEntry(activeDesiredCid);
+          clearHeadTimer(entry);
+          entry.externalInFlightConnGen = connGen;
+          entry.externalInFlightSelGen = selectionGeneration;
+        }
         if (state.identity) {
           renderTopStatus();
           renderStudioPanels();
@@ -585,17 +1113,69 @@ export function createTapSessionController({
         renderDetailTimeline();
       },
       onEpochReset: () => refreshAllData(),
+      onResyncRequired: (info) => {
+        if (activeDesiredCid && activeDesiredCid === state.selectedId && (info?.source === 'welcome' || info?.source === 'deltas')) {
+          const entry = getHeadRefreshEntry(activeDesiredCid);
+          const connGen = Number.isInteger(info?.connectionGeneration)
+            ? info.connectionGeneration
+            : getCurrentConnectionGeneration();
+          clearHeadTimer(entry);
+          entry.externalInFlightConnGen = connGen;
+          entry.externalInFlightSelGen = selectionGeneration;
+        }
+        refreshAllData();
+      },
       onDelta: handleTapDelta,
-      onSnapshot: (cid, snap) => {
-        applySnapshot(cid, snap);
-        if (state.selectedId === cid) {
+      onSnapshot: (cid, snap, meta) => {
+        const entry = headRefreshByCid.get(cid);
+        const metaConnGen = Number.isInteger(meta?.connectionGeneration)
+          ? meta.connectionGeneration
+          : getCurrentConnectionGeneration();
+        const metaSelGen = Number.isInteger(meta?.selectionGeneration) ? meta.selectionGeneration : selectionGeneration;
+        clearExternalInFlight(cid, { connGen: metaConnGen, selGen: metaSelGen });
+        const applied = applySnapshot(cid, snap, meta);
+        if (applied && state.selectedId === cid) {
           state.snapshotLoading = false;
+          cancelScheduledStreamRender();
           renderDetailTimeline();
           renderStudioPanels();
           syncComposerControls();
         }
+        if (entry && entry.dirty && !isHeadRefreshActive(entry, metaConnGen, metaSelGen)) {
+          maybeRunTrailingHeadRefresh(cid, entry, applied ? snap : null, {
+            connGen: metaConnGen,
+            selGen: metaSelGen,
+          });
+        }
       },
-      onError: () => {},
+      onWatchSyncSettled: (cid, meta, info) => {
+        const entry = headRefreshByCid.get(cid);
+        const metaConnGen = Number.isInteger(meta?.connectionGeneration)
+          ? meta.connectionGeneration
+          : getCurrentConnectionGeneration();
+        const metaSelGen = Number.isInteger(meta?.selectionGeneration) ? meta.selectionGeneration : selectionGeneration;
+        const cleared = clearExternalInFlight(cid, { connGen: metaConnGen, selGen: metaSelGen });
+        if (cleared && entry && entry.dirty && !isHeadRefreshActive(entry, metaConnGen, metaSelGen)) {
+          maybeRunTrailingHeadRefresh(cid, entry, info?.applied ? state.snapshots.get(cid) || null : null, {
+            connGen: metaConnGen,
+            selGen: metaSelGen,
+          });
+        }
+      },
+      onError: () => {
+        if (state.selectedId) {
+          const entry = headRefreshByCid.get(state.selectedId);
+          const connGen = getCurrentConnectionGeneration();
+          if (clearExternalInFlight(state.selectedId, { connGen, selGen: selectionGeneration })) {
+            if (entry && entry.dirty && !isHeadRefreshActive(entry, connGen, selectionGeneration)) {
+              maybeRunTrailingHeadRefresh(state.selectedId, entry, null, {
+                connGen,
+                selGen: selectionGeneration,
+              });
+            }
+          }
+        }
+      },
     });
   }
 

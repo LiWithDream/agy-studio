@@ -517,7 +517,7 @@ export function inspectZombieStandingCron(cid, payload, paths, state, opts = {})
   const isArchived = isConversationArchivedPbtxt(safeCid, paths);
   if (!hasRetired && !isArchived) return { active: false };
 
-  if (isChildConversation(safeCid, payload, opts)) {
+  if (opts.isChildKnown !== false && isChildConversation(safeCid, payload, opts)) {
     return { active: false, reason: 'child_conversation' };
   }
 
@@ -1121,37 +1121,40 @@ function parseProtoFields(buf) {
   return out;
 }
 
-export function isChildConversation(cid, payload = null, opts = {}) {
+function readConversationDbInfo(cid, payload = null, opts = {}, { includeCompactionGen = false } = {}) {
   const safeCid = getSafeCid(cid);
-  if (!safeCid) return false;
+  if (!safeCid) return { isChild: false, sqlGen: 0 };
   if (payload && typeof payload === 'object') {
-    if (payload.isSubagent === true) return true;
     const rawParent = String(payload.parentConversationId || payload.parent_conversation_id || '').trim();
-    if (rawParent && rawParent !== safeCid) return true;
+    if (payload.isSubagent === true || (rawParent && rawParent !== safeCid)) return { isChild: true, sqlGen: 0 };
   }
-  if (!DatabaseSync) return false;
-  const { conversationsDir } = resolveAnchorPaths(opts);
-  const dbPath = path.join(conversationsDir, `${safeCid}.db`);
-  if (!fs.existsSync(dbPath)) return false;
+  const DatabaseSyncImpl = opts.DatabaseSyncImpl || DatabaseSync;
+  if (!DatabaseSyncImpl) return { isChild: false, sqlGen: 0 };
+  const dbPath = path.join(resolveAnchorPaths(opts).conversationsDir, `${safeCid}.db`);
+  if (!fs.existsSync(dbPath)) return { isChild: false, sqlGen: 0 };
   let db = null;
   try {
-    db = new DatabaseSync(dbPath, { readOnly: true, timeout: 30 });
-    const row = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get();
-    if (!row?.data) return false;
-    const meta = parseProtoFields(row.data);
-    const parentVal = meta.get(5);
-    const rootVal = meta.get(6);
-    const parentId = parentVal instanceof Uint8Array ? Buffer.from(parentVal).toString('utf8').trim() : '';
-    const rootId = rootVal instanceof Uint8Array ? Buffer.from(rootVal).toString('utf8').trim() : '';
-    return Boolean(parentId || (rootId && rootId !== safeCid));
-  } catch {
-    return false;
-  } finally {
+    db = new DatabaseSyncImpl(dbPath, { readOnly: true, timeout: includeCompactionGen ? 40 : 30 });
+    let isChild = false;
     try {
-      db?.close();
+      const row = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get();
+      if (row?.data) {
+        const meta = parseProtoFields(row.data);
+        const [pVal, rVal] = [meta.get(5), meta.get(6)];
+        const parentId = pVal instanceof Uint8Array ? Buffer.from(pVal).toString('utf8').trim() : '';
+        const rootId = rVal instanceof Uint8Array ? Buffer.from(rVal).toString('utf8').trim() : '';
+        isChild = Boolean(parentId || (rootId && rootId !== safeCid));
+      }
     } catch {}
-  }
+    if (isChild || !includeCompactionGen) return { isChild, sqlGen: 0 };
+    let sqlGen = 0;
+    try { sqlGen = Number(db.prepare('SELECT COUNT(*) AS cnt FROM steps WHERE step_type = 23 AND status > 0 AND status <= 3').get()?.cnt || 0); }
+    catch { try { sqlGen = Number(db.prepare('SELECT COUNT(*) AS cnt FROM steps WHERE step_type = 23').get()?.cnt || 0); } catch {} }
+    return { isChild: false, sqlGen };
+  } catch { return { isChild: false, sqlGen: 0 }; }
+  finally { try { db?.close(); } catch {} }
 }
+export function isChildConversation(cid, payload = null, opts = {}) { return readConversationDbInfo(cid, payload, opts).isChild; }
 
 function resolveRootCidForCharter(cid, stateDir) {
   const safeCid = getSafeCid(cid);
@@ -1170,42 +1173,76 @@ function resolveRootCidForCharter(cid, stateDir) {
   return cursor;
 }
 
+function readLatestV4CharterDoc(stateDir, cid, rootCid) {
+  const safeCid = getSafeCid(cid);
+  const safeRoot = getSafeCid(rootCid);
+  const targets = safeCid && safeRoot && safeRoot !== safeCid ? [safeCid, safeRoot] : safeCid ? [safeCid] : safeRoot ? [safeRoot] : [];
+  if (!stateDir || targets.length === 0) return null;
+  const v4Dir = path.join(stateDir, 'lineage-v4');
+  let entries;
+  try { entries = fs.readdirSync(v4Dir, { withFileTypes: true }); } catch { return null; }
+  for (const targetId of targets) {
+    const exact = `${targetId}.json`;
+    const prefix = `${targetId}--`;
+    const names = entries
+      .filter((ent) => ent.isFile() && (ent.name === exact || (ent.name.startsWith(prefix) && ent.name.endsWith('.json'))))
+      .map((ent) => ent.name)
+      .slice(0, 32);
+    if (names.length === 0) continue;
+    const files = names.length === 1
+      ? [{ fp: path.join(v4Dir, names[0]), mtimeMs: 0 }]
+      : names
+          .map((name) => {
+            const fp = path.join(v4Dir, name);
+            return { fp, mtimeMs: fs.statSync(fp, { throwIfNoEntry: false })?.mtimeMs || 0 };
+          })
+          .sort((a, b) => b.mtimeMs - a.mtimeMs || b.fp.localeCompare(a.fp));
+    let best = null;
+    for (const { fp, mtimeMs } of files) {
+      if (best && mtimeMs < best.mtimeMs) break;
+      const doc = readJsonSafe(fp, null);
+      if (!doc || typeof doc !== 'object' || Array.isArray(doc)) continue;
+      if (doc.schema !== undefined && doc.schema !== 4) continue;
+      const docCid = getSafeCid(doc.cid);
+      if (docCid && docCid !== targetId) continue;
+      const rev = Number(doc.revision || 0);
+      if (rev <= 0) continue;
+      const stamp = Number(doc.updatedAtMs) || 0;
+      if (!best || mtimeMs > best.mtimeMs || (mtimeMs === best.mtimeMs && (rev > best.rev || stamp > best.stamp))) {
+        best = { doc, mtimeMs, rev, stamp };
+      }
+    }
+    if (best) return best.doc;
+  }
+  return null;
+}
+
 function buildIncrementalCharterSyncMessage(charter) {
   const rev = Number(charter.revision) || 0;
   const dismissed = new Set(Array.isArray(charter.dismissedIds) ? charter.dismissedIds : []);
   const cleanLine = (raw, maxLen = 160) =>
-    redactSensitiveText(String(raw || ''))
-      .replace(/[\x00-\x1F\x7F]+/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, maxLen);
+    redactSensitiveText(String(raw || '')).replace(/[\x00-\x1F\x7F]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, maxLen);
 
   const lines = [`[AGY Studio Live Lineage Charter Update · rev ${rev}]`];
-  if (charter.lastUserEditSummary) {
-    lines.push(`Recent Edit: ${cleanLine(charter.lastUserEditSummary, 180)}`);
-  }
+  if (charter.lastUserEditSummary) lines.push(`Recent Edit: ${cleanLine(charter.lastUserEditSummary, 180)}`);
   const ds = charter.derivedSummary && typeof charter.derivedSummary === 'object' ? charter.derivedSummary : null;
   const goal = cleanLine(charter.userGoalOverride || ds?.goal || charter.rootUserGoal || '', 260);
   if (goal) lines.push(`Goal: ${goal}`);
-  if (charter.phaseOverride) {
-    lines.push(`Phase: ${cleanLine(charter.phaseOverride, 40)}`);
-  }
+  if (charter.phaseOverride) lines.push(`Phase: ${cleanLine(charter.phaseOverride, 40)}`);
 
   const msGlyph = { done: '✓', active: '▶', pending: '○' };
   const storedList = Array.isArray(charter.milestones) ? charter.milestones : [];
   const storedById = new Map();
   const userCustomMs = [];
   for (const m of storedList) {
-    if (!m || !m.id || dismissed.has(m.id)) continue;
+    if (!m?.id || dismissed.has(m.id)) continue;
     storedById.set(m.id, m);
     if (m.source === 'user') userCustomMs.push(m);
   }
-  const baseMs =
-    Array.isArray(ds?.milestones) && ds.milestones.length > 0 ? ds.milestones : storedList;
-  const msItems = [];
-  const seenMsIds = new Set();
+  const baseMs = Array.isArray(ds?.milestones) && ds.milestones.length > 0 ? ds.milestones : storedList;
+  const [msItems, seenMsIds] = [[], new Set()];
   for (const m of baseMs) {
-    if (!m || !m.id || dismissed.has(m.id) || seenMsIds.has(m.id) || !m.text) continue;
+    if (!m?.id || dismissed.has(m.id) || seenMsIds.has(m.id) || !m.text) continue;
     seenMsIds.add(m.id);
     const override = storedById.get(m.id);
     msItems.push(override ? { ...m, status: override.status || m.status } : m);
@@ -1218,84 +1255,49 @@ function buildIncrementalCharterSyncMessage(charter) {
   const recentMs = msItems.slice(-12);
   if (recentMs.length > 0) {
     lines.push('Execution Path:');
-    for (const m of recentMs) {
-      const stagePrefix = m.stage ? `[${cleanLine(m.stage, 16)}] ` : '';
-      lines.push(`- [${msGlyph[m.status] || '○'}] ${stagePrefix}${cleanLine(m.text, 120)}`);
-    }
+    for (const m of recentMs) lines.push(`- [${msGlyph[m.status] || '○'}] ${m.stage ? `[${cleanLine(m.stage, 16)}] ` : ''}${cleanLine(m.text, 120)}`);
   }
 
-  const guardItems = [];
-  const seenGuard = new Set();
-  const pushGuard = (id, text, altId = '') => {
+  const pushUnique = (list, seen, id, text, altId = '') => {
     const clean = cleanLine(text, 160);
     if (!id || !clean || dismissed.has(id) || (altId && dismissed.has(altId))) return;
     const key = clean.toLowerCase();
-    if (seenGuard.has(key)) return;
-    seenGuard.add(key);
-    guardItems.push(clean);
+    if (seen.has(key)) return;
+    seen.add(key);
+    list.push(clean);
   };
-  for (const g of Array.isArray(charter.userGuardrails) ? charter.userGuardrails : []) {
-    pushGuard(g?.id, g?.rule);
-  }
+  const [guardItems, seenGuard] = [[], new Set()];
+  for (const g of Array.isArray(charter.userGuardrails) ? charter.userGuardrails : []) pushUnique(guardItems, seenGuard, g?.id, g?.rule);
   const guardrailIds = ds?.guardrailIds && typeof ds.guardrailIds === 'object' ? ds.guardrailIds : null;
   if (Array.isArray(ds?.guardrails)) {
     for (const raw of ds.guardrails) {
       const clean = cleanLine(raw, 140);
       if (!clean) continue;
-      const stableId =
-        guardrailIds?.[clean] ||
-        guardrailIds?.[raw] ||
-        `${CHARTER_ID_PREFIXES.distilledGuardrail}${sha1Short(clean)}`;
-      const legacyInvId = `${CHARTER_ID_PREFIXES.legacyInvariant}${sha1Short(raw)}`;
-      pushGuard(stableId, clean, legacyInvId);
+      pushUnique(guardItems, seenGuard, guardrailIds?.[clean] || guardrailIds?.[raw] || `${CHARTER_ID_PREFIXES.distilledGuardrail}${sha1Short(clean)}`, clean, `${CHARTER_ID_PREFIXES.legacyInvariant}${sha1Short(raw)}`);
     }
   } else {
     for (const inv of Array.isArray(ds?.activeInvariants) ? ds.activeInvariants : []) {
       const clean = cleanLine(inv, 160);
-      if (!clean) continue;
-      pushGuard(`${CHARTER_ID_PREFIXES.legacyInvariant}${sha1Short(inv)}`, clean);
+      if (clean) pushUnique(guardItems, seenGuard, `${CHARTER_ID_PREFIXES.legacyInvariant}${sha1Short(inv)}`, clean);
     }
-    for (const g of Array.isArray(charter.guardrails) ? charter.guardrails : []) {
-      pushGuard(`${CHARTER_ID_PREFIXES.autoGuardrail}${g?.hopCid}#${g?.stepIdx}`, g?.rule);
-    }
+    for (const g of Array.isArray(charter.guardrails) ? charter.guardrails : []) pushUnique(guardItems, seenGuard, `${CHARTER_ID_PREFIXES.autoGuardrail}${g?.hopCid}#${g?.stepIdx}`, g?.rule);
   }
   if (guardItems.length > 0) {
     lines.push('Active Guardrails:');
     for (const rule of guardItems.slice(0, 8)) lines.push(`- ${rule}`);
   }
 
-  const tombItems = [];
-  const seenTomb = new Set();
-  const pushTomb = (id, text) => {
-    const clean = cleanLine(text, 160);
-    if (!id || !clean || dismissed.has(id)) return;
-    const key = clean.toLowerCase();
-    if (seenTomb.has(key)) return;
-    seenTomb.add(key);
-    tombItems.push(clean);
-  };
-  for (const t of Array.isArray(charter.userTombstones) ? charter.userTombstones : []) {
-    pushTomb(t?.id, t?.text);
-  }
+  const [tombItems, seenTomb] = [[], new Set()];
+  for (const t of Array.isArray(charter.userTombstones) ? charter.userTombstones : []) pushUnique(tombItems, seenTomb, t?.id, t?.text);
   const tombstoneIds = ds?.tombstoneIds && typeof ds.tombstoneIds === 'object' ? ds.tombstoneIds : null;
   const dsTombstones = Array.isArray(ds?.tombstones) ? ds.tombstones : [];
   for (const raw of dsTombstones) {
     const clean = cleanLine(raw, 140);
-    if (!clean) continue;
-    const stableId =
-      tombstoneIds?.[clean] ||
-      tombstoneIds?.[raw] ||
-      `${CHARTER_ID_PREFIXES.distilledTombstone}${sha1Short(clean)}`;
-    pushTomb(stableId, clean);
+    if (clean) pushUnique(tombItems, seenTomb, tombstoneIds?.[clean] || tombstoneIds?.[raw] || `${CHARTER_ID_PREFIXES.distilledTombstone}${sha1Short(clean)}`, clean);
   }
   if (dsTombstones.length === 0) {
     for (const d of Array.isArray(charter.decisions) ? charter.decisions : []) {
-      if (d?.supersededBy) {
-        pushTomb(
-          `${CHARTER_ID_PREFIXES.supersededDecision}${d.hopCid}#${d.stepIdx}`,
-          `${d.userVerdict} (superseded by ${d.supersededBy})`
-        );
-      }
+      if (d?.supersededBy) pushUnique(tombItems, seenTomb, `${CHARTER_ID_PREFIXES.supersededDecision}${d.hopCid}#${d.stepIdx}`, `${d.userVerdict} (superseded by ${d.supersededBy})`);
     }
   }
   if (tombItems.length > 0) {
@@ -1303,6 +1305,7 @@ function buildIncrementalCharterSyncMessage(charter) {
     for (const tomb of tombItems.slice(0, 6)) lines.push(`- ${tomb}`);
   }
 
+  if (lines.length <= 1) return '';
   lines.push('Follow these user-updated charter rules and execution order over any earlier conflicting context.');
   const msg = lines.join('\n');
   return msg.length > 1800 ? `${msg.slice(0, 1797)}...` : msg;
@@ -1321,21 +1324,18 @@ export function evaluatePreInvocationCharterSync(payload, opts = {}) {
   let dirty = false;
 
   const rootCid = resolveRootCidForCharter(cid, paths.stateDir);
-  if (rootCid) {
-    const charterFile = path.join(paths.stateDir, 'lineage-charter', `${rootCid}.json`);
-    const charter = readJsonSafe(charterFile, null);
-    const rev = Number(charter?.revision || 0);
-    if (charter && typeof charter === 'object' && rev > 0 && Number(state.injectedCharterRevision || 0) < rev) {
-      const msg = buildIncrementalCharterSyncMessage(charter);
-      if (msg) {
-        state.injectedCharterRevision = rev;
-        dirty = true;
-        injectSteps.push({ systemMessage: { systemMessage: msg } });
-      }
+  const charter = readLatestV4CharterDoc(paths.stateDir, cid, rootCid);
+  const rev = Number(charter?.revision || 0);
+  if (charter && rev > 0 && Number(state.injectedCharterRevision || 0) < rev) {
+    const msg = buildIncrementalCharterSyncMessage(charter);
+    if (msg) {
+      state.injectedCharterRevision = rev;
+      dirty = true;
+      injectSteps.push({ systemMessage: { systemMessage: msg } });
     }
   }
 
-  const zombie = inspectZombieStandingCron(cid, payload, paths, state, opts);
+  const zombie = inspectZombieStandingCron(cid, payload, paths, state, { ...opts, isChildKnown: false });
   if (zombie.stateDirty) dirty = true;
   if (zombie.active && zombie.mode === 'retired_deny' && !zombie.killedInCurrentTick) {
     injectSteps.push({ systemMessage: { systemMessage: buildZombieCronPreInvocationDirective(zombie) } });
@@ -1378,7 +1378,8 @@ export function evaluateStopBoundary(payload, opts = {}) {
 
   const cid = getSafeCid(payload?.conversationId);
   if (!cid) return {};
-  if (isChildConversation(cid, payload, opts)) return {};
+  const { isChild, sqlGen } = readConversationDbInfo(cid, payload, opts, { includeCompactionGen: true });
+  if (isChild) return {};
 
   const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid, paths.anchorsDataDir);
 
@@ -1407,7 +1408,6 @@ export function evaluateStopBoundary(payload, opts = {}) {
 
   // 2. Queue compaction generation `G >= 3` zero-model-token inline user notice for PreInvocation delivery
   //    (StopHookResult schema only permits `{}` or `{ decision: "continue", reason }`)
-  const sqlGen = readCompactionGenerationCount(cid, opts);
   const compactionGen = Math.max(sqlGen, Number(state.transcriptCheckpoints) || 0);
   const zh = isZhUiConfigured(paths, opts);
   if (compactionGen >= 3 && (Number(state.lastNudgedCompactionGen) || 0) < compactionGen) {
@@ -1419,7 +1419,7 @@ export function evaluateStopBoundary(payload, opts = {}) {
   }
 
   // 3. Queue zombie standing cron zero-token user notices (`retired_deny` if unkilled, `archived_soft` once per tick)
-  const zombie = inspectZombieStandingCron(cid, payload, paths, state, opts);
+  const zombie = inspectZombieStandingCron(cid, payload, paths, state, { ...opts, isChildKnown: false });
   if (zombie.active && !zombie.killedInCurrentTick) {
     if (zombie.mode === 'retired_deny') {
       const warn = zh

@@ -165,12 +165,6 @@
   background-color: color-mix(in srgb, var(--agy-auto-accent) 13%, var(--agy-pill-bg)) !important;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--agy-auto-accent) 36%, var(--agy-pill-border)) !important;
 }
-#agy-autonomy-pill#agy-autonomy-pill[data-tone="review"][data-reviewer-model="carbon"] {
-  --agy-auto-accent: #B87D2F;
-}
-:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-pill#agy-autonomy-pill[data-tone="review"][data-reviewer-model="carbon"] {
-  --agy-auto-accent: #E0AB58;
-}
 #agy-autonomy-pill#agy-autonomy-pill[data-tone="review"][data-reviewer-model="codex"] {
   --agy-auto-accent: #6D28D9;
 }
@@ -407,10 +401,6 @@
   background-color: #2A1D17 !important;
   box-shadow: 0 1px 2px rgba(24, 20, 16, 0.16) !important;
 }
-#agy-autonomy-pill#agy-autonomy-pill[data-reviewing="1"][data-reviewer-model="carbon"] {
-  --agy-auto-accent: #B87D2F;
-  background-color: #242220 !important;
-}
 #agy-autonomy-pill#agy-autonomy-pill[data-reviewing="1"][data-reviewer-model="codex"] {
   --agy-auto-accent: #8B5CF6;
   background-color: #191836 !important;
@@ -418,9 +408,6 @@
 :is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-pill#agy-autonomy-pill[data-reviewing="1"] {
   background-color: #1B120E !important;
   box-shadow: none !important;
-}
-:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-pill#agy-autonomy-pill[data-reviewing="1"][data-reviewer-model="carbon"] {
-  background-color: #161619 !important;
 }
 :is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-pill#agy-autonomy-pill[data-reviewing="1"][data-reviewer-model="codex"] {
   background-color: #121127 !important;
@@ -437,9 +424,6 @@
 }
 #agy-autonomy-pill[data-reviewing="1"] .agy-auto-ico {
   color: #FFB496 !important;
-}
-#agy-autonomy-pill[data-reviewing="1"][data-reviewer-model="carbon"] .agy-auto-ico {
-  color: #F3C677 !important;
 }
 #agy-autonomy-pill[data-reviewing="1"][data-reviewer-model="codex"] .agy-auto-ico {
   color: #C4B5FD !important;
@@ -533,12 +517,6 @@ html[data-agy-motion="off"] #agy-autonomy-menu .agy-am-handed-chev {
   color: var(--foreground, #F0EFEA);
 }
 
-#agy-autonomy-menu#agy-autonomy-menu[data-reviewer-model="carbon"] {
-  --agy-am-rev: #B87D2F;
-}
-:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-menu#agy-autonomy-menu[data-reviewer-model="carbon"] {
-  --agy-am-rev: #E0AB58;
-}
 #agy-autonomy-menu#agy-autonomy-menu[data-reviewer-model="codex"] {
   --agy-am-rev: #6D28D9;
 }

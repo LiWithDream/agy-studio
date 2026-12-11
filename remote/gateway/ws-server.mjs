@@ -52,6 +52,7 @@ export function createWsServer({
   maxWriteBufferBytes = DEFAULT_MAX_WRITE_BUFFER_BYTES,
   maxFrameBytes = MAX_FRAME_BYTES,
   maxRingSize = MAX_RING_SIZE,
+  maxWelcomeBufferSize = MAX_WELCOME_BUFFER_SIZE,
   maxWritesPerMinute = DEFAULT_MAX_WRITES_PER_MINUTE,
   maxConcurrentWrites = DEFAULT_MAX_CONCURRENT_WRITES,
   idempotencyTtlMs = DEFAULT_IDEMPOTENCY_TTL_MS,
@@ -94,8 +95,11 @@ export function createWsServer({
       }
     }
     if (client.bufferingWelcome) {
-      if (client.welcomeBuffer.length < MAX_WELCOME_BUFFER_SIZE) {
+      if (client.welcomeBuffer.length < maxWelcomeBufferSize) {
         client.welcomeBuffer.push(outFrame);
+      } else {
+        client.welcomeBufferOverflow = true;
+        client.welcomeBufferDropped = (client.welcomeBufferDropped || 0) + 1;
       }
       return;
     }
@@ -292,6 +296,8 @@ export function createWsServer({
       const seq0 = seq;
       client.bufferingWelcome = true;
       client.welcomeBuffer = [];
+      client.welcomeBufferOverflow = false;
+      client.welcomeBufferDropped = 0;
       authenticatedClients.add(client);
       activateTapIfNeeded();
       const items = ring.filter((it) => it.seq > lastSeq && it.seq <= seq0);
@@ -306,16 +312,39 @@ export function createWsServer({
       if (client.closed) {
         client.bufferingWelcome = false;
         client.welcomeBuffer = [];
+        client.welcomeBufferOverflow = false;
+        client.welcomeBufferDropped = 0;
         return;
       }
-      client.sendJson({ type: 'deltas', epoch, seq: seq0, items, ...(health ? { health } : {}) });
+      const overflowed = Boolean(client.welcomeBufferOverflow);
+      const droppedFrames = Number(client.welcomeBufferDropped || 0);
+      if (overflowed) {
+        audit?.append('ws_welcome_buffer_overflow', {
+          deviceId: client.device?.deviceId,
+          clientKey: client.clientKey,
+          phase: 'deltas',
+          droppedFrames,
+        });
+      }
+      client.sendJson({
+        type: 'deltas',
+        epoch,
+        seq: seq0,
+        items,
+        ...(health ? { health } : {}),
+        ...(overflowed ? { overflow: true, resyncRequired: true, droppedFrames } : {}),
+      });
       const buffered = client.welcomeBuffer;
       client.bufferingWelcome = false;
       client.welcomeBuffer = [];
-      for (const frame of buffered) {
-        if (client.closed) break;
-        if (frame.kind === 'stream' || (typeof frame.seq === 'number' && frame.seq > seq0)) {
-          client.sendJson(frame);
+      client.welcomeBufferOverflow = false;
+      client.welcomeBufferDropped = 0;
+      if (!overflowed) {
+        for (const frame of buffered) {
+          if (client.closed) break;
+          if (frame.kind === 'stream' || (typeof frame.seq === 'number' && frame.seq > seq0)) {
+            client.sendJson(frame);
+          }
         }
       }
       return;
@@ -325,6 +354,8 @@ export function createWsServer({
     const seq0 = seq;
     client.bufferingWelcome = true;
     client.welcomeBuffer = [];
+    client.welcomeBufferOverflow = false;
+    client.welcomeBufferDropped = 0;
     authenticatedClients.add(client);
     activateTapIfNeeded();
 
@@ -336,6 +367,8 @@ export function createWsServer({
     if (client.closed) {
       client.bufferingWelcome = false;
       client.welcomeBuffer = [];
+      client.welcomeBufferOverflow = false;
+      client.welcomeBufferDropped = 0;
       return;
     }
 
@@ -359,6 +392,17 @@ export function createWsServer({
       seedWatcherConvoSigs(client.watcherConvoSigs, conversations);
     }
 
+    const overflowed = Boolean(client.welcomeBufferOverflow);
+    const droppedFrames = Number(client.welcomeBufferDropped || 0);
+    if (overflowed) {
+      audit?.append('ws_welcome_buffer_overflow', {
+        deviceId: client.device?.deviceId,
+        clientKey: client.clientKey,
+        phase: 'welcome',
+        droppedFrames,
+      });
+    }
+
     client.sendJson({
       type: 'welcome',
       epoch,
@@ -369,15 +413,20 @@ export function createWsServer({
       conversations,
       ...(Array.isArray(listPayload?.projects) && listPayload.projects.length > 0 ? { projects: listPayload.projects } : {}),
       ...(listPayload?.projectSortMode ? { projectSortMode: listPayload.projectSortMode } : {}),
+      ...(overflowed ? { overflow: true, resyncRequired: true, droppedFrames } : {}),
     });
 
     const buffered = client.welcomeBuffer;
     client.bufferingWelcome = false;
     client.welcomeBuffer = [];
-    for (const frame of buffered) {
-      if (client.closed) break;
-      if (frame.kind === 'stream' || (typeof frame.seq === 'number' && frame.seq > seq0)) {
-        client.sendJson(frame);
+    client.welcomeBufferOverflow = false;
+    client.welcomeBufferDropped = 0;
+    if (!overflowed) {
+      for (const frame of buffered) {
+        if (client.closed) break;
+        if (frame.kind === 'stream' || (typeof frame.seq === 'number' && frame.seq > seq0)) {
+          client.sendJson(frame);
+        }
       }
     }
   }
@@ -398,6 +447,8 @@ export function createWsServer({
       authenticated: false,
       bufferingWelcome: false,
       welcomeBuffer: [],
+      welcomeBufferOverflow: false,
+      welcomeBufferDropped: 0,
       lastRxAt: now(),
       awaitingPong: false,
       missedPongs: 0,
@@ -492,6 +543,8 @@ export function createWsServer({
       clearTimeout(helloTimer);
       client.bufferingWelcome = false;
       client.welcomeBuffer = [];
+      client.welcomeBufferOverflow = false;
+      client.welcomeBufferDropped = 0;
       allConnections.delete(client);
       if (client.authenticated) {
         authenticatedClients.delete(client);

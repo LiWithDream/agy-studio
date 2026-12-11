@@ -18,6 +18,7 @@ import {
   writeAtomicUtf8,
 } from '../../core/daemon/env.mjs';
 import { parseProtoFieldsLast as parseProtoMap, readUtf8 } from './lib/proto-wire.mjs';
+import { resolveCanonicalRpcAction } from '../shared/rpc-contract.mjs';
 import {
   classifyQuietBoundary,
   readCompletedCheckpointWatermark,
@@ -643,18 +644,18 @@ export function verifyLiveScheduleStepDecoder(
 }
 
 export async function handleAutoCompactRpc(action, payload = {}, opts = {}) {
-  switch (action) {
-    case 'getAutoCompactStatus':
+  switch (resolveCanonicalRpcAction(action)) {
+    case 'compact.status.get':
       return getAutoCompactStatus(payload, opts);
-    case 'claimAutoCompactRequest':
+    case 'compact.request.claim':
       return claimAutoCompactRequest(payload, opts);
-    case 'commitAutoCompactRequest':
+    case 'compact.request.commit':
       return commitAutoCompactRequest(payload, opts);
-    case 'releaseAutoCompactRequest':
+    case 'compact.request.release':
       return releaseAutoCompactRequest(payload, opts);
-    case 'dismissAutoCompactRequest':
+    case 'compact.request.dismiss':
       return dismissAutoCompactRequest(payload, opts);
-    case 'syncAutoCompactPlugin':
+    case 'compact.plugin.sync':
       return syncAutoCompactPlugin(payload, opts);
     default:
       return { ok: false, error: 'unknown_auto_compact_action' };

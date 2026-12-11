@@ -154,12 +154,77 @@ function resolveLineageRootFromStore(lineage, cid) {
   return { rootCid, edgeMeta };
 }
 
+function readLatestLineageV4Doc(stateDir, cid, rootCid) {
+  const safeCid = getSafeCid(cid);
+  const safeRoot = getSafeCid(rootCid);
+  const targets =
+    safeCid && safeRoot && safeRoot !== safeCid
+      ? [safeCid, safeRoot]
+      : safeCid
+        ? [safeCid]
+        : safeRoot
+          ? [safeRoot]
+          : [];
+  if (!stateDir || targets.length === 0) return null;
+  const v4Dir = path.join(stateDir, 'lineage-v4');
+  let entries;
+  try {
+    entries = fs.readdirSync(v4Dir, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  for (const targetId of targets) {
+    const exact = `${targetId}.json`;
+    const prefix = `${targetId}--`;
+    const names = entries
+      .filter((ent) => ent.isFile() && (ent.name === exact || (ent.name.startsWith(prefix) && ent.name.endsWith('.json'))))
+      .map((ent) => ent.name)
+      .slice(0, 32);
+    if (names.length === 0) continue;
+    const files =
+      names.length === 1
+        ? [{ fp: path.join(v4Dir, names[0]), mtimeMs: 0 }]
+        : names
+            .map((name) => {
+              const fp = path.join(v4Dir, name);
+              return { fp, mtimeMs: fs.statSync(fp, { throwIfNoEntry: false })?.mtimeMs || 0 };
+            })
+            .sort((a, b) => b.mtimeMs - a.mtimeMs || b.fp.localeCompare(a.fp));
+    let best = null;
+    for (const { fp, mtimeMs } of files) {
+      if (best && mtimeMs < best.mtimeMs) break;
+      const doc = readJsonSafe(fp, null);
+      if (!doc || typeof doc !== 'object' || Array.isArray(doc)) continue;
+      if (doc.schema !== undefined && doc.schema !== 4) continue;
+      const docCid = getSafeCid(doc.cid);
+      if (docCid && docCid !== targetId) continue;
+      const stamp = Number(doc.updatedAtMs) || 0;
+      const rev = Number(doc.revision) || 0;
+      const ver = Number(doc.version) || 0;
+      if (
+        !best ||
+        mtimeMs > best.mtimeMs ||
+        (mtimeMs === best.mtimeMs && (stamp > best.stamp || (stamp === best.stamp && (rev > best.rev || ver > best.ver))))
+      ) {
+        best = { doc, mtimeMs, stamp, rev, ver };
+      }
+    }
+    if (best) return best.doc;
+  }
+  return null;
+}
+
 export function detectDiscussPendingMarker(stateDir, cid, conv) {
   const lineage = stateDir ? readJsonSafe(path.join(stateDir, 'handoff-lineage.json'), null) : null;
   const { rootCid, edgeMeta } = resolveLineageRootFromStore(lineage, cid);
-  const charter = rootCid && stateDir ? readJsonSafe(path.join(stateDir, 'lineage-charter', `${rootCid}.json`), null) : null;
-  if (edgeMeta?.phase === 'DISCUSS_PENDING' || charter?.phaseOverride === 'DISCUSS_PENDING' || charter?.phase === 'DISCUSS_PENDING') {
-    const rev = charter?.revision ?? edgeMeta?.ts ?? 1;
+  const v4Doc = stateDir ? readLatestLineageV4Doc(stateDir, cid, rootCid) : null;
+  const isDiscussPending =
+    edgeMeta?.phase === 'DISCUSS_PENDING' ||
+    v4Doc?.phaseOverride === 'DISCUSS_PENDING' ||
+    v4Doc?.phase === 'DISCUSS_PENDING' ||
+    v4Doc?.cachedStatusPreview?.summary?.phase === 'DISCUSS_PENDING';
+  if (isDiscussPending) {
+    const rev = v4Doc?.revision ?? v4Doc?.version ?? edgeMeta?.ts ?? 1;
     return { hash: sha1Short(`discuss:charter:${rootCid}:${rev}`), reason: 'DISCUSS_PENDING marker in Lineage Charter awaiting confirmation' };
   }
   const latestPlan = conv.lastPlanFile || conv.planFiles?.[conv.planFiles.length - 1] || '';

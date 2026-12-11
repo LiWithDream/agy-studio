@@ -35,6 +35,7 @@ import {
   normalizeRealPath,
   parseWorktreeListPorcelainZ,
   removeRepoWorktreeCore,
+  withFileLockAsync,
 } from '../shared/git-paths.mjs';
 
 export const CONV_WORKTREES_DIR = path.join(STATE_DIR, 'conv-worktrees');
@@ -58,6 +59,129 @@ const worktreeAheadCache = new Map();
 
 function getPinsFilePath(convWtDir = CONV_WORKTREES_DIR) {
   return path.join(convWtDir, PINS_FILE_NAME);
+}
+
+function normalizePathBestEffort(p) {
+  const raw = String(p || '').trim();
+  if (!raw) return '';
+  const resolved = path.resolve(raw);
+  const realpathNative = fs.realpathSync.native || fs.realpathSync;
+  const ci = process.platform === 'darwin' || process.platform === 'win32';
+  try {
+    const real = realpathNative(resolved);
+    return ci ? real.toLowerCase() : real;
+  } catch {}
+  const suffix = [];
+  let cur = resolved;
+  while (cur && cur !== path.dirname(cur)) {
+    try {
+      const realBase = realpathNative(cur);
+      const joined = suffix.length ? path.join(realBase, ...suffix.reverse()) : realBase;
+      return ci ? joined.toLowerCase() : joined;
+    } catch {}
+    suffix.push(path.basename(cur));
+    cur = path.dirname(cur);
+  }
+  return normalizeRealPath(resolved);
+}
+
+function buildTargetNormSet(paths) {
+  const list = Array.isArray(paths) ? paths : [paths];
+  const norms = new Set();
+  for (const item of list) {
+    const raw = String(item || '').trim();
+    if (!raw) continue;
+    const n1 = normalizeRealPath(raw);
+    const n2 = normalizePathBestEffort(raw);
+    if (n1) norms.add(n1);
+    if (n2) norms.add(n2);
+  }
+  return norms;
+}
+
+function matchesTargetNormSet(candidatePath, targetNorms) {
+  const raw = String(candidatePath || '').trim();
+  if (!raw || targetNorms.size === 0) return false;
+  return targetNorms.has(normalizeRealPath(raw)) || targetNorms.has(normalizePathBestEffort(raw));
+}
+
+export async function pruneWorktreeBindingsAsync(
+  removedPaths,
+  { convWtDir = CONV_WORKTREES_DIR, fsImpl = fs } = {}
+) {
+  const targetNorms = buildTargetNormSet(removedPaths);
+  if (!convWtDir || targetNorms.size === 0) {
+    return { ok: true, prunedPins: 0, prunedBindings: 0 };
+  }
+  try {
+    if (!fsImpl.existsSync(convWtDir)) {
+      return { ok: true, prunedPins: 0, prunedBindings: 0 };
+    }
+  } catch {
+    return { ok: true, prunedPins: 0, prunedBindings: 0 };
+  }
+
+  let prunedPins = 0;
+  let prunedBindings = 0;
+  const readJson = (filePath) => {
+    if (!fsImpl || fsImpl === fs) return readJsonOrFallback(filePath, null);
+    try {
+      return fsImpl.existsSync(filePath) ? JSON.parse(String(fsImpl.readFileSync(filePath, 'utf8') || '')) : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const pinsFile = getPinsFilePath(convWtDir);
+  let hasPinsFile = false;
+  try {
+    hasPinsFile = Boolean(fsImpl.existsSync(pinsFile));
+  } catch {}
+  if (hasPinsFile) {
+    try {
+      await withFileLockAsync(
+        pinsFile,
+        async () => {
+          const pinsDoc = readJson(pinsFile);
+          if (!pinsDoc || typeof pinsDoc.pins !== 'object' || !pinsDoc.pins) return;
+          let changed = false;
+          const nextPins = { ...pinsDoc.pins };
+          for (const [cidKey, pin] of Object.entries(nextPins)) {
+            if (pin && pin.worktreePath && matchesTargetNormSet(pin.worktreePath, targetNorms)) {
+              delete nextPins[cidKey];
+              changed = true;
+              prunedPins += 1;
+            }
+          }
+          if (changed) {
+            writeAtomicUtf8(pinsFile, `${JSON.stringify({ schema: 1, pins: nextPins }, null, 2)}\n`);
+          }
+        },
+        { maxWaitMs: 1500, staleMs: 5000, busyError: 'pins_file_locked' }
+      );
+    } catch {}
+  }
+
+  try {
+    const dirEntries = fsImpl.readdirSync(convWtDir, { withFileTypes: true });
+    for (const ent of dirEntries) {
+      const name = typeof ent === 'string' ? ent : ent?.name;
+      if (!name || !name.endsWith('.json') || name === PINS_FILE_NAME) continue;
+      if (typeof ent === 'object' && typeof ent.isFile === 'function' && !ent.isFile()) continue;
+      const cid = name.slice(0, -'.json'.length);
+      if (!SAFE_CID_RE.test(cid)) continue;
+      const filePath = path.join(convWtDir, name);
+      const data = readJson(filePath);
+      if (data && typeof data === 'object' && typeof data.worktreePath === 'string' && matchesTargetNormSet(data.worktreePath, targetNorms)) {
+        try {
+          fsImpl.rmSync(filePath, { force: true });
+          prunedBindings += 1;
+        } catch {}
+      }
+    }
+  } catch {}
+
+  return { ok: true, prunedPins, prunedBindings };
 }
 
 export function extractNativeProjectFolderUris(record) {
@@ -433,13 +557,19 @@ export async function setConversationWorktreeBindingAsync(
   }
 
   const pinsFile = getPinsFilePath(convWtDir);
-  const existingDoc = readJsonOrFallback(pinsFile, null);
-  const pins = existingDoc && typeof existingDoc.pins === 'object' && existingDoc.pins ? { ...existingDoc.pins } : {};
-
   const rawTarget = String(worktreePath || '').trim();
   if (!rawTarget) {
-    delete pins[cleanCid];
-    writeAtomicUtf8(pinsFile, `${JSON.stringify({ schema: 1, pins }, null, 2)}\n`);
+    const locked = await withFileLockAsync(
+      pinsFile,
+      async () => {
+        const existingDoc = readJsonOrFallback(pinsFile, null);
+        const pins = existingDoc && typeof existingDoc.pins === 'object' && existingDoc.pins ? { ...existingDoc.pins } : {};
+        delete pins[cleanCid];
+        writeAtomicUtf8(pinsFile, `${JSON.stringify({ schema: 1, pins }, null, 2)}\n`);
+      },
+      { maxWaitMs: 1500, staleMs: 5000, busyError: 'pins_file_locked' }
+    );
+    if (!locked.ok) return { ok: false, error: locked.error || 'pins_file_locked' };
     return { ok: true, cid: cleanCid, mode: 'auto', worktreePath: '' };
   }
 
@@ -451,13 +581,23 @@ export async function setConversationWorktreeBindingAsync(
   }
 
   const resolvedBranch = matched.branch || (matched.detached ? 'HEAD' : '');
-  pins[cleanCid] = {
-    worktreePath: matched.realPath,
-    branch: resolvedBranch,
-    repoRoot: listRes.mainDirPath || getRealPathPreserveCase(absDir),
-    updatedAt: Date.now(),
-  };
-  writeAtomicUtf8(pinsFile, `${JSON.stringify({ schema: 1, pins }, null, 2)}\n`);
+  const repoRoot = listRes.mainDirPath || getRealPathPreserveCase(absDir);
+  const locked = await withFileLockAsync(
+    pinsFile,
+    async () => {
+      const existingDoc = readJsonOrFallback(pinsFile, null);
+      const pins = existingDoc && typeof existingDoc.pins === 'object' && existingDoc.pins ? { ...existingDoc.pins } : {};
+      pins[cleanCid] = {
+        worktreePath: matched.realPath,
+        branch: resolvedBranch,
+        repoRoot,
+        updatedAt: Date.now(),
+      };
+      writeAtomicUtf8(pinsFile, `${JSON.stringify({ schema: 1, pins }, null, 2)}\n`);
+    },
+    { maxWaitMs: 1500, staleMs: 5000, busyError: 'pins_file_locked' }
+  );
+  if (!locked.ok) return { ok: false, error: locked.error || 'pins_file_locked' };
   return {
     ok: true,
     cid: cleanCid,
@@ -547,24 +687,8 @@ export async function removeRepoWorktreeAsync(
   });
   if (!removed.ok) return removed;
 
-  // Clean up any manual pins pointing to the removed worktree
-  try {
-    const pinsFile = getPinsFilePath(convWtDir);
-    const pinsDoc = readJsonOrFallback(pinsFile, null);
-    if (pinsDoc && typeof pinsDoc.pins === 'object' && pinsDoc.pins) {
-      let changed = false;
-      const nextPins = { ...pinsDoc.pins };
-      for (const [cidKey, pin] of Object.entries(nextPins)) {
-        if (pin && pin.worktreePath && normalizeRealPath(pin.worktreePath) === normalizeRealPath(removed.removedPath)) {
-          delete nextPins[cidKey];
-          changed = true;
-        }
-      }
-      if (changed) {
-        writeAtomicUtf8(pinsFile, `${JSON.stringify({ schema: 1, pins: nextPins }, null, 2)}\n`);
-      }
-    }
-  } catch {}
+  // Clean up any manual pins and hook bindings pointing to the removed worktree
+  await pruneWorktreeBindingsAsync([removed.removedPath, worktreePath], { convWtDir });
 
   invalidateWorktreeListCache(mainReal);
   invalidateOverviewGitCache(removed.removedPath);

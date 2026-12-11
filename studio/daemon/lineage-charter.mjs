@@ -542,10 +542,15 @@ export function scanTailHandoffSignals(transcriptPath) {
             if (!tc || !EDIT_AND_PATH_TOOLS.has(tc.name)) continue;
             const args = tc.args && typeof tc.args === 'object' ? tc.args : {};
             const p = args.Path || args.TargetFile || args.path || args.Cwd || args.cwd || '';
-            if (typeof p === 'string' && path.isAbsolute(p)) result.observedPaths.push(p);
-            else if (tc.name === 'run_command') {
-              const cdMatch = String(args.CommandLine || args.command || '').match(/(?:^|\s)cd\s+["']?(\/[^"'\s;&|]+)/);
-              if (cdMatch?.[1]) result.observedPaths.push(cdMatch[1]);
+            if (typeof p === 'string' && (path.isAbsolute(p) || /^[A-Za-z]:[\\/]/.test(p))) {
+              result.observedPaths.push(p);
+            } else if (tc.name === 'run_command') {
+              const cmdStr = String(args.CommandLine || args.command || '');
+              const cdMatch = cmdStr.match(
+                /(?:^|[\s;&|])cd(?:\s+\/[dD])?\s+(?:"((?:\/|[A-Za-z]:[\\/])[^"\r\n;]+)"|'((?:\/|[A-Za-z]:[\\/])[^'\r\n;]+)'|((?:\/|[A-Za-z]:[\\/])[^"'\s;&|\r\n]+))/
+              );
+              const cdPath = (cdMatch?.[1] || cdMatch?.[2] || cdMatch?.[3] || '').trim();
+              if (cdPath) result.observedPaths.push(cdPath);
             }
           }
         }
@@ -948,6 +953,20 @@ function buildLineageCharterInternal(
 
 export function syncAndBuildLineageCharter(cidRaw, paths, options = {}) {
   return buildLineageCharterInternal(cidRaw, paths, options).res;
+}
+
+export async function syncAndBuildLineageCharterSerialized(cidRaw, paths, options = {}) {
+  const cid = getSafeCid(cidRaw);
+  const gitRoots = options.gitRoots || null;
+  const opts = options.opts || {};
+  if (!cid || !paths?.stateDir || options.persist === false) {
+    return syncAndBuildLineageCharter(cidRaw, paths, options);
+  }
+  const storage = resolveCharterStorageContext(cid, paths, { gitRoots, worktreePath: opts.worktreePath || '' });
+  if (!storage?.charterFile) {
+    return syncAndBuildLineageCharter(cidRaw, paths, options);
+  }
+  return runSerializedCharterOp(storage.charterFile, () => syncAndBuildLineageCharter(cidRaw, paths, options));
 }
 
 export function buildCharterViewModel(cidRaw, paths, { gitRoots = null, currentTitle = '', opts = {} } = {}) {

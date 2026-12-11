@@ -57,7 +57,7 @@ function extractStandaloneProtoDecoder(relPath) {
 }
 
 test('Track A: host version helpers, 2-probe tripwire confirmation, baseline auto-clear & user_override', async () => {
-  assert.equal(contractsMod.VERIFIED_HOST_BASELINES.latestVerifiedVersion, '2.36.0');
+  assert.equal(contractsMod.VERIFIED_HOST_BASELINES.latestVerifiedVersion, '2.39.0');
   assert.equal(contractsMod.compareHostVersions('2.36.0', '2.36.0'), 0);
   assert.equal(contractsMod.compareHostVersions('2.37.0', '2.36.0'), 1);
   assert.equal(contractsMod.compareHostVersions('2.36.1', '2.36.0'), 1);

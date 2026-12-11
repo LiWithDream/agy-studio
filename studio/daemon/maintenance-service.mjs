@@ -12,7 +12,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  ANTIGRAVITY_BRAIN_DIR, HOME, NATIVE_PROJECTS_DIR, STATE_DIR, readJsonOrFallback, writeAtomicUtf8,
+  ANTIGRAVITY_BRAIN_DIR, HOME, NATIVE_PROJECTS_DIR, PROJECTS_REGISTRY_FILE, STATE_DIR, readJsonOrFallback, writeAtomicUtf8,
 } from '../../core/daemon/env.mjs';
 import { execGitAsync } from '../../core/daemon/git-exec.mjs';
 import { resolveLocalProjectDir } from '../../core/daemon/projects.mjs';
@@ -20,7 +20,7 @@ import { resolveCanonicalRpcAction } from '../shared/rpc-contract.mjs';
 import { readConversationListFromDisk } from '../../core/daemon/remote/disk-fallback.mjs';
 import {
   CONV_WORKTREES_DIR, SAFE_CID_RE, extractNativeProjectFolderUris,
-  invalidateWorktreeListCache, loadConversationWorktreeMap, normalizeRealPath,
+  invalidateWorktreeListCache, loadConversationWorktreeMap, normalizeRealPath, pruneWorktreeBindingsAsync,
 } from '../../core/daemon/worktrees.mjs';
 import { listRepoWorktreesPorcelainAsync, removeRepoWorktreeCore } from '../../core/shared/git-paths.mjs';
 import { transcriptPaths } from '../../core/shared/transcript.mjs';
@@ -29,17 +29,17 @@ import { readAuthorizedProjectCatalog } from './inbox-git-scan.mjs';
 import { deriveLearnProjectKey, loadLearnProjectState } from './learn-pack-service.mjs';
 import {
   adaptRawRotFindings, appendArchiveReceipt, buildProtectedBranchSet, chatFingerprint, clearArchiveReceipts,
-  computeRuleHealthCacheSig, countUnreleasedChangelogBullets, extractSnapshotOrphans, extractSnapshotRuleHealth,
-  extractSnapshotStaleChats, getCachedRuleHealth, getLatestUndoReceipt, indexConversationsByCid,
-  isArchivedConversation, isPinnedOrStarredConversation, isRunningConversation, loadArchiveReceipts,
+  computeMaintenanceCatalogSig, computeRuleHealthCacheSig, countUnreleasedChangelogBullets, extractSnapshotOrphans, extractSnapshotRuleHealth,
+  extractSnapshotStaleChats, getCachedMaintenanceCatalog, getCachedRuleHealth, getLatestUndoReceipt, indexConversationsByCid,
+  invalidateMaintenanceCatalogCache, isArchivedConversation, isPinnedOrStarredConversation, isRunningConversation, loadArchiveReceipts,
   loadMaintenanceDismissals, mergeRuleHealthIntoLearnRadar, normalizeRuleRotFindings, parsePorcelainIgnoredStatus,
   parseTimestampMs, removeIdsFromArchiveReceipts, resolveCanonicalRepoRoot, saveMaintenanceDismissal,
-  setCachedRuleHealth, toLegacyRotFindings, worktreeFingerprint,
+  setCachedMaintenanceCatalog, setCachedRuleHealth, toLegacyRotFindings, worktreeFingerprint,
 } from './maintenance-hygiene.mjs';
 import { isSubagentConversationFromDb } from './opus-gate-service.mjs';
 import { sanitizeInline } from './receipt-transcript.mjs';
 
-export { invalidateRuleHealthCache, parsePorcelainIgnoredStatus, resolveCanonicalRepoRoot } from './maintenance-hygiene.mjs';
+export { invalidateMaintenanceCatalogCache, invalidateRuleHealthCache, parsePorcelainIgnoredStatus, resolveCanonicalRepoRoot } from './maintenance-hygiene.mjs';
 
 export const SCHEMA_VERSION = 2;
 export const DAILY_CADENCE_MS = 24 * 60 * 60 * 1000;
@@ -77,6 +77,7 @@ function setCadenceCacheEntry(stateDir, entry) {
 }
 
 export function invalidateMaintenanceSchedule(stateDir = '') {
+  invalidateMaintenanceCatalogCache();
   if (!stateDir) {
     cadenceCache.clear();
     return;
@@ -198,6 +199,16 @@ function canonicalizeCatalog(baseCatalog, paths, fsImpl = fs) {
 }
 
 function resolveCatalog(paths, opts = {}, fsImpl = fs) {
+  const useCache = fsImpl === fs;
+  let cacheKey = '';
+  let cacheSig = '';
+  if (useCache) {
+    const registryFile = paths.isCustomStateDir ? path.join(paths.stateDir, 'projects-registry.json') : PROJECTS_REGISTRY_FILE;
+    cacheKey = `${paths.isCustomStateDir ? 'custom' : 'default'}|${paths.stateDir}|${paths.nativeProjectsDir}|${Array.isArray(opts.authorizedDirs) ? opts.authorizedDirs.join(',') : '*'}`;
+    cacheSig = computeMaintenanceCatalogSig({ registryFile, nativeProjectsDir: paths.nativeProjectsDir, authorizedDirs: Array.isArray(opts.authorizedDirs) ? opts.authorizedDirs : null });
+    const cached = getCachedMaintenanceCatalog(cacheKey, cacheSig);
+    if (cached) return cached;
+  }
   let baseCatalog = null;
   if (Array.isArray(opts.authorizedDirs)) {
     baseCatalog = readAuthorizedProjectCatalog({ authorizedDirs: opts.authorizedDirs, nativeProjectsDir: paths.nativeProjectsDir });
@@ -226,7 +237,9 @@ function resolveCatalog(paths, opts = {}, fsImpl = fs) {
     } catch {}
     baseCatalog = readAuthorizedProjectCatalog({ authorizedDirs: dirs, nativeProjectsDir: paths.nativeProjectsDir });
   }
-  return canonicalizeCatalog(baseCatalog, paths, fsImpl);
+  const result = canonicalizeCatalog(baseCatalog, paths, fsImpl);
+  if (useCache) setCachedMaintenanceCatalog(cacheKey, cacheSig, result);
+  return result;
 }
 
 function isChildOrSubagentConversation(cid, conv, paths, opts = {}) {
@@ -1414,7 +1427,9 @@ export async function removeOrphanWorktree(payload = {}, opts = {}) {
   }
 
   invalidateWorktreeListCache(effectiveRepo);
+  invalidateMaintenanceCatalogCache();
   const removedPath = removed.removedPath || entryRealPath;
+  await pruneWorktreeBindingsAsync([removedPath, entryRealPath, rawWorktreePath], { convWtDir: paths.convWtDir, fsImpl });
   const removedNorm = normalizeRealPath(removedPath);
   const snapshot = readJsonWithFs(paths.snapshotFile, null, fsImpl);
   if (snapshot && Array.isArray(snapshot.orphanWorktrees)) {

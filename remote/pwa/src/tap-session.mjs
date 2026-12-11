@@ -825,7 +825,7 @@ export function createTapSessionController({
       wsClient.refreshList(state.includeSubagents).then(applyConvoListResult).catch(() => {}),
     ];
     refreshStudioOverview(state.selectedId);
-    refreshDecisionInbox({ force: Boolean(manual) });
+    refreshDecisionInbox();
     refreshModels(state.selectedId);
     if (state.selectedId) {
       jobs.push(
@@ -879,7 +879,7 @@ export function createTapSessionController({
         nowMs - lastBgInboxRefreshAt >= 45000
       ) {
         lastBgInboxRefreshAt = nowMs;
-        refreshDecisionInbox({ force: false });
+        refreshDecisionInbox();
       } else {
         renderDecisionInbox();
       }
@@ -1090,7 +1090,7 @@ export function createTapSessionController({
           wsClient.refreshList(state.includeSubagents).then(applyConvoListResult).catch(() => {});
         }
         refreshStudioOverview(state.selectedId);
-        refreshDecisionInbox({ force: false });
+        refreshDecisionInbox();
         refreshModels(state.selectedId);
         syncNativeWatcherBinding({
           wsClient,

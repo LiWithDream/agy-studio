@@ -58,43 +58,17 @@ const SYMBOLS = Object.freeze({
   vert: '|', Vert: '‖',
 });
 
-const LIMIT_OPS = new Set([
-  'sum', 'prod', 'coprod', 'bigcup', 'bigcap', 'bigoplus', 'bigotimes',
-  'bigvee', 'bigwedge', 'bigsqcup', 'lim', 'limsup', 'liminf', 'sup', 'inf',
-  'max', 'min', 'det', 'Pr', 'gcd', 'argmin', 'argmax',
-]);
+const LIMIT_OPS = new Set('sum prod coprod bigcup bigcap bigoplus bigotimes bigvee bigwedge bigsqcup lim limsup liminf sup inf max min det Pr gcd argmin argmax'.split(' '));
+const BIG_NON_LIMIT_OPS = new Set('int iint iiint iiiint oint idotsint'.split(' '));
+const NAMED_FUNCS = new Set('sin cos tan sec csc cot sinh cosh tanh coth arcsin arccos arctan arcsec arccsc arccot log ln lg exp arg deg dim hom ker mod bmod lim limsup liminf sup inf max min det gcd lcm Pr argmin argmax rank tr sgn var cov'.split(' '));
 
-const BIG_NON_LIMIT_OPS = new Set(['int', 'iint', 'iiint', 'iiiint', 'oint', 'idotsint']);
-
-const NAMED_FUNCS = new Set([
-  'sin', 'cos', 'tan', 'sec', 'csc', 'cot', 'sinh', 'cosh', 'tanh', 'coth',
-  'arcsin', 'arccos', 'arctan', 'arcsec', 'arccsc', 'arccot',
-  'log', 'ln', 'lg', 'exp', 'arg', 'deg', 'dim', 'hom', 'ker',
-  'mod', 'bmod', 'lim', 'limsup', 'liminf', 'sup', 'inf', 'max', 'min',
-  'det', 'gcd', 'lcm', 'Pr', 'argmin', 'argmax', 'rank', 'tr', 'sgn', 'var', 'cov',
-]);
-
+// [char, over(1)/under(0), stretch(1)/fixed(0)]
 const ACCENTS = Object.freeze({
-  hat: { ch: '^', over: true },
-  widehat: { ch: '^', over: true, stretch: true },
-  tilde: { ch: '~', over: true },
-  widetilde: { ch: '~', over: true, stretch: true },
-  bar: { ch: '¯', over: true, stretch: true },
-  overline: { ch: '―', over: true, stretch: true },
-  vec: { ch: '→', over: true, stretch: true },
-  dot: { ch: '˙', over: true },
-  ddot: { ch: '¨', over: true },
-  dddot: { ch: '⃛', over: true },
-  acute: { ch: '´', over: true },
-  grave: { ch: '`', over: true },
-  breve: { ch: '˘', over: true },
-  check: { ch: 'ˇ', over: true },
-  underline: { ch: '_', over: false, stretch: true },
-  overbrace: { ch: '⏞', over: true, stretch: true },
-  underbrace: { ch: '⏟', over: false, stretch: true },
-  overleftarrow: { ch: '←', over: true, stretch: true },
-  overrightarrow: { ch: '→', over: true, stretch: true },
-  overleftrightarrow: { ch: '↔', over: true, stretch: true },
+  hat: ['^', 1, 0], widehat: ['^', 1, 1], tilde: ['~', 1, 0], widetilde: ['~', 1, 1],
+  bar: ['¯', 1, 1], overline: ['―', 1, 1], vec: ['→', 1, 1], dot: ['˙', 1, 0],
+  ddot: ['¨', 1, 0], dddot: ['⃛', 1, 0], acute: ['´', 1, 0], grave: ['`', 1, 0],
+  breve: ['˘', 1, 0], check: ['ˇ', 1, 0], underline: ['_', 0, 1], overbrace: ['⏞', 1, 1],
+  underbrace: ['⏟', 0, 1], overleftarrow: ['←', 1, 1], overrightarrow: ['→', 1, 1], overleftrightarrow: ['↔', 1, 1],
 });
 
 const SPACING_CMD = Object.freeze({
@@ -112,12 +86,11 @@ const SPACING_CMD = Object.freeze({
   thickspace: '\u2005',
 });
 
-const SIZE_DELIM_MAP = Object.freeze({
-  big: '1.2em', bigl: '1.2em', bigr: '1.2em', bigm: '1.2em',
-  Big: '1.6em', Bigl: '1.6em', Bigr: '1.6em', Bigm: '1.6em',
-  bigg: '2.1em', biggl: '2.1em', biggr: '2.1em', biggm: '2.1em',
-  Bigg: '2.6em', Biggl: '2.6em', Biggr: '2.6em', Biggm: '2.6em',
-});
+const SIZE_DELIM_BASE = Object.assign(Object.create(null), { big: '1.2em', Big: '1.6em', bigg: '2.1em', Bigg: '2.6em' });
+const resolveSizeDelim = (cmd) => {
+  const key = cmd.replace(/[lrm]$/, '');
+  return Object.hasOwn(SIZE_DELIM_BASE, key) ? SIZE_DELIM_BASE[key] : '';
+};
 
 const FONT_CMDS = Object.freeze({
   mathbb: 'bb',
@@ -134,10 +107,11 @@ const FONT_CMDS = Object.freeze({
   operatorname: 'rm',
 });
 
+const CAL_EX = { B: 'ℬ', E: 'ℰ', F: 'ℱ', H: 'ℋ', I: 'ℐ', L: 'ℒ', M: 'ℳ', R: 'ℛ', e: 'ℯ', g: 'ℊ', o: 'ℴ' };
 const EXCEPTIONS = {
   bb: { C: 'ℂ', H: 'ℍ', N: 'ℕ', P: 'ℙ', Q: 'ℚ', R: 'ℝ', Z: 'ℤ' },
-  cal: { B: 'ℬ', E: 'ℰ', F: 'ℱ', H: 'ℋ', I: 'ℐ', L: 'ℒ', M: 'ℳ', R: 'ℛ', e: 'ℯ', g: 'ℊ', o: 'ℴ' },
-  scr: { B: 'ℬ', E: 'ℰ', F: 'ℱ', H: 'ℋ', I: 'ℐ', L: 'ℒ', M: 'ℳ', R: 'ℛ', e: 'ℯ', g: 'ℊ', o: 'ℴ' },
+  cal: CAL_EX,
+  scr: CAL_EX,
   frak: { C: 'ℭ', H: 'ℌ', I: 'ℑ', R: 'ℜ', Z: 'ℨ' },
   it: { h: 'ℎ' },
 };
@@ -434,6 +408,58 @@ function createParser(src, tokens) {
     return m('mrow', null, ...parts);
   }
 
+  function renderTextCommand(txt, depth) {
+    if (!txt.includes('$')) return m('mtext', null, txt);
+    if (depth >= MAX_DEPTH) throw new Error('depth_limit');
+    const parts = [];
+    let plain = '';
+    const flushPlain = () => {
+      if (plain) {
+        parts.push(m('mtext', null, plain));
+        plain = '';
+      }
+    };
+    let i = 0;
+    while (i < txt.length) {
+      if (txt[i] === '\\' && txt[i + 1] === '$') {
+        plain += '$';
+        i += 2;
+        continue;
+      }
+      if (txt[i] === '$') {
+        let closeIdx = -1;
+        let braceDepth = 0;
+        for (let j = i + 1; j < txt.length; j += 1) {
+          if (txt[j] === '\\' && j + 1 < txt.length) {
+            j += 1;
+            continue;
+          }
+          if (txt[j] === '{') braceDepth += 1;
+          else if (txt[j] === '}' && braceDepth > 0) braceDepth -= 1;
+          else if (txt[j] === '$' && braceDepth === 0) {
+            closeIdx = j;
+            break;
+          }
+        }
+        if (closeIdx > i + 1) {
+          flushPlain();
+          const innerSrc = txt.slice(i + 1, closeIdx);
+          if (innerSrc.trim()) {
+            const subNodes = createParser(innerSrc, tokenizeLatex(innerSrc)).parseRoot(depth + 1);
+            parts.push(...subNodes);
+          }
+          i = closeIdx + 1;
+          continue;
+        }
+      }
+      plain += txt[i];
+      i += 1;
+    }
+    flushPlain();
+    if (parts.length === 0) return m('mtext', null, '');
+    return parts.length === 1 ? parts[0] : m('mrow', null, ...parts);
+  }
+
   function parseCoreAtom(depth, font = null) {
     if (depth >= MAX_DEPTH) throw new Error('depth_limit');
     const tok = peek();
@@ -529,10 +555,10 @@ function createParser(src, tokens) {
         return m('mrow', null, ...children);
       }
 
-      if (cmd in SIZE_DELIM_MAP) {
+      const sizeDelim = resolveSizeDelim(cmd);
+      if (sizeDelim) {
         const dTok = next();
-        const sz = SIZE_DELIM_MAP[cmd];
-        return buildAtomFromDelimToken(dTok, { stretchy: 'false', minsize: sz, maxsize: sz });
+        return buildAtomFromDelimToken(dTok, { stretchy: 'false', minsize: sizeDelim, maxsize: sizeDelim });
       }
 
       if (cmd === 'begin') {
@@ -542,7 +568,7 @@ function createParser(src, tokens) {
 
       if (cmd === 'text' || cmd === 'textrm' || cmd === 'textbf' || cmd === 'textit' || cmd === 'texttt' || cmd === 'mbox' || cmd === 'hbox') {
         const txt = readRawBraceGroup();
-        return m('mtext', null, txt);
+        return renderTextCommand(txt, depth + 1);
       }
 
       if (cmd === 'operatorname') {
@@ -600,11 +626,10 @@ function createParser(src, tokens) {
       }
 
       if (cmd in ACCENTS) {
-        const spec = ACCENTS[cmd];
+        const [ch, over, stretch] = ACCENTS[cmd];
         const body = parseArgNode(depth + 1, font);
-        const accAttrs = spec.stretch ? { stretchy: 'true' } : { accent: 'true' };
-        const accMo = m('mo', accAttrs, spec.ch);
-        return spec.over ? m('mover', { accent: 'true' }, body, accMo) : m('munder', null, body, accMo);
+        const accMo = m('mo', stretch ? { stretchy: 'true' } : { accent: 'true' }, ch);
+        return over ? m('mover', { accent: 'true' }, body, accMo) : m('munder', null, body, accMo);
       }
 
       if (LIMIT_OPS.has(cmd)) {

@@ -137,6 +137,7 @@ export function createInitialAppState() {
     approvingByCid: new Map(),
     actionError: '',
     actionNotice: '',
+    swUpdateAvailable: false,
     newChatOpen: false,
     newChatBusy: false,
     newChatProjectId: '',

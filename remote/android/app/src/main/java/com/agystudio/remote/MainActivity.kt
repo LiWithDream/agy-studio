@@ -889,14 +889,18 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
                     return
                 }
                 webView.evaluateJavascript(
-                    "(function(){ return (typeof window.__agyNativeBack === 'function' && window.__agyNativeBack()) ? '1' : '0'; })()"
+                    "(function(){ if (typeof window.__agyNativeBack !== 'function') return '0'; return window.__agyNativeBack() ? '1' : '2'; })()"
                 ) { raw ->
-                    val handled = raw == "\"1\"" || raw == "1" || raw == "true"
-                    if (!handled) {
-                        if (webView.canGoBack()) {
-                            webView.goBack()
-                        } else {
-                            handleExitConfirmation()
+                    val token = raw?.trim()?.trim('"') ?: "0"
+                    when (token) {
+                        "1", "true" -> Unit // Handled by SPA overlay/modal/view navigation
+                        "2" -> handleExitConfirmation() // At SPA root: avoid stale WebView history/OAuth back-traps
+                        else -> {
+                            if (webView.canGoBack()) {
+                                webView.goBack()
+                            } else {
+                                handleExitConfirmation()
+                            }
                         }
                     }
                 }
@@ -1414,10 +1418,30 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
                     if (cookies.isNotBlank()) setRequestProperty("Cookie", cookies)
                 }
                 val code = conn.responseCode
+                val ct = conn.contentType.orEmpty().lowercase()
+                val isAuthExpired =
+                    code in setOf(301, 302, 303, 307, 308) ||
+                        ((code == 401 || code == 403) && ct.contains("text/html"))
+                if (isAuthExpired) {
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        Toast.makeText(this, "登录态已过期，正在跳转重新验证…", Toast.LENGTH_LONG).show()
+                        val base = ServerPrefs.getServerUrl(this).trim().removeSuffix("/")
+                        if (base.isNotEmpty()) {
+                            authRedirectActive = true
+                            webReady = false
+                            webView.loadUrl("$base/?reauth=${System.currentTimeMillis()}")
+                        } else {
+                            loadCurrentServer(clearCache = false)
+                        }
+                    }
+                    return@execute
+                }
                 if (code !in 200..299) {
                     throw IllegalStateException("HTTP $code")
                 }
                 val resolvedMime = conn.contentType?.substringBefore(';')?.trim()?.takeIf { it.isNotBlank() } ?: effectiveMime
+                var savedName = safeName
                 val savedUri: Uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     val values = ContentValues().apply {
                         put(MediaStore.Downloads.DISPLAY_NAME, safeName)
@@ -1440,17 +1464,23 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
                     }
                 } else {
                     val dlDir = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: cacheDir, "AGYRemote").apply { mkdirs() }
-                    val outFile = File(dlDir, safeName)
-                    FileOutputStream(outFile).use { out ->
-                        conn.inputStream.use { inp -> inp.copyTo(out, 16 * 1024) }
+                    val outFile = resolveUniqueDownloadFile(dlDir, safeName)
+                    savedName = outFile.name
+                    try {
+                        FileOutputStream(outFile).use { out ->
+                            conn.inputStream.use { inp -> inp.copyTo(out, 16 * 1024) }
+                        }
+                    } catch (e: Exception) {
+                        runCatching { outFile.delete() }
+                        throw e
                     }
                     FileProvider.getUriForFile(this, "${packageName}.fileprovider", outFile)
                 }
 
                 runOnUiThread {
-                    Toast.makeText(this, "已下载至 Download/AGYRemote/$safeName", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "已下载至 Download/AGYRemote/$savedName", Toast.LENGTH_LONG).show()
                 }
-                postDownloadCompleteNotification(safeName, savedUri, resolvedMime)
+                postDownloadCompleteNotification(savedName, savedUri, resolvedMime)
             } catch (e: Exception) {
                 runOnUiThread {
                     Toast.makeText(this, "下载失败: ${e.message ?: "网络异常"}", Toast.LENGTH_LONG).show()
@@ -1460,6 +1490,20 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
             }
         }
         return true
+    }
+
+    private fun resolveUniqueDownloadFile(dir: File, fileName: String): File {
+        val dot = fileName.lastIndexOf('.')
+        val hasExt = dot > 0 && dot < fileName.length - 1
+        val base = if (hasExt) fileName.substring(0, dot) else fileName
+        val ext = if (hasExt) fileName.substring(dot) else ""
+        var candidate = File(dir, fileName)
+        var idx = 1
+        while (candidate.exists() && idx <= 999) {
+            candidate = File(dir, "$base ($idx)$ext")
+            idx += 1
+        }
+        return candidate
     }
 
     @SuppressLint("MissingPermission")

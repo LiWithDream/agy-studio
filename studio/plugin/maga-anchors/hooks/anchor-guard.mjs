@@ -516,7 +516,7 @@ export function inspectZombieStandingCron(cid, payload, paths, state, opts = {})
   const isArchived = isConversationArchivedPbtxt(safeCid, paths);
   if (!hasRetired && !isArchived) return { active: false };
 
-  if (isChildConversation(safeCid, payload, opts)) {
+  if (opts.isChildKnown !== false && isChildConversation(safeCid, payload, opts)) {
     return { active: false, reason: 'child_conversation' };
   }
 
@@ -1119,37 +1119,40 @@ function parseProtoFields(buf) {
   return out;
 }
 
-export function isChildConversation(cid, payload = null, opts = {}) {
+function readConversationDbInfo(cid, payload = null, opts = {}, { includeCompactionGen = false } = {}) {
   const safeCid = getSafeCid(cid);
-  if (!safeCid) return false;
+  if (!safeCid) return { isChild: false, sqlGen: 0 };
   if (payload && typeof payload === 'object') {
-    if (payload.isSubagent === true) return true;
     const rawParent = String(payload.parentConversationId || payload.parent_conversation_id || '').trim();
-    if (rawParent && rawParent !== safeCid) return true;
+    if (payload.isSubagent === true || (rawParent && rawParent !== safeCid)) return { isChild: true, sqlGen: 0 };
   }
-  if (!DatabaseSync) return false;
-  const { conversationsDir } = resolveAnchorPaths(opts);
-  const dbPath = path.join(conversationsDir, `${safeCid}.db`);
-  if (!fs.existsSync(dbPath)) return false;
+  const DatabaseSyncImpl = opts.DatabaseSyncImpl || DatabaseSync;
+  if (!DatabaseSyncImpl) return { isChild: false, sqlGen: 0 };
+  const dbPath = path.join(resolveAnchorPaths(opts).conversationsDir, `${safeCid}.db`);
+  if (!fs.existsSync(dbPath)) return { isChild: false, sqlGen: 0 };
   let db = null;
   try {
-    db = new DatabaseSync(dbPath, { readOnly: true, timeout: 30 });
-    const row = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get();
-    if (!row?.data) return false;
-    const meta = parseProtoFields(row.data);
-    const parentVal = meta.get(5);
-    const rootVal = meta.get(6);
-    const parentId = parentVal instanceof Uint8Array ? Buffer.from(parentVal).toString('utf8').trim() : '';
-    const rootId = rootVal instanceof Uint8Array ? Buffer.from(rootVal).toString('utf8').trim() : '';
-    return Boolean(parentId || (rootId && rootId !== safeCid));
-  } catch {
-    return false;
-  } finally {
+    db = new DatabaseSyncImpl(dbPath, { readOnly: true, timeout: includeCompactionGen ? 40 : 30 });
+    let isChild = false;
     try {
-      db?.close();
+      const row = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get();
+      if (row?.data) {
+        const meta = parseProtoFields(row.data);
+        const [pVal, rVal] = [meta.get(5), meta.get(6)];
+        const parentId = pVal instanceof Uint8Array ? Buffer.from(pVal).toString('utf8').trim() : '';
+        const rootId = rVal instanceof Uint8Array ? Buffer.from(rVal).toString('utf8').trim() : '';
+        isChild = Boolean(parentId || (rootId && rootId !== safeCid));
+      }
     } catch {}
-  }
+    if (isChild || !includeCompactionGen) return { isChild, sqlGen: 0 };
+    let sqlGen = 0;
+    try { sqlGen = Number(db.prepare('SELECT COUNT(*) AS cnt FROM steps WHERE step_type = 23 AND status > 0 AND status <= 3').get()?.cnt || 0); }
+    catch { try { sqlGen = Number(db.prepare('SELECT COUNT(*) AS cnt FROM steps WHERE step_type = 23').get()?.cnt || 0); } catch {} }
+    return { isChild: false, sqlGen };
+  } catch { return { isChild: false, sqlGen: 0 }; }
+  finally { try { db?.close(); } catch {} }
 }
+export function isChildConversation(cid, payload = null, opts = {}) { return readConversationDbInfo(cid, payload, opts).isChild; }
 
 function resolveRootCidForCharter(cid, stateDir) {
   const safeCid = getSafeCid(cid);
@@ -1329,7 +1332,7 @@ export function evaluatePreInvocationCharterSync(payload, opts = {}) {
     }
   }
 
-  const zombie = inspectZombieStandingCron(cid, payload, paths, state, opts);
+  const zombie = inspectZombieStandingCron(cid, payload, paths, state, { ...opts, isChildKnown: false });
   if (zombie.stateDirty) dirty = true;
   if (zombie.active && zombie.mode === 'retired_deny' && !zombie.killedInCurrentTick) {
     injectSteps.push({ systemMessage: { systemMessage: buildZombieCronPreInvocationDirective(zombie) } });
@@ -1372,7 +1375,8 @@ export function evaluateStopBoundary(payload, opts = {}) {
 
   const cid = getSafeCid(payload?.conversationId);
   if (!cid) return {};
-  if (isChildConversation(cid, payload, opts)) return {};
+  const { isChild, sqlGen } = readConversationDbInfo(cid, payload, opts, { includeCompactionGen: true });
+  if (isChild) return {};
 
   const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid, paths.anchorsDataDir);
 
@@ -1401,7 +1405,6 @@ export function evaluateStopBoundary(payload, opts = {}) {
 
   // 2. Queue compaction generation `G >= 3` zero-model-token inline user notice for PreInvocation delivery
   //    (StopHookResult schema only permits `{}` or `{ decision: "continue", reason }`)
-  const sqlGen = readCompactionGenerationCount(cid, opts);
   const compactionGen = Math.max(sqlGen, Number(state.transcriptCheckpoints) || 0);
   const zh = isZhUiConfigured(paths, opts);
   if (compactionGen >= 3 && (Number(state.lastNudgedCompactionGen) || 0) < compactionGen) {
@@ -1413,7 +1416,7 @@ export function evaluateStopBoundary(payload, opts = {}) {
   }
 
   // 3. Queue zombie standing cron zero-token user notices (`retired_deny` if unkilled, `archived_soft` once per tick)
-  const zombie = inspectZombieStandingCron(cid, payload, paths, state, opts);
+  const zombie = inspectZombieStandingCron(cid, payload, paths, state, { ...opts, isChildKnown: false });
   if (zombie.active && !zombie.killedInCurrentTick) {
     if (zombie.mode === 'retired_deny') {
       const warn = zh

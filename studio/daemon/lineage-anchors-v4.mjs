@@ -10,12 +10,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { HOME, readJsonOrFallback, writeAtomicUtf8 } from '../../core/daemon/env.mjs';
 import { sha1Short } from '../../core/shared/anchor-paths.mjs';
-import { findGitRootsNoSpawn } from '../../core/shared/git-paths.mjs';
+import { findGitRootsNoSpawn, resolveGitWorktreeRootFromPath } from '../../core/shared/git-paths.mjs';
 import { getSafeCid, parseProtoFields, readUtf8 } from '../../core/shared/proto-wire.mjs';
 import { redactSensitiveText } from '../../core/shared/redact.mjs';
 import { withReadOnlyDb } from '../../core/shared/sqlite.mjs';
 import { parseTranscriptLine, transcriptPaths } from '../../core/shared/transcript.mjs';
-import { resolveGitWorktreeRootFromPath } from './charter-doc-drift.mjs';
 import {
   LINEAGE_V4_DIR_NAME, computeTextTokenSet, normalizeCharterInlineText,
   normalizeWorktreePathForStorage, resolveCharterStorageContext,

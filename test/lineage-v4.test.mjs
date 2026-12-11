@@ -367,12 +367,12 @@ test('Contract 6: fork isolation across sibling forks sharing rootCid', async ()
       env.paths,
       env.opts
     );
-    assert.equal(goalA.ok, true);
+    assert.equal(goalA.ok, false);
+    assert.equal(goalA.error, 'unsupported_charter_op');
 
     const b2 = buildCharterViewModel(forkB, env.paths, { opts: env.opts });
     assert.equal(b2.view.v4Items.length, 1);
     assert.equal(b2.view.v4Items[0].metricOrKey, 'cache_mb');
-    assert.equal(b2.view.effectiveGoal.includes('Fork A overridden goal'), false);
     const pktB = JSON.parse(fs.readFileSync(getReanchorPacketFilePath(forkB, env.stateDir), 'utf8'));
     assert.equal(pktB.items.length, 1);
     assert.equal(pktB.items[0].metricOrKey, 'cache_mb');
@@ -1396,7 +1396,7 @@ test('Regression Live-Hooks & SNR: no learn_pivot promotion, legacy v4:pivot pur
     assert.equal(m1.v4Items.length, 1);
     const idA = m1.v4Items[0].id;
 
-    // Switch same cid to wtA (fresh file): inherits idA, adds idB at step 4 + sets userGoalOverride
+    // Switch same cid to wtA (fresh file): inherits idA, adds idB at step 4; retired setGoal is rejected
     wtSteps.push({ step_index: 4, source: 'MODEL', type: 'PLANNER_RESPONSE', tool_calls: [{ id: 'tc-w2', name: 'anchor_record', args: { kind: 'quant_anchor', statement: 'Lock cache_mb=256', metric_or_key: 'cache_mb', value: '256', evidence_ref: 'turn#3' } }] });
     writeTranscript(env.brainDir, cidWt, wtSteps);
     const a1 = syncAndBuildLineageCharter(cidWt, env.paths, { persist: true, opts: { ...env.opts, worktreePath: git.wtA, now: 2000 } });
@@ -1404,13 +1404,12 @@ test('Regression Live-Hooks & SNR: no learn_pivot promotion, legacy v4:pivot pur
     assert.equal(a1.v4Items.length, 2);
     const idB = a1.v4Items.find((x) => x.id !== idA).id;
     const gSet = await updateLineageCharterSerialized({ cascadeId: cidWt, op: 'setGoal', text: 'Locked goal across worktrees' }, env.paths, { ...env.opts, worktreePath: git.wtA, now: 2500 });
-    assert.equal(gSet.ok, true);
-    assert.equal(gSet.view.userGoalOverride, 'Locked goal across worktrees');
+    assert.equal(gSet.ok, false);
+    assert.equal(gSet.error, 'unsupported_charter_op');
 
-    // Switch same cid to wtB (fresh file): inherits [idA, idB] & userGoalOverride, dismisses idA, resolves idB, adds idC at step 8
+    // Switch same cid to wtB (fresh file): inherits [idA, idB], dismisses idA, resolves idB, adds idC at step 8
     const bInit = buildCharterViewModel(cidWt, env.paths, { opts: { ...env.opts, worktreePath: git.wtB, now: 3000 } });
     assert.equal(bInit.view.v4Items.length, 2);
-    assert.equal(bInit.view.userGoalOverride, 'Locked goal across worktrees');
     assert.equal((await updateLineageCharterSerialized({ cascadeId: cidWt, op: 'dismiss_v4_item', id: idA }, env.paths, { ...env.opts, worktreePath: git.wtB, now: 3100 })).ok, true);
     assert.equal((await updateLineageCharterSerialized({ cascadeId: cidWt, op: 'resolve_v4_item', id: idB }, env.paths, { ...env.opts, worktreePath: git.wtB, now: 3200 })).ok, true);
     wtSteps.push({ step_index: 8, source: 'MODEL', type: 'PLANNER_RESPONSE', tool_calls: [{ id: 'tc-w3', name: 'anchor_record', args: { kind: 'verified_dead_end', statement: 'Avoid mmap on NFS', tried: 'mmap(fd)', why_failed: 'SIGBUS exit 7', evidence_ref: 'cmd#8' } }] });
@@ -1419,10 +1418,9 @@ test('Regression Live-Hooks & SNR: no learn_pivot promotion, legacy v4:pivot pur
     assert.equal(b2.v4Items.length, 1);
     const idC = b2.v4Items[0].id;
 
-    // Switch BACK to main (already exists on disk): merges idC, respects union of dismissedIds/resolvedIds (no resurrection!), max stepIdx=8 & goal
+    // Switch BACK to main (already exists on disk): merges idC, respects union of dismissedIds/resolvedIds (no resurrection!) & max stepIdx=8
     const mBack = buildCharterViewModel(cidWt, env.paths, { opts: { ...env.opts, worktreePath: git.mainRoot, now: 4000 } });
     assert.deepEqual(mBack.view.v4Items.map((x) => x.id), [idC]);
-    assert.equal(mBack.view.userGoalOverride, 'Locked goal across worktrees');
     const mainDisk = JSON.parse(fs.readFileSync(resolveCharterStorageContext(cidWt, env.paths, { worktreePath: git.mainRoot }).charterFile, 'utf8'));
     assert.equal(mainDisk.lastAnchorRecordStepIdx, 8);
     assert.ok(mainDisk.dismissedIds.includes(idA) && mainDisk.resolvedIds.includes(idB));

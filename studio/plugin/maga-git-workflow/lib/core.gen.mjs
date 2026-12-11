@@ -1,4 +1,4 @@
-// @generated from core/shared@87621640481c7d520fdfe04709d3461a07e18a57 DO NOT EDIT
+// @generated from core/shared@1d2b1efbad5abd2659c04122f519b16e984f8107 DO NOT EDIT
 // core/shared/git-paths.mjs
 import { execFile } from "node:child_process";
 import crypto2 from "node:crypto";
@@ -1206,6 +1206,30 @@ function findGitRootsNoSpawn(startDir, opts = {}) {
 function resolveCommonGitDir(dirPath, opts = {}) {
   return findGitRootsNoSpawn(dirPath, { maxDepth: Infinity, ...opts });
 }
+function resolveGitWorktreeRootFromPath(candidatePath) {
+  if (!candidatePath || typeof candidatePath !== "string" || !path2.isAbsolute(candidatePath)) return null;
+  let cur = candidatePath;
+  const realpath = fs2.realpathSync.native || fs2.realpathSync;
+  try {
+    const st = fs2.statSync(cur, { throwIfNoEntry: false });
+    if (!st) {
+      cur = path2.dirname(cur);
+      if (!fs2.existsSync(cur)) return null;
+    } else if (!st.isDirectory()) {
+      cur = path2.dirname(cur);
+    }
+    cur = realpath(cur);
+  } catch {
+    return null;
+  }
+  const roots = findGitRootsNoSpawn(cur, { maxDepth: 24 });
+  if (!roots) return null;
+  return {
+    topLevel: roots.topLevel,
+    mainRoot: roots.mainRoot,
+    isLinkedWorktree: Boolean(roots.topLevel !== roots.mainRoot)
+  };
+}
 function verifyLinkedWorktree(roots, { fsImpl = fs2, platform = process.platform } = {}) {
   if (!roots?.isLinkedWorktree) return false;
   const pathMod = platform === "win32" ? path2.win32 : path2;
@@ -1533,6 +1557,7 @@ export {
   removeRepoWorktreeCore,
   resolveCommonGitDir,
   resolveCommonGitDirAsync,
+  resolveGitWorktreeRootFromPath,
   resolveProjectGates,
   resolveProjectMode,
   resolveRepoPolicyForDir,

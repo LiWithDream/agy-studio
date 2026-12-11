@@ -1274,6 +1274,35 @@ export function resolveCommonGitDir(dirPath, opts = {}) {
   return findGitRootsNoSpawn(dirPath, { maxDepth: Infinity, ...opts });
 }
 
+/**
+ * Resolves `{ topLevel, mainRoot, isLinkedWorktree }` from an absolute file or directory path
+ * (tolerating a not-yet-created leaf file whose parent directory exists).
+ */
+export function resolveGitWorktreeRootFromPath(candidatePath) {
+  if (!candidatePath || typeof candidatePath !== 'string' || !path.isAbsolute(candidatePath)) return null;
+  let cur = candidatePath;
+  const realpath = fs.realpathSync.native || fs.realpathSync;
+  try {
+    const st = fs.statSync(cur, { throwIfNoEntry: false });
+    if (!st) {
+      cur = path.dirname(cur);
+      if (!fs.existsSync(cur)) return null;
+    } else if (!st.isDirectory()) {
+      cur = path.dirname(cur);
+    }
+    cur = realpath(cur);
+  } catch {
+    return null;
+  }
+  const roots = findGitRootsNoSpawn(cur, { maxDepth: 24 });
+  if (!roots) return null;
+  return {
+    topLevel: roots.topLevel,
+    mainRoot: roots.mainRoot,
+    isLinkedWorktree: Boolean(roots.topLevel !== roots.mainRoot),
+  };
+}
+
 /** Verify both worktree links against the actual files on disk. */
 export function verifyLinkedWorktree(roots, { fsImpl = fs, platform = process.platform } = {}) {
   if (!roots?.isLinkedWorktree) return false;

@@ -808,7 +808,7 @@ test('Opus gate P1/P2 regressions: isolated lineage error, bounded 30s meta TTL,
   }
 });
 
-test('Lineage Charter v2: 4-hop root-goal preservation, superseded_by pivots, pre-checkpoint tail recovery, DISCUSS_PENDING PreToolUse gate, Doc-Drift CAS sync, model inheritance & ancestor bar', async () => {
+test('Lineage Charter v2: 4-hop root-goal preservation, superseded_by pivots, pre-checkpoint tail recovery, DISCUSS_PENDING PreToolUse gate, model inheritance & ancestor bar', async () => {
   clearPendingHandoffNonces();
   const { execFileSync } = await import('node:child_process');
   const { JSDOM } = await import('jsdom');
@@ -828,9 +828,6 @@ test('Lineage Charter v2: 4-hop root-goal preservation, superseded_by pivots, pr
   fs.writeFileSync(path.join(repoDir, 'tracked.txt'), 'v1\n', 'utf8');
   execFileSync('git', ['add', 'tracked.txt'], { cwd: repoDir, stdio: 'ignore' });
   execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir, stdio: 'ignore' });
-
-  // Local-only ENV.md (untracked/git-excluded) with stale GBS=64 & SDPA
-  fs.writeFileSync(path.join(repoDir, 'ENV.md'), '# Cluster Env\nGBS=64\nBACKEND=SDPA\n', 'utf8');
 
   const opts = { stateDir, brainDir, conversationsDir };
   const writeHopTranscript = (cid, steps) => {
@@ -919,17 +916,19 @@ test('Lineage Charter v2: 4-hop root-goal preservation, superseded_by pivots, pr
       },
     ]);
 
-    // Check G >= 2 status & Doc-Drift detection on Hop 2
+    // Check G >= 2 status on Hop 2 (cold call returns non-blocking preview; background refresh warms DISCUSS_PENDING)
     fs.mkdirSync(path.join(stateDir, 'anchors-data'), { recursive: true });
     fs.writeFileSync(path.join(stateDir, 'anchors-data', 'hop-2.json'), JSON.stringify({ transcriptCheckpoints: 2 }), 'utf8');
     const stHop2 = getAnchorsStatus({ cascadeId: 'hop-2', repoRoot: repoDir }, opts);
     assert.equal(stHop2.handoffRecommended, true, 'G >= 2 recommends handoff');
-    assert.equal(stHop2.handoffPhase, 'DISCUSS_PENDING', 'Detects pending Wave 1A vs 1B proposal across CHECKPOINT');
     assert.equal(stHop2.handoffLineage.ancestors.length, 2);
     assert.equal(stHop2.handoffLineage.ancestors[0].cid, 'hop-0');
-    assert.ok(stHop2.docDrifts.some((d) => d.relPath === 'ENV.md' && d.key === 'GBS' && d.sessionValue === '128'));
+    assert.deepEqual(stHop2.docDrifts, []);
+    await new Promise((r) => setTimeout(r, 60));
+    const stHop2Warm = getAnchorsStatus({ cascadeId: 'hop-2', repoRoot: repoDir }, opts);
+    assert.equal(stHop2Warm.handoffPhase, 'DISCUSS_PENDING', 'Detects pending Wave 1A vs 1B proposal across CHECKPOINT');
 
-    // Launch Hop 2 -> Hop 3 via wire with archiveParent + retireParentSchedules + syncDocDrift
+    // Launch Hop 2 -> Hop 3 via wire with archiveParent + retireParentSchedules
     const wireCalls = [];
     const hop3Res = await createMilestoneHandoff(
       {
@@ -938,7 +937,6 @@ test('Lineage Charter v2: 4-hop root-goal preservation, superseded_by pivots, pr
         userInitiated: true,
         archiveParent: true,
         retireParentSchedules: true,
-        syncDocDrift: true,
       },
       {
         ...opts,
@@ -969,12 +967,7 @@ test('Lineage Charter v2: 4-hop root-goal preservation, superseded_by pivots, pr
     assert.equal(archiveCall.body.conversationId, 'hop-2');
     assert.equal(archiveCall.body.annotations.archived, true);
 
-    // 2. Doc-Drift patched ENV.md in place (GBS=128 & BACKEND=FA2)!
-    const updatedEnvMd = fs.readFileSync(path.join(repoDir, 'ENV.md'), 'utf8');
-    assert.match(updatedEnvMd, /GBS=128/);
-    assert.match(updatedEnvMd, /BACKEND=FA2/);
-
-    // 3. Hop-0 goal, Hop-0 artifact, superseded_by pivot, guardrail, and pre-CHECKPOINT Wave 1A/1B all preserved in <= 16 KB!
+    // 2. Hop-0 goal, Hop-0 artifact, superseded_by pivot, guardrail, and pre-CHECKPOINT Wave 1A/1B all preserved in <= 16 KB!
     assert.ok(hop3Res.stats.approxKb <= 16, `expected compact charter <= 16 KB, got ${hop3Res.stats.approxKb}`);
     assert.match(hop3Res.handoffPrompt, /HOP0_TRUE_ROOT_GOAL/);
     assert.doesNotMatch(hop3Res.handoffPrompt, /\[sanitized-tag\]/);
@@ -1159,47 +1152,42 @@ test('Live Lineage Charter backend: buildCharterViewModel, updateLineageCharter 
     assert.ok(initial.view.tombstones.some((t) => t.text.includes('GBS=128')));
     assert.ok(initial.view.chainArtifacts.some((a) => a.name === 'spec.md'));
 
-    // Edit goal (with secret redaction), add & toggle milestones, dismiss auto guardrail & add user guardrail/tombstone
-    const fakeTok = ['sk', 'secret1234567890abcdef'].join('-');
-    const r1 = updateLineageCharter({ cascadeId: 'hop-b', op: 'setGoal', text: `New goal with ${fakeTok}` }, paths, opts);
-    assert.equal(r1.ok, true);
-    assert.equal(r1.revision, 1);
-    assert.match(r1.view.effectiveGoal, /\[REDACTED_TOKEN\]/);
-    assert.equal(r1.summary.hasUserEdits, true);
+    // Dead v1-v3 CRUD ops are retired and rejected cleanly
+    for (const deadPatch of [
+      { op: 'setGoal', text: 'Retired goal op' },
+      { op: 'addMilestone', text: 'Retired milestone op' },
+      { op: 'toggleMilestone', id: 'ms:1' },
+      { op: 'removeMilestone', id: 'ms:1' },
+      { op: 'addGuardrail', text: 'Retired guardrail op' },
+      { op: 'addTombstone', text: 'Retired tombstone op' },
+      { op: 'removeTarget', id: 'ptgt:1' },
+      { op: 'dismissTarget', id: 'ptgt:1' },
+      { op: 'setPhase', phase: 'DISCUSS_PENDING' },
+    ]) {
+      const deadRes = updateLineageCharter({ cascadeId: 'hop-b', ...deadPatch }, paths, opts);
+      assert.equal(deadRes.ok, false, `dead op ${deadPatch.op} must be rejected`);
+      assert.equal(deadRes.error, 'unsupported_charter_op');
+    }
 
-    const r2 = updateLineageCharter({ cascadeId: 'hop-b', op: 'addMilestone', text: 'Ship Wave 1 UI' }, paths, opts);
-    assert.equal(r2.revision, 2);
-    const addedMs = r2.view.milestones.find((m) => m.text === 'Ship Wave 1 UI');
-    assert.equal(addedMs.status, 'pending');
-
-    const r3 = updateLineageCharter({ cascadeId: 'hop-b', op: 'toggleMilestone', id: addedMs.id }, paths, opts);
-    assert.equal(r3.view.milestones.find((m) => m.id === addedMs.id).status, 'active');
-    const r4 = updateLineageCharter({ cascadeId: 'hop-b', op: 'toggleMilestone', id: addedMs.id }, paths, opts);
-    assert.equal(r4.view.milestones.find((m) => m.id === addedMs.id).status, 'done');
-
-    const autoGrd = r4.view.guardrails.find((g) => g.source === 'auto');
+    // Legacy read-only dismiss still suppresses auto guardrail across re-sync without writing schema-1 mirror
+    const autoGrd = initial.view.guardrails.find((g) => g.source === 'auto');
     const r5 = updateLineageCharter({ cascadeId: 'hop-b', op: 'removeGuardrail', id: autoGrd.id }, paths, opts);
+    assert.equal(r5.ok, true);
+    assert.equal(r5.revision, 1);
     assert.equal(r5.view.guardrails.some((g) => g.id === autoGrd.id), false);
+    assert.equal(fs.existsSync(path.join(stateDir, 'lineage-charter', 'hop-a.json')), false, 'must not write schema-1 mirror');
 
-    updateLineageCharter({ cascadeId: 'hop-b', op: 'addGuardrail', text: 'Zero CSS :has()' }, paths, opts);
-    const r7 = updateLineageCharter({ cascadeId: 'hop-b', op: 'addTombstone', text: 'Do not block main thread' }, paths, opts);
-    assert.equal(r7.revision, 7);
-    assert.ok(r7.view.guardrails.some((g) => g.rule === 'Zero CSS :has()'));
-    assert.ok(r7.view.tombstones.some((t) => t.text === 'Do not block main thread'));
-
-    // Re-syncing transcript must NOT clobber userGoalOverride or resurrect dismissed auto guardrail
+    // Re-syncing transcript must NOT resurrect dismissed auto guardrail
     writeTx('hop-b', [
       { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST># Milestone Continuation\n</USER_REQUEST>' },
       { step_index: 3, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>切换为 GBS=256</USER_REQUEST>' },
       { step_index: 4, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>继续执行</USER_REQUEST>' },
     ]);
     const synced = syncAndBuildLineageCharter('hop-b', paths, { persist: true, opts });
-    assert.match(synced.effectiveGoal, /^New goal with/);
+    assert.match(synced.effectiveGoal, /Initial goal A/);
     assert.equal(synced.mergedGuardrails.some((g) => g.id === autoGrd.id), false);
     assert.match(synced.charterMarkdown, /Execution Path \/ Milestones/);
-    assert.match(synced.charterMarkdown, /\[✓\] Ship Wave 1 UI/);
-    assert.match(synced.charterMarkdown, /Zero CSS :has\(\)/);
-    assert.match(synced.charterMarkdown, /Do not block main thread/);
+    assert.match(synced.charterMarkdown, /GBS=128/);
   } finally {
     clearPendingHandoffNonces();
     fs.rmSync(root, { recursive: true, force: true });
@@ -1475,9 +1463,14 @@ test('Charter Stage 0 local deterministic distillation & redistill keep user edi
     assert.ok(first.view.milestones.length >= 2);
     assert.equal(fetchCount, 0);
 
-    updateLineageCharter({ cascadeId: 'hop-f1', op: 'setGoal', text: '用户锁定的权威目标' }, paths, opts);
+    // Preserves pre-existing on-disk userGoalOverride & dismissedIds across redistill with zero Flash egress
+    const f1Ctx = resolveCharterStorageContext('hop-f1', paths);
+    const f1Disk = JSON.parse(fs.readFileSync(f1Ctx.charterFile, 'utf8'));
+    f1Disk.userGoalOverride = '用户锁定的权威目标';
+    fs.writeFileSync(f1Ctx.charterFile, JSON.stringify(f1Disk, null, 2), 'utf8');
     const msH0 = first.view.milestones[0];
-    updateLineageCharter({ cascadeId: 'hop-f1', op: 'removeMilestone', id: msH0.id }, paths, opts);
+    const dismissMsRes = updateLineageCharter({ cascadeId: 'hop-f1', op: 'dismiss', id: msH0.id }, paths, opts);
+    assert.equal(dismissMsRes.ok, true);
 
     const red = await redistillLineageCharter({ cascadeId: 'hop-f1' }, paths, opts);
     assert.equal(red.ok, true);
@@ -2247,7 +2240,7 @@ test('Pillar 1 charter-distill & lineage-charter: O(1) sealed cache, 9-hop local
     assert.equal(ancView.view.hopNodes.length, 9);
     assert.equal(ancView.view.hopNodes[2].isCurrent, true);
 
-    // 4. 10th hop + dismissing guardrail/tombstone stores dismissedTexts & prevents resurrection across redistill
+    // 4. 10th hop + dismissing guardrail/tombstone stores dismissedIds & prevents resurrection across redistill
     registerPendingHandoffNonce({ nonce: '90000009', fromCid: 'h9-8', compactionCount: 2 });
     recordHandoffLineage({ fromCid: 'h9-8', toCid: 'h9-9', nonce: '90000009', fromTitle: 'Hop 8', title: 'Hop 9' }, opts);
     writeTx('h9-9', [
@@ -2261,15 +2254,15 @@ test('Pillar 1 charter-distill & lineage-charter: O(1) sealed cache, 9-hop local
     updateLineageCharter({ cascadeId: 'h9-9', op: 'removeTombstone', id: tomb0.id }, paths, opts);
     const h99Storage = resolveCharterStorageContext('h9-9', paths);
     const savedAfterRm = JSON.parse(fs.readFileSync(h99Storage.charterFile, 'utf8'));
-    assert.ok(savedAfterRm.dismissedTexts.includes(grd0.rule));
-    assert.ok(savedAfterRm.dismissedTexts.includes(tomb0.text));
+    assert.ok(savedAfterRm.dismissedIds.includes(grd0.id));
+    assert.ok(savedAfterRm.dismissedIds.includes(tomb0.id));
 
     const redistilled = await redistillLineageCharter({ cascadeId: 'h9-9' }, paths, { ...opts, now: t0 + 35 * 60 * 1000 });
     assert.equal(redistilled.ok, true);
     assert.equal(redistilled.distillStatus, 'local');
     assert.equal(redistilled.view.hopNodes.length, 10);
-    assert.equal(redistilled.view.guardrails.some((g) => g.rule.includes('不要直接开启未经验证的脚本')), false, 'dismissedTexts prevents guardrail resurrection');
-    assert.equal(redistilled.view.tombstones.some((t) => t.id === tomb0.id), false, 'dismissedTexts prevents tombstone resurrection');
+    assert.equal(redistilled.view.guardrails.some((g) => g.rule.includes('不要直接开启未经验证的脚本')), false, 'dismissedIds prevents guardrail resurrection');
+    assert.equal(redistilled.view.tombstones.some((t) => t.id === tomb0.id), false, 'dismissedIds prevents tombstone resurrection');
     assert.equal(fetchCalls, 0);
 
     // Verify sanitizeDistilledCharterPayload cap directly for 9-hop full rebuild
@@ -2447,10 +2440,12 @@ test('A3 Charter Quantitative Target Retention: strict USER_EXPLICIT extraction,
     assert.doesNotMatch(afterDismissSync.view.effectiveGoal, /2\.2/);
     assert.match(afterDismissSync.view.effectiveGoal, /视频>=2\.0/);
 
-    // Explicit userGoalOverride is highest authority -> never append pinnedTargets over override
-    const overrideRes = updateLineageCharter({ cascadeId: 'qt-2', op: 'setGoal', text: '用户锁定目标：仅压低推理延迟' }, paths, opts);
-    assert.equal(overrideRes.ok, true);
-    assert.equal(overrideRes.view.effectiveGoal, '用户锁定目标：仅压低推理延迟');
+    // Pre-existing on-disk userGoalOverride is highest authority -> never append pinnedTargets over override
+    assert.equal(updateLineageCharter({ cascadeId: 'qt-2', op: 'setGoal', text: 'x' }, paths, opts).error, 'unsupported_charter_op');
+    const qt2Ctx = resolveCharterStorageContext('qt-2', paths);
+    const qt2Disk = JSON.parse(fs.readFileSync(qt2Ctx.charterFile, 'utf8'));
+    qt2Disk.userGoalOverride = '用户锁定目标：仅压低推理延迟';
+    fs.writeFileSync(qt2Ctx.charterFile, JSON.stringify(qt2Disk, null, 2), 'utf8');
 
     const afterOverrideRedistill = await redistillLineageCharter({ cascadeId: 'qt-2' }, paths, { ...opts, now: 1_800_000_120_000 });
     assert.equal(afterOverrideRedistill.view.effectiveGoal, '用户锁定目标：仅压低推理延迟', 'userGoalOverride remains untouched');
@@ -2774,28 +2769,28 @@ test('Stage 0 contracts: zero-egress HTTP trap, OCC & serialized single-writer, 
 
     // 2. Single-writer serialization & expectedVersion/expectedRevision OCC conflict
     const v1 = chZero.view.version;
-    const okEdit = await updateLineageCharterRpc({ cascadeId: 's0-zero', repoRoot: repoDir, op: 'setGoal', text: 'Authoritative V2 Goal', expectedVersion: redZero.version }, trapOpts);
+    const okEdit = await updateLineageCharterRpc({ cascadeId: 's0-zero', repoRoot: repoDir, op: 'dismiss', id: 'ptgt:occ-rev', expectedVersion: redZero.version }, trapOpts);
     assert.equal(okEdit.ok, true);
     assert.ok(okEdit.version > redZero.version);
-    const staleVer = await updateLineageCharterRpc({ cascadeId: 's0-zero', repoRoot: repoDir, op: 'setGoal', text: 'Stale Clobber', expectedVersion: v1 }, trapOpts);
+    const staleVer = await updateLineageCharterRpc({ cascadeId: 's0-zero', repoRoot: repoDir, op: 'dismiss_v4_item', id: 'v4:stale', expectedVersion: v1 }, trapOpts);
     assert.equal(staleVer.ok, false);
     assert.equal(staleVer.error, 'version_conflict');
-    const staleRev = await updateLineageCharterRpc({ cascadeId: 's0-zero', repoRoot: repoDir, op: 'setGoal', text: 'Stale Rev', expectedRevision: 0 }, trapOpts);
+    const staleRev = await updateLineageCharterRpc({ cascadeId: 's0-zero', repoRoot: repoDir, op: 'dismiss_v4_item', id: 'v4:stale-rev', expectedRevision: 0 }, trapOpts);
     assert.equal(staleRev.ok, false);
     assert.equal(staleRev.error, 'version_conflict');
-    assert.equal(getLineageCharter({ cascadeId: 's0-zero', repoRoot: repoDir }, trapOpts).view.effectiveGoal, 'Authoritative V2 Goal');
 
     const concurrent = await Promise.all(
       Array.from({ length: 6 }, (_, i) =>
-        updateLineageCharterRpc({ cascadeId: 's0-zero', repoRoot: repoDir, op: 'addGuardrail', text: `Concurrent rule #${i}` }, trapOpts)
+        updateLineageCharterRpc({ cascadeId: 's0-zero', repoRoot: repoDir, op: 'dismiss_v4_item', id: `v4:conc:${i}` }, trapOpts)
       )
     );
     assert.equal(concurrent.every((r) => r.ok), true);
     const versions = concurrent.map((r) => r.version);
     assert.equal(new Set(versions).size, 6, 'serialized updates yield strictly monotonic versions');
     for (let i = 1; i < versions.length; i += 1) assert.ok(versions[i] > versions[i - 1]);
-    const afterConc = getLineageCharter({ cascadeId: 's0-zero', repoRoot: repoDir }, trapOpts);
-    for (let i = 0; i < 6; i += 1) assert.ok(afterConc.view.guardrails.some((g) => g.rule === `Concurrent rule #${i}`));
+    const zeroCtx = resolveCharterStorageContext('s0-zero', paths, { worktreePath: repoDir });
+    const zeroDisk = JSON.parse(fs.readFileSync(zeroCtx.charterFile, 'utf8'));
+    for (let i = 0; i < 6; i += 1) assert.ok(zeroDisk.dismissedIds.includes(`v4:conc:${i}`));
 
     // 3. Fork isolation + read-only legacy schema:1 adapter
     writeTx('fork-root', [{ step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Root fork goal</USER_REQUEST>' }]);
@@ -2816,8 +2811,8 @@ test('Stage 0 contracts: zero-egress HTTP trap, OCC & serialized single-writer, 
     }, null, 2);
     fs.writeFileSync(legacyPath, legacyRaw, 'utf8');
 
-    const resA = await updateLineageCharterRpc({ cascadeId: 'fork-a', repoRoot: repoDir, op: 'addGuardrail', text: 'Fork A exclusive rule' }, trapOpts);
-    const resB = await updateLineageCharterRpc({ cascadeId: 'fork-b', repoRoot: repoDir, op: 'addGuardrail', text: 'Fork B exclusive rule' }, trapOpts);
+    const resA = await updateLineageCharterRpc({ cascadeId: 'fork-a', repoRoot: repoDir, op: 'dismiss_v4_item', id: 'v4:fork-a:only' }, trapOpts);
+    const resB = await updateLineageCharterRpc({ cascadeId: 'fork-b', repoRoot: repoDir, op: 'dismiss_v4_item', id: 'v4:fork-b:only' }, trapOpts);
     assert.equal(resA.ok, true);
     assert.equal(resB.ok, true);
     const ctxA = resolveCharterStorageContext('fork-a', paths, { worktreePath: repoDir });
@@ -2829,8 +2824,10 @@ test('Stage 0 contracts: zero-egress HTTP trap, OCC & serialized single-writer, 
     assert.equal(fs.existsSync(ctxB.charterFile), true);
     assert.ok(resA.view.guardrails.some((g) => g.rule === 'Legacy fork-a only guardrail'));
     assert.equal(resB.view.guardrails.some((g) => g.rule === 'Legacy fork-a only guardrail'), false, 'legacy fork-a state must not leak to sibling fork-b');
-    assert.equal(resA.view.guardrails.some((g) => g.rule === 'Fork B exclusive rule'), false);
-    assert.equal(resB.view.guardrails.some((g) => g.rule === 'Fork A exclusive rule'), false);
+    const diskA = JSON.parse(fs.readFileSync(ctxA.charterFile, 'utf8'));
+    const diskB = JSON.parse(fs.readFileSync(ctxB.charterFile, 'utf8'));
+    assert.equal(diskA.dismissedIds.includes('v4:fork-b:only'), false);
+    assert.equal(diskB.dismissedIds.includes('v4:fork-a:only'), false);
     assert.equal(fs.readFileSync(legacyPath, 'utf8'), legacyRaw, 'legacy schema:1 file stays strictly read-only');
 
     // 4. Failed `git status` truth (`dirtyStatus: 'unknown'`, `dirtyCount: null`, never falsely `0`)
@@ -2854,16 +2851,21 @@ test('Stage 0 contracts: zero-egress HTTP trap, OCC & serialized single-writer, 
     const hoDirtyUnknown = await createMilestoneHandoff({ cascadeId: 's0-zero', repoRoot: repoDir, userInitiated: true, promptOnly: true }, { ...trapOpts, gitSnapshotOverride: snap, activeParentSchedulesOverride: [] });
     assert.match(hoDirtyUnknown.handoffPrompt, /unknown \(git status failed\)/);
 
-    // 5. Cached status polling: unchanged sourceStamp serves cache without rewrite; mutated transcript returns cached preview immediately & refreshes in background
+    // 5. Fast non-blocking status polling: cold poll returns pending preview & schedules background projection; warm hit serves cache without rewrite; stale poll refreshes asynchronously
     const pollCid = 's0-poll';
     const pollTx = writeTx(pollCid, [
       { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Initial poll goal</USER_REQUEST>' },
       { step_index: 2, source: 'SYSTEM', type: 'CHECKPOINT', content: '## Progress\n- Step 1 done' },
     ]);
     fs.writeFileSync(path.join(stateDir, 'anchors-data', `${pollCid}.json`), JSON.stringify({ transcriptCheckpoints: 2 }), 'utf8');
+    const pollCold = getAnchorsStatus({ cascadeId: pollCid, repoRoot: repoDir }, trapOpts);
+    assert.equal(pollCold.charterSummary.pending, true, 'cold status poll never blocks on syncAndBuildLineageCharter');
+    assert.equal(pollCold.charterSummary.version, 0);
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(readCachedLineageCharterPreview(pollCid, paths, { worktreePath: repoDir }).fresh, true);
     const poll1 = getAnchorsStatus({ cascadeId: pollCid, repoRoot: repoDir }, trapOpts);
     const pollVer1 = poll1.charterSummary.version;
-    assert.equal(readCachedLineageCharterPreview(pollCid, paths, { worktreePath: repoDir }).fresh, true);
+    assert.ok(pollVer1 >= 1, 'background projection materializes v4 charter');
     const poll2 = getAnchorsStatus({ cascadeId: pollCid, repoRoot: repoDir }, trapOpts);
     assert.equal(poll2.charterSummary.version, pollVer1, 'unchanged sourceStamp hits cached preview without version bump');
 

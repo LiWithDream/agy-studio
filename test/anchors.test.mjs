@@ -1473,10 +1473,23 @@ test('PreInvocation charter sync: injects once per charter revision on lineage h
       {}
     );
 
-    // User edits charter -> rev 1 -> 2 -> 3
-    updateLineageCharter({ cascadeId: 'child-1', op: 'setGoal', text: 'Updated root objective' }, paths, opts);
-    updateLineageCharter({ cascadeId: 'child-1', op: 'addMilestone', text: 'Verify PreInvocation hook' }, paths, opts);
-    updateLineageCharter({ cascadeId: 'child-1', op: 'addGuardrail', text: 'Never bypass worktree isolation' }, paths, opts);
+    // Dead v1-v3 CRUD ops are rejected and v4 updates never write a schema-1 mirror to lineage-charter/
+    for (const op of ['setGoal', 'addMilestone', 'addGuardrail', 'addTombstone']) {
+      assert.equal(updateLineageCharter({ cascadeId: 'child-1', op, text: 'retired' }, paths, opts).error, 'unsupported_charter_op');
+    }
+    assert.equal(updateLineageCharter({ cascadeId: 'child-1', op: 'dismiss_v4_item', id: 'v4:test:1' }, paths, opts).ok, true);
+    assert.equal(fs.existsSync(path.join(stateDir, 'lineage-charter', 'root-0.json')), false, 'must never write schema-1 mirror');
+
+    // Pure-v4 charter doc in lineage-v4/ injects once per revision in standalone hook
+    const v4CharterFile = path.join(stateDir, 'lineage-v4', 'child-1--none.json');
+    const v4Doc = {
+      schema: 4, cid: 'child-1', rootCid: 'root-0', revision: 3, rootUserGoal: 'Initial goal',
+      userGoalOverride: 'Updated root objective',
+      milestones: [{ id: 'ms:u:1', text: 'Verify PreInvocation hook', status: 'pending', hopIndex: 1, source: 'user' }],
+      userGuardrails: [{ id: 'grd:u:1', rule: 'Never bypass worktree isolation', createdAtMs: 1 }],
+      userTombstones: [], dismissedIds: [],
+    };
+    fs.writeFileSync(v4CharterFile, JSON.stringify(v4Doc), 'utf8');
 
     const inj1 = evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: 'child-1' }, opts);
     const msg1 = inj1?.injectSteps?.[0]?.systemMessage?.systemMessage || '';
@@ -1500,8 +1513,10 @@ test('PreInvocation charter sync: injects once per charter revision on lineage h
       {}
     );
 
-    // New edit (rev 4) injects delta
-    updateLineageCharter({ cascadeId: 'child-1', op: 'addTombstone', text: 'Avoid sync git scans' }, paths, opts);
+    // New rev 4 on v4 doc injects delta
+    v4Doc.revision = 4;
+    v4Doc.userTombstones.push({ id: 'tomb:u:1', text: 'Avoid sync git scans', createdAtMs: 2 });
+    fs.writeFileSync(v4CharterFile, JSON.stringify(v4Doc), 'utf8');
     const inj2 = evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: 'child-1' }, opts);
     const msg2 = inj2?.injectSteps?.[0]?.systemMessage?.systemMessage || '';
     assert.match(msg2, /rev 4/);
@@ -1512,7 +1527,7 @@ test('PreInvocation charter sync: injects once per charter revision on lineage h
   }
 });
 
-test('PreInvocation parity & anchors-service conv-worktrees: distilled milestones/guardrails/tombstones, legacy inv dismissal, repoRoot lookup & persist', () => {
+test('PreInvocation parity & anchors-service conv-worktrees: distilled milestones/guardrails/tombstones, legacy inv dismissal, repoRoot lookup & persist', async () => {
   assert.deepEqual(GUARD_CHARTER_ID_PREFIXES, DISTILL_CHARTER_ID_PREFIXES);
 
   const repo = createTempGitRepo();
@@ -1546,69 +1561,45 @@ test('PreInvocation parity & anchors-service conv-worktrees: distilled milestone
     fs.mkdirSync(path.join(stateDir, 'anchors-data'), { recursive: true });
     fs.writeFileSync(path.join(stateDir, 'anchors-data', `${cid}.json`), JSON.stringify({ transcriptCheckpoints: 1 }), 'utf8');
 
-    // getAnchorsStatus resolves repoRoot from conv-worktrees without mainRoot and persists lineage-v4 charter watermarks by default
+    // getAnchorsStatus resolves repoRoot from conv-worktrees without mainRoot and schedules non-blocking lineage-v4 persistence
     const st = getAnchorsStatus({ cascadeId: cid }, opts);
     assert.equal(st.repoRoot, repo);
     assert.ok(st.charterSummary?.storageKey, 'getAnchorsStatus reports lineage-v4 storageKey');
+    assert.equal(st.charterSummary?.pending, true, 'cold getAnchorsStatus returns non-blocking preview');
     const v4CharterPath = path.join(stateDir, 'lineage-v4', `${st.charterSummary.storageKey}.json`);
-    assert.equal(fs.existsSync(v4CharterPath), true, 'getAnchorsStatus persists lineage-v4 charter file by default');
-    const charterPath = path.join(stateDir, 'lineage-charter', `${cid}.json`);
-    fs.mkdirSync(path.dirname(charterPath), { recursive: true });
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(fs.existsSync(v4CharterPath), true, 'background projection persists lineage-v4 charter file');
 
-    // Write distilled v3 derivedSummary + 10 milestones + stable IDs + dismissed legacy inv & dtomb
+    // Write distilled v3 derivedSummary into v4 charter + 10 milestones + stable IDs + dismissed legacy inv & dtomb
     const grdKeep = 'Keep pure DOM rendering';
     const grdDismissLegacy = 'Legacy invariant dismissed via inv prefix';
     const grdDismissStable = 'Tweaked guardrail dismissed via inherited id';
     const tombKeep = 'Avoid sync git on main loop';
     const tombDismiss = 'Dismissed dead end with extra   spaces';
     const msDistilled = Array.from({ length: 10 }, (_, idx) => ({
-      id: `dms:H${idx}:m${idx}`,
-      stage: `H${idx}`,
-      text: `Distilled step ${idx}`,
-      status: idx < 9 ? 'done' : 'active',
-      hopIndex: idx,
-      source: 'distilled',
+      id: `dms:H${idx}:m${idx}`, stage: `H${idx}`, text: `Distilled step ${idx}`, status: idx < 9 ? 'done' : 'active', hopIndex: idx, source: 'distilled',
     }));
 
     fs.writeFileSync(
-      charterPath,
-      JSON.stringify(
-        {
-          schema: 1,
-          rootCid: cid,
-          revision: 3,
-          rootUserGoal: 'Raw root goal',
-          milestones: [
-            { id: 'dms:H9:m9', stage: 'H9', text: 'Distilled step 9', status: 'done', hopIndex: 9, source: 'distilled', updatedAtMs: 100 },
-            { id: 'ms:u:custom', text: 'User custom final step', status: 'pending', hopIndex: 9, source: 'user', updatedAtMs: 200 },
-          ],
-          dismissedIds: [
-            'dms:H0:m0',
-            `inv:${sha1Short(grdDismissLegacy)}`,
-            'dgrd:stable-inherited-id',
-            `dtomb:${sha1Short('Dismissed dead end with extra spaces')}`,
-          ],
-          derivedSummary: {
-            distillVersion: 3,
-            goal: 'Distilled overarching project goal',
-            milestones: msDistilled,
-            guardrails: [grdKeep, grdDismissLegacy, grdDismissStable],
-            guardrailIds: {
-              [grdKeep]: `dgrd:${sha1Short(grdKeep)}`,
-              [grdDismissLegacy]: `dgrd:${sha1Short(grdDismissLegacy)}`,
-              [grdDismissStable]: 'dgrd:stable-inherited-id',
-            },
-            tombstones: [tombKeep, tombDismiss],
-            tombstoneIds: {
-              [tombKeep]: `dtomb:${sha1Short(tombKeep)}`,
-              [tombDismiss]: `dtomb:${sha1Short('Dismissed dead end with extra spaces')}`,
-            },
-            activeInvariants: ['Should NOT show when guardrails array exists'],
-          },
+      v4CharterPath,
+      JSON.stringify({
+        schema: 4, cid, rootCid: cid, revision: 3, rootUserGoal: 'Raw root goal',
+        milestones: [
+          { id: 'dms:H9:m9', stage: 'H9', text: 'Distilled step 9', status: 'done', hopIndex: 9, source: 'distilled', updatedAtMs: 100 },
+          { id: 'ms:u:custom', text: 'User custom final step', status: 'pending', hopIndex: 9, source: 'user', updatedAtMs: 200 },
+        ],
+        dismissedIds: [
+          'dms:H0:m0', `inv:${sha1Short(grdDismissLegacy)}`, 'dgrd:stable-inherited-id', `dtomb:${sha1Short('Dismissed dead end with extra spaces')}`,
+        ],
+        derivedSummary: {
+          distillVersion: 3, goal: 'Distilled overarching project goal', milestones: msDistilled,
+          guardrails: [grdKeep, grdDismissLegacy, grdDismissStable],
+          guardrailIds: { [grdKeep]: `dgrd:${sha1Short(grdKeep)}`, [grdDismissLegacy]: `dgrd:${sha1Short(grdDismissLegacy)}`, [grdDismissStable]: 'dgrd:stable-inherited-id' },
+          tombstones: [tombKeep, tombDismiss],
+          tombstoneIds: { [tombKeep]: `dtomb:${sha1Short(tombKeep)}`, [tombDismiss]: `dtomb:${sha1Short('Dismissed dead end with extra spaces')}` },
+          activeInvariants: ['Should NOT show when guardrails array exists'],
         },
-        null,
-        2
-      ),
+      }),
       'utf8'
     );
 
@@ -1749,11 +1740,11 @@ test('A1: Zombie standing cron self-revocation, archived soft notice, human sing
     assert.match(preNoCharter.injectSteps[0].systemMessage.systemMessage, /cid-successor-99/);
     assert.match(preNoCharter.injectSteps[0].systemMessage.systemMessage, /task-3/);
 
-    // PreInvocation merges (appends) alongside charter sync without overwriting charter injectSteps
-    fs.mkdirSync(path.join(stateDir, 'lineage-charter'), { recursive: true });
+    // PreInvocation merges (appends) alongside v4 charter sync without overwriting charter injectSteps
+    fs.mkdirSync(path.join(stateDir, 'lineage-v4'), { recursive: true });
     fs.writeFileSync(
-      path.join(stateDir, 'lineage-charter', `${cidRet}.json`),
-      JSON.stringify({ schema: 1, rootCid: cidRet, revision: 2, userGoalOverride: 'Charter Goal Keep' }),
+      path.join(stateDir, 'lineage-v4', `${cidRet}--none.json`),
+      JSON.stringify({ schema: 4, cid: cidRet, rootCid: cidRet, revision: 2, userGoalOverride: 'Charter Goal Keep' }),
       'utf8'
     );
     const preMerged = evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cidRet, transcriptPath: txRet }, baseOpts);

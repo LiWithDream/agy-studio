@@ -12,16 +12,10 @@ import { redactSensitiveText } from '../../core/shared/redact.mjs';
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import { readJsonOrFallback, writeAtomicUtf8 } from '../../core/daemon/env.mjs';
+import { withReadOnlyDb } from '../../core/shared/sqlite.mjs';
 import { resolveCanonicalRpcAction } from '../shared/rpc-contract.mjs';
-
-let DatabaseSync = null;
-try {
-  const req = createRequire(import.meta.url);
-  ({ DatabaseSync } = req('node:sqlite'));
-} catch {}
 import {
   isPluginInstalled,
   syncManagedPlugin,
@@ -44,7 +38,6 @@ import {
   sanitizeUntrustedSummaryBlock,
 } from './handoff-transcript.mjs';
 import {
-  applyApprovedDocDriftPatches,
   buildCharterViewModel,
   hasStoredCharterForCid,
   readCachedLineageCharterPreview,
@@ -57,6 +50,7 @@ import {
   buildWorkspaceTruthFast,
   hasV4ArtifactForCid,
   listActiveRepoPitfalls,
+  readEscortReceipts,
 } from './lineage-anchors-v4.mjs';
 
 const PLUGIN_NAME = 'maga-anchors';
@@ -305,12 +299,80 @@ function scheduleBackgroundCharterProjection(charterFile, cid, paths, gitRoots, 
     pendingCharterProjections.delete(charterFile);
     void runSerializedCharterOp(charterFile, () => {
       if (!paths?.stateDir || !fs.existsSync(paths.stateDir)) return;
-      syncAndBuildLineageCharter(cid, paths, { gitRoots, persist: true, opts });
+      try {
+        syncAndBuildLineageCharter(cid, paths, { gitRoots, persist: true, opts });
+      } catch {}
     }).catch(() => {});
   }, 0);
   if (typeof timer?.unref === 'function') timer.unref();
   pendingCharterProjections.set(charterFile, timer);
   return true;
+}
+
+function buildFastPendingV4Preview(cid, paths, { cached, gitRoots, handoffLineage, repoPitfalls }) {
+  const diskDoc = cached?.charterFile ? readJsonSafeOrNull(cached.charterFile) : null;
+  const validV4 = Boolean(diskDoc && typeof diskDoc === 'object' && diskDoc.schema === 4);
+  const dismissedSet = new Set(validV4 && Array.isArray(diskDoc.dismissedIds) ? diskDoc.dismissedIds : []);
+  const resolvedSet = new Set(validV4 && Array.isArray(diskDoc.resolvedIds) ? diskDoc.resolvedIds : []);
+  const v4Items = (validV4 && Array.isArray(diskDoc.v4Items) ? diskDoc.v4Items : []).filter(
+    (it) =>
+      it &&
+      it.id &&
+      it.source !== 'learn_pivot' &&
+      !String(it.id).startsWith('v4:pivot:') &&
+      !dismissedSet.has(it.id) &&
+      !resolvedSet.has(it.id)
+  );
+  const vetoCount = v4Items.filter((it) => it.kind === 'user_veto').length;
+  const deadEndCount = v4Items.filter((it) => it.kind === 'verified_dead_end').length;
+  const quantAnchorCount = v4Items.filter((it) => it.kind === 'quant_anchor').length;
+  const latestReceipt = readEscortReceipts(cid, paths).latestReceipt || null;
+  const hopIndex = Array.isArray(handoffLineage?.ancestors) ? handoffLineage.ancestors.length : 0;
+  const hopCount = Math.max(hopIndex + 1, Array.isArray(handoffLineage?.chain) ? handoffLineage.chain.length : 1);
+  const revision = validV4 ? Number(diskDoc.revision) || 0 : 0;
+  const phase = (validV4 && typeof diskDoc.phaseOverride === 'string' && diskDoc.phaseOverride) || 'EXECUTING';
+  const rootGoalRaw = validV4 ? String(diskDoc.userGoalOverride || diskDoc.rootUserGoal || '') : '';
+  const activeWorktreeRoot = gitRoots?.topLevel || cached?.worktreePath || '';
+  return {
+    phase,
+    docDrifts: [],
+    activeSubWorktree: null,
+    activeWorktreeRoot,
+    workspaceTruth: buildWorkspaceTruthFast(gitRoots, activeWorktreeRoot),
+    summary: {
+      schema: 4,
+      rootCid: (validV4 && diskDoc.rootCid) || handoffLineage?.rootCid || cid,
+      tipCid: (validV4 && diskDoc.tipCid) || handoffLineage?.chainTip?.cid || cid,
+      isAncestorView: Boolean(handoffLineage?.chainTip?.cid && handoffLineage.chainTip.cid !== cid),
+      cid,
+      storageKey: cached?.storageKey || '',
+      version: validV4 ? Number(diskDoc.version) || 0 : 0,
+      revision,
+      hopIndex,
+      hopCount,
+      rootGoal: rootGoalRaw.length > 140 ? `${rootGoalRaw.slice(0, 139)}…` : rootGoalRaw,
+      milestoneDone: 0,
+      milestoneTotal: 0,
+      activeMilestone: '',
+      guardrailCount: 0,
+      tombstoneCount: 0,
+      pinnedTargetCount: 0,
+      artifactCount: 0,
+      phase,
+      hasUserEdits: Boolean(revision > 0 || (validV4 && diskDoc.userGoalOverride)),
+      currentState: '',
+      distillStatus: 'local',
+      distilledAtMs: 0,
+      v4ItemCount: v4Items.length,
+      vetoCount,
+      deadEndCount,
+      quantAnchorCount,
+      latestReceipt,
+      repoPitfallCount: Array.isArray(repoPitfalls) ? repoPitfalls.length : 0,
+      hasSignal: Boolean(v4Items.length > 0 || latestReceipt || hopCount >= 2 || revision > 0),
+      pending: true,
+    },
+  };
 }
 
 function readMergedConvAnchorState(cid, paths) {
@@ -387,11 +449,15 @@ export function getAnchorsStatus(payload = {}, opts = {}) {
           scheduleBackgroundCharterProjection(cached.charterFile, cid, paths, gitRoots, opts);
         }
       } else {
-        charterPreview = syncAndBuildLineageCharter(cid, paths, {
+        charterPreview = buildFastPendingV4Preview(cid, paths, {
+          cached,
           gitRoots,
-          persist: opts.persist !== false,
-          opts,
+          handoffLineage,
+          repoPitfalls,
         });
+        if (opts.persist !== false && cached.charterFile) {
+          scheduleBackgroundCharterProjection(cached.charterFile, cid, paths, gitRoots, opts);
+        }
       }
     }
   }
@@ -418,7 +484,7 @@ export function getAnchorsStatus(payload = {}, opts = {}) {
     handoffLineage,
     handoffSummaryMeta,
     handoffPhase: charterPreview?.phase || 'EXECUTING',
-    docDrifts: charterPreview?.docDrifts || [],
+    docDrifts: [],
     charterSummary: charterPreview?.summary || null,
     activeParentSchedules,
     activeWorktreeRoot,
@@ -518,49 +584,49 @@ export async function readRepoHandoffSnapshotAsync(gitRoots, opts = {}) {
 }
 
 function readActiveParentSchedules(cid, paths) {
-  if (!cid || !DatabaseSync || !paths?.conversationsDir) return [];
+  if (!cid || !paths?.conversationsDir) return [];
   const dbPath = path.join(paths.conversationsDir, `${cid}.db`);
   if (!fs.existsSync(dbPath)) return [];
-  let db = null;
   try {
-    db = new DatabaseSync(dbPath, { readOnly: true, timeout: 40 });
-    const rows = db
-      .prepare(
-        'SELECT idx, status, step_payload FROM steps WHERE step_type = 132 AND status > 0 AND status < 3 ORDER BY idx DESC LIMIT 12'
-      )
-      .all();
-    const out = [];
-    for (const row of rows) {
-      const text = Buffer.isBuffer(row?.step_payload)
-        ? row.step_payload.toString('utf8')
-        : row?.step_payload instanceof Uint8Array
-          ? Buffer.from(row.step_payload).toString('utf8')
-          : '';
-      const cronMatch = text.match(/"CronExpression"\s*:\s*"([^"]{5,40})"/);
-      const durMatch = text.match(/"DurationSeconds"\s*:\s*(\d+)/);
-      const promptMatch = text.match(/"Prompt"\s*:\s*"((?:[^"\\]|\\.){1,140})"/);
-      const summary = cronMatch
-        ? `cron \`${cronMatch[1]}\``
-        : durMatch
-          ? `timer ${durMatch[1]}s`
-          : 'active schedule';
-      const preview = promptMatch
-        ? redactSensitiveText(promptMatch[1].replace(/\\n/g, ' ').replace(/\\"/g, '"').slice(0, 90))
-        : '';
-      out.push({
-        taskId: `${cid}/task-${row.idx}`,
-        stepIdx: Number(row.idx),
-        summary,
-        preview,
-      });
-    }
-    return out;
+    return withReadOnlyDb(
+      dbPath,
+      (db) => {
+        const rows = db
+          .prepare(
+            'SELECT idx, status, step_payload FROM steps WHERE step_type = 132 AND status > 0 AND status < 3 ORDER BY idx DESC LIMIT 12'
+          )
+          .all();
+        const out = [];
+        for (const row of rows) {
+          const text = Buffer.isBuffer(row?.step_payload)
+            ? row.step_payload.toString('utf8')
+            : row?.step_payload instanceof Uint8Array
+              ? Buffer.from(row.step_payload).toString('utf8')
+              : '';
+          const cronMatch = text.match(/"CronExpression"\s*:\s*"([^"]{5,40})"/);
+          const durMatch = text.match(/"DurationSeconds"\s*:\s*(\d+)/);
+          const promptMatch = text.match(/"Prompt"\s*:\s*"((?:[^"\\]|\\.){1,140})"/);
+          const summary = cronMatch
+            ? `cron \`${cronMatch[1]}\``
+            : durMatch
+              ? `timer ${durMatch[1]}s`
+              : 'active schedule';
+          const preview = promptMatch
+            ? redactSensitiveText(promptMatch[1].replace(/\\n/g, ' ').replace(/\\"/g, '"').slice(0, 90))
+            : '';
+          out.push({
+            taskId: `${cid}/task-${row.idx}`,
+            stepIdx: Number(row.idx),
+            summary,
+            preview,
+          });
+        }
+        return out;
+      },
+      { timeoutMs: 40, walTolerant: true }
+    );
   } catch {
     return [];
-  } finally {
-    try {
-      db?.close();
-    } catch {}
   }
 }
 
@@ -690,7 +756,7 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
     resolveRepoGitRoots(typeof payload.repoRoot === 'string' ? payload.repoRoot.trim() : '') ||
     resolveRepoGitRoots(status.repoRoot);
 
-  let charter = syncAndBuildLineageCharter(cid, paths, {
+  const charter = syncAndBuildLineageCharter(cid, paths, {
     gitRoots: validatedRoots,
     cleanNextStep,
     waitForInput: payload.waitForInput === true,
@@ -701,25 +767,6 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
   const effectiveRoots =
     (charter.activeSubWorktree?.topLevel ? resolveRepoGitRoots(charter.activeSubWorktree.topLevel) : null) ||
     validatedRoots;
-
-  let docDriftSyncResult = null;
-  if (payload.syncDocDrift === true && payload.promptOnly !== true && charter.rawDocDrifts?.length > 0) {
-    docDriftSyncResult = applyApprovedDocDriftPatches(
-      effectiveRoots,
-      charter.rawDocDrifts,
-      Array.isArray(payload.approvedDocDriftIds) ? payload.approvedDocDriftIds : null,
-      { userInitiated: true }
-    );
-    if (docDriftSyncResult?.applied?.length > 0) {
-      charter = syncAndBuildLineageCharter(cid, paths, {
-        gitRoots: effectiveRoots,
-        cleanNextStep,
-        waitForInput: payload.waitForInput === true,
-        persist: true,
-        opts,
-      });
-    }
-  }
 
   const transcriptFullPath = transcriptPaths(cid, { brainDir: paths.brainDir }).full;
   const [gitSnapshot, txCtx, activeParentSchedules] = await Promise.all([
@@ -892,8 +939,7 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
       repoRoot: status.repoRoot || '',
       gitSnapshot,
       activeParentSchedules,
-      docDrifts: charter.docDrifts || [],
-      ...(docDriftSyncResult ? { docDriftSyncResult } : {}),
+      docDrifts: [],
     };
   }
 
@@ -992,7 +1038,6 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
       activeWorktreeRoot,
       repoRoot: status.repoRoot || '',
       gitSnapshot,
-      ...(docDriftSyncResult ? { docDriftSyncResult } : {}),
     };
   } catch (err) {
     return {

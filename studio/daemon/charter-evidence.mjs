@@ -106,22 +106,6 @@ export function canAdoptLegacyCharterDoc(legacy, { cid, rootCid, hopChainCids = 
   return true;
 }
 
-export function hasForkInLineageChain(cid, lineage, lineageOpts = {}) {
-  const safeCid = getSafeCid(cid);
-  if (!safeCid || !lineage || typeof lineage !== 'object') return false;
-  if (Array.isArray(lineage.directChildren) && lineage.directChildren.length > 1) return true;
-  const ancestors = Array.isArray(lineage.ancestors) ? lineage.ancestors : [];
-  for (const anc of ancestors) {
-    const aCid = getSafeCid(anc?.cid);
-    if (!aCid) continue;
-    const ancLin = resolveHandoffLineageForCid(aCid, lineageOpts);
-    if (Array.isArray(ancLin?.directChildren) && ancLin.directChildren.length > 1) {
-      return true;
-    }
-  }
-  return false;
-}
-
 export function runSerializedCharterOp(storageKey, fn) {
   const key = String(storageKey || '').trim() || '__default__';
   const prev = charterWriteQueues.get(key) || Promise.resolve();
@@ -454,26 +438,6 @@ export function loadStoredCharterDoc(paths, { cid, rootCid, tipCid, hopChainCids
     }
   }
   return { doc: freshDoc, source: 'fresh', existedOnDisk: false, needsTargetBackfill: false, dirty: false };
-}
-
-export function writePreInvocationLegacyMirrorIfSafe({ stateDir, cid, rootCid, storageKey, doc, lineage, lineageOpts }) {
-  if (!stateDir || !cid || !rootCid || Number(doc?.revision || 0) <= 0) return;
-  if (hasForkInLineageChain(cid, lineage, lineageOpts)) return;
-  const legacyFile = getLegacyCharterFilePath(stateDir, rootCid);
-  const existingLegacy = readJsonOrFallback(legacyFile, null);
-  if (existingLegacy && !(existingLegacy.mirrorFromV4 === true && existingLegacy.mirrorCid === cid)) return;
-  try {
-    fs.mkdirSync(path.dirname(legacyFile), { recursive: true });
-    const mirror = {
-      schema: LEGACY_CHARTER_SCHEMA_VERSION, mirrorFromV4: true, mirrorCid: cid, storageKey, rootCid,
-      version: doc.version, revision: doc.revision, rootUserGoal: doc.rootUserGoal, userGoalOverride: doc.userGoalOverride,
-      milestones: doc.milestones, guardrails: doc.guardrails, userGuardrails: doc.userGuardrails,
-      userTombstones: doc.userTombstones, decisions: doc.decisions, dismissedIds: doc.dismissedIds,
-      dismissedTexts: doc.dismissedTexts, derivedSummary: doc.derivedSummary, phaseOverride: doc.phaseOverride,
-      lastUserEditSummary: doc.lastUserEditSummary, updatedAtMs: doc.updatedAtMs,
-    };
-    writeAtomicUtf8(legacyFile, `${JSON.stringify(mirror, null, 2)}\n`);
-  } catch {}
 }
 
 function getSafeCid(raw) {

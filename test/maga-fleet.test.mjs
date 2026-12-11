@@ -374,15 +374,17 @@ test('buildBoostHandoffBrief distills Lineage Charter goal, guardrails & sanitiz
   const rootCid = 'conv_boost_root_0';
   try {
     fs.mkdirSync(dirs.proposalsDir, { recursive: true });
-    fs.mkdirSync(path.join(dirs.stateDir, 'lineage-charter'), { recursive: true });
+    fs.mkdirSync(path.join(dirs.stateDir, 'lineage-v4'), { recursive: true });
     fs.writeFileSync(
       path.join(dirs.stateDir, 'handoff-lineage.json'),
       JSON.stringify({ edges: [{ rootCid, fromCid: rootCid, toCid: cid, ts: 1000 }] }),
       'utf8'
     );
     fs.writeFileSync(
-      path.join(dirs.stateDir, 'lineage-charter', `${rootCid}.json`),
+      path.join(dirs.stateDir, 'lineage-v4', `${rootCid}.json`),
       JSON.stringify({
+        schema: 4,
+        rootCid,
         rootGoal: 'Eliminate async race in worker pool shutdown',
         guardrails: [{ text: 'Never mutate main checkout' }, { text: 'Keep tests hermetic under mkdtemp' }],
       }),

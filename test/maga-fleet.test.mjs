@@ -374,15 +374,17 @@ test('buildBoostHandoffBrief distills Lineage Charter goal, guardrails & sanitiz
   const rootCid = 'conv_boost_root_0';
   try {
     fs.mkdirSync(dirs.proposalsDir, { recursive: true });
-    fs.mkdirSync(path.join(dirs.stateDir, 'lineage-charter'), { recursive: true });
+    fs.mkdirSync(path.join(dirs.stateDir, 'lineage-v4'), { recursive: true });
     fs.writeFileSync(
       path.join(dirs.stateDir, 'handoff-lineage.json'),
       JSON.stringify({ edges: [{ rootCid, fromCid: rootCid, toCid: cid, ts: 1000 }] }),
       'utf8'
     );
     fs.writeFileSync(
-      path.join(dirs.stateDir, 'lineage-charter', `${rootCid}.json`),
+      path.join(dirs.stateDir, 'lineage-v4', `${rootCid}.json`),
       JSON.stringify({
+        schema: 4,
+        rootCid,
         rootGoal: 'Eliminate async race in worker pool shutdown',
         guardrails: [{ text: 'Never mutate main checkout' }, { text: 'Keep tests hermetic under mkdtemp' }],
       }),
@@ -1005,7 +1007,7 @@ test('PreInvocation single-channel nudges handle cache_read_tokens+input_tokens 
     assert.doesNotMatch(userNudgeMsg, /exit_plan_mode/);
     assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidPlan, transcriptPath }, opts), {}, 'same epoch fires only once');
 
-    // enter_plan_mode boundary triggers Plan Exploration at 5 steps once per epoch
+    // enter_plan_mode boundary consolidates into unified Exploration nudge at 5 steps once per epoch
     const tpEnterPlan = path.join(dirs.root, 'enter-plan-transcript.jsonl');
     const appendEnterPlan = (obj) => fs.appendFileSync(tpEnterPlan, `${JSON.stringify(obj)}\n`, 'utf8');
     appendEnterPlan({ step_index: 0, type: 'USER_INPUT', status: 'DONE', content: 'Plan feature' });
@@ -1019,8 +1021,9 @@ test('PreInvocation single-channel nudges handle cache_read_tokens+input_tokens 
       makeHookOpts(dirs, { transcriptPath: tpEnterPlan })
     );
     const enterPlanMsg = enterPlanNudge.injectSteps?.[0]?.systemMessage?.systemMessage || '';
-    assert.match(enterPlanMsg, /\[MAGA Fleet · Plan Exploration\] 5 consecutive inline read\/search steps/);
-    assert.match(enterPlanMsg, /exit_plan_mode/);
+    assert.match(enterPlanMsg, /\[MAGA Fleet · Exploration\] 5 consecutive inline read\/search\/command steps/);
+    assert.match(enterPlanMsg, /`scout`.*`worker`.*`runner`/);
+    assert.doesNotMatch(enterPlanMsg, /Plan Exploration/);
     assert.deepEqual(
       evaluateHookEvent(
         { hookEventName: 'PreInvocation', conversationId: 'conv_enter_plan_5', transcriptPath: tpEnterPlan },

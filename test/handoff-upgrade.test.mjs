@@ -39,36 +39,11 @@ const {
 const {
   buildCharterViewModel,
   readCachedLineageCharterPreview,
-  redistillLineageCharter,
   resolveCharterStorageContext,
+  resolveLineageChainTip,
   syncAndBuildLineageCharter,
-  updateLineageCharter,
 } = await import(
   pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'lineage-charter.mjs')).href
-);
-const {
-  CHARTER_DISTILL_VERSION,
-  buildCleanFallbackCharter,
-  cleanCharterSnippet,
-  collectChainDistillEvidence,
-  isNoiseUserTurn,
-  parseCheckpointSections,
-  sanitizeDistilledCharterPayload,
-} = await import(
-  pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'charter-distill.mjs')).href
-);
-const {
-  PINNED_TARGET_ID_PREFIX,
-  applyPinnedTargetsToGoal,
-  computeTextTokenSet,
-  extractPinnedQuantitativeTargets,
-  inheritStableDistilledIds,
-  mergeDistilledSummaryIntoDoc,
-  mergePinnedTargets,
-  resolveLineageChainTip,
-  textJaccard,
-} = await import(
-  pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'charter-evidence.mjs')).href
 );
 
 function createTempHandoffEnv(prefix = 'agy-handoff-up-') {
@@ -808,7 +783,7 @@ test('Opus gate P1/P2 regressions: isolated lineage error, bounded 30s meta TTL,
   }
 });
 
-test('Lineage Charter v2: 4-hop root-goal preservation, superseded_by pivots, pre-checkpoint tail recovery, DISCUSS_PENDING PreToolUse gate, Doc-Drift CAS sync, model inheritance & ancestor bar', async () => {
+test('Lineage Charter v4: 4-hop root-goal & v4 anchor preservation, pre-checkpoint tail recovery, DISCUSS_PENDING PreToolUse gate, model inheritance & ancestor bar', async () => {
   clearPendingHandoffNonces();
   const { execFileSync } = await import('node:child_process');
   const { JSDOM } = await import('jsdom');
@@ -828,9 +803,6 @@ test('Lineage Charter v2: 4-hop root-goal preservation, superseded_by pivots, pr
   fs.writeFileSync(path.join(repoDir, 'tracked.txt'), 'v1\n', 'utf8');
   execFileSync('git', ['add', 'tracked.txt'], { cwd: repoDir, stdio: 'ignore' });
   execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir, stdio: 'ignore' });
-
-  // Local-only ENV.md (untracked/git-excluded) with stale GBS=64 & SDPA
-  fs.writeFileSync(path.join(repoDir, 'ENV.md'), '# Cluster Env\nGBS=64\nBACKEND=SDPA\n', 'utf8');
 
   const opts = { stateDir, brainDir, conversationsDir };
   const writeHopTranscript = (cid, steps) => {
@@ -867,7 +839,32 @@ test('Lineage Charter v2: 4-hop root-goal preservation, superseded_by pivots, pr
         type: 'USER_INPUT',
         content: '<USER_REQUEST>选 Option B，改为 GBS=128 并设置 BACKEND=FA2；严禁使用 mmerealworld_lite，必须跑 MME-RW full</USER_REQUEST>',
       },
+      {
+        step_index: 4,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        model: 'gemini-4-neon-xhigh',
+        content: 'Recorded evaluation constraint.',
+        tool_calls: [
+          {
+            id: 'tc-veto-mmerw',
+            name: 'anchor_record',
+            args: {
+              kind: 'user_veto',
+              statement: '严禁使用 mmerealworld_lite，必须跑 MME-RW full',
+              evidence_ref: 'turn#3',
+            },
+          },
+        ],
+      },
     ]);
+    const charterPaths = { stateDir, brainDir, conversationsDir };
+    const charterGitRoots = { topLevel: repoDir, mainRoot: repoDir };
+    syncAndBuildLineageCharter('hop-0', charterPaths, {
+      gitRoots: charterGitRoots,
+      persist: true,
+      opts: { ...opts, assumePrimaryForTest: true },
+    });
 
     // Link Hop 0 -> Hop 1 -> Hop 2 (with Russian-doll Milestone Continuation headers on Hop 1 & Hop 2!)
     registerPendingHandoffNonce({ nonce: '00000001', fromCid: 'hop-0', compactionCount: 2 });
@@ -892,6 +889,11 @@ test('Lineage Charter v2: 4-hop root-goal preservation, superseded_by pivots, pr
         content: '<USER_REQUEST>/compact</USER_REQUEST>',
       },
     ]);
+    syncAndBuildLineageCharter('hop-1', charterPaths, {
+      gitRoots: charterGitRoots,
+      persist: true,
+      opts: { ...opts, assumePrimaryForTest: true },
+    });
 
     registerPendingHandoffNonce({ nonce: '00000002', fromCid: 'hop-1', compactionCount: 2 });
     recordHandoffLineage({ fromCid: 'hop-1', toCid: 'hop-2', nonce: '00000002', fromTitle: 'LeVi Run · 续', title: 'LeVi Run · 续2' }, opts);
@@ -919,17 +921,19 @@ test('Lineage Charter v2: 4-hop root-goal preservation, superseded_by pivots, pr
       },
     ]);
 
-    // Check G >= 2 status & Doc-Drift detection on Hop 2
+    // Check G >= 2 status on Hop 2 (cold call returns non-blocking preview; background refresh warms DISCUSS_PENDING)
     fs.mkdirSync(path.join(stateDir, 'anchors-data'), { recursive: true });
     fs.writeFileSync(path.join(stateDir, 'anchors-data', 'hop-2.json'), JSON.stringify({ transcriptCheckpoints: 2 }), 'utf8');
     const stHop2 = getAnchorsStatus({ cascadeId: 'hop-2', repoRoot: repoDir }, opts);
     assert.equal(stHop2.handoffRecommended, true, 'G >= 2 recommends handoff');
-    assert.equal(stHop2.handoffPhase, 'DISCUSS_PENDING', 'Detects pending Wave 1A vs 1B proposal across CHECKPOINT');
     assert.equal(stHop2.handoffLineage.ancestors.length, 2);
     assert.equal(stHop2.handoffLineage.ancestors[0].cid, 'hop-0');
-    assert.ok(stHop2.docDrifts.some((d) => d.relPath === 'ENV.md' && d.key === 'GBS' && d.sessionValue === '128'));
+    assert.deepEqual(stHop2.docDrifts, []);
+    await new Promise((r) => setTimeout(r, 60));
+    const stHop2Warm = getAnchorsStatus({ cascadeId: 'hop-2', repoRoot: repoDir }, opts);
+    assert.equal(stHop2Warm.handoffPhase, 'DISCUSS_PENDING', 'Detects pending Wave 1A vs 1B proposal across CHECKPOINT');
 
-    // Launch Hop 2 -> Hop 3 via wire with archiveParent + retireParentSchedules + syncDocDrift
+    // Launch Hop 2 -> Hop 3 via wire with archiveParent + retireParentSchedules
     const wireCalls = [];
     const hop3Res = await createMilestoneHandoff(
       {
@@ -938,7 +942,6 @@ test('Lineage Charter v2: 4-hop root-goal preservation, superseded_by pivots, pr
         userInitiated: true,
         archiveParent: true,
         retireParentSchedules: true,
-        syncDocDrift: true,
       },
       {
         ...opts,
@@ -969,12 +972,7 @@ test('Lineage Charter v2: 4-hop root-goal preservation, superseded_by pivots, pr
     assert.equal(archiveCall.body.conversationId, 'hop-2');
     assert.equal(archiveCall.body.annotations.archived, true);
 
-    // 2. Doc-Drift patched ENV.md in place (GBS=128 & BACKEND=FA2)!
-    const updatedEnvMd = fs.readFileSync(path.join(repoDir, 'ENV.md'), 'utf8');
-    assert.match(updatedEnvMd, /GBS=128/);
-    assert.match(updatedEnvMd, /BACKEND=FA2/);
-
-    // 3. Hop-0 goal, Hop-0 artifact, superseded_by pivot, guardrail, and pre-CHECKPOINT Wave 1A/1B all preserved in <= 16 KB!
+    // 2. Hop-0 goal, Hop-0 artifact, inherited v4 user_veto working memory, and pre-CHECKPOINT Wave 1A/1B all preserved in <= 16 KB!
     assert.ok(hop3Res.stats.approxKb <= 16, `expected compact charter <= 16 KB, got ${hop3Res.stats.approxKb}`);
     assert.match(hop3Res.handoffPrompt, /HOP0_TRUE_ROOT_GOAL/);
     assert.doesNotMatch(hop3Res.handoffPrompt, /\[sanitized-tag\]/);
@@ -1117,89 +1115,6 @@ test('Lineage Charter v2: 4-hop root-goal preservation, superseded_by pivots, pr
       globalThis.window = prevWin;
       dom.window.close();
     }
-  } finally {
-    clearPendingHandoffNonces();
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test('Live Lineage Charter backend: buildCharterViewModel, updateLineageCharter edits, dismissedIds anti-resurrection & milestone markdown', async () => {
-  clearPendingHandoffNonces();
-  const { root, stateDir, brainDir, conversationsDir } = createTempHandoffEnv('agy-charter-edit-');
-  const opts = { stateDir, brainDir, conversationsDir };
-  const paths = { stateDir, brainDir, conversationsDir };
-
-  const writeTx = (cid, steps) => {
-    const dir = path.join(brainDir, cid, '.system_generated', 'logs');
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'transcript_full.jsonl'), `${steps.map((s) => JSON.stringify(s)).join('\n')}\n`, 'utf8');
-  };
-
-  try {
-    fs.mkdirSync(path.join(brainDir, 'hop-a'), { recursive: true });
-    fs.writeFileSync(path.join(brainDir, 'hop-a', 'spec.md'), '# Spec\n', 'utf8');
-    writeTx('hop-a', [
-      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Initial goal A</USER_REQUEST>' },
-      { step_index: 2, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>必须保留双端兼容，改为 GBS=128</USER_REQUEST>' },
-    ]);
-    registerPendingHandoffNonce({ nonce: 'abcd1234', fromCid: 'hop-a', compactionCount: 2 });
-    recordHandoffLineage({ fromCid: 'hop-a', toCid: 'hop-b', nonce: 'abcd1234', fromTitle: 'Root Task', title: 'Root Task · 续' }, opts);
-    writeTx('hop-b', [
-      { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST># Milestone Continuation\n## Next Instruction\ncontinue</USER_REQUEST>' },
-      { step_index: 3, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>切换为 GBS=256</USER_REQUEST>' },
-    ]);
-
-    const initial = buildCharterViewModel('hop-b', paths, { currentTitle: 'Root Task · 续', opts });
-    assert.equal(initial.summary.revision, 0);
-    assert.equal(initial.summary.hasUserEdits, false);
-    assert.equal(initial.view.hopNodes.length, 2);
-    assert.equal(initial.view.hopNodes[0].title, 'Root Task');
-    assert.equal(initial.view.hopNodes[1].isCurrent, true);
-    assert.ok(initial.view.guardrails.some((g) => g.rule.includes('双端兼容')));
-    assert.ok(initial.view.tombstones.some((t) => t.text.includes('GBS=128')));
-    assert.ok(initial.view.chainArtifacts.some((a) => a.name === 'spec.md'));
-
-    // Edit goal (with secret redaction), add & toggle milestones, dismiss auto guardrail & add user guardrail/tombstone
-    const fakeTok = ['sk', 'secret1234567890abcdef'].join('-');
-    const r1 = updateLineageCharter({ cascadeId: 'hop-b', op: 'setGoal', text: `New goal with ${fakeTok}` }, paths, opts);
-    assert.equal(r1.ok, true);
-    assert.equal(r1.revision, 1);
-    assert.match(r1.view.effectiveGoal, /\[REDACTED_TOKEN\]/);
-    assert.equal(r1.summary.hasUserEdits, true);
-
-    const r2 = updateLineageCharter({ cascadeId: 'hop-b', op: 'addMilestone', text: 'Ship Wave 1 UI' }, paths, opts);
-    assert.equal(r2.revision, 2);
-    const addedMs = r2.view.milestones.find((m) => m.text === 'Ship Wave 1 UI');
-    assert.equal(addedMs.status, 'pending');
-
-    const r3 = updateLineageCharter({ cascadeId: 'hop-b', op: 'toggleMilestone', id: addedMs.id }, paths, opts);
-    assert.equal(r3.view.milestones.find((m) => m.id === addedMs.id).status, 'active');
-    const r4 = updateLineageCharter({ cascadeId: 'hop-b', op: 'toggleMilestone', id: addedMs.id }, paths, opts);
-    assert.equal(r4.view.milestones.find((m) => m.id === addedMs.id).status, 'done');
-
-    const autoGrd = r4.view.guardrails.find((g) => g.source === 'auto');
-    const r5 = updateLineageCharter({ cascadeId: 'hop-b', op: 'removeGuardrail', id: autoGrd.id }, paths, opts);
-    assert.equal(r5.view.guardrails.some((g) => g.id === autoGrd.id), false);
-
-    updateLineageCharter({ cascadeId: 'hop-b', op: 'addGuardrail', text: 'Zero CSS :has()' }, paths, opts);
-    const r7 = updateLineageCharter({ cascadeId: 'hop-b', op: 'addTombstone', text: 'Do not block main thread' }, paths, opts);
-    assert.equal(r7.revision, 7);
-    assert.ok(r7.view.guardrails.some((g) => g.rule === 'Zero CSS :has()'));
-    assert.ok(r7.view.tombstones.some((t) => t.text === 'Do not block main thread'));
-
-    // Re-syncing transcript must NOT clobber userGoalOverride or resurrect dismissed auto guardrail
-    writeTx('hop-b', [
-      { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST># Milestone Continuation\n</USER_REQUEST>' },
-      { step_index: 3, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>切换为 GBS=256</USER_REQUEST>' },
-      { step_index: 4, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>继续执行</USER_REQUEST>' },
-    ]);
-    const synced = syncAndBuildLineageCharter('hop-b', paths, { persist: true, opts });
-    assert.match(synced.effectiveGoal, /^New goal with/);
-    assert.equal(synced.mergedGuardrails.some((g) => g.id === autoGrd.id), false);
-    assert.match(synced.charterMarkdown, /Execution Path \/ Milestones/);
-    assert.match(synced.charterMarkdown, /\[✓\] Ship Wave 1 UI/);
-    assert.match(synced.charterMarkdown, /Zero CSS :has\(\)/);
-    assert.match(synced.charterMarkdown, /Do not block main thread/);
   } finally {
     clearPendingHandoffNonces();
     fs.rmSync(root, { recursive: true, force: true });
@@ -1369,130 +1284,6 @@ test('Live Lineage v4 UI: zero-pixel empty Hop-0 bar, non-zero hard-fact chips, 
   }
 });
 
-test('Charter distillation filters polling/table/timestamp noise and extracts CHECKPOINT & update_steps in clean fallback', async () => {
-  clearPendingHandoffNonces();
-  const { root, stateDir, brainDir, conversationsDir } = createTempHandoffEnv('agy-charter-clean-');
-  const opts = { stateDir, brainDir, conversationsDir };
-  const paths = { stateDir, brainDir, conversationsDir };
-  const writeTx = (cid, steps) => {
-    const dir = path.join(brainDir, cid, '.system_generated', 'logs');
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'transcript_full.jsonl'), `${steps.map((s) => JSON.stringify(s)).join('\n')}\n`, 'utf8');
-  };
-
-  try {
-    assert.equal(isNoiseUserTurn('进度如何了'), true);
-    assert.equal(isNoiseUserTurn('汇报进度'), true);
-    assert.equal(isNoiseUserTurn('继续推进'), true);
-    assert.equal(isNoiseUserTurn('冻结 S1.5 并切换 64 卡训练 S2'), false);
-
-    writeTx('hop-c0', [
-      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>统一监控多实验训练与评测进度，推进 BASE-A2 S1.5 到 S2 冻结与 LeVi S0 冲刺</USER_REQUEST>' },
-      { step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', content: '`13:32:35 CST` 已拉起任务\n| 实验 | 进度 |\n| **P1 (主力冲高) ** | **Wave 2** |' },
-      { step_index: 3, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>进度如何了</USER_REQUEST>' },
-      { step_index: 4, source: 'MODEL', type: 'PLANNER_RESPONSE', content: '`MME-RealWorld full` 已 `70/70` 落盘 (`30.89 GB`)' },
-      { step_index: 5, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>汇报进度</USER_REQUEST>' },
-      { step_index: 6, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>继续推进</USER_REQUEST>' },
-      {
-        step_index: 7,
-        source: 'SYSTEM',
-        type: 'CHECKPOINT',
-        content: '## Progress\n- 完成 MME-RealWorld full 70/70 完整校验\n## Next Steps\n- 冻结 S1.5 配置并开启 64 卡 S2',
-      },
-    ]);
-    registerPendingHandoffNonce({ nonce: 'c1112223', fromCid: 'hop-c0', compactionCount: 2 });
-    recordHandoffLineage({ fromCid: 'hop-c0', toCid: 'hop-c1', nonce: 'c1112223', fromTitle: 'Monitor Exp', title: 'Monitor Exp · 续' }, opts);
-    writeTx('hop-c1', [
-      { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST># Milestone Continuation\n## Next Instruction\ncontinue</USER_REQUEST>' },
-      {
-        step_index: 2,
-        source: 'MODEL',
-        type: 'PLANNER_RESPONSE',
-        content: '`19:07 CST` 巡检正常\n| run | lr |\n| S2 | 1e-5 |',
-        tool_calls: [
-          {
-            name: 'update_steps',
-            args: {
-              steps: [
-                { title: '冻结 BASE-A2 S1.5', status: 'done' },
-                { title: '推进 64 卡 S2 训练', status: 'in_progress' },
-              ],
-            },
-          },
-        ],
-      },
-    ]);
-
-    const res = buildCharterViewModel('hop-c1', paths, { opts: { ...opts, skipDistill: true } });
-    const texts = res.view.milestones.map((m) => m.text);
-    const joined = texts.join('\n');
-    assert.doesNotMatch(joined, /->/, 'must never synthesize broken arrow-concatenated chat scraps');
-    assert.doesNotMatch(joined, /进度如何|汇报进度|继续推进|13:32:35|\|\s*\*\*P1/, 'noise polls, timestamps, and table pipes must be excluded');
-    assert.ok(texts.some((t) => t.includes('MME-RealWorld full')), 'preserves clean CHECKPOINT progress from H0');
-    assert.ok(texts.some((t) => t.includes('推进 64 卡 S2 训练')), 'preserves live update_steps from current hop');
-  } finally {
-    clearPendingHandoffNonces();
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test('Charter Stage 0 local deterministic distillation & redistill keep user edits and dismissedIds with zero Flash egress', async () => {
-  clearPendingHandoffNonces();
-  const { root, stateDir, brainDir, conversationsDir } = createTempHandoffEnv('agy-charter-local-');
-  const configFile = path.join(root, 'suggestions-cfg.json');
-  fs.writeFileSync(configFile, JSON.stringify({ apiKey: 'test-flash-key-1234', model: 'gemini-3.8-flash' }), 'utf8');
-
-  let fetchCount = 0;
-  const charterFetchImpl = async () => {
-    fetchCount += 1;
-    throw new Error('flash_retired_zero_egress');
-  };
-
-  const opts = { stateDir, brainDir, conversationsDir, configFile, charterFetchImpl };
-  const paths = { stateDir, brainDir, conversationsDir };
-  const writeTx = (cid, steps) => {
-    const dir = path.join(brainDir, cid, '.system_generated', 'logs');
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'transcript_full.jsonl'), `${steps.map((s) => JSON.stringify(s)).join('\n')}\n`, 'utf8');
-  };
-
-  try {
-    writeTx('hop-f0', [
-      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>统一监控多实验训练，冻结 baseline 并冲刺新架构</USER_REQUEST>' },
-      { step_index: 2, source: 'SYSTEM', type: 'CHECKPOINT', content: '## Progress\n- 完成数据全量校验\n## Next Steps\n- 启动 S2 阶段训练' },
-    ]);
-    registerPendingHandoffNonce({ nonce: 'f1112223', fromCid: 'hop-f0', compactionCount: 2 });
-    recordHandoffLineage({ fromCid: 'hop-f0', toCid: 'hop-f1', nonce: 'f1112223', fromTitle: 'Root', title: 'Root · 续' }, opts);
-    writeTx('hop-f1', [
-      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>冻结 S1-S2 配置，接下来跑 S0</USER_REQUEST>' },
-      { step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', content: '执行中', tool_calls: [{ name: 'update_steps', args: { steps: [{ title: '启动 S0 主力冲刺', status: 'in_progress' }] } }] },
-    ]);
-
-    const first = buildCharterViewModel('hop-f1', paths, { opts });
-    assert.equal(first.view.distillStatus, 'local');
-    assert.match(first.view.effectiveGoal, /统一监控多实验训练/);
-    assert.equal(first.view.currentState, '启动 S0 主力冲刺');
-    assert.ok(first.view.milestones.length >= 2);
-    assert.equal(fetchCount, 0);
-
-    updateLineageCharter({ cascadeId: 'hop-f1', op: 'setGoal', text: '用户锁定的权威目标' }, paths, opts);
-    const msH0 = first.view.milestones[0];
-    updateLineageCharter({ cascadeId: 'hop-f1', op: 'removeMilestone', id: msH0.id }, paths, opts);
-
-    const red = await redistillLineageCharter({ cascadeId: 'hop-f1' }, paths, opts);
-    assert.equal(red.ok, true);
-    assert.equal(red.distilled, true);
-    assert.equal(red.distillStatus, 'local');
-    assert.equal(fetchCount, 0);
-    assert.equal(red.view.effectiveGoal, '用户锁定的权威目标', 'explicit userGoalOverride must outrank local goal');
-    assert.equal(red.view.milestones.some((m) => m.id === msH0.id), false, 'dismissed milestone stays dismissed');
-    assert.ok(red.view.milestones.some((m) => m.text.includes('启动 S0 主力冲刺')));
-  } finally {
-    clearPendingHandoffNonces();
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
-
 test('Live Lineage v4 Card UI renders hide-empty Escort Receipt, Verified Session Anchors, Workspace Truth & local refresh', async () => {
   const { JSDOM } = await import('jsdom');
   const { createLineageCharterCardView } = await import(pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'lineage-charter-card.mjs')).href);
@@ -1554,7 +1345,7 @@ test('Live Lineage v4 Card UI renders hide-empty Escort Receipt, Verified Sessio
   }
 });
 
-test('Live Lineage v4 Card UI renders Repo Pitfall Radar (escort/dismiss), invalidates viewSig on quant_anchor edits, blocks v4 regex leakage & supports read-only legacy fallback', async () => {
+test('Live Lineage v4 Card UI renders Repo Pitfall Radar (escort/dismiss), invalidates viewSig on quant_anchor edits & blocks legacy regex/schema-1 leakage', async () => {
   const { JSDOM } = await import('jsdom');
   const { createLineageCharterCardView, getHardFactCounts } = await import(pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'lineage-charter-card.mjs')).href);
   const { createHandoffLineageBarRuntime } = await import(pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'handoff-lineage-bar.mjs')).href);
@@ -1564,10 +1355,10 @@ test('Live Lineage v4 Card UI renders Repo Pitfall Radar (escort/dismiss), inval
   globalThis.document = dom.window.document;
 
   try {
-    // v4 summaries ignore old regex guardrailCount/tombstoneCount/pinnedTargetCount; schema-1 still falls back
+    // Pure-v4 getHardFactCounts ignores legacy regex guardrailCount/tombstoneCount/pinnedTargetCount on both v4 and schema-1 payloads
     assert.deepEqual(getHardFactCounts({ schema: 4, v4ItemCount: 0, storageKey: 'cid--wt', guardrailCount: 3, tombstoneCount: 2, pinnedTargetCount: 1 }), { vetoCount: 0, deadEndCount: 0, quantCount: 0, total: 0 });
     assert.deepEqual(getHardFactCounts({ schema: 4, v4Counts: { user_veto: 1, verified_dead_end: 2, quant_anchor: 3 }, guardrailCount: 9 }), { vetoCount: 1, deadEndCount: 2, quantCount: 3, total: 6 });
-    assert.deepEqual(getHardFactCounts({ schema: 1, guardrailCount: 2, tombstoneCount: 1, pinnedTargetCount: 1 }), { vetoCount: 2, deadEndCount: 1, quantCount: 1, total: 4 });
+    assert.deepEqual(getHardFactCounts({ schema: 1, guardrailCount: 2, tombstoneCount: 1, pinnedTargetCount: 1 }), { vetoCount: 0, deadEndCount: 0, quantCount: 0, total: 0 });
 
     const ops = [];
     const card = createLineageCharterCardView({ onMutate: async (patch) => { ops.push(patch); return true; } });
@@ -1623,16 +1414,7 @@ test('Live Lineage v4 Card UI renders Repo Pitfall Radar (escort/dismiss), inval
     assert.equal(card.el.querySelector('.agy-hlb-sec-goal')?.hidden, false);
     assert.equal(card.el.querySelector('.agy-hlb-goal-text')?.textContent, '显式锁定目标');
 
-    // 2. Genuine legacy schema:1 (isLegacyReadOnly: true) still renders read-only legacy items cleanly and dismisses with ptgt id
-    ops.length = 0;
-    card.render({ cid: 'ui-radar-1', expanded: true, loading: false, isZh: false, view: { ...baseView, schema: 1, isLegacyReadOnly: true, pinnedTargets: [{ id: 'ptgt:lat1', text: 'latency <= 25ms', hopIndex: 1 }] } });
-    assert.equal(card.el.querySelector('.agy-hlb-sec-anchors')?.hidden, false);
-    assert.equal(card.el.querySelector('.agy-hlb-sec-anchors .agy-hlb-v4-main')?.textContent, 'latency <= 25ms');
-    card.el.querySelector('.agy-hlb-sec-anchors .agy-hlb-v4-act.is-dismiss')?.click();
-    await new Promise((r) => setTimeout(r, 10));
-    assert.deepEqual(ops, [{ op: 'dismiss', id: 'ptgt:lat1' }]);
-
-    // 3. Bar SNR: Hop-0 never renders raw Turn 1 rootGoal; radar-only Hop-0 with rootGoal collapses cleanly into 1-line radar strip
+    // 2. Bar SNR: Hop-0 never renders raw Turn 1 rootGoal; radar-only Hop-0 with rootGoal collapses cleanly into 1-line radar strip
     const mainBox = dom.window.document.getElementById('antigravity.agentSidePanelInputBox');
     let barSignal = null;
     const barRt = createHandoffLineageBarRuntime({ handoffController: { getSignal: () => barSignal, fetchCharterView: () => Promise.resolve(), dismissStrip: () => {} } });
@@ -1753,16 +1535,18 @@ test('anchors-pill fetches getAnchorsStatus on route switch and mounts #agy-hand
             rootCid: 'hop-timer-bar-0',
           },
           charterSummary: {
+            schema: 4,
             rootCid: 'hop-timer-bar-0',
             cid,
             revision: 0,
             hopIndex: 1,
             hopCount: 2,
             rootGoal: 'Keep monitoring with cron',
-            milestoneDone: 1,
-            milestoneTotal: 2,
-            guardrailCount: 1,
-            tombstoneCount: 0,
+            v4ItemCount: 1,
+            vetoCount: 1,
+            deadEndCount: 0,
+            quantAnchorCount: 0,
+            hasSignal: true,
             phase: 'EXECUTING',
           },
           repoRoot: '/tmp/repo',
@@ -1853,16 +1637,18 @@ test('Switching back to dismissed expanded multi-hop charter never flashes chart
         rootCid: 'hop-dismissed-0',
       },
       charterSummary: {
+        schema: 4,
         rootCid: 'hop-dismissed-0',
         cid: cidA,
         revision: 2,
         hopIndex: 7,
         hopCount: 8,
         rootGoal: 'Keep multi-hop charter hidden after dismiss',
-        milestoneDone: 7,
-        milestoneTotal: 8,
-        guardrailCount: 5,
-        tombstoneCount: 3,
+        v4ItemCount: 1,
+        vetoCount: 1,
+        deadEndCount: 0,
+        quantAnchorCount: 0,
+        hasSignal: true,
         phase: 'EXECUTING',
         hasUserEdits: true,
       },
@@ -1894,12 +1680,12 @@ test('Switching back to dismissed expanded multi-hop charter never flashes chart
               { hopIndex: 6, cid: 'hop-dismissed-6', title: 'Parent Hop 6', isCurrent: false },
               { hopIndex: 7, cid: cidA, title: 'Current Hop 7', isCurrent: true },
             ],
+            schema: 4,
             rootGoal: 'Keep multi-hop charter hidden after dismiss',
             effectiveGoal: 'Keep multi-hop charter hidden after dismiss',
             phase: 'EXECUTING',
-            milestones: [{ id: 'ms:1', text: 'Step 1', status: 'done' }],
-            guardrails: [],
-            tombstones: [],
+            v4Items: [{ id: 'v4:veto:1', kind: 'user_veto', statement: 'Keep bar dismissed', evidenceRef: '#S1' }],
+            repoPitfalls: [],
             chainArtifacts: [],
           },
         });
@@ -1974,7 +1760,7 @@ test('Switching back to dismissed expanded multi-hop charter never flashes chart
                   ok: true,
                   compactionCount: 2,
                   handoffLineage: { ancestors: [{ cid: 'hop-active-1', title: 'Hop 1', hopIndex: 1 }], hopIndex: 2 },
-                  charterSummary: { rootGoal: 'Active SWR goal', milestoneDone: 1, milestoneTotal: 2 },
+                  charterSummary: { schema: 4, rootGoal: 'Active SWR goal', v4ItemCount: 0, vetoCount: 0, deadEndCount: 0, quantAnchorCount: 0, hopCount: 3, hasSignal: true },
                   repoRoot: '/tmp/repo',
                 });
             });
@@ -1983,7 +1769,7 @@ test('Switching back to dismissed expanded multi-hop charter never flashes chart
             ok: true,
             compactionCount: 2,
             handoffLineage: { ancestors: [{ cid: 'hop-active-1', title: 'Hop 1', hopIndex: 1 }], hopIndex: 2 },
-            charterSummary: { rootGoal: 'Active SWR goal', milestoneDone: 1, milestoneTotal: 2 },
+            charterSummary: { schema: 4, rootGoal: 'Active SWR goal', v4ItemCount: 0, vetoCount: 0, deadEndCount: 0, quantAnchorCount: 0, hopCount: 3, hasSignal: true },
             repoRoot: '/tmp/repo',
           });
         }
@@ -2022,10 +1808,11 @@ test('Switching back to dismissed expanded multi-hop charter never flashes chart
   }
 });
 
-test('Pillar 1 charter-evidence: fork tip resolution (.db/.db-wal/transcript/edge.ts), circular/single-hop safety, Jaccard & race-free merge', () => {
+test('Lineage Charter v4 topology: fork tip resolution (.db/.db-wal/transcript/edge.ts), ancestor view & circular/single-hop safety', () => {
   clearPendingHandoffNonces();
   const { root, stateDir, brainDir, conversationsDir } = createTempHandoffEnv('agy-charter-ev-');
   const opts = { stateDir, brainDir, conversationsDir };
+  const paths = { stateDir, brainDir, conversationsDir };
   try {
     // 1. Single-hop (lineage === null)
     const single = resolveLineageChainTip('solo-cid-1', null, { brainDir, conversationsDir, opts });
@@ -2062,6 +1849,14 @@ test('Pillar 1 charter-evidence: fork tip resolution (.db/.db-wal/transcript/edg
     assert.deepEqual(byMtime.tipHopChainCids, ['fork-root', 'fork-b1', 'fork-b1-leaf']);
     assert.equal(byMtime.isAncestorView, true);
 
+    // Ancestor view projection preserves tipCid & hopNodes without mutating tip
+    const ancView = buildCharterViewModel('fork-b1', paths, { opts: { ...opts, persist: false } });
+    assert.equal(ancView.view.isAncestorView, true);
+    assert.equal(ancView.view.tipCid, 'fork-b1-leaf');
+    assert.equal(ancView.view.hopIndex, 1);
+    assert.equal(ancView.view.hopNodes.length, 3);
+    assert.equal(ancView.view.hopNodes[1].isCurrent, true);
+
     // 3. Circular lineage terminates safely
     registerPendingHandoffNonce({ nonce: 'cc000001', fromCid: 'cyc-a', compactionCount: 1 });
     recordHandoffLineage({ fromCid: 'cyc-a', toCid: 'cyc-b', nonce: 'cc000001', title: 'B' }, opts);
@@ -2069,509 +1864,13 @@ test('Pillar 1 charter-evidence: fork tip resolution (.db/.db-wal/transcript/edg
     recordHandoffLineage({ fromCid: 'cyc-b', toCid: 'cyc-a', nonce: 'cc000002', title: 'Back A' }, opts);
     const cycRes = resolveLineageChainTip('cyc-a', undefined, { brainDir, conversationsDir, opts });
     assert.equal(cycRes.tipHopChainCids.length, 2);
-
-    // 4. Token set & Jaccard similarity (UUID strip, CJK 2-grams, 1-char CJK, ASCII >=2)
-    const tokSingleCjk = computeTextTokenSet('跑 S2');
-    assert.equal(tokSingleCjk.has('跑'), true);
-    assert.equal(tokSingleCjk.has('s2'), true);
-    assert.ok(
-      textJaccard(
-        '完成 MME-RealWorld full 全量下载与校验 (11111111-2222-3333-4444-555555555555)',
-        '完成 MME-RealWorld full 全量下载和校验 [chat]'
-      ) >= 0.6
-    );
-
-    // 5. inheritStableDistilledIds & mergeDistilledSummaryIntoDoc
-    const prevDoc = {
-      schema: 1,
-      rootCid: 'fork-root',
-      rootUserGoal: 'Existing root goal',
-      userGoalOverride: 'User goal override must survive',
-      revision: 4,
-      hopWatermarks: { 'fork-root': { offset: 120, size: 120 } },
-      hopEvidenceCache: { 'fork-root': { size: 120, evidence: { hop: 'H0' } } },
-      userGuardrails: [{ id: 'grd:u:1', rule: 'User rule', createdAtMs: 1 }],
-      userTombstones: [{ id: 'tomb:u:1', text: 'User tomb', createdAtMs: 1 }],
-      milestones: [
-        { id: 'dms:H0:orig1', stage: 'H0', text: '完成 MME-RealWorld full 全量下载与校验', status: 'done', hopIndex: 0, source: 'distilled', updatedAtMs: 777 },
-      ],
-      dismissedIds: ['dms:H1:gone'],
-      dismissedTexts: ['严禁使用 mmerealworld_lite 评测数据集', { id: 'dtomb:old', text: 'Old falsified lr=1e-2 run' }],
-      phaseOverride: 'DISCUSS_PENDING',
-      derivedSummary: {
-        distillVersion: CHARTER_DISTILL_VERSION,
-        milestones: [
-          { id: 'dms:H0:orig1', stage: 'H0', text: '完成 MME-RealWorld full 全量下载与校验', status: 'pending', hopIndex: 0, source: 'distilled', updatedAtMs: 0 },
-        ],
-        guardrails: ['保持 S1-S2 配置冻结不变推进 S0'],
-        guardrailIds: { '保持 S1-S2 配置冻结不变推进 S0': 'dgrd:stable-grd-1' },
-        tombstones: ['放弃 S1.5 前继续迭代 baseline 参数'],
-        tombstoneIds: { '放弃 S1.5 前继续迭代 baseline 参数': 'dtomb:stable-tomb-1' },
-      },
-    };
-    const nextDistilled = {
-      distillVersion: CHARTER_DISTILL_VERSION,
-      evidenceHash: 'abc123',
-      goal: 'New distilled goal',
-      milestones: [
-        { id: 'dms:H0:reworded', stage: 'H0', text: '完成 MME-RealWorld full 全量下载和校验', status: 'active', hopIndex: 0, source: 'distilled' },
-        { id: 'dms:H1:new', stage: 'H1', text: '启动 64 卡 S2 训练', status: 'active', hopIndex: 1, source: 'distilled' },
-      ],
-      guardrails: ['保持 S1-S2 配置冻结不变并推进 S0', '严禁使用 mmerealworld_lite 数据集进行评测'],
-      tombstones: ['放弃 S1.5 前继续迭代 baseline 超参数', 'Old falsified lr=1e-2 training run'],
-    };
-
-    const merged = mergeDistilledSummaryIntoDoc(prevDoc, {
-      distilled: nextDistilled,
-      rootUserGoal: 'Should not overwrite existing goal',
-      now: 999999,
-    });
-    assert.equal(merged.rootUserGoal, 'Existing root goal');
-    assert.equal(merged.userGoalOverride, 'User goal override must survive');
-    assert.equal(merged.revision, 4);
-    assert.deepEqual(merged.hopWatermarks, prevDoc.hopWatermarks);
-    assert.deepEqual(merged.hopEvidenceCache, prevDoc.hopEvidenceCache);
-    assert.equal(merged.phaseOverride, 'DISCUSS_PENDING');
-    assert.equal(merged.updatedAtMs, 999999);
-    assert.equal(merged.derivedSummary.milestones[0].id, 'dms:H0:orig1', 'inherits stable milestone ID across wording tweak');
-    assert.equal(merged.derivedSummary.milestones[0].updatedAtMs, 777);
-    assert.deepEqual(merged.derivedSummary.guardrails, ['保持 S1-S2 配置冻结不变并推进 S0']);
-    assert.equal(merged.derivedSummary.guardrailIds['保持 S1-S2 配置冻结不变并推进 S0'], 'dgrd:stable-grd-1');
-    assert.deepEqual(merged.derivedSummary.tombstones, ['放弃 S1.5 前继续迭代 baseline 超参数']);
-    assert.equal(merged.derivedSummary.tombstoneIds['放弃 S1.5 前继续迭代 baseline 超参数'], 'dtomb:stable-tomb-1');
-    assert.equal(
-      inheritStableDistilledIds(nextDistilled, prevDoc).guardrails.some((g) => g.includes('mmerealworld_lite')),
-      false,
-      'dismissedTexts filters reworded guardrail'
-    );
   } finally {
     clearPendingHandoffNonces();
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
-test('Pillar 1 charter-distill & lineage-charter: O(1) sealed cache, 9-hop local projection, ancestor view, dismissedTexts & overflow isolation', async () => {
-  clearPendingHandoffNonces();
-  const { root, stateDir, brainDir, conversationsDir } = createTempHandoffEnv('agy-charter-p1-');
-  const configFile = path.join(root, 'suggestions-cfg.json');
-  fs.writeFileSync(configFile, JSON.stringify({ apiKey: 'test-key-p1-1234', model: 'gemini-3.8-flash' }), 'utf8');
-
-  let fetchCalls = 0;
-  const charterFetchImpl = async () => {
-    fetchCalls += 1;
-    throw new Error('flash_retired_zero_egress');
-  };
-  const opts = { stateDir, brainDir, conversationsDir, configFile, charterFetchImpl };
-  const paths = { stateDir, brainDir, conversationsDir };
-  const writeTx = (cid, steps) => {
-    const dir = path.join(brainDir, cid, '.system_generated', 'logs');
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'transcript_full.jsonl'), `${steps.map((s) => JSON.stringify(s)).join('\n')}\n`, 'utf8');
-  };
-
-  try {
-    // 1. 9-hop chain + GUARDRAIL_CUE_RE ("考虑要不要") + KV supersession for tombstone check
-    for (let i = 0; i < 9; i += 1) {
-      const cid = `h9-${i}`;
-      const steps =
-        i === 0
-          ? [
-              { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Build 9-hop trainer; 不要直接开启未经验证的脚本</USER_REQUEST>' },
-              { step_index: 2, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>当前推理端口设为 PORT=8080</USER_REQUEST>' },
-              { step_index: 3, source: 'SYSTEM', type: 'CHECKPOINT', content: `## Progress\n- Completed hop ${i} tasks` },
-            ]
-          : [
-              { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: `<USER_REQUEST>Execute phase ${i} training run</USER_REQUEST>` },
-              { step_index: 2, source: 'SYSTEM', type: 'CHECKPOINT', content: `## Progress\n- Completed hop ${i} tasks` },
-            ];
-      writeTx(cid, steps);
-      if (i > 0) {
-        registerPendingHandoffNonce({ nonce: `9000000${i}`, fromCid: `h9-${i - 1}`, compactionCount: 2 });
-        recordHandoffLineage({ fromCid: `h9-${i - 1}`, toCid: cid, nonce: `9000000${i}`, fromTitle: `Hop ${i - 1}`, title: `Hop ${i}` }, opts);
-      }
-    }
-
-    writeTx('h9-8', [
-      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>我现在还在考虑要不要调整批大小</USER_REQUEST>' },
-      { step_index: 2, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>改为 PORT=9090，先跑 9-hop 最终校验</USER_REQUEST>' },
-      { step_index: 3, source: 'SYSTEM', type: 'CHECKPOINT', content: '## Progress\n- Completed hop 8 checkpoint' },
-      { step_index: 4, source: 'MODEL', type: 'PLANNER_RESPONSE', content: 'Streaming assistant tail', tool_calls: [{ name: 'update_steps', args: { steps: [{ title: 'Live step alpha', status: 'in_progress' }] } }] },
-    ]);
-
-    const t0 = 1_796_000_000_000;
-    const firstBuilt = syncAndBuildLineageCharter('h9-8', paths, { persist: true, opts: { ...opts, now: t0 } });
-    assert.equal(firstBuilt.guardrails.some((g) => g.rule.includes('考虑要不要调整批大小')), false, 'GUARDRAIL_CUE_RE must not false-positive on 考虑要不要');
-    assert.match(firstBuilt.charterMarkdown, /\*\*Original Root Goal \(Hop 0 `h9-0`\)\*\*/);
-    assert.equal(firstBuilt.distillStatus, 'local');
-    assert.equal(firstBuilt.currentState, 'Live step alpha');
-    assert.equal(fetchCalls, 0);
-
-    const h9TipStorage = resolveCharterStorageContext('h9-8', paths);
-    const storedDoc = JSON.parse(fs.readFileSync(h9TipStorage.charterFile, 'utf8'));
-    assert.equal(storedDoc.schema, 4);
-    assert.ok(storedDoc.hopEvidenceCache['h9-0']?.evidence?.fullCid === 'h9-0', 'persists sealed hopEvidenceCache in lineage-v4');
-
-    // Verify O(1) sealed cache reuse via collectChainDistillEvidence
-    const h0Size = fs.statSync(path.join(brainDir, 'h9-0', '.system_generated', 'logs', 'transcript_full.jsonl')).size;
-    const sentinelEv = collectChainDistillEvidence(firstBuilt.tipHopNodes, paths, {
-      cachedDigests: {
-        'h9-0': {
-          size: h0Size,
-          evidence: {
-            hop: 'H0', hopIndex: 0, cid: 'h9-0', fullCid: 'h9-0', title: 'Sentinel Cached Title', isCurrent: false,
-            checkpoint: { overview: 'CACHED_SENTINEL', doneBullets: [], nextBullets: [], constraintBullets: [] },
-            latestSteps: [], userTurns: ['cached turn'], totalUserTurns: 1, assistantTail: '', artifacts: [],
-          },
-        },
-      },
-    });
-    assert.equal(sentinelEv.hops[0].checkpoint.overview, 'CACHED_SENTINEL', 'reuses sealed hop evidence when file size matches');
-    assert.equal(sentinelEv.updatedDigests['h9-0'], undefined, 'cache hit omits unchanged sealed hop from updatedDigests');
-
-    // 2. Live update_steps updates currentState deterministically with zero HTTP calls
-    writeTx('h9-8', [
-      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>我现在还在考虑要不要调整批大小</USER_REQUEST>' },
-      { step_index: 2, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>改为 PORT=9090，先跑 9-hop 最终校验</USER_REQUEST>' },
-      { step_index: 3, source: 'SYSTEM', type: 'CHECKPOINT', content: '## Progress\n- Completed hop 8 checkpoint' },
-      { step_index: 4, source: 'MODEL', type: 'PLANNER_RESPONSE', content: 'Brand new streaming reply', tool_calls: [{ name: 'update_steps', args: { steps: [{ title: 'Live step beta', status: 'in_progress' }] } }] },
-    ]);
-    const volatileRes = syncAndBuildLineageCharter('h9-8', paths, { persist: true, opts: { ...opts, now: t0 + 60_000 } });
-    assert.equal(volatileRes.currentState, 'Live step beta');
-    assert.equal(fetchCalls, 0);
-
-    // 3. Ancestor view (viewing h9-2) resolves full 9-hop tip view without mutating h9-8
-    const ancView = buildCharterViewModel('h9-2', paths, { opts: { ...opts, now: t0 + 90_000 } });
-    assert.equal(ancView.view.isAncestorView, true);
-    assert.equal(ancView.view.tipCid, 'h9-8');
-    assert.equal(ancView.view.hopIndex, 2);
-    assert.equal(ancView.view.hopNodes.length, 9);
-    assert.equal(ancView.view.hopNodes[2].isCurrent, true);
-
-    // 4. 10th hop + dismissing guardrail/tombstone stores dismissedTexts & prevents resurrection across redistill
-    registerPendingHandoffNonce({ nonce: '90000009', fromCid: 'h9-8', compactionCount: 2 });
-    recordHandoffLineage({ fromCid: 'h9-8', toCid: 'h9-9', nonce: '90000009', fromTitle: 'Hop 8', title: 'Hop 9' }, opts);
-    writeTx('h9-9', [
-      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Finalize hop 9 release</USER_REQUEST>' },
-    ]);
-    const h9DocBefore = syncAndBuildLineageCharter('h9-9', paths, { persist: true, opts });
-    const grd0 = h9DocBefore.mergedGuardrails.find((g) => g.rule.includes('不要直接开启未经验证的脚本'));
-    const tomb0 = h9DocBefore.tombstones[0];
-    assert.ok(grd0 && tomb0, 'auto guardrail and superseded decision tombstone extracted locally');
-    updateLineageCharter({ cascadeId: 'h9-9', op: 'removeGuardrail', id: grd0.id }, paths, opts);
-    updateLineageCharter({ cascadeId: 'h9-9', op: 'removeTombstone', id: tomb0.id }, paths, opts);
-    const h99Storage = resolveCharterStorageContext('h9-9', paths);
-    const savedAfterRm = JSON.parse(fs.readFileSync(h99Storage.charterFile, 'utf8'));
-    assert.ok(savedAfterRm.dismissedTexts.includes(grd0.rule));
-    assert.ok(savedAfterRm.dismissedTexts.includes(tomb0.text));
-
-    const redistilled = await redistillLineageCharter({ cascadeId: 'h9-9' }, paths, { ...opts, now: t0 + 35 * 60 * 1000 });
-    assert.equal(redistilled.ok, true);
-    assert.equal(redistilled.distillStatus, 'local');
-    assert.equal(redistilled.view.hopNodes.length, 10);
-    assert.equal(redistilled.view.guardrails.some((g) => g.rule.includes('不要直接开启未经验证的脚本')), false, 'dismissedTexts prevents guardrail resurrection');
-    assert.equal(redistilled.view.tombstones.some((t) => t.id === tomb0.id), false, 'dismissedTexts prevents tombstone resurrection');
-    assert.equal(fetchCalls, 0);
-
-    // Verify sanitizeDistilledCharterPayload cap directly for 9-hop full rebuild
-    const capCheck = sanitizeDistilledCharterPayload(
-      {
-        goal: '9-hop goal',
-        currentState: '9-hop state',
-        milestones: Array.from({ length: 12 }, (_, i) => ({
-          stage: i < 9 ? `H${i}` : 'Next',
-          title: `Milestone step number ${i}`,
-          status: i < 8 ? 'done' : 'active',
-        })),
-        guardrails: ['Rule A'],
-        tombstones: ['Dead B'],
-      },
-      { evidenceHash: 'cap123', hopCount: 9, tipHopIndex: 8 }
-    );
-    assert.equal(capCheck.milestones.length, 12);
-    assert.equal(capCheck.sealedUpToHop, 7);
-    assert.equal(capCheck.sealedMilestones.length, 8);
-
-    // 5. Overflow MAX_STORED_DECISIONS (24) across ancestors -> opening H2 must NOT resurrect pruned ancestor decisions or supersede newer tip decisions
-    const overflowDecisions = Array.from({ length: 28 }, (_, k) => ({
-      hopCid: k < 4 ? 'h9-2' : 'h9-9',
-      stepIdx: 100 + k,
-      topicKey: 'batch_size_choice',
-      userVerdict: `Decision ${k}`,
-      proposalAnchor: `Option ${k}`,
-      isPivot: true,
-      supersededBy: k < 27 ? `h9-9#${100 + k + 1}` : '',
-    }));
-    writeTx('h9-2', [
-      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Use option old</USER_REQUEST>' },
-      { step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', content: 'Option A: batch=16\nWait for confirmation?' },
-      { step_index: 3, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>改为选批大小 16</USER_REQUEST>' },
-      { step_index: 4, source: 'SYSTEM', type: 'CHECKPOINT', content: '## Progress\n- Hop 2 locked' },
-    ]);
-    const h2OverflowSize = fs.statSync(path.join(brainDir, 'h9-2', '.system_generated', 'logs', 'transcript_full.jsonl')).size;
-    const h2DocPath = resolveCharterStorageContext('h9-2', paths).charterFile;
-    const preOverflowDoc = JSON.parse(fs.readFileSync(h2DocPath, 'utf8'));
-    preOverflowDoc.hopWatermarks['h9-2'] = { offset: h2OverflowSize, size: h2OverflowSize };
-    preOverflowDoc.decisions = overflowDecisions.slice(-24);
-    fs.writeFileSync(h2DocPath, `${JSON.stringify(preOverflowDoc, null, 2)}\n`, 'utf8');
-
-    const ancOverflowView = buildCharterViewModel('h9-2', paths, { opts: { ...opts, now: t0 + 36 * 60 * 1000 } });
-    const postOverflowDoc = JSON.parse(fs.readFileSync(h2DocPath, 'utf8'));
-    assert.equal(postOverflowDoc.decisions.some((d) => d.hopCid === 'h9-2' && d.stepIdx === 3), false, 'ancestor view must not resurrect pruned ancestor decisions');
-    const latestTipDec = postOverflowDoc.decisions.find((d) => d.hopCid === 'h9-9' && d.stepIdx === 127);
-    assert.equal(latestTipDec?.supersededBy, '', 'tip decision must never be marked superseded by an older ancestor decision');
-    assert.ok(ancOverflowView.view);
-  } finally {
-    clearPendingHandoffNonces();
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test('A3 Charter Quantitative Target Retention: strict USER_EXPLICIT extraction, noise exclusion, in-place override, Flash retention, userGoalOverride & dismissedIds', async () => {
-  clearPendingHandoffNonces();
-
-  // 1. Unit checks on extractPinnedQuantitativeTargets & applyPinnedTargetsToGoal
-  const extracted = extractPinnedQuantitativeTargets([
-    { source: 'USER_EXPLICIT', type: 'USER_INPUT', hopCid: 'h0', stepIdx: 1, content: '<USER_REQUEST>视频>=2.0、图像提升>=1.5</USER_REQUEST>' },
-    { source: 'USER_EXPLICIT', type: 'USER_INPUT', hopCid: 'h0', stepIdx: 2, content: '进度 50%，已完成 80%，用 C++ 实现 PR 1 + PR 2，items > 5，access >= 1，PR 1 + 2%' },
-    { source: 'MODEL', type: 'PLANNER_RESPONSE', hopCid: 'h0', stepIdx: 3, thinking: '视频>=9.9', content: '图像提升>=9.9' },
-    { source: 'USER', type: 'USER_INPUT', hopCid: 'h0', stepIdx: 4, content: '视频>=8.8' },
-    { source: 'USER_EXPLICIT', type: 'USER_INPUT', hopCid: 'h0', stepIdx: 5, content: '<SYSTEM_MESSAGE>\n图像提升>=7.7\n</SYSTEM_MESSAGE>' },
-    { source: 'USER_EXPLICIT', type: 'USER_INPUT', hopCid: 'h0', stepIdx: 6, content: '<USER_REQUEST>accuracy +2.5pp and latency <= 120ms (chat 11111111-2222-3333-4444-555555555555)</USER_REQUEST>' },
-    { source: 'USER_EXPLICIT', type: 'USER_INPUT', hopCid: 'h1', stepIdx: 1, content: '<USER_REQUEST>图像提升>=2.2</USER_REQUEST>' },
-    { source: 'USER_EXPLICIT', type: 'USER_INPUT', hopCid: 'h1', stepIdx: 2, content: '<USER_REQUEST>bleu >= 35</USER_REQUEST>' },
-  ]);
-  assert.equal(extracted.length, 4, 'caps at 4 distinct normalized targets after in-place replacement');
-  assert.equal(extracted.some((t) => t.text.includes('1.5')), false, 'older 图像提升>=1.5 overwritten in-place by >=2.2');
-  assert.equal(extracted.some((t) => t.text.includes('2.2')), true);
-  assert.equal(extracted.some((t) => t.text.includes('latency <= 120ms')), true);
-  assert.equal(extracted.some((t) => t.text.includes('bleu >= 35')), true);
-  assert.equal(extracted.some((t) => /50%|80%|C\+\+|PR 1|9\.9|8\.8|7\.7|items|access/.test(t.text)), false);
-  assert.equal(extracted.every((t) => t.id.startsWith(PINNED_TARGET_ID_PREFIX) && t.text.length <= 80), true);
-  assert.equal(extracted.some((t) => /11111111-2222/.test(t.text)), false, 'UUIDs stripped from target snippets');
-
-  // Shared numeric value across two distinct modalities must not suppress missing target
-  const mergedBoth = applyPinnedTargetsToGoal('优化视频>=2.0 图像性能', [
-    { id: 'ptgt:v', key: '视频:ge', text: '视频>=2.0' },
-    { id: 'ptgt:i', key: '图像:提升', text: '图像提升>=2.0' },
-  ]);
-  assert.match(mergedBoth, /视频>=2\.0/);
-  assert.match(mergedBoth, /图像提升>=2\.0/);
-
-  // Space-separated fallback goal updates stale numeric constraint cleanly without piling up
-  const updatedSpaceGoal = applyPinnedTargetsToGoal('视频>=2.0 图像提升>=1.5', [
-    { id: 'ptgt:v', key: '视频:ge', text: '视频>=2.0' },
-    { id: 'ptgt:i', key: '图像:提升', text: '图像提升>=2.2' },
-  ]);
-  assert.equal(updatedSpaceGoal, '视频>=2.0 图像提升>=2.2');
-
-  // mergePinnedTargets protects newer hop update from older hop re-scan
-  const hopOrderMap = new Map([['h0', 0], ['h1', 1]]);
-  const mergedOrder = mergePinnedTargets(
-    [{ id: 'ptgt:1', key: '图像:提升', text: '图像提升>=2.2', hopCid: 'h1', stepIdx: 1, ts: 200 }],
-    [{ id: 'ptgt:1', key: '图像:提升', text: '图像提升>=1.5', hopCid: 'h0', stepIdx: 9, ts: 100 }],
-    { hopOrderMap }
-  );
-  assert.equal(mergedOrder.length, 1);
-  assert.equal(mergedOrder[0].text, '图像提升>=2.2');
-
-  // 2. End-to-end multi-hop Charter + local retention + handoffPrompt + update + dismiss + userGoalOverride
-  const { root, stateDir, brainDir, conversationsDir } = createTempHandoffEnv('agy-charter-a3-');
-  const configFile = path.join(root, 'suggestions-cfg.json');
-  fs.writeFileSync(configFile, JSON.stringify({ apiKey: 'test-a3-key-1234', model: 'gemini-3.8-flash' }), 'utf8');
-
-  let flashCalls = 0;
-  const charterFetchImpl = async () => {
-    flashCalls += 1;
-    throw new Error('flash_retired_zero_egress');
-  };
-
-  const opts = { stateDir, brainDir, conversationsDir, configFile, charterFetchImpl };
-  const paths = { stateDir, brainDir, conversationsDir };
-  const writeTx = (cid, steps) => {
-    const dir = path.join(brainDir, cid, '.system_generated', 'logs');
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'transcript_full.jsonl'), `${steps.map((s) => JSON.stringify(s)).join('\n')}\n`, 'utf8');
-  };
-
-  try {
-    writeTx('qt-0', [
-      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>推进多模态能力优化，要求视频>=2.0、图像提升>=1.5</USER_REQUEST>' },
-      { step_index: 2, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>进度 50%，已完成 80%，用 C++ 实现 PR 1 + PR 2</USER_REQUEST>' },
-      { step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', thinking: '视频>=9.9', content: '可以考虑将图像提升>=9.9' },
-      { step_index: 4, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<SYSTEM_MESSAGE>图像提升>=8.8</SYSTEM_MESSAGE>' },
-    ]);
-    registerPendingHandoffNonce({ nonce: 'a3000001', fromCid: 'qt-0', compactionCount: 2 });
-    recordHandoffLineage({ fromCid: 'qt-0', toCid: 'qt-1', nonce: 'a3000001', fromTitle: 'MM Run', title: 'MM Run · 续' }, opts);
-    writeTx('qt-1', [
-      { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST># Milestone Continuation\n## Next Instruction\ncontinue directly with the unfinished next step</USER_REQUEST>' },
-      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>先复核视频与图像测试日志</USER_REQUEST>' },
-    ]);
-
-    const afterLocal = buildCharterViewModel('qt-1', paths, { opts: { ...opts, now: 1_800_000_000_000 } });
-    assert.equal(flashCalls, 0);
-    assert.equal(afterLocal.view.distillStatus, 'local');
-    assert.equal(afterLocal.view.pinnedTargets.length, 2);
-    assert.match(afterLocal.view.effectiveGoal, /视频>=2\.0/);
-    assert.match(afterLocal.view.effectiveGoal, /图像提升>=1\.5/);
-    assert.doesNotMatch(afterLocal.view.effectiveGoal, /9\.9|8\.8|50%|80%|C\+\+|PR 1/);
-
-    const ho = await createMilestoneHandoff(
-      { cascadeId: 'qt-1', userInitiated: true, promptOnly: true },
-      { ...opts, gitSnapshotOverride: null, activeParentSchedulesOverride: [], skipDistill: true }
-    );
-    assert.match(ho.handoffPrompt, /Pinned Quantitative Targets[\s\S]*视频>=2\.0[\s\S]*图像提升>=1\.5/);
-
-    // Hop 2 updates 图像提升>=1.5 -> 图像提升>=2.2 (same normalized key replaces older entry in-place)
-    registerPendingHandoffNonce({ nonce: 'a3000002', fromCid: 'qt-1', compactionCount: 2 });
-    recordHandoffLineage({ fromCid: 'qt-1', toCid: 'qt-2', nonce: 'a3000002', fromTitle: 'MM Run · 续', title: 'MM Run · 续2' }, opts);
-    writeTx('qt-2', [
-      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>最新要求：图像提升>=2.2</USER_REQUEST>' },
-    ]);
-
-    const afterUpdate = syncAndBuildLineageCharter('qt-2', paths, { persist: true, opts: { ...opts, skipDistill: true } });
-    assert.equal(afterUpdate.pinnedTargets.length, 2, 'overwrite keeps single entry per normalized key');
-    const imgTarget = afterUpdate.pinnedTargets.find((t) => t.key === '图像:提升');
-    assert.ok(imgTarget && imgTarget.text.includes('>=2.2'));
-    assert.equal(afterUpdate.pinnedTargets.some((t) => t.text.includes('1.5')), false, 'stale >=1.5 removed');
-    assert.match(afterUpdate.effectiveGoal, /视频>=2\.0/);
-    assert.match(afterUpdate.effectiveGoal, /图像提升>=2\.2/);
-    assert.doesNotMatch(afterUpdate.effectiveGoal, /1\.5/);
-
-    // Dismiss ptgt:* target via updateLineageCharter (`op: 'dismiss'` and `op: 'dismissTarget'`) -> stays dead across sync & redistill
-    const dismissRes = updateLineageCharter({ cascadeId: 'qt-2', op: 'dismiss', id: imgTarget.id }, paths, opts);
-    assert.equal(dismissRes.ok, true);
-    assert.equal(dismissRes.view.pinnedTargets.some((t) => t.id === imgTarget.id), false);
-
-    const afterDismissSync = await redistillLineageCharter({ cascadeId: 'qt-2' }, paths, { ...opts, now: 1_800_000_060_000 });
-    assert.equal(afterDismissSync.view.pinnedTargets.some((t) => t.id === imgTarget.id), false, 'dismissed ptgt:* must stay dead');
-    assert.doesNotMatch(afterDismissSync.view.effectiveGoal, /2\.2/);
-    assert.match(afterDismissSync.view.effectiveGoal, /视频>=2\.0/);
-
-    // Explicit userGoalOverride is highest authority -> never append pinnedTargets over override
-    const overrideRes = updateLineageCharter({ cascadeId: 'qt-2', op: 'setGoal', text: '用户锁定目标：仅压低推理延迟' }, paths, opts);
-    assert.equal(overrideRes.ok, true);
-    assert.equal(overrideRes.view.effectiveGoal, '用户锁定目标：仅压低推理延迟');
-
-    const afterOverrideRedistill = await redistillLineageCharter({ cascadeId: 'qt-2' }, paths, { ...opts, now: 1_800_000_120_000 });
-    assert.equal(afterOverrideRedistill.view.effectiveGoal, '用户锁定目标：仅压低推理延迟', 'userGoalOverride remains untouched');
-    const syncedOverride = syncAndBuildLineageCharter('qt-2', paths, { persist: false, opts: { ...opts, skipDistill: true } });
-    assert.equal(syncedOverride.effectiveGoal, '用户锁定目标：仅压低推理延迟');
-    assert.doesNotMatch(syncedOverride.charterMarkdown, /Pinned Quantitative Targets/);
-
-    // Real-world phrasing without units (`相对baseline+2`, `相对baseline+1.5`) + one-time legacy backfill without re-merging old decisions
-    const legacyRaw = extractPinnedQuantitativeTargets([
-      { source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>我们的终极目标是视频相对baseline+2，图像相对baseline+1.5</USER_REQUEST>' },
-      { source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>增加 +5 files 用于单元测试</USER_REQUEST>' },
-    ]);
-    assert.equal(legacyRaw.length, 2);
-    assert.ok(legacyRaw.some((t) => t.key.includes('视频') && t.text.includes('+2')));
-    assert.ok(legacyRaw.some((t) => t.key.includes('图像') && t.text.includes('+1.5')));
-    assert.equal(legacyRaw.some((t) => t.text.includes('+5')), false);
-
-    writeTx('qt-leg-0', [
-      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>我们的终极目标是视频相对baseline+2，图像相对baseline+1.5</USER_REQUEST>' },
-    ]);
-    registerPendingHandoffNonce({ nonce: 'a3000003', fromCid: 'qt-leg-0', compactionCount: 1 });
-    recordHandoffLineage({ fromCid: 'qt-leg-0', toCid: 'qt-leg-1', nonce: 'a3000003', fromTitle: 'Legacy', title: 'Legacy · 续' }, opts);
-    writeTx('qt-leg-1', [
-      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>继续优化架构</USER_REQUEST>' },
-    ]);
-    const leg0Size = fs.statSync(path.join(brainDir, 'qt-leg-0', '.system_generated', 'logs', 'transcript_full.jsonl')).size;
-    fs.mkdirSync(path.join(stateDir, 'lineage-charter'), { recursive: true });
-    fs.writeFileSync(
-      path.join(stateDir, 'lineage-charter', 'qt-leg-0.json'),
-      JSON.stringify({
-        schema: 1,
-        rootCid: 'qt-leg-0',
-        rootUserGoal: 'Legacy root goal',
-        userGoalOverride: '',
-        revision: 0,
-        hopWatermarks: { 'qt-leg-0': { offset: leg0Size, size: leg0Size } },
-        decisions: [{ hopCid: 'qt-leg-1', stepIdx: 1, proposalAnchor: 'p', userVerdict: 'tip decision', topicKey: '', isPivot: false, supersededBy: '' }],
-        guardrails: [],
-        derivedSummary: { distillVersion: 3, goal: '泛化后的通用研究目标', milestones: [], guardrails: [], tombstones: [] },
-      }),
-      'utf8'
-    );
-    const backfilled = syncAndBuildLineageCharter('qt-leg-1', paths, { persist: true, opts: { ...opts, skipDistill: true } });
-    assert.equal(backfilled.pinnedTargets.length, 2, 'legacy charter without pinnedTargets backfills ancestor hops');
-    assert.match(backfilled.effectiveGoal, /\+2/);
-    assert.match(backfilled.effectiveGoal, /\+1\.5/);
-    assert.equal(backfilled.decisions.length, 1, 'backfill must NOT resurrect old ancestor decisions');
-
-    // E2E regression 1: parenthetical progress notes must not drop adjacent targets + `延迟 <= 25ms` extraction
-    const parenTargets = extractPinnedQuantitativeTargets([
-      {
-        source: 'USER_EXPLICIT',
-        type: 'USER_INPUT',
-        content:
-          '<USER_REQUEST>要求延迟 <= 25ms，视频吞吐相对baseline+2，图像精度相对baseline+1.5（目前开发进度 50%）。</USER_REQUEST>',
-      },
-    ]);
-    assert.equal(parenTargets.length, 3);
-    assert.ok(parenTargets.some((t) => t.key === '延迟:ms' && t.text.includes('<= 25ms')));
-    assert.ok(parenTargets.some((t) => t.key.includes('视频') && t.text.includes('+2')));
-    assert.ok(parenTargets.some((t) => t.key.includes('图像') && t.text.includes('+1.5')));
-
-    // E2E regression 2: multiline `# Milestone Continuation ... ## Next Instruction` step 0 updates pinnedTargets + distill evidence
-    writeTx('qt-next-0', [
-      {
-        step_index: 0,
-        source: 'USER_EXPLICIT',
-        type: 'USER_INPUT',
-        content:
-          '<USER_REQUEST>要求延迟 <= 25ms，视频吞吐相对baseline+2，图像精度相对baseline+1.5（目前开发进度 50%）。</USER_REQUEST>',
-      },
-    ]);
-    registerPendingHandoffNonce({ nonce: 'a3000004', fromCid: 'qt-next-0', compactionCount: 1 });
-    recordHandoffLineage(
-      { fromCid: 'qt-next-0', toCid: 'qt-next-1', nonce: 'a3000004', fromTitle: 'Paren', title: 'Paren · 续' },
-      opts
-    );
-    writeTx('qt-next-1', [
-      {
-        step_index: 0,
-        source: 'USER_EXPLICIT',
-        type: 'USER_INPUT',
-        content:
-          '<USER_REQUEST>\n# Milestone Continuation (Seeded from conversation://qt-next-0, G=1, phase:EXECUTING)\n## Next Instruction\n更新量化目标：现在要求图像精度相对baseline+2.2（替换之前的+1.5），延迟保持 <= 25ms。</USER_REQUEST>',
-      },
-    ]);
-    const nextChar = syncAndBuildLineageCharter('qt-next-1', paths, { persist: true, opts: { ...opts, skipDistill: true } });
-    assert.equal(nextChar.pinnedTargets.length, 3);
-    assert.ok(nextChar.pinnedTargets.some((t) => t.key.includes('图像') && t.text.includes('+2.2')));
-    assert.equal(nextChar.pinnedTargets.some((t) => t.text.includes('+1.5')), false, 'step 0 Next Instruction replaces +1.5');
-    assert.ok(nextChar.pinnedTargets.some((t) => t.key === '延迟:ms' && t.text.includes('<= 25ms')));
-    assert.ok(nextChar.pinnedTargets.some((t) => t.key.includes('视频') && t.text.includes('+2')));
-    const nextEvidence = collectChainDistillEvidence(nextChar.hopNodes, paths);
-    const hop1Evidence = nextEvidence.hops.find((h) => (h.fullCid || h.cid) === 'qt-next-1');
-    assert.ok(hop1Evidence?.userTurns?.some((u) => String(u).includes('+2.2')), 'distill evidence preserves step 0 Next Instruction');
-
-    // E2E/Audit regression 3: leading comparator `>=2.0` preserved by cleanCharterSnippet & legacy >256KB current-tip backfill
-    const snipTargets = extractPinnedQuantitativeTargets([
-      { source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>>=2.0 video gain</USER_REQUEST>' },
-    ]);
-    assert.equal(snipTargets[0]?.text, '>=2.0 video gain');
-
-    const padText = '日志填充行'.repeat(70_000);
-    writeTx('qt-big-tip', [
-      { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>要求延迟 <= 18ms</USER_REQUEST>' },
-      { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', content: padText },
-    ]);
-    fs.writeFileSync(
-      path.join(stateDir, 'lineage-charter', 'qt-big-tip.json'),
-      JSON.stringify({ schema: 1, rootCid: 'qt-big-tip', rootUserGoal: 'Big tip', hopWatermarks: {} }),
-      'utf8'
-    );
-    const bigTipRes = syncAndBuildLineageCharter('qt-big-tip', paths, { persist: true, opts: { ...opts, skipDistill: true } });
-    assert.ok(bigTipRes.pinnedTargets.some((t) => t.key === '延迟:ms' && t.text.includes('<= 18ms')));
-  } finally {
-    clearPendingHandoffNonces();
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test('Real-corpus hardening: stateDir DI isolation, cleanCharterSnippet bold/backtick repair, and amended duplicate step_index USER_INPUT coalescing', () => {
+test('Lineage Charter v4 hardening: stateDir DI isolation & amended duplicate step_index USER_INPUT coalescing', () => {
   const { root, stateDir, brainDir, conversationsDir } = createTempHandoffEnv('agy-charter-hardening-');
   const poisonRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-poison-state-'));
   const prevEnvStateDir = process.env.ANTI_CLAUDE_STATE_DIR;
@@ -2602,117 +1901,18 @@ test('Real-corpus hardening: stateDir DI isolation, cleanCharterSnippet bold/bac
     writeTx('di-child', [
       { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Continue DI test</USER_REQUEST>' },
     ]);
-    const diRes = syncAndBuildLineageCharter(
-      'di-child',
-      { stateDir, brainDir, conversationsDir },
-      { persist: false, opts: { skipDistill: true } }
-    );
+    const diRes = syncAndBuildLineageCharter('di-child', { stateDir, brainDir, conversationsDir }, { persist: false });
     assert.equal(diRes.rootCid, 'di-root');
     assert.deepEqual(diRes.hopChainCids, ['di-root', 'di-child']);
     assert.equal(diRes.rootUserGoal, 'DI_ROOT_GOAL_SENTINEL');
 
-    // 2. cleanCharterSnippet & fallback milestones: dangling `**:` / `:` and odd truncated backticks
-    assert.equal(
-      cleanCharterSnippet('- **Completed — Root-Cause Analysis**: details', 100),
-      'Completed — Root-Cause Analysis: details'
-    );
-    assert.equal(cleanCharterSnippet('- **Completed — Root-Cause Analysis**:', 100), 'Completed — Root-Cause Analysis');
-    assert.equal(cleanCharterSnippet('Completed — Root-Cause Analysis**:', 100), 'Completed — Root-Cause Analysis');
-
-    const longTickLine =
-      "Verified local Flash API config available via `loadProjectSuggestionsConfig()` -> `{ hasKey: true, model: 'gemini-3.8-flash' }`";
-    const truncatedTick = cleanCharterSnippet(longTickLine, 100, { stripUuid: true });
-    assert.ok(truncatedTick.length <= 100);
-    assert.ok(truncatedTick.endsWith('…'));
-    assert.equal((truncatedTick.match(/`/g) || []).length % 2, 0, `Odd backticks in: ${truncatedTick}`);
-    assert.ok(truncatedTick.includes('`loadProjectSuggestionsConfig()`'));
-
-    const parsedCp = parseCheckpointSections(
-      [
-        '## Progress',
-        '- **Completed — Root-Cause Analysis**:',
-        `- ${longTickLine}`,
-      ].join('\n')
-    );
-    const fb = buildCleanFallbackCharter({
-      hopNodes: [{ hopIndex: 0, cid: 'di-root', title: 'Test' }],
-      evidence: {
-        hops: [
-          {
-            hop: 'H0',
-            hopIndex: 0,
-            cid: 'di-root',
-            title: 'Test',
-            checkpoint: parsedCp,
-            latestSteps: [],
-            userTurns: [],
-            assistantTail: '',
-          },
-        ],
-      },
-      rootUserGoal: 'Test',
-    });
-    assert.ok(fb.milestones.length >= 2);
-    assert.equal(fb.milestones[0].text, 'Completed — Root-Cause Analysis');
-    for (const ms of fb.milestones) {
-      assert.equal(ms.text.endsWith('**:'), false, `Dangling **: in ${ms.text}`);
-      assert.equal(ms.text.endsWith(':'), false, `Dangling : in ${ms.text}`);
-      assert.equal((ms.text.match(/`/g) || []).length % 2, 0, `Unpaired backtick in ${ms.text}`);
-    }
-
-    // 3. Amended duplicate step_index USER_INPUT coalescing (single-pass & incremental watermark)
-    const txPath = writeTx('amend-hop', [
+    // 2. Amended duplicate step_index USER_INPUT coalescing in rootUserGoal
+    writeTx('amend-hop', [
       { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Draft root goal</USER_REQUEST>' },
       { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Amended root goal</USER_REQUEST>' },
-      { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', content: 'Which approach A or B?' },
-      {
-        step_index: 1086,
-        source: 'USER_EXPLICIT',
-        type: 'USER_INPUT',
-        content: '<USER_REQUEST>Partial draft 不要改</USER_REQUEST>',
-      },
-      {
-        step_index: 1086,
-        source: 'USER_EXPLICIT',
-        type: 'USER_INPUT',
-        content: '<USER_REQUEST>改为 Strategy B，必须严格对齐 baseline</USER_REQUEST>',
-      },
     ]);
-    const amendRes = syncAndBuildLineageCharter(
-      'amend-hop',
-      { stateDir, brainDir, conversationsDir },
-      { persist: true, opts: { skipDistill: true } }
-    );
+    const amendRes = syncAndBuildLineageCharter('amend-hop', { stateDir, brainDir, conversationsDir }, { persist: false });
     assert.equal(amendRes.rootUserGoal, 'Amended root goal');
-    const step1086Decs = amendRes.decisions.filter((d) => d.stepIdx === 1086);
-    assert.equal(step1086Decs.length, 1);
-    assert.equal(step1086Decs[0].userVerdict, '改为 Strategy B，必须严格对齐 baseline');
-    const step1086Grds = amendRes.guardrails.filter((g) => g.stepIdx === 1086);
-    assert.equal(step1086Grds.length, 1);
-    assert.equal(step1086Grds[0].rule, '改为 Strategy B，必须严格对齐 baseline');
-
-    // Incremental append amending an existing step_index must overwrite in-place across watermarks
-    fs.appendFileSync(
-      txPath,
-      `${JSON.stringify({
-        step_index: 1086,
-        source: 'USER_EXPLICIT',
-        type: 'USER_INPUT',
-        content: '<USER_REQUEST>改为 Strategy C，严禁跳过回归测试</USER_REQUEST>',
-      })}\n`,
-      'utf8'
-    );
-    const amendIncRes = syncAndBuildLineageCharter(
-      'amend-hop',
-      { stateDir, brainDir, conversationsDir },
-      { persist: true, opts: { skipDistill: true } }
-    );
-    const incDecs = amendIncRes.decisions.filter((d) => d.stepIdx === 1086);
-    assert.equal(incDecs.length, 1);
-    assert.equal(incDecs[0].userVerdict, '改为 Strategy C，严禁跳过回归测试');
-    const incGrds = amendIncRes.guardrails.filter((g) => g.stepIdx === 1086);
-    assert.equal(incGrds.length, 1);
-    assert.equal(incGrds[0].rule, '改为 Strategy C，严禁跳过回归测试');
   } finally {
     if (prevEnvStateDir === undefined) delete process.env.ANTI_CLAUDE_STATE_DIR;
     else process.env.ANTI_CLAUDE_STATE_DIR = prevEnvStateDir;
@@ -2722,7 +1922,7 @@ test('Real-corpus hardening: stateDir DI isolation, cleanCharterSnippet bold/bac
   }
 });
 
-test('Stage 0 contracts: zero-egress HTTP trap, OCC & serialized single-writer, fork isolation + RO legacy adapter, git status truth & cached status polling', async () => {
+test('Stage 0 contracts: zero-egress HTTP trap, OCC & serialized single-writer, fork isolation (legacy lineage-charter/ ignored), git status truth & cached status polling', async () => {
   clearPendingHandoffNonces();
   const { execFileSync } = await import('node:child_process');
   const { root, stateDir, brainDir, conversationsDir } = createTempHandoffEnv('agy-stage0-');
@@ -2759,45 +1959,50 @@ test('Stage 0 contracts: zero-egress HTTP trap, OCC & serialized single-writer, 
 
     const stZero = getAnchorsStatus({ cascadeId: 's0-zero', repoRoot: repoDir }, trapOpts);
     assert.equal(stZero.ok, true);
-    assert.equal(stZero.charterSummary?.distillStatus, 'local');
+    assert.equal(stZero.charterSummary?.schema, 4);
     const chZero = getLineageCharter({ cascadeId: 's0-zero', repoRoot: repoDir }, trapOpts);
     assert.equal(chZero.ok, true);
-    assert.equal(chZero.view.distillStatus, 'local');
+    assert.equal(chZero.view.schema, 4);
+    assert.equal('distillStatus' in chZero.view, false);
     const redZero = await updateLineageCharterRpc({ cascadeId: 's0-zero', repoRoot: repoDir, op: 'redistill' }, trapOpts);
     assert.equal(redZero.ok, true);
-    assert.equal(redZero.distillStatus, 'local');
+    assert.equal(redZero.distilled, true);
+    assert.equal(redZero.view.schema, 4);
     const hoZero = await createMilestoneHandoff({ cascadeId: 's0-zero', repoRoot: repoDir, userInitiated: true, promptOnly: true }, { ...trapOpts, gitSnapshotOverride: null, activeParentSchedulesOverride: [] });
     assert.equal(hoZero.ok, true);
     const titleZero = await generateHandoffTitle({ oldTitle: 'Stage 0 Task', nextStep: 'Verify', lang: 'zh' }, trapOpts);
     assert.equal(titleZero.source, 'fallback');
     assert.equal(httpCalls, 0, 'zero outbound HTTP requests across all Stage 0 entry points');
 
-    // 2. Single-writer serialization & expectedVersion/expectedRevision OCC conflict
+    // 2. Single-writer serialization, retired op rejection & expectedVersion/expectedRevision OCC conflict
+    const retiredOp = await updateLineageCharterRpc({ cascadeId: 's0-zero', repoRoot: repoDir, op: 'dismiss', id: 'ptgt:retired' }, trapOpts);
+    assert.equal(retiredOp.ok, false);
+    assert.equal(retiredOp.error, 'unsupported_charter_op');
     const v1 = chZero.view.version;
-    const okEdit = await updateLineageCharterRpc({ cascadeId: 's0-zero', repoRoot: repoDir, op: 'setGoal', text: 'Authoritative V2 Goal', expectedVersion: redZero.version }, trapOpts);
+    const okEdit = await updateLineageCharterRpc({ cascadeId: 's0-zero', repoRoot: repoDir, op: 'dismiss_v4_item', id: 'v4:occ-ver', expectedVersion: redZero.version }, trapOpts);
     assert.equal(okEdit.ok, true);
     assert.ok(okEdit.version > redZero.version);
-    const staleVer = await updateLineageCharterRpc({ cascadeId: 's0-zero', repoRoot: repoDir, op: 'setGoal', text: 'Stale Clobber', expectedVersion: v1 }, trapOpts);
+    const staleVer = await updateLineageCharterRpc({ cascadeId: 's0-zero', repoRoot: repoDir, op: 'dismiss_v4_item', id: 'v4:stale', expectedVersion: v1 }, trapOpts);
     assert.equal(staleVer.ok, false);
     assert.equal(staleVer.error, 'version_conflict');
-    const staleRev = await updateLineageCharterRpc({ cascadeId: 's0-zero', repoRoot: repoDir, op: 'setGoal', text: 'Stale Rev', expectedRevision: 0 }, trapOpts);
+    const staleRev = await updateLineageCharterRpc({ cascadeId: 's0-zero', repoRoot: repoDir, op: 'dismiss_v4_item', id: 'v4:stale-rev', expectedRevision: 99 }, trapOpts);
     assert.equal(staleRev.ok, false);
     assert.equal(staleRev.error, 'version_conflict');
-    assert.equal(getLineageCharter({ cascadeId: 's0-zero', repoRoot: repoDir }, trapOpts).view.effectiveGoal, 'Authoritative V2 Goal');
 
     const concurrent = await Promise.all(
       Array.from({ length: 6 }, (_, i) =>
-        updateLineageCharterRpc({ cascadeId: 's0-zero', repoRoot: repoDir, op: 'addGuardrail', text: `Concurrent rule #${i}` }, trapOpts)
+        updateLineageCharterRpc({ cascadeId: 's0-zero', repoRoot: repoDir, op: 'dismiss_v4_item', id: `v4:conc:${i}` }, trapOpts)
       )
     );
     assert.equal(concurrent.every((r) => r.ok), true);
     const versions = concurrent.map((r) => r.version);
     assert.equal(new Set(versions).size, 6, 'serialized updates yield strictly monotonic versions');
     for (let i = 1; i < versions.length; i += 1) assert.ok(versions[i] > versions[i - 1]);
-    const afterConc = getLineageCharter({ cascadeId: 's0-zero', repoRoot: repoDir }, trapOpts);
-    for (let i = 0; i < 6; i += 1) assert.ok(afterConc.view.guardrails.some((g) => g.rule === `Concurrent rule #${i}`));
+    const zeroCtx = resolveCharterStorageContext('s0-zero', paths, { worktreePath: repoDir });
+    const zeroDisk = JSON.parse(fs.readFileSync(zeroCtx.charterFile, 'utf8'));
+    for (let i = 0; i < 6; i += 1) assert.ok(zeroDisk.dismissedIds.includes(`v4:conc:${i}`));
 
-    // 3. Fork isolation + read-only legacy schema:1 adapter
+    // 3. Fork-safe lineage-v4/ isolation & strict ignore of legacy lineage-charter/ directory
     writeTx('fork-root', [{ step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Root fork goal</USER_REQUEST>' }]);
     registerPendingHandoffNonce({ nonce: 'f0000001', fromCid: 'fork-root', compactionCount: 2 });
     recordHandoffLineage({ fromCid: 'fork-root', toCid: 'fork-a', nonce: 'f0000001', fromTitle: 'Root', title: 'Fork A' }, trapOpts);
@@ -2811,13 +2016,12 @@ test('Stage 0 contracts: zero-egress HTTP trap, OCC & serialized single-writer, 
     const legacyPath = path.join(legacyDir, 'fork-root.json');
     const legacyRaw = JSON.stringify({
       schema: 1, rootCid: 'fork-root', revision: 2, rootUserGoal: 'Legacy fork-a goal',
-      hopWatermarks: { 'fork-root': { offset: 1, size: 1 }, 'fork-a': { offset: 1, size: 1 } },
       userGuardrails: [{ id: 'grd:u:legacy-a', rule: 'Legacy fork-a only guardrail', createdAtMs: 100 }],
     }, null, 2);
     fs.writeFileSync(legacyPath, legacyRaw, 'utf8');
 
-    const resA = await updateLineageCharterRpc({ cascadeId: 'fork-a', repoRoot: repoDir, op: 'addGuardrail', text: 'Fork A exclusive rule' }, trapOpts);
-    const resB = await updateLineageCharterRpc({ cascadeId: 'fork-b', repoRoot: repoDir, op: 'addGuardrail', text: 'Fork B exclusive rule' }, trapOpts);
+    const resA = await updateLineageCharterRpc({ cascadeId: 'fork-a', repoRoot: repoDir, op: 'dismiss_v4_item', id: 'v4:fork-a:only' }, trapOpts);
+    const resB = await updateLineageCharterRpc({ cascadeId: 'fork-b', repoRoot: repoDir, op: 'dismiss_v4_item', id: 'v4:fork-b:only' }, trapOpts);
     assert.equal(resA.ok, true);
     assert.equal(resB.ok, true);
     const ctxA = resolveCharterStorageContext('fork-a', paths, { worktreePath: repoDir });
@@ -2827,11 +2031,16 @@ test('Stage 0 contracts: zero-egress HTTP trap, OCC & serialized single-writer, 
     assert.notEqual(ctxA.charterFile, ctxB.charterFile);
     assert.equal(fs.existsSync(ctxA.charterFile), true);
     assert.equal(fs.existsSync(ctxB.charterFile), true);
-    assert.ok(resA.view.guardrails.some((g) => g.rule === 'Legacy fork-a only guardrail'));
-    assert.equal(resB.view.guardrails.some((g) => g.rule === 'Legacy fork-a only guardrail'), false, 'legacy fork-a state must not leak to sibling fork-b');
-    assert.equal(resA.view.guardrails.some((g) => g.rule === 'Fork B exclusive rule'), false);
-    assert.equal(resB.view.guardrails.some((g) => g.rule === 'Fork A exclusive rule'), false);
-    assert.equal(fs.readFileSync(legacyPath, 'utf8'), legacyRaw, 'legacy schema:1 file stays strictly read-only');
+    assert.equal(resA.view.rootGoal, 'Root fork goal', 'legacy lineage-charter/ must be ignored');
+    assert.equal(resB.view.rootGoal, 'Root fork goal', 'legacy lineage-charter/ must be ignored');
+    assert.equal('guardrails' in resA.view, false);
+    assert.equal('isLegacyReadOnly' in resA.view, false);
+    const diskA = JSON.parse(fs.readFileSync(ctxA.charterFile, 'utf8'));
+    const diskB = JSON.parse(fs.readFileSync(ctxB.charterFile, 'utf8'));
+    assert.equal(diskA.dismissedIds.includes('v4:fork-b:only'), false);
+    assert.equal(diskB.dismissedIds.includes('v4:fork-a:only'), false);
+    assert.deepEqual(fs.readdirSync(legacyDir), ['fork-root.json'], 'never writes to legacy lineage-charter/');
+    assert.equal(fs.readFileSync(legacyPath, 'utf8'), legacyRaw, 'never mutates legacy lineage-charter/');
 
     // 4. Failed `git status` truth (`dirtyStatus: 'unknown'`, `dirtyCount: null`, never falsely `0`)
     const snap = await readRepoHandoffSnapshotAsync(
@@ -2854,16 +2063,21 @@ test('Stage 0 contracts: zero-egress HTTP trap, OCC & serialized single-writer, 
     const hoDirtyUnknown = await createMilestoneHandoff({ cascadeId: 's0-zero', repoRoot: repoDir, userInitiated: true, promptOnly: true }, { ...trapOpts, gitSnapshotOverride: snap, activeParentSchedulesOverride: [] });
     assert.match(hoDirtyUnknown.handoffPrompt, /unknown \(git status failed\)/);
 
-    // 5. Cached status polling: unchanged sourceStamp serves cache without rewrite; mutated transcript returns cached preview immediately & refreshes in background
+    // 5. Fast non-blocking status polling: cold poll returns pending preview & schedules background projection; warm hit serves cache without rewrite; stale poll refreshes asynchronously
     const pollCid = 's0-poll';
     const pollTx = writeTx(pollCid, [
       { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Initial poll goal</USER_REQUEST>' },
       { step_index: 2, source: 'SYSTEM', type: 'CHECKPOINT', content: '## Progress\n- Step 1 done' },
     ]);
     fs.writeFileSync(path.join(stateDir, 'anchors-data', `${pollCid}.json`), JSON.stringify({ transcriptCheckpoints: 2 }), 'utf8');
+    const pollCold = getAnchorsStatus({ cascadeId: pollCid, repoRoot: repoDir }, trapOpts);
+    assert.equal(pollCold.charterSummary.pending, true, 'cold status poll never blocks on syncAndBuildLineageCharter');
+    assert.equal(pollCold.charterSummary.version, 0);
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(readCachedLineageCharterPreview(pollCid, paths, { worktreePath: repoDir }).fresh, true);
     const poll1 = getAnchorsStatus({ cascadeId: pollCid, repoRoot: repoDir }, trapOpts);
     const pollVer1 = poll1.charterSummary.version;
-    assert.equal(readCachedLineageCharterPreview(pollCid, paths, { worktreePath: repoDir }).fresh, true);
+    assert.ok(pollVer1 >= 1, 'background projection materializes v4 charter');
     const poll2 = getAnchorsStatus({ cascadeId: pollCid, repoRoot: repoDir }, trapOpts);
     assert.equal(poll2.charterSummary.version, pollVer1, 'unchanged sourceStamp hits cached preview without version bump');
 

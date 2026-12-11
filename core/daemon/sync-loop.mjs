@@ -25,16 +25,25 @@ import {
   isAntigravityFallbackPort
 } from './cdp-attach.mjs';
 import { createHostDriftMonitor } from '../../studio/daemon/host-tripwire.mjs';
-import { runMaintenanceTick } from '../../studio/daemon/maintenance-service.mjs';
+import { invalidateMaintenanceSchedule, runMaintenanceTick } from '../../studio/daemon/maintenance-service.mjs';
 
 let isSyncing = false;
 let syncTickCount = 0;
+let lastPidCheckAtMs = 0;
+const PID_CHECK_INTERVAL_MS = 10_000;
 const endpointConsecutiveFailures = new Map();
 const hostDriftMonitor = createHostDriftMonitor();
 
 export async function sync(opts = {}) {
   const readOnly = Boolean(opts && opts.readOnly);
-  checkPidOwnership();
+  const pidNowMs = Date.now();
+  if (
+    !readOnly &&
+    (opts?.forcePidCheck === true || lastPidCheckAtMs === 0 || pidNowMs - lastPidCheckAtMs >= PID_CHECK_INTERVAL_MS)
+  ) {
+    lastPidCheckAtMs = pidNowMs;
+    checkPidOwnership();
+  }
   if (isSyncing) return;
   isSyncing = true;
   syncTickCount = (syncTickCount + 1) % 6000;
@@ -174,6 +183,7 @@ export async function sync(opts = {}) {
     }
     if (!readOnly && !RUN_ONCE) {
       hostDriftMonitor.tick({ cdpReachable: pendingPages.length > 0 || attachedTargets.size > 0 }).catch(() => {});
+      if (bundleChanged) invalidateMaintenanceSchedule();
       runMaintenanceTick().catch(() => {});
     }
   } finally {

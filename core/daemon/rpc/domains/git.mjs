@@ -33,8 +33,10 @@ defineServiceRpc('git.receipt.land', handleReceipt, [
   'cache:projectWorkspace', 'cache:inboxGit', 'cache:verifyLand',
 ].map((name) => ({ name, when: ({ result }) => result?.ok && Boolean(result.repoRoot) })));
 
-defineServiceRpc('git.landingStatus.get', async (action, payload, callerEntry) => {
-  const { handleVerifyLandRpc } = await import('../../../../studio/daemon/verify-land-service.mjs');
-  const conversationsDir = callerEntry?.endpoint?.conversationsDir;
-  return handleVerifyLandRpc(action, payload, conversationsDir ? { conversationsDir } : {});
+defineRpc('git.landingStatus.get', {
+  handler: async (payload, callerEntry) => {
+    const { getTopbarVerifyLandStatus } = await import('../../../../studio/daemon/verify-land-service.mjs');
+    const conversationsDir = callerEntry?.endpoint?.conversationsDir;
+    return getTopbarVerifyLandStatus(payload, conversationsDir ? { conversationsDir } : {});
+  },
 });

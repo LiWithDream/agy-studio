@@ -369,14 +369,6 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-pan
   margin: 2px 6px 0;
 }
 
-#ag-claude-ov-sections .ag-ov-list-body {
-  border-top: 1px solid var(--ag-ov-border);
-  padding: 3px 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
 #ag-claude-ov-sections .ag-ov-kv-row,
 #ag-claude-ov-sections .ag-ov-bd-row,
 #ag-claude-ov-sections .ag-ov-other-pool-row {
@@ -472,10 +464,6 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-pan
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-#ag-claude-ov-sections .ag-ov-shrink0 {
-  flex-shrink: 0;
 }
 
 #ag-claude-ov-sections .ag-ov-git-pill {
@@ -692,8 +680,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-pan
 }
 
 /* Quota Card (Google Blue + 20-segment bar + time cursor) */
-#ag-claude-ov-sections .ag-ov-tier-pill,
-#ag-claude-ov-sections .ag-ov-count-pill {
+#ag-claude-ov-sections .ag-ov-tier-pill {
   background-color: var(--ag-ov-subtle);
   color: var(--ag-ov-muted);
   border-radius: 5px;

@@ -1,4 +1,4 @@
-// @generated from core/shared@fc3a883adb2cdcc20ae3bd107d47d9e0d0214cea DO NOT EDIT
+// @generated from core/shared@2f5ab8b4ae04b36ac873f6714d1a236037b48d76 DO NOT EDIT
 // core/shared/codex-core.mjs
 import { execFileSync, spawn as spawn2, spawnSync } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";

@@ -1,4 +1,4 @@
-// @generated from core/shared@c7ed43f5f8e560fb93178f37af46d47863cf12fa DO NOT EDIT
+// @generated from core/shared@3513d3f695aedfb3fdde43f80d1e251dc177bbd1 DO NOT EDIT
 // core/shared/auto-compact-core.mjs
 import os from "node:os";
 import path from "node:path";

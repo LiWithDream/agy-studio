@@ -27,6 +27,7 @@ import {
 } from '../../core/daemon/git-exec.mjs';
 import { parseConversationMetrics } from '../../core/daemon/metrics-db.mjs';
 import { resolveLocalProjectDir } from '../../core/daemon/projects.mjs';
+import { resolveCanonicalRpcAction } from '../shared/rpc-contract.mjs';
 import { isSensitiveRepoPath } from '../../core/daemon/remote/git-bridge.mjs';
 import {
   CONV_WORKTREES_DIR,
@@ -1252,7 +1253,8 @@ export function formatReceiptMarkdown(receipt, { lang = 'en' } = {}) {
 }
 
 export async function handleReceiptRpc(action, payload = {}, opts = {}) {
-  if (action === 'exportReceiptMarkdown') {
+  const canonicalAction = resolveCanonicalRpcAction(action);
+  if (canonicalAction === 'git.receipt.export') {
     const receipt = await buildEvidenceReceipt(
       {
         cid: payload?.cid || payload?.cascadeId || '',
@@ -1266,7 +1268,7 @@ export async function handleReceiptRpc(action, payload = {}, opts = {}) {
     if (!receipt.ok) return receipt;
     return { ok: true, markdown: formatReceiptMarkdown(receipt, { lang: payload?.lang || 'en' }), receipt };
   }
-  if (action === 'landWorktreeFromReceipt') {
+  if (canonicalAction === 'git.receipt.land') {
     return landWorktreeFromReceipt(
       {
         repoRoot: payload?.repoRoot || '',

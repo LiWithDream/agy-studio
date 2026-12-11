@@ -13,6 +13,7 @@ import { classifyCodexTransport, parseCodexConfigToml, probeOfficialCodexQuota, 
 import { killProcessTree, resolveCodexSpawnSpec } from '../../core/shared/codex-process.mjs';
 import { readJsonSafe, renameWithWinRetry } from '../../core/shared/fs-atomic.mjs';
 import { getPluginTargetDir, isPluginInstalled, syncManagedPlugin } from './plugin-sync.mjs';
+import { resolveCanonicalRpcAction } from '../shared/rpc-contract.mjs';
 
 export const CODEX_PLUGIN_NAME = 'maga-codex';
 
@@ -1023,11 +1024,9 @@ export function probeLocalCodexStatus(opts = {}) {
 }
 
 export async function handleCodexRpc(action, payload = {}, opts = {}) {
-  switch (action) {
-    case 'syncCodexPlugin':
+  switch (resolveCanonicalRpcAction(action)) {
     case 'codex.plugin.sync':
       return syncCodexPlugin(payload, opts);
-    case 'getCodexStatus':
     case 'codex.status': {
       const status = await probeLocalCodexStatus({
         ...opts,
@@ -1056,10 +1055,8 @@ export async function handleCodexRpc(action, payload = {}, opts = {}) {
       };
     }
     case 'codex.config.save':
-    case 'saveCodexConfig':
       return saveCodexConfig(payload, opts);
     case 'codex.login.start':
-    case 'startCodexOAuthLogin':
       return startCodexOAuthLogin(payload, opts);
     default:
       return { ok: false, error: `unsupported_codex_action:${action}` };

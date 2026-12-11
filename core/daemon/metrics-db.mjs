@@ -129,10 +129,292 @@ const summaryLineageCache = new Map();
 const childScalarCache = new Map();
 const metricsPayloadCache = new Map();
 
-function readSummaryParentEdges(conversationsDir) {
+const LINEAGE_SCAN_CHUNK_SIZE = 10;
+const LINEAGE_FAILED_RETRY_TTL_MS = 5000;
+const LINEAGE_MAX_CHURN_PASSES = 3;
+const MAX_LINEAGE_DIRS = 16;
+
+async function getDbStatByPathAsync(dbPath) {
+  try {
+    const st = await fs.promises.stat(dbPath).catch(() => null);
+    if (!st) return null;
+    const wst = await fs.promises.stat(`${dbPath}-wal`).catch(() => null);
+    const walSig = wst ? `${wst.size}:${Math.floor(wst.mtimeMs)}` : '0:0';
+    return {
+      dbPath,
+      mtimeMs: Math.max(st.mtimeMs, wst ? wst.mtimeMs : 0),
+      sig: `${st.size}:${Math.floor(st.mtimeMs)}|${walSig}`
+    };
+  } catch {
+    return null;
+  }
+}
+
+function readTrajectoryMetaFromDb(dbPath) {
+  return withReadOnlyDb(dbPath, 20, (db) => {
+    const row = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get();
+    if (!row?.data) return { hasMeta: false, parentId: '', rootId: '' };
+    const meta = parseProto(row.data);
+    return {
+      hasMeta: true,
+      parentId: readUtf8(meta.get(5)).trim(),
+      rootId: readUtf8(meta.get(6)).trim()
+    };
+  });
+}
+
+function getOrCreateDirState(conversationsDir) {
+  let dirState = lineageCacheByDir.get(conversationsDir);
+  if (!dirState) {
+    dirState = {
+      observedMtimeMs: -1,
+      completedMtimeMs: -1,
+      revision: 0,
+      nextRetryAtMs: 0,
+      nodes: new Map(),
+      byParent: new Map(),
+      byRoot: new Map(),
+      inFlight: null,
+      rescanOpts: null
+    };
+    setBounded(lineageCacheByDir, conversationsDir, dirState, MAX_LINEAGE_DIRS);
+  }
+  return dirState;
+}
+
+function rebuildDirIndices(dirState) {
+  const byParent = new Map();
+  const byRoot = new Map();
+  for (const [uuid, node] of dirState.nodes.entries()) {
+    if (node.parentId && node.parentId !== uuid) {
+      let s = byParent.get(node.parentId);
+      if (!s) {
+        s = new Set();
+        byParent.set(node.parentId, s);
+      }
+      s.add(uuid);
+    }
+    if (node.rootId && node.rootId !== uuid) {
+      let r = byRoot.get(node.rootId);
+      if (!r) {
+        r = new Set();
+        byRoot.set(node.rootId, r);
+      }
+      r.add(uuid);
+    }
+  }
+  dirState.byParent = byParent;
+  dirState.byRoot = byRoot;
+}
+
+export function scheduleLineageDirScan(conversationsDir, opts = {}) {
+  if (!DatabaseSync || !conversationsDir) return Promise.resolve(null);
+  const dirState = getOrCreateDirState(conversationsDir);
+  if (dirState.inFlight) {
+    if (opts && (opts.force || opts.readMetaFn || opts.retryTtlMs !== undefined || opts.chunkSize !== undefined)) {
+      dirState.rescanOpts = opts;
+    }
+    return dirState.inFlight;
+  }
+
+  const task = (async () => {
+    let activeOpts = opts || {};
+    for (let pass = 0; pass < LINEAGE_MAX_CHURN_PASSES; pass += 1) {
+      const chunkSize = Math.max(1, Number(activeOpts.chunkSize) || LINEAGE_SCAN_CHUNK_SIZE);
+      const retryTtlMs = Math.max(
+        0,
+        activeOpts.retryTtlMs !== undefined ? Number(activeOpts.retryTtlMs) : LINEAGE_FAILED_RETRY_TTL_MS
+      );
+      const force = Boolean(activeOpts.force);
+      const readMetaFn = typeof activeOpts.readMetaFn === 'function' ? activeOpts.readMetaFn : readTrajectoryMetaFromDb;
+
+      const startSt = await fs.promises.stat(conversationsDir).catch(() => null);
+      if (!startSt || !startSt.isDirectory()) return;
+
+      const startMtimeMs = startSt.mtimeMs;
+      const nowMs = Date.now();
+      let hasDueRetries = false;
+      if (dirState.nextRetryAtMs > 0) {
+        if (nowMs >= dirState.nextRetryAtMs) {
+          hasDueRetries = true;
+        } else if (activeOpts.retryTtlMs !== undefined) {
+          for (const node of dirState.nodes.values()) {
+            if (node.failedOpen && nowMs >= (node.failedAtMs || 0) + retryTtlMs) {
+              hasDueRetries = true;
+              break;
+            }
+          }
+        }
+      }
+      if (!force && startMtimeMs === dirState.completedMtimeMs && !hasDueRetries) {
+        return;
+      }
+
+      dirState.observedMtimeMs = startMtimeMs;
+
+      let entries;
+      try {
+        entries = await fs.promises.readdir(conversationsDir);
+      } catch {
+        // Keep prior nodes/edges intact on transient directory read error
+        return;
+      }
+
+      const nextNodes = new Map(dirState.nodes);
+      const seen = new Set();
+      let minNextRetryAtMs = 0;
+      let processedInChunk = 0;
+      let nodesChanged = false;
+      let edgesChanged = false;
+
+      for (const name of entries) {
+        const m = name.match(DB_FILE_RE);
+        if (!m) continue;
+        const uuid = m[1];
+        seen.add(uuid);
+
+        processedInChunk += 1;
+        if (processedInChunk >= chunkSize) {
+          processedInChunk = 0;
+          await new Promise((resolve) => setImmediate(resolve));
+        }
+
+        const existing = nextNodes.get(uuid);
+        if (existing?.hasMeta && !existing.failedOpen && !force) continue;
+
+        const dbPath = path.join(conversationsDir, name);
+        const info = await getDbStatByPathAsync(dbPath);
+        if (!info) continue;
+
+        const checkNow = Date.now();
+        if (existing && !force) {
+          if (existing.failedOpen) {
+            const effectiveRetryAt =
+              activeOpts.retryTtlMs !== undefined ? (existing.failedAtMs || 0) + retryTtlMs : existing.retryAfterMs;
+            if (existing.sig === info.sig && checkNow < effectiveRetryAt) {
+              minNextRetryAtMs =
+                minNextRetryAtMs === 0 ? effectiveRetryAt : Math.min(minNextRetryAtMs, effectiveRetryAt);
+              continue;
+            }
+          } else if (existing.sig === info.sig) {
+            continue;
+          }
+        }
+
+        try {
+          const metaRes = readMetaFn(dbPath);
+          const nextEntry = {
+            hasMeta: Boolean(metaRes?.hasMeta),
+            parentId: String(metaRes?.parentId || '').trim(),
+            rootId: String(metaRes?.rootId || '').trim(),
+            sig: info.sig,
+            failedOpen: false,
+            failedAtMs: 0,
+            retryAfterMs: 0
+          };
+          if (!existing) nodesChanged = true;
+          if (
+            (existing?.parentId || '') !== nextEntry.parentId ||
+            (existing?.rootId || '') !== nextEntry.rootId ||
+            Boolean(existing?.hasMeta) !== nextEntry.hasMeta
+          ) {
+            edgesChanged = true;
+            nodesChanged = true;
+          }
+          nextNodes.set(uuid, nextEntry);
+        } catch {
+          // Transient open/read failure: preserve any prior edges and retry after bounded TTL
+          const failNow = Date.now();
+          const retryAfterMs = failNow + retryTtlMs;
+          if (!existing) nodesChanged = true;
+          nextNodes.set(uuid, {
+            hasMeta: Boolean(existing?.hasMeta),
+            parentId: existing?.parentId || '',
+            rootId: existing?.rootId || '',
+            sig: info.sig,
+            failedOpen: true,
+            failedAtMs: failNow,
+            retryAfterMs
+          });
+          minNextRetryAtMs = minNextRetryAtMs === 0 ? retryAfterMs : Math.min(minNextRetryAtMs, retryAfterMs);
+        }
+      }
+
+      for (const [id, prevNode] of Array.from(nextNodes.entries())) {
+        if (!seen.has(id)) {
+          nodesChanged = true;
+          if (prevNode?.parentId || prevNode?.rootId) edgesChanged = true;
+          nextNodes.delete(id);
+        }
+      }
+
+      const endSt = await fs.promises.stat(conversationsDir).catch(() => null);
+      if (!endSt || !endSt.isDirectory()) return;
+
+      if (endSt.mtimeMs !== startMtimeMs) {
+        // Directory churned mid-scan: never commit a half-built index or advance completedMtimeMs
+        dirState.observedMtimeMs = endSt.mtimeMs;
+        activeOpts = { ...activeOpts, force: false };
+        await new Promise((resolve) => setImmediate(resolve));
+        continue;
+      }
+
+      dirState.nodes = nextNodes;
+      dirState.nextRetryAtMs = minNextRetryAtMs;
+      if (edgesChanged || (dirState.byParent.size === 0 && dirState.byRoot.size === 0 && nextNodes.size > 0)) {
+        rebuildDirIndices(dirState);
+      }
+      if (nodesChanged) {
+        dirState.revision += 1;
+      }
+      dirState.completedMtimeMs = startMtimeMs;
+
+      if (dirState.rescanOpts) {
+        activeOpts = dirState.rescanOpts;
+        dirState.rescanOpts = null;
+        continue;
+      }
+      return;
+    }
+  })().finally(() => {
+    dirState.inFlight = null;
+  });
+
+  dirState.inFlight = task;
+  return task;
+}
+
+export async function flushLineageScanForTest(conversationsDir, opts = {}) {
+  if (!conversationsDir) return null;
+  const dirState = getOrCreateDirState(conversationsDir);
+  if (dirState.inFlight) {
+    await dirState.inFlight;
+  }
+  await scheduleLineageDirScan(conversationsDir, opts);
+  return {
+    observedMtimeMs: dirState.observedMtimeMs,
+    completedMtimeMs: dirState.completedMtimeMs,
+    revision: dirState.revision,
+    nodeCount: dirState.nodes.size
+  };
+}
+
+export function getLineageStateForTest(conversationsDir) {
+  const dirState = lineageCacheByDir.get(conversationsDir);
+  if (!dirState) return null;
+  return {
+    observedMtimeMs: dirState.observedMtimeMs,
+    completedMtimeMs: dirState.completedMtimeMs,
+    revision: dirState.revision,
+    nodeCount: dirState.nodes.size,
+    inFlight: Boolean(dirState.inFlight)
+  };
+}
+
+function readSummaryParentEdges(conversationsDir, precomputedStat = undefined) {
   if (!DatabaseSync || !conversationsDir) return new Map();
   const sumDbPath = path.join(path.dirname(conversationsDir), 'conversation_summaries.db');
-  const info = getDbStatByPath(sumDbPath);
+  const info = precomputedStat !== undefined ? precomputedStat : getDbStatByPath(sumDbPath);
   if (!info) return new Map();
   const cached = summaryLineageCache.get(sumDbPath);
   if (cached && cached.sig === info.sig) return cached.byParent;
@@ -164,94 +446,45 @@ function readSummaryParentEdges(conversationsDir) {
   }
 }
 
-function getDescendantIds(cascadeId, conversationsDir) {
+function getMergedParentChildren(parentId, dirByParent, summaryEdges) {
+  const fromDir = dirByParent.get(parentId);
+  const fromSum = summaryEdges.get(parentId);
+  if (!fromDir && !fromSum) return null;
+  if (!fromDir) return fromSum;
+  if (!fromSum) return fromDir;
+  const merged = new Set(fromDir);
+  for (const id of fromSum) merged.add(id);
+  return merged;
+}
+
+function getDescendantIds(cascadeId, conversationsDir, sumDbStat = undefined) {
   if (!DatabaseSync || !conversationsDir) return [];
-  let dirState = lineageCacheByDir.get(conversationsDir);
-  if (!dirState) {
-    dirState = { dirMtimeMs: -1, nodes: new Map() };
-    lineageCacheByDir.set(conversationsDir, dirState);
-  }
-  const st = fs.statSync(conversationsDir, { throwIfNoEntry: false });
-  if (!st || !st.isDirectory()) return [];
+  const dirState = getOrCreateDirState(conversationsDir);
+  const summaryEdges = readSummaryParentEdges(conversationsDir, sumDbStat);
 
-  if (st.mtimeMs !== dirState.dirMtimeMs) {
-    let entries = [];
-    try {
-      entries = fs.readdirSync(conversationsDir);
-    } catch {
-      return [];
-    }
-    const seen = new Set();
-    let opens = 0;
-    for (const name of entries) {
-      const m = name.match(DB_FILE_RE);
-      if (!m) continue;
-      const uuid = m[1];
-      seen.add(uuid);
-      const existing = dirState.nodes.get(uuid);
-      if (existing?.hasMeta) continue;
-      const dbPath = path.join(conversationsDir, name);
-      const info = getDbStatByPath(dbPath);
-      if (!info || (existing && existing.sig === info.sig)) continue;
-      if (opens >= 20) continue;
-      opens += 1;
-      try {
-        const metaRes = withReadOnlyDb(dbPath, 20, (db) => {
-          const row = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get();
-          if (!row?.data) return { hasMeta: false, parentId: '', rootId: '' };
-          const meta = parseProto(row.data);
-          return {
-            hasMeta: true,
-            parentId: readUtf8(meta.get(5)).trim(),
-            rootId: readUtf8(meta.get(6)).trim()
-          };
-        });
-        dirState.nodes.set(uuid, { ...metaRes, sig: info.sig });
-      } catch {
-        dirState.nodes.set(uuid, { hasMeta: false, parentId: '', rootId: '', sig: info.sig });
-      }
-    }
-    for (const id of Array.from(dirState.nodes.keys())) {
-      if (!seen.has(id)) dirState.nodes.delete(id);
-    }
-    if (opens < 20) dirState.dirMtimeMs = st.mtimeMs;
-  }
-
-  const byParent = new Map();
+  const hasChildDb = (id) => fs.existsSync(path.join(conversationsDir, `${id}.db`));
   const direct = new Set();
-  for (const [uuid, node] of dirState.nodes.entries()) {
-    if (node.parentId) {
-      let s = byParent.get(node.parentId);
-      if (!s) {
-        s = new Set();
-        byParent.set(node.parentId, s);
-      }
-      s.add(uuid);
-    }
-    if (node.rootId === cascadeId && uuid !== cascadeId) direct.add(uuid);
-  }
-  const summaryEdges = readSummaryParentEdges(conversationsDir);
-  for (const [pid, childSet] of summaryEdges.entries()) {
-    let s = byParent.get(pid);
-    if (!s) {
-      s = new Set();
-      byParent.set(pid, s);
-    }
-    for (const cid of childSet) {
-      if (cid !== pid) s.add(cid);
+
+  const rootChildren = dirState.byRoot.get(cascadeId);
+  if (rootChildren) {
+    for (const id of rootChildren) {
+      if (id !== cascadeId && hasChildDb(id)) direct.add(id);
     }
   }
-  const hasChildDb = (id) => dirState.nodes.has(id) || fs.existsSync(path.join(conversationsDir, `${id}.db`));
-  const pSet = byParent.get(cascadeId);
-  if (pSet) for (const id of pSet) if (id !== cascadeId && hasChildDb(id)) direct.add(id);
+  const pSet = getMergedParentChildren(cascadeId, dirState.byParent, summaryEdges);
+  if (pSet) {
+    for (const id of pSet) {
+      if (id !== cascadeId && hasChildDb(id)) direct.add(id);
+    }
+  }
 
   const queue = Array.from(direct);
-  const visited = new Set(queue);
+  const visited = new Set([cascadeId, ...queue]);
   for (let i = 0; i < queue.length; i++) {
-    const next = byParent.get(queue[i]);
+    const next = getMergedParentChildren(queue[i], dirState.byParent, summaryEdges);
     if (!next) continue;
     for (const id of next) {
-      if (id !== cascadeId && !visited.has(id) && hasChildDb(id)) {
+      if (!visited.has(id) && hasChildDb(id)) {
         visited.add(id);
         queue.push(id);
       }
@@ -324,10 +557,10 @@ function parseRawSummarySubagentMeta(rawSummary) {
   }
 }
 
-function readSubagentSummaries(descendantIds, conversationsDir) {
+function readSubagentSummaries(descendantIds, conversationsDir, precomputedStat = undefined) {
   if (!DatabaseSync || !Array.isArray(descendantIds) || !descendantIds.length || !conversationsDir) return [];
   const sumDbPath = path.join(path.dirname(conversationsDir), 'conversation_summaries.db');
-  const info = getDbStatByPath(sumDbPath);
+  const info = precomputedStat !== undefined ? precomputedStat : getDbStatByPath(sumDbPath);
   if (!info) return [];
   const ids = descendantIds.slice(0, 64).filter((id) => UUID_RE.test(String(id || '')));
   if (!ids.length) return [];
@@ -380,20 +613,74 @@ export function parseConversationMetrics(cascadeId, conversationsDir) {
   if (!statInfo) return { cascadeId, hasData: false };
 
   const activeConfig = getActiveConfig();
-  const descendantIds = getDescendantIds(cascadeId, conversationsDir);
+  const limitKey = activeConfig.contextLimitOverride || activeConfig.contextLimit;
+  const sumDbPath = path.join(path.dirname(conversationsDir), 'conversation_summaries.db');
+  const sumDbStat = getDbStatByPath(sumDbPath);
+  const sumSig = sumDbStat ? sumDbStat.sig : '0';
+  const dirState = getOrCreateDirState(conversationsDir);
+
+  // Non-blocking background lineage indexer (never calls readdirSync on the hot path)
+  scheduleLineageDirScan(conversationsDir).catch(() => {});
+
+  // Fast-path payload cache check BEFORE rebuilding lineage or touching directory state
+  const cached = metricsPayloadCache.get(dbPath);
+  if (
+    cached &&
+    cached.mainSig === statInfo.sig &&
+    cached.sumSig === sumSig &&
+    cached.dirRev === dirState.revision &&
+    cached.limitKey === limitKey
+  ) {
+    let childrenMatch = true;
+    for (let i = 0; i < cached.descendantIds.length; i += 1) {
+      const cid = cached.descendantIds[i];
+      const cs = getDbStatByPath(path.join(conversationsDir, `${cid}.db`));
+      const sig = cs ? cs.sig : '0';
+      if (sig !== cached.childSigs[i]) {
+        childrenMatch = false;
+        break;
+      }
+    }
+    if (childrenMatch) return cached.payload;
+  }
+
+  const descendantIds = getDescendantIds(cascadeId, conversationsDir, sumDbStat);
   const childSigParts = [];
+  const childSigs = [];
   for (const cid of descendantIds) {
     const cs = getDbStatByPath(path.join(conversationsDir, `${cid}.db`));
-    childSigParts.push(`${cid}=${cs ? cs.sig : '0'}`);
+    const sig = cs ? cs.sig : '0';
+    childSigs.push(sig);
+    childSigParts.push(`${cid}=${sig}`);
   }
-  const sumDbStat =
-    descendantIds.length > 0
-      ? getDbStatByPath(path.join(path.dirname(conversationsDir), 'conversation_summaries.db'))
-      : null;
-  const compositeSig = `${statInfo.sig}|c:${childSigParts.join(',')}|s:${sumDbStat ? sumDbStat.sig : '0'}|lim:${activeConfig.contextLimitOverride || activeConfig.contextLimit}`;
+  const effectiveSumSig = descendantIds.length > 0 ? sumSig : '0';
+  const compositeSig = `${statInfo.sig}|c:${childSigParts.join(',')}|s:${effectiveSumSig}|lim:${limitKey}`;
 
-  const cached = metricsPayloadCache.get(dbPath);
-  if (cached && cached.sig === compositeSig) return cached.payload;
+  if (cached && cached.sig === compositeSig) {
+    cached.sumSig = sumSig;
+    cached.dirRev = dirState.revision;
+    cached.descendantIds = descendantIds;
+    cached.childSigs = childSigs;
+    return cached.payload;
+  }
+
+  const savePayloadCache = (payload) => {
+    setBounded(
+      metricsPayloadCache,
+      dbPath,
+      {
+        sig: compositeSig,
+        mainSig: statInfo.sig,
+        sumSig,
+        dirRev: dirState.revision,
+        limitKey,
+        descendantIds,
+        childSigs,
+        payload
+      },
+      64
+    );
+  };
 
   try {
     const dbRes = withReadOnlyDb(dbPath, 150, (db) => {
@@ -442,7 +729,7 @@ export function parseConversationMetrics(cascadeId, conversationsDir) {
         sig: compositeSig,
         ...(dbRes.latestStepPlan ? { latestStepPlan: dbRes.latestStepPlan } : {}),
       };
-      setBounded(metricsPayloadCache, dbPath, { sig: compositeSig, payload: emptyPayload }, 64);
+      savePayloadCache(emptyPayload);
       return emptyPayload;
     }
 
@@ -469,7 +756,7 @@ export function parseConversationMetrics(cascadeId, conversationsDir) {
         sig: compositeSig,
         ...(dbRes.latestStepPlan ? { latestStepPlan: dbRes.latestStepPlan } : {}),
       };
-      setBounded(metricsPayloadCache, dbPath, { sig: compositeSig, payload: emptyPayload }, 64);
+      savePayloadCache(emptyPayload);
       return emptyPayload;
     }
 
@@ -565,7 +852,7 @@ export function parseConversationMetrics(cascadeId, conversationsDir) {
       outputRowHtml
     ].join('');
 
-    const subSummaryMap = new Map(readSubagentSummaries(descendantIds, conversationsDir).map((s) => [s.id, s]));
+    const subSummaryMap = new Map(readSubagentSummaries(descendantIds, conversationsDir, sumDbStat).map((s) => [s.id, s]));
     const children = descendantIds
       .map((cid) => {
         const cm = readChildMetrics(cid, conversationsDir);
@@ -658,7 +945,7 @@ export function parseConversationMetrics(cascadeId, conversationsDir) {
       metrics,
       ...(dbRes.latestStepPlan ? { latestStepPlan: dbRes.latestStepPlan } : {}),
     };
-    setBounded(metricsPayloadCache, dbPath, { sig: compositeSig, payload }, 64);
+    savePayloadCache(payload);
     return payload;
   } catch {
     return { cascadeId, transientError: true, cachedPayload: cached?.payload || null };

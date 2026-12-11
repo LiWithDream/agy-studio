@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import {
   DatabaseSync,
   RUN_ONCE,
+  STATE_DIR,
   USER_DIR,
   VERIFY_ONCE,
   attachedTargets,
@@ -57,6 +58,7 @@ import {
 import { initRemoteBridge, shutdownRemoteBridgeSync } from './daemon/remote-bridge.mjs';
 import { runVerifyOnce, sync } from './daemon/sync-loop.mjs';
 import { createAutoCompactRunner } from '../studio/daemon/auto-compact-runner.mjs';
+import { runReversibleStartupStateGc } from '../studio/daemon/state-gc.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 
@@ -147,6 +149,18 @@ if (isMainModule) {
       });
       autoCompactRunner.start();
     }
+    setImmediate(() => {
+      try {
+        const gc = runReversibleStartupStateGc({ stateDir: STATE_DIR });
+        if (gc.archived.length > 0) {
+          console.log(
+            `[Anti-Claude Daemon] Archived ${gc.archived.length} retired state entry(s): ${gc.archived.map((e) => e.name).join(', ')}`
+          );
+        }
+      } catch (err) {
+        console.warn(`[Anti-Claude Daemon] Startup state GC skipped: ${err?.message || err}`);
+      }
+    });
     console.log(`[Anti-Claude Daemon] Started (${getCachedVersion()}) | userDir=${USER_DIR} | sqlite=${Boolean(DatabaseSync)}`);
     await sync();
     setInterval(sync, 2500);

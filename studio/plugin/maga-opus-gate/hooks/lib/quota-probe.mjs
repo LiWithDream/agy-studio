@@ -107,7 +107,6 @@ export function loadPrefs(prefsPath) {
   return {
     opusGateMode,
     opusGateModel: normalizeReviewerModel(raw.opusGateModel),
-    opusGateCarbonFallback: false,
     opusGateMinQuota5hPct: clampInt(raw.opusGateMinQuota5hPct, 5, 80, DEFAULT_PREFS.opusGateMinQuota5hPct),
     opusGateMinQuotaWeeklyPct: clampInt(raw.opusGateMinQuotaWeeklyPct, 5, 60, DEFAULT_PREFS.opusGateMinQuotaWeeklyPct),
     opusGateMaxAutoPerSession: clampInt(raw.opusGateMaxAutoPerSession, 1, 5, DEFAULT_PREFS.opusGateMaxAutoPerSession),
@@ -143,7 +142,6 @@ export function evaluateQuotaPolicy(prefs, quota) {
     return {
       healthy: true,
       quotaBlocked: false,
-      downgradedTo: null,
       recommendedTier: 'high',
       reviewerModel: spec.key,
       effectiveModel: spec.key,
@@ -153,14 +151,6 @@ export function evaluateQuotaPolicy(prefs, quota) {
       quotaPool: 'codex',
       pool5hPct: null,
       poolWeeklyPct: null,
-      useFallback: false,
-      carbonSelfBlocked: false,
-      fallbackAvailable: false,
-      fallbackFrom: '',
-      fallbackReason: '',
-      fallbackModel: null,
-      fallbackModelId: '',
-      fallbackWorkerName: '',
     };
   }
   const pool5hPct = quota.claude5hPct;
@@ -173,7 +163,6 @@ export function evaluateQuotaPolicy(prefs, quota) {
   return {
     healthy: primaryHealthy,
     quotaBlocked,
-    downgradedTo: null,
     recommendedTier: 'high',
     reviewerModel: spec.key,
     effectiveModel: spec.key,
@@ -183,14 +172,6 @@ export function evaluateQuotaPolicy(prefs, quota) {
     quotaPool: spec.pool,
     pool5hPct,
     poolWeeklyPct,
-    useFallback: false,
-    carbonSelfBlocked: false,
-    fallbackAvailable: false,
-    fallbackFrom: '',
-    fallbackReason: '',
-    fallbackModel: null,
-    fallbackModelId: '',
-    fallbackWorkerName: '',
   };
 }
 

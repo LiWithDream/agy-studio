@@ -345,6 +345,9 @@ test('desktop perf: i18n.mjs batches bursts into rAF/throttled flush, fast-skips
   const cancelledRafs = [];
   const origRaf = globalThis.requestAnimationFrame;
   const origCancelRaf = globalThis.cancelAnimationFrame;
+  const origDateNow = Date.now;
+  let fakeNow = 1_700_000_000_000;
+  Date.now = () => fakeNow;
   globalThis.requestAnimationFrame = (cb) => {
     const id = nextRafId++;
     rafQueue.set(id, cb);
@@ -463,6 +466,7 @@ test('desktop perf: i18n.mjs batches bursts into rAF/throttled flush, fast-skips
     assert.equal(pendingTimers.size, 0);
     assert.equal(postBtn.textContent, 'Files');
   } finally {
+    Date.now = origDateNow;
     if (origRaf === undefined) delete globalThis.requestAnimationFrame;
     else globalThis.requestAnimationFrame = origRaf;
     if (origCancelRaf === undefined) delete globalThis.cancelAnimationFrame;

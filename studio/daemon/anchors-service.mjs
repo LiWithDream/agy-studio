@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { readJsonOrFallback, writeAtomicUtf8 } from '../../core/daemon/env.mjs';
+import { resolveCanonicalRpcAction } from '../shared/rpc-contract.mjs';
 
 let DatabaseSync = null;
 try {
@@ -1016,16 +1017,16 @@ export async function handleAnchorsRpc(action, payload = {}, opts = {}) {
   if (RETIRED_PROPOSAL_ACTIONS.has(action)) {
     return { ok: false, error: 'anchor_proposals_retired' };
   }
-  switch (action) {
-    case 'getAnchorsStatus':
+  switch (resolveCanonicalRpcAction(action)) {
+    case 'anchors.status.get':
       return getAnchorsStatus(payload, opts);
-    case 'getLineageCharter':
+    case 'anchors.charter.get':
       return getLineageCharter(payload, opts);
-    case 'updateLineageCharter':
+    case 'anchors.charter.update':
       return await updateLineageCharterRpc(payload, opts);
-    case 'createMilestoneHandoff':
+    case 'anchors.handoff.create':
       return createMilestoneHandoff(payload, opts);
-    case 'recordHandoffLineage': {
+    case 'anchors.lineage.record': {
       const res = recordHandoffLineage(payload, opts);
       if (res?.ok) {
         const paths = resolveAnchorPaths(opts);
@@ -1050,11 +1051,11 @@ export async function handleAnchorsRpc(action, payload = {}, opts = {}) {
       }
       return res;
     }
-    case 'generateHandoffTitle':
+    case 'anchors.handoffTitle.generate':
       return generateHandoffTitle(payload, opts);
-    case 'syncAnchorsPlugin':
+    case 'anchors.plugin.sync':
       return syncAnchorsPlugin(payload, opts);
-    case 'cleanupRetiredLocalAnchors': {
+    case 'anchors.retiredFiles.cleanup': {
       const paths = resolveAnchorPaths(opts);
       const cid = getSafeCid(payload.cascadeId || payload.cid);
       let repoRoot = typeof payload.repoRoot === 'string' ? payload.repoRoot.trim() : '';

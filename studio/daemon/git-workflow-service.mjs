@@ -22,6 +22,7 @@ import {
   verifyPluginHookNodeRuntime,
 } from './plugin-sync.mjs';
 import { resolveLocalProjectDir } from '../../core/daemon/projects.mjs';
+import { resolveCanonicalRpcAction } from '../shared/rpc-contract.mjs';
 import { getAuthorizedProjectDirs, isAuthorizedProjectDir } from '../../core/daemon/worktrees.mjs';
 import {
   hasValidLocalGuardrail,
@@ -583,14 +584,14 @@ export async function initProjectGit(payload = {}, opts = {}) {
 }
 
 export async function handleGitWorkflowRpc(action, payload = {}, opts = {}) {
-  switch (action) {
-    case 'getGitWorkflowPolicy':
+  switch (resolveCanonicalRpcAction(action)) {
+    case 'git.policy.get':
       return getGitWorkflowStatus(payload, opts);
-    case 'setGitWorkflowPolicy':
+    case 'git.policy.set':
       return setGitWorkflowPolicy(payload, opts);
-    case 'syncGitWorkflowPlugin':
+    case 'git.plugin.sync':
       return syncGitWorkflowPlugin(payload, opts);
-    case 'initProjectGit':
+    case 'git.repo.init':
       return initProjectGit(payload, opts);
     default:
       return { ok: false, error: 'unknown_git_workflow_action' };

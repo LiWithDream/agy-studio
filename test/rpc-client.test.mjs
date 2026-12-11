@@ -5,7 +5,12 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
 
-import { RPC_CONTRACT } from '../studio/shared/rpc-contract.mjs';
+import {
+  COMPAT_SHIMS,
+  RPC_CONTRACT,
+  RPC_LEGACY_ALIAS_REMOVE_IN,
+  resolveCanonicalRpcAction,
+} from '../studio/shared/rpc-contract.mjs';
 import {
   createRpcClient,
   desktopRpc,
@@ -46,7 +51,11 @@ function withGlobals(patch, fn) {
 
 test('rpc-client: zero node:* imports, generates all contract namespaces, resolves canonical + legacy aliases & timeouts', async () => {
   const clientSrc = fs.readFileSync(path.join(REPO, 'studio', 'shared', 'rpc-client.mjs'), 'utf8');
+  const contractSrc = fs.readFileSync(path.join(REPO, 'studio', 'shared', 'rpc-contract.mjs'), 'utf8');
   assert.doesNotMatch(clientSrc, /['"]node:/, 'rpc-client.mjs must stay browser-pure without node:* imports');
+  assert.doesNotMatch(contractSrc, /['"]node:/, 'rpc-contract.mjs must stay browser-pure without node:* imports');
+  assert.match(RPC_LEGACY_ALIAS_REMOVE_IN, /^\d+\.\d+\.\d+$/);
+  assert.ok(COMPAT_SHIMS.some((s) => s.id === 'rpc-legacy-boundary-aliases' && s.removeIn === RPC_LEGACY_ALIAS_REMOVE_IN));
 
   const recorded = [];
   const rpc = createRpcClient({
@@ -74,6 +83,8 @@ test('rpc-client: zero node:* imports, generates all contract namespaces, resolv
 
     // Every legacy alias resolves to canonical and uses contract timeout
     for (const alias of spec.legacy) {
+      assert.equal(resolveCanonicalRpcAction(alias), canonical);
+      assert.equal(resolveCanonicalRpcAction(canonical), canonical);
       assert.equal(resolveRpcAction(alias), canonical);
       assert.equal(rpc.resolve(alias), canonical);
       assert.equal(getRpcTimeoutMs(alias), spec.timeoutMs);

@@ -26,16 +26,14 @@ export function createRpcRegistry(contract = RPC_CONTRACT) {
     }
   }
 
-  return { defineRpc, assertContractParity, resolveRpc: (action) => actions.get(action) };
+  function defineServiceRpc(canonicalName, handler, effects) {
+    defineRpc(canonicalName, {
+      handler: (payload, callerEntry) => handler(canonicalName, payload, callerEntry),
+      effects,
+    });
+  }
+
+  return { defineRpc, defineServiceRpc, assertContractParity, resolveRpc: (action) => actions.get(action) };
 }
 
-export const { defineRpc, assertContractParity, resolveRpc } = createRpcRegistry();
-
-// Existing services still use their original action names internally.
-export function defineServiceRpc(canonicalName, handler, effects) {
-  const [legacyAction] = RPC_CONTRACT[canonicalName].legacy;
-  defineRpc(canonicalName, {
-    handler: (payload, callerEntry) => handler(legacyAction, payload, callerEntry),
-    effects,
-  });
-}
+export const { defineRpc, defineServiceRpc, assertContractParity, resolveRpc } = createRpcRegistry();

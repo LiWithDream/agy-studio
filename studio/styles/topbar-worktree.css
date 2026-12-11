@@ -1216,24 +1216,6 @@ html body .bg-sidebar [data-testid="conversation-list-sidebar"] div[data-sidebar
   background: rgba(47, 117, 195, 0.08);
   border-color: rgba(47, 117, 195, 0.24);
 }
-#ag-claude-projects-view .ag-pd-gov-undo-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-#ag-claude-projects-view .ag-pd-gov-undo-meta {
-  font-size: 11px;
-  opacity: 0.72;
-}
-#ag-claude-projects-view .ag-pd-gov-undo-btn {
-  border-color: rgba(128, 128, 128, 0.34);
-  color: inherit;
-  opacity: 0.85;
-}
-#ag-claude-projects-view .ag-pd-gov-undo-btn:hover {
-  opacity: 1;
-}
 #ag-projects-float-toast .ag-proj-toast-act {
   border: 1px solid rgba(255, 255, 255, 0.34);
   background: rgba(255, 255, 255, 0.14);

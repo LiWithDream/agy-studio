@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { REPO_ROOT, attachedTargets } from '../env.mjs';
+import { resolveCanonicalRpcAction } from '../../../studio/shared/rpc-contract.mjs';
 import {
   ALLOWED_TRANSPORT_SET,
   DEFAULT_REMOTE_CONFIG,
@@ -715,18 +716,18 @@ export async function runRemoteDiagnostics(opts = {}) {
 }
 
 export async function handleRemoteSettingsRpc(action, payload = {}, opts = {}) {
-  switch (action) {
-    case 'getRemoteControlStatus':
+  switch (resolveCanonicalRpcAction(action)) {
+    case 'remote.status.get':
       return getRemoteControlStatus(opts);
-    case 'saveRemoteControlConfig':
+    case 'remote.config.save':
       return saveRemoteControlConfig(payload, opts);
-    case 'createRemotePairing':
+    case 'remote.pairing.create':
       return createRemotePairing(payload, opts);
-    case 'revokeRemoteDevice':
+    case 'remote.device.revoke':
       return revokeRemoteDevice(payload, opts);
-    case 'updateRemoteDeviceRole':
+    case 'remote.deviceRole.update':
       return updateRemoteDeviceRole(payload, opts);
-    case 'runRemoteDiagnostics':
+    case 'remote.diagnostics.run':
       return runRemoteDiagnostics(opts);
     default:
       return { ok: false, error: `unknown_action:${action}` };

@@ -18,6 +18,7 @@ import {
   writeAtomicUtf8,
 } from '../../core/daemon/env.mjs';
 import { checkOpusBudget } from './opus-budget.mjs';
+import { resolveCanonicalRpcAction } from '../shared/rpc-contract.mjs';
 import { auditTestDiffAntiCheat } from './test-anticheat.mjs';
 import { parseProtoFieldsLast as parseProtoFields } from './lib/proto-wire.mjs';
 import {
@@ -349,7 +350,6 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
       gemini5hPct: quotaState?.gemini?.fiveHourRemainingPct ?? rawProp.gemini5hPct ?? null,
       geminiWeeklyPct: quotaState?.gemini?.weeklyRemainingPct ?? rawProp.geminiWeeklyPct ?? null,
       quotaBlocked,
-      carbonSelfBlocked: false,
       useFallback: false,
       fallbackAvailable: false,
       fallbackModel: null,
@@ -861,18 +861,18 @@ export async function buildBoostHandoffBrief(payload = {}, opts = {}) {
 }
 
 export async function handleOpusGateRpc(action, payload = {}, opts = {}) {
-  switch (action) {
-    case 'saveQuotaState':
+  switch (resolveCanonicalRpcAction(action)) {
+    case 'opus.quota.save':
       return saveQuotaState(payload, opts);
-    case 'getOpusGateStatus':
+    case 'opus.status.get':
       return getOpusGateStatus(payload, opts);
-    case 'dismissOpusGateProposal':
+    case 'opus.proposal.dismiss':
       return dismissOpusGateProposal(payload, opts);
-    case 'buildOpusHandoffBrief':
+    case 'opus.handoff.build':
       return buildOpusHandoffBrief(payload, opts);
-    case 'buildBoostHandoffBrief':
+    case 'opus.boostHandoff.build':
       return buildBoostHandoffBrief(payload, opts);
-    case 'syncOpusGatePlugin':
+    case 'opus.plugin.sync':
       return syncOpusGatePlugin(payload, opts);
     default:
       return { ok: false, error: 'unknown_opus_gate_action' };

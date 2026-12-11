@@ -4,6 +4,7 @@
  * - Zero hooks of its own: all escalation signals live in single-arbiter `maga-opus-gate`.
  */
 import { isPluginInstalled, syncManagedPlugin } from './plugin-sync.mjs';
+import { resolveCanonicalRpcAction } from '../shared/rpc-contract.mjs';
 
 export const FLEET_PLUGIN_NAME = 'maga-fleet';
 
@@ -46,8 +47,8 @@ export function syncFleetPlugin({ remove = false } = {}, opts = {}) {
 }
 
 export async function handleFleetRpc(action, payload = {}, opts = {}) {
-  switch (action) {
-    case 'syncFleetPlugin':
+  switch (resolveCanonicalRpcAction(action)) {
+    case 'fleet.plugin.sync':
       return syncFleetPlugin(payload, opts);
     default:
       return { ok: false, error: `unsupported_fleet_action:${action}` };

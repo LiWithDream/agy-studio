@@ -20,6 +20,7 @@ import {
 } from '../../core/daemon/env.mjs';
 import { execGitAsync } from '../../core/daemon/git-exec.mjs';
 import { resolveLocalProjectDir } from '../../core/daemon/projects.mjs';
+import { resolveCanonicalRpcAction } from '../shared/rpc-contract.mjs';
 import { readConversationListFromDisk } from '../../core/daemon/remote/disk-fallback.mjs';
 import {
   CONV_WORKTREES_DIR,
@@ -1005,8 +1006,9 @@ export async function archiveStaleConversations(payload = {}, opts = {}) {
 }
 
 export async function handleMaintenanceRpc(action, payload = {}, opts = {}) {
-  if (action === 'getMaintenanceDigest') return getMaintenanceDigest(opts);
-  if (action === 'refreshMaintenanceDigest') {
+  const canonicalAction = resolveCanonicalRpcAction(action);
+  if (canonicalAction === 'maintenance.digest.get') return getMaintenanceDigest(opts);
+  if (canonicalAction === 'maintenance.digest.refresh') {
     const tickRes = await runMaintenanceTick({
       ...opts,
       forceCadence: true,
@@ -1016,11 +1018,11 @@ export async function handleMaintenanceRpc(action, payload = {}, opts = {}) {
     const digest = getMaintenanceDigest(opts);
     return tickRes?.skipped === 'disabled' ? { ...digest, skipped: 'disabled' } : digest;
   }
-  if (action === 'snoozeMaintenanceDigest') {
+  if (canonicalAction === 'maintenance.digest.snooze') {
     const res = snoozeMaintenanceDigest(payload, opts);
     return { ...getMaintenanceDigest(opts), ...res };
   }
-  if (action === 'archiveStaleConversations') {
+  if (canonicalAction === 'maintenance.conversations.archive') {
     return archiveStaleConversations(payload, opts);
   }
   return { ok: false, error: `unknown_maintenance_action:${action}` };

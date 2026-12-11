@@ -8,7 +8,18 @@
  * - Intentionally retained under this filename/kernel ID as a headless state controller;
  *   legacy Row-1 pill DOM cleanup is owned centrally by `cleanupLegacyRow1Pills` in `autonomy-pill.mjs`.
  */
-import { getActiveRouteCid, isComposerRunning, isConversationBusy, isZhUi, L } from '../core/env.mjs';
+import {
+  createDismissedStore,
+  createGenerationRpcGuard,
+  createTimerBag,
+  extractWorkspaceRootFromSummary,
+  findAgentHandleSubmit,
+  findComposerSendButton,
+  getMainComposerBox,
+  insertComposerText,
+  isComposerEditorEmpty,
+} from '../core/composer-dom.mjs';
+import { findLiveTrajectoryStore, getActiveRouteCid, isComposerRunning, isConversationBusy, isZhUi, L } from '../core/env.mjs';
 import { desktopRpc } from '../shared/rpc-client.mjs';
 import { dispatchNativeBoostSlash, hasNativeBoostSlashCommand } from './boost-escalate-card.mjs';
 
@@ -43,39 +54,19 @@ export function createOpusGatePillRuntime({
   onStateChange,
   onManualTrigger,
 } = {}) {
-  const DISMISS_STORAGE_KEY = 'agy_studio_opus_gate_dismissed_v1';
-  const MAX_DISMISSED = 120;
-  const MAX_STATUS_CACHE = 48;
-
   let disposed = false;
   let prevCid = '';
   let prevBusy = null;
-  let settleTimer = 0;
   let lastQuotaState = null;
   let lastEmittedSignalSig = '';
-  const statusByKey = new Map();
-  let reqSeq = 0;
+  const statusGuard = createGenerationRpcGuard({ maxSize: 48 });
+  const timers = createTimerBag(() => disposed);
+  const dismissed = createDismissedStore('agy_studio_opus_gate_dismissed_v1', 120);
   let boostBriefCache = { key: '', cid: '', brief: '', loading: false, error: '', ts: 0 };
   let manualTriggerHandler = typeof onManualTrigger === 'function' ? onManualTrigger : null;
-  const fallbackTimers = new Set();
 
-  function cacheKeyForCid(cid) {
-    return (typeof cid === 'string' ? cid : '') || '__global__';
-  }
-
-  function setBoundedStatus(key, entry) {
-    if (!key) return;
-    if (statusByKey.has(key)) statusByKey.delete(key);
-    statusByKey.set(key, entry);
-    if (statusByKey.size > MAX_STATUS_CACHE) {
-      const oldest = statusByKey.keys().next().value;
-      if (oldest !== undefined) statusByKey.delete(oldest);
-    }
-  }
-
-  function getCachedEntry(cid) {
-    return statusByKey.get(cacheKeyForCid(cid)) || null;
-  }
+  const cacheKeyForCid = (cid) => (typeof cid === 'string' ? cid : '') || '__global__';
+  const getCachedEntry = (cid) => statusGuard.get(cacheKeyForCid(cid));
 
   function fmtCompactTok(n) {
     const v = Number(n || 0);
@@ -115,123 +106,15 @@ export function createOpusGatePillRuntime({
     } catch {}
   }
 
-  function trackTimer(fn, ms) {
-    if (disposed) return 0;
-    const id = setTimeout(() => {
-      fallbackTimers.delete(id);
-      if (!disposed) fn();
-    }, ms);
-    fallbackTimers.add(id);
-    return id;
-  }
-
-  const dismissedSet = new Set();
-  try {
-    const raw = typeof localStorage === 'object' && localStorage ? localStorage.getItem(DISMISS_STORAGE_KEY) : null;
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        for (const k of parsed) if (typeof k === 'string') dismissedSet.add(k);
-      }
-    }
-  } catch {}
-
-  function persistDismissed() {
-    try {
-      if (typeof localStorage !== 'object' || !localStorage) return;
-      const arr = Array.from(dismissedSet);
-      localStorage.setItem(DISMISS_STORAGE_KEY, JSON.stringify(arr.slice(-MAX_DISMISSED)));
-    } catch {}
-  }
-
   function proposalKey(cid, prop) {
     if (!cid || !prop) return '';
     return `${cid}:${prop.kind || 'review'}:${prop.diffHash || prop.ts || 0}`;
   }
 
-  function getMainBox() {
-    return (
-      document.getElementById('antigravity.agentSidePanelInputBox') ||
-      document.querySelector('[data-testid="conversation-view"] [data-testid="agent-input-box"]')
-    );
-  }
-
-  function isEditorEmpty(box = getMainBox()) {
-    const editor = box?.querySelector('[data-lexical-editor="true"]');
-    if (!editor) return true;
-    const text = (editor.textContent || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
-    return text.length === 0;
-  }
-
-  function decodeFileUri(uri) {
-    const s = String(uri || '').trim();
-    if (!s) return '';
-    if (!/^file:\/\//i.test(s)) return s;
-    try {
-      let p = decodeURIComponent(new URL(s).pathname);
-      if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1);
-      return p;
-    } catch {
-      return '';
-    }
-  }
-
   function resolveActiveDirPath() {
     const cid = getActiveRouteCid();
     if (!cid) return '';
-    const anchors = [
-      document.querySelector('[data-testid="conversation-list-sidebar"]'),
-      document.querySelector('[data-testid="sidebar-navigation-items"]'),
-      document.querySelector('.bg-sidebar'),
-      document.getElementById('root')?.firstElementChild,
-    ].filter(Boolean);
-    for (const anchor of anchors) {
-      const fk = Object.keys(anchor).find((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactContainer$'));
-      let f = fk ? anchor[fk] : null;
-      for (let i = 0; i < 40 && f; i++, f = f.return) {
-        const mp = f.memoizedProps;
-        const candStore = mp?.sidebarStore || mp?.store || mp?.value?.store;
-        if (candStore && typeof candStore.getState === 'function') {
-          try {
-            const st = candStore.getState();
-            const sum = st?.trajectorySummaries?.summaries?.[cid];
-            const wsList = (sum?.workspaces || []).concat(sum?.trajectoryMetadata?.workspaces || []);
-            for (const ws of wsList) {
-              const rawUri = ws?.workspaceFolderAbsoluteUri || ws?.uri || ws;
-              if (typeof rawUri === 'string' && rawUri.trim()) {
-                const decoded = decodeFileUri(rawUri);
-                if (decoded) return decoded;
-              }
-            }
-          } catch {}
-        }
-      }
-    }
-    return '';
-  }
-
-  function findAgentHandleSubmit(box) {
-    if (!box) return null;
-    const fk = Object.keys(box).find((k) => k.startsWith('__reactFiber$'));
-    let fiber = fk ? box[fk] : null;
-    for (let i = 0; i < 12 && fiber; i++) {
-      const fn = fiber.memoizedProps?.handleSubmit;
-      if (typeof fn === 'function') return fn;
-      fiber = fiber.return;
-    }
-    return null;
-  }
-
-  function findSendButton(box) {
-    return (
-      box?.querySelector(
-        '.agy-composer-footer button[data-testid="input-send-button"]:not(:disabled), ' +
-        '.agy-composer-footer button[data-testid="send-button"]:not(:disabled), ' +
-        '.agy-composer-footer button[aria-label="Send"]:not(:disabled), ' +
-        '.agy-composer-footer button[aria-label="Send message"]:not(:disabled), ' +
-        '.agy-composer-footer button[aria-label*="发送"]:not(:disabled)'
-      ) || null
-    );
+    return extractWorkspaceRootFromSummary(findLiveTrajectoryStore()?.getState?.()?.trajectorySummaries?.summaries?.[cid]);
   }
 
   function submitPromptIntoBox(box, promptText) {
@@ -240,29 +123,12 @@ export function createOpusGatePillRuntime({
     const handleSubmit = findAgentHandleSubmit(box);
     if (handleSubmit) {
       try {
-        const res = handleSubmit([{ chunk: { case: 'text', value: prompt } }], [], () => {});
-        Promise.resolve(res).catch(() => {});
+        Promise.resolve(handleSubmit([{ chunk: { case: 'text', value: prompt } }], [], () => {})).catch(() => {});
         return true;
       } catch {}
     }
-    const editor = box.querySelector('[data-lexical-editor="true"]');
-    if (!editor) return false;
-    try {
-      editor.focus();
-      const sel = window.getSelection();
-      if (sel) {
-        const range = document.createRange();
-        range.selectNodeContents(editor);
-        range.collapse(false);
-        sel.removeAllRanges();
-        sel.addRange(range);
-      }
-      document.execCommand('insertText', false, prompt);
-    } catch {}
-    trackTimer(() => {
-      const btn = findSendButton(box);
-      if (btn) btn.click();
-    }, 60);
+    if (!insertComposerText(box, prompt)) return false;
+    timers.after(() => findComposerSendButton(box)?.click(), 60);
     return true;
   }
 
@@ -396,19 +262,14 @@ export function createOpusGatePillRuntime({
 
   function dismissCurrent(cid = getActiveRouteCid(), propArg = null) {
     const cacheKey = cacheKeyForCid(cid);
-    const curEntry = statusByKey.get(cacheKey) || null;
+    const curEntry = statusGuard.get(cacheKey);
     const prop = propArg || curEntry?.data?.proposal || null;
     if (!cid || !prop) return false;
     const key = proposalKey(cid, prop);
-    const hadDismissed = Boolean(key && dismissedSet.has(key));
-    if (key) {
-      dismissedSet.add(key);
-      persistDismissed();
-    }
+    const hadDismissed = Boolean(key && dismissed.has(key));
+    if (key) dismissed.mark(key);
     const prevProposal = curEntry?.data?.proposal || null;
-    if (curEntry?.data) {
-      setBoundedStatus(cacheKey, { ...curEntry, data: { ...curEntry.data, proposal: null } });
-    }
+    statusGuard.patch(cacheKey, (cur) => (cur.data ? { ...cur, data: { ...cur.data, proposal: null } } : null));
     if (desktopRpc.isAvailable()) {
       const diffHash = typeof prop?.diffHash === 'string' ? prop.diffHash : '';
       const ts = Number(prop?.ts || prop?.createdAt || 0);
@@ -424,13 +285,12 @@ export function createOpusGatePillRuntime({
           if (!res || !res.ok) {
             // Roll back local dismissal so pill and inbox do not drift when daemon RPC fails
             if (key && !hadDismissed) {
-              dismissedSet.delete(key);
-              persistDismissed();
+              dismissed.delete(key);
+              dismissed.persist();
             }
-            const latestEntry = statusByKey.get(cacheKey);
-            if (latestEntry?.data && !latestEntry.data.proposal && prevProposal) {
-              setBoundedStatus(cacheKey, { ...latestEntry, data: { ...latestEntry.data, proposal: prevProposal } });
-            }
+            statusGuard.patch(cacheKey, (cur) =>
+              cur.data && !cur.data.proposal && prevProposal ? { ...cur, data: { ...cur.data, proposal: prevProposal } } : null
+            );
             emitChange(true);
             fetchStatus(cid, { force: true });
             return;
@@ -451,7 +311,7 @@ export function createOpusGatePillRuntime({
   async function runReview(kind = 'review', modelOverride = null) {
     const cid = getActiveRouteCid();
     const curProp = getCachedEntry(cid)?.data?.proposal || null;
-    const box = getMainBox();
+    const box = getMainComposerBox();
     if (!box || !desktopRpc.isAvailable()) return false;
     const model = normalizeReviewerModel(modelOverride, getDefaultReviewerModel());
     const res = await desktopRpc.opus.handoff.build({
@@ -495,7 +355,7 @@ export function createOpusGatePillRuntime({
 
   async function runBoost(cidArg = getActiveRouteCid(), customBrief = '') {
     const cid = cidArg || getActiveRouteCid();
-    const box = getMainBox();
+    const box = getMainComposerBox();
     if (!cid || !box || !hasNativeBoostSlashCommand(box)) return false;
     const curProp = getCachedEntry(cid)?.data?.proposal || null;
     let brief = String(customBrief || '').trim();
@@ -551,36 +411,26 @@ export function createOpusGatePillRuntime({
     if (disposed || !desktopRpc.isAvailable()) return;
     const normCid = typeof cid === 'string' ? cid : '';
     const cacheKey = normCid || '__global__';
-    const prev = statusByKey.get(cacheKey) || null;
-    const now = Date.now();
-    const ttl = normCid ? 4000 : 15000;
-    if (!force && prev && (prev.inFlight || now - prev.ts < ttl)) return;
-    if (prev?.inFlight && !force) return;
-
-    const myGen = ++reqSeq;
-    setBoundedStatus(cacheKey, {
-      key: cacheKey,
-      cid: normCid,
-      ts: prev?.ts || 0,
-      reqGen: myGen,
-      inFlight: true,
-      data: prev?.data || null,
+    const myGen = statusGuard.begin(cacheKey, {
+      force,
+      ttlMs: normCid ? 4000 : 15000,
+      extra: { key: cacheKey, cid: normCid },
     });
+    if (!myGen) return;
+
     desktopRpc.opus.status
       .get({ cascadeId: normCid })
       .then((res) => {
-        const cur = statusByKey.get(cacheKey);
-        if (disposed || !cur || cur.reqGen !== myGen) return;
+        if (disposed || !statusGuard.isCurrent(cacheKey, myGen)) return;
         if (res && res.ok) {
           if (res.quotaState) lastQuotaState = res.quotaState;
-          setBoundedStatus(cacheKey, { ...cur, data: res, ts: Date.now() });
+          statusGuard.finish(cacheKey, myGen, { ok: true, data: res });
         }
       })
       .catch(() => {})
       .finally(() => {
-        const cur = statusByKey.get(cacheKey);
-        if (cur && cur.reqGen === myGen) {
-          setBoundedStatus(cacheKey, { ...cur, inFlight: false });
+        if (statusGuard.isCurrent(cacheKey, myGen) && statusGuard.get(cacheKey)?.inFlight) {
+          statusGuard.patch(cacheKey, { inFlight: false });
         }
         if (!disposed) emitChange();
       });
@@ -593,7 +443,7 @@ export function createOpusGatePillRuntime({
     const defaultModel = getDefaultReviewerModel();
     const entry = cid ? getCachedEntry(cid) : null;
     const quotaState = entry?.data?.quotaState || lastQuotaState;
-    const box = plan ? plan.box : getMainBox();
+    const box = plan ? plan.box : getMainComposerBox();
     const boostAvailable = hasNativeBoostSlashCommand(box);
     if (!cid) {
       return {
@@ -616,13 +466,13 @@ export function createOpusGatePillRuntime({
       plan && plan.busy !== undefined
         ? Boolean(plan.busy || running)
         : isConversationBusy(cid, { isRunning: running });
-    const editorEmpty = plan ? plan.editorEmpty : isEditorEmpty(box);
+    const editorEmpty = plan ? plan.editorEmpty : isComposerEditorEmpty(box);
     const rawProp = entry?.data?.proposal || null;
 
     let proposal = null;
     if (enabled && !activeReview && !busy && editorEmpty && rawProp && !rawProp.dismissed) {
       const key = proposalKey(cid, rawProp);
-      if (!dismissedSet.has(key)) {
+      if (!dismissed.has(key)) {
         const live = computeLivePoolState(defaultModel, quotaState, rawProp);
         proposal = {
           ...rawProp,
@@ -663,10 +513,10 @@ export function createOpusGatePillRuntime({
     if (disposed) return null;
     const enabled = isEnabled();
     const cid = snapshot ? snapshot.cid : getActiveRouteCid();
-    const box = snapshot ? snapshot.mainBox : getMainBox();
+    const box = snapshot ? snapshot.mainBox : getMainComposerBox();
     const running = snapshot ? snapshot.isRunning : isComposerRunning();
     const busy = snapshot ? Boolean(snapshot.isBusy || running) : isConversationBusy(cid, { isRunning: running });
-    const editorEmpty = cid ? isEditorEmpty(box) : true;
+    const editorEmpty = cid ? isComposerEditorEmpty(box) : true;
     return { enabled, cid, box, running, busy, editorEmpty };
   }
 
@@ -679,24 +529,23 @@ export function createOpusGatePillRuntime({
     const busy = plan.busy !== undefined ? Boolean(plan.busy || running) : isConversationBusy(cid, { isRunning: running });
     if (cid !== prevCid) {
       prevCid = cid;
-      if (settleTimer) {
-        clearTimeout(settleTimer);
-        settleTimer = 0;
-      }
+      timers.clear('settle');
       // Fetch status even when mode is 'off' or on Home '/' so live quota stays warm
       if (cid && !busy) fetchStatus(cid, { force: true });
       else if (!lastQuotaState) fetchStatus('', { force: false });
     } else if (prevBusy === true && !busy && cid) {
-      if (settleTimer) clearTimeout(settleTimer);
-      settleTimer = setTimeout(() => {
-        settleTimer = 0;
-        if (!disposed && !isConversationBusy(cid) && getActiveRouteCid() === cid) {
-          fetchStatus(cid, { force: true });
-        }
-      }, 650);
+      timers.schedule(
+        'settle',
+        () => {
+          if (!isConversationBusy(cid) && getActiveRouteCid() === cid) {
+            fetchStatus(cid, { force: true });
+          }
+        },
+        650
+      );
     } else if (cid && !busy && !getCachedEntry(cid)?.data && !getCachedEntry(cid)?.inFlight) {
       fetchStatus(cid);
-    } else if (!cid && !lastQuotaState && !statusByKey.get('__global__')?.inFlight) {
+    } else if (!cid && !lastQuotaState && !statusGuard.get('__global__')?.inFlight) {
       fetchStatus('', { force: false });
     }
 
@@ -725,8 +574,8 @@ export function createOpusGatePillRuntime({
     const targetCid = typeof ev?.detail?.cid === 'string' ? ev.detail.cid.trim() : '';
     if (targetCid && activeCid && targetCid !== activeCid) return;
     const invalidateCid = targetCid || activeCid;
-    if (invalidateCid) statusByKey.delete(cacheKeyForCid(invalidateCid));
-    else statusByKey.clear();
+    if (invalidateCid) statusGuard.delete(cacheKeyForCid(invalidateCid));
+    else statusGuard.clear();
     emitChange(true);
     if (activeCid && !isConversationBusy(activeCid)) fetchStatus(activeCid, { force: true });
   };
@@ -737,18 +586,12 @@ export function createOpusGatePillRuntime({
   function dispose() {
     if (disposed) return;
     disposed = true;
-    reqSeq += 1;
-    statusByKey.clear();
+    statusGuard.clear();
     offStudioPrefs?.();
     if (typeof window === 'object' && typeof window?.removeEventListener === 'function') {
       window.removeEventListener('agy:decision-state-changed', onDecisionStateChanged);
     }
-    if (settleTimer) {
-      clearTimeout(settleTimer);
-      settleTimer = 0;
-    }
-    for (const id of fallbackTimers) clearTimeout(id);
-    fallbackTimers.clear();
+    timers.clearAll();
     if (typeof window === 'object' && window.__agyOpusGateTrigger === openManualMenu) {
       window.__agyOpusGateTrigger = null;
     }

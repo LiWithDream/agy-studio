@@ -9,117 +9,60 @@
  * - Intentionally retained under this filename/kernel ID as a headless state controller;
  *   legacy Row-1 pill DOM cleanup is owned centrally by `cleanupLegacyRow1Pills` in `autonomy-pill.mjs`.
  */
+import {
+  createDismissedStore,
+  createGenerationRpcGuard,
+  createTimerBag,
+  detectComposerWorkspaceRoot,
+} from '../core/composer-dom.mjs';
 import { getActiveRouteCid, isComposerRunning, isConversationBusy, isHandoffBusy, isZhUi, L } from '../core/env.mjs';
 import { desktopRpc } from '../shared/rpc-client.mjs';
 
 export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
-  const STRIP_DISMISS_STORAGE_KEY = 'agy_studio_handoff_strip_dismissed_v1';
-  const MAX_DISMISSED_STRIPS = 120;
-  const MAX_STATUS_CACHE = 64;
-
   let disposed = false;
   let prevCid = '';
   let prevBusy = null;
-  let settleTimer = 0;
-  const statusByCid = new Map();
-  let reqSeq = 0;
+  const statusGuard = createGenerationRpcGuard({ maxSize: 64 });
+  const timers = createTimerBag(() => disposed);
+  const dismissedStrips = createDismissedStore('agy_studio_handoff_strip_dismissed_v1', 120);
   let handoffInFlight = false;
   const nextStepByCid = new Map();
   const optionsByCid = new Map();
   const charterViewByCid = new Map();
   const forceCharterVisibleCids = new Set();
   let pendingExpandCharterCid = '';
-  const activeTimers = new Set();
   let handoffFeedback = { cid: '', tone: '', text: '' };
-  let handoffFeedbackTimer = 0;
   let lastEmittedSignalSig = '';
 
-  function setBounded(map, key, val, max = MAX_STATUS_CACHE) {
-    if (!key) return;
-    if (map.has(key)) map.delete(key);
-    map.set(key, val);
-    if (map.size > max) {
-      const oldest = map.keys().next().value;
-      if (oldest !== undefined) map.delete(oldest);
-    }
-  }
-
-  function getCachedStatusData(cid) {
-    return cid ? statusByCid.get(cid)?.data || null : null;
-  }
+  const getCachedStatusData = (cid) => statusGuard.get(cid)?.data || null;
 
   function patchCachedStatusData(cid, updater) {
-    if (!cid) return;
-    const prev = statusByCid.get(cid);
-    if (!prev?.data) return;
-    const nextData = updater(prev.data);
-    if (!nextData) return;
-    setBounded(statusByCid, cid, { ...prev, data: nextData });
+    statusGuard.patch(cid, (prev) => {
+      if (!prev.data) return null;
+      const nextData = updater(prev.data);
+      return nextData ? { ...prev, data: nextData } : null;
+    });
   }
 
-  const dismissedStripKeys = new Set();
-  try {
-    const raw =
-      typeof localStorage === 'object' && localStorage ? localStorage.getItem(STRIP_DISMISS_STORAGE_KEY) : null;
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        for (const k of parsed) {
-          if (typeof k === 'string' && k) dismissedStripKeys.add(k);
-        }
-      }
-    }
-  } catch {}
-
-  function persistDismissedStrips() {
-    try {
-      if (typeof localStorage !== 'object' || !localStorage) return;
-      const arr = Array.from(dismissedStripKeys);
-      const trimmed = arr.length > MAX_DISMISSED_STRIPS ? arr.slice(-MAX_DISMISSED_STRIPS) : arr;
-      localStorage.setItem(STRIP_DISMISS_STORAGE_KEY, JSON.stringify(trimmed));
-    } catch {}
-  }
-
-  function stripKey(cid, targetCid) {
-    return `${cid}:${targetCid}`;
-  }
-
-  function isStripDismissed(cid, targetCid) {
-    if (!cid || !targetCid) return false;
-    return dismissedStripKeys.has(stripKey(cid, targetCid));
-  }
+  const stripKey = (cid, targetCid) => `${cid}:${targetCid}`;
+  const isStripDismissed = (cid, targetCid) => Boolean(cid && targetCid && dismissedStrips.has(stripKey(cid, targetCid)));
 
   function dismissStrip(cid = getActiveRouteCid(), targetCid = '') {
     const cleanCid = String(cid || '').trim();
     const cleanTarget = String(targetCid || resolveLiveHandoffTarget(cleanCid).target?.cid || '').trim();
     if (!cleanCid || !cleanTarget) return false;
-    dismissedStripKeys.add(stripKey(cleanCid, cleanTarget));
+    dismissedStrips.add(stripKey(cleanCid, cleanTarget));
     if (cleanTarget === 'charter' || cleanTarget.startsWith('anc:')) {
       forceCharterVisibleCids.delete(cleanCid);
       if (pendingExpandCharterCid === cleanCid) pendingExpandCharterCid = '';
-      dismissedStripKeys.add(stripKey(cleanCid, 'charter'));
+      dismissedStrips.add(stripKey(cleanCid, 'charter'));
     }
-    persistDismissedStrips();
+    dismissedStrips.persist();
     emitChange(true);
     return true;
   }
 
   const isEnabled = () => (studioPrefs?.get?.()?.anchorsMode || 'semi') !== 'off';
-
-  function trackWait(ms) {
-    if (ms <= 0) return Promise.resolve();
-    return new Promise((resolve) => {
-      if (disposed) {
-        resolve();
-        return;
-      }
-      const id = setTimeout(() => {
-        activeTimers.delete(id);
-        resolve();
-      }, ms);
-      activeTimers.add(id);
-    });
-  }
 
   function computeSignalSig(sig) {
     if (!sig) return '';
@@ -170,60 +113,18 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     return Math.max(0, Number(m.metrics?.compactionCount || m.stats?.compactions || 0));
   }
 
-  function getMainBox() {
-    return (
-      document.getElementById('antigravity.agentSidePanelInputBox') ||
-      document.querySelector('[data-testid="conversation-view"] [data-testid="agent-input-box"]')
-    );
-  }
-
-  function decodeFileUri(uri) {
-    const s = String(uri || '').trim();
-    if (!s) return '';
-    if (!/^file:\/\//i.test(s)) return s;
-    try {
-      let p = decodeURIComponent(new URL(s).pathname);
-      if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1);
-      return p;
-    } catch {
-      return '';
-    }
-  }
-
-  function detectActiveWorkspaceRoot(cid) {
-    const box = getMainBox();
-    if (!box) return '';
-    const fk = Object.keys(box).find((k) => k.startsWith('__reactFiber$'));
-    let cur = fk ? box[fk] : null;
-    for (let d = 0; d < 32 && cur; d += 1, cur = cur.return) {
-      for (let dep = cur.dependencies?.firstContext; dep; dep = dep.next) {
-        const st = dep.memoizedValue?.store?.getState?.();
-        const sum = st?.trajectorySummaries?.summaries?.[cid];
-        const wsList = (sum?.workspaces || []).concat(sum?.trajectoryMetadata?.workspaces || []);
-        for (const ws of wsList) {
-          const rawUri = ws?.workspaceFolderAbsoluteUri || ws?.uri || ws;
-          if (typeof rawUri === 'string' && rawUri.trim()) {
-            const decoded = decodeFileUri(rawUri);
-            if (decoded) return decoded;
-          }
-        }
-      }
-    }
-    return '';
-  }
-
   function setHandoffFeedback(cid, tone, text, ttlMs = 5000) {
-    if (handoffFeedbackTimer) {
-      clearTimeout(handoffFeedbackTimer);
-      handoffFeedbackTimer = 0;
-    }
+    timers.clear('feedback');
     handoffFeedback = { cid: cid || '', tone: tone || 'ok', text: text || '' };
     if (text && ttlMs > 0) {
-      handoffFeedbackTimer = setTimeout(() => {
-        handoffFeedbackTimer = 0;
-        handoffFeedback = { cid: '', tone: '', text: '' };
-        emitChange();
-      }, ttlMs);
+      timers.schedule(
+        'feedback',
+        () => {
+          handoffFeedback = { cid: '', tone: '', text: '' };
+          emitChange();
+        },
+        ttlMs
+      );
     }
     emitChange();
   }
@@ -233,7 +134,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
       typeof window !== 'undefined' && typeof window.__agClaudeUxBridge?.resolveActiveConversationContext === 'function'
         ? window.__agClaudeUxBridge.resolveActiveConversationContext(cid)
         : null;
-    const repoRoot = String(base?.repoRoot || detectActiveWorkspaceRoot(cid) || '').trim();
+    const repoRoot = String(base?.repoRoot || detectComposerWorkspaceRoot(cid) || '').trim();
     return {
       cid: String(base?.cid || cid || ''),
       projectId: String(base?.projectId || ''),
@@ -266,29 +167,13 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
 
   function fetchStatus(cid, force = false) {
     if (disposed || !cid || !desktopRpc.isAvailable()) return;
-    const now = Date.now();
-    const prev = statusByCid.get(cid) || null;
-    if (!force && prev && (prev.inFlight || now - prev.ts < 3500)) return;
-    const myGen = ++reqSeq;
-    setBounded(statusByCid, cid, {
-      ts: prev?.ts || 0,
-      inFlight: true,
-      reqGen: myGen,
-      data: prev?.data || null,
-    });
-    const repoRoot = detectActiveWorkspaceRoot(cid);
+    const myGen = statusGuard.begin(cid, { force, ttlMs: 3500 });
+    if (!myGen) return;
     desktopRpc.anchors.status
-      .get({ cascadeId: cid, repoRoot })
+      .get({ cascadeId: cid, repoRoot: detectComposerWorkspaceRoot(cid) })
       .then((res) => {
-        const cur = statusByCid.get(cid);
-        if (disposed || !cur || cur.reqGen !== myGen) return;
-        const nextData = res?.ok ? res : cur.data || null;
-        setBounded(statusByCid, cid, {
-          ts: res?.ok ? Date.now() : cur.ts,
-          inFlight: false,
-          reqGen: myGen,
-          data: nextData,
-        });
+        if (disposed || !statusGuard.isCurrent(cid, myGen)) return;
+        statusGuard.finish(cid, myGen, { ok: Boolean(res?.ok), data: res });
         emitChange();
       });
   }
@@ -321,7 +206,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     for (const totalDelay of retryDelays) {
       const delta = totalDelay - prevWait;
       prevWait = totalDelay;
-      if (delta > 0) await trackWait(delta);
+      if (delta > 0) await timers.wait(delta);
       if (disposed) return false;
 
       const info = typeof bridge.getConversationInfo === 'function' ? bridge.getConversationInfo(cleanCid) : null;
@@ -656,7 +541,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
   }
 
   function getCharterState(cid = getActiveRouteCid()) {
-    return charterViewByCid.get(cid) || { view: null, summary: null, loading: false, ts: 0, saveNotice: '', saveTimer: 0 };
+    return charterViewByCid.get(cid) || { view: null, summary: null, loading: false, ts: 0, saveNotice: '' };
   }
 
   async function fetchCharterView(cidArg = getActiveRouteCid(), force = false) {
@@ -728,10 +613,6 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
       if (disposed) return false;
       if (res?.ok) {
         const cur = getCharterState(cid);
-        if (cur.saveTimer) {
-          clearTimeout(cur.saveTimer);
-          activeTimers.delete(cur.saveTimer);
-        }
 
         let notice = '';
         if (isRedistill) {
@@ -764,16 +645,6 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
           );
         }
 
-        const timerId = setTimeout(() => {
-          activeTimers.delete(timerId);
-          const latest = charterViewByCid.get(cid);
-          if (!disposed && latest && latest.saveTimer === timerId) {
-            charterViewByCid.set(cid, { ...latest, saveNotice: '', saveTimer: 0 });
-            emitChange(true);
-          }
-        }, 4000);
-        activeTimers.add(timerId);
-
         const nextView = res.view || cur.view || null;
         const nextSummary = res.summary || cur.summary || null;
         charterViewByCid.set(cid, {
@@ -782,8 +653,18 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
           loading: false,
           ts: Date.now(),
           saveNotice: notice,
-          saveTimer: timerId,
         });
+        timers.schedule(
+          `charterSave:${cid}`,
+          () => {
+            const latest = charterViewByCid.get(cid);
+            if (latest) {
+              charterViewByCid.set(cid, { ...latest, saveNotice: '' });
+              emitChange(true);
+            }
+          },
+          4000
+        );
 
         patchCachedStatusData(cid, (d) => {
           const next = { ...d };
@@ -827,34 +708,24 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     return updateCharter(cidArg, patch);
   }
 
-  function dismissRepoPitfall(cidArg = getActiveRouteCid(), id = '') {
+  function updateCharterIdOp(op, cidArg = getActiveRouteCid(), id = '') {
     const cleanId = String(id || '').trim();
-    if (!cleanId) return Promise.resolve(false);
-    return updateCharter(cidArg, { op: 'dismiss_repo_pitfall', id: cleanId });
+    return cleanId ? updateCharter(cidArg, { op, id: cleanId }) : Promise.resolve(false);
   }
-
-  function dismissV4Item(cidArg = getActiveRouteCid(), id = '') {
-    const cleanId = String(id || '').trim();
-    if (!cleanId) return Promise.resolve(false);
-    return updateCharter(cidArg, { op: 'dismiss_v4_item', id: cleanId });
-  }
-
-  function resolveV4Item(cidArg = getActiveRouteCid(), id = '') {
-    const cleanId = String(id || '').trim();
-    if (!cleanId) return Promise.resolve(false);
-    return updateCharter(cidArg, { op: 'resolve_v4_item', id: cleanId });
-  }
+  const dismissRepoPitfall = (cidArg, id) => updateCharterIdOp('dismiss_repo_pitfall', cidArg, id);
+  const dismissV4Item = (cidArg, id) => updateCharterIdOp('dismiss_v4_item', cidArg, id);
+  const resolveV4Item = (cidArg, id) => updateCharterIdOp('resolve_v4_item', cidArg, id);
 
   function requestExpandCharter(cidArg = getActiveRouteCid()) {
     const cid = String(cidArg || '').trim();
     if (disposed || !cid) return false;
     forceCharterVisibleCids.add(cid);
-    dismissedStripKeys.delete(stripKey(cid, 'charter'));
+    dismissedStrips.delete(stripKey(cid, 'charter'));
     const cached = getCachedStatusData(cid);
     const rawAncestors = Array.isArray(cached?.handoffLineage?.ancestors) ? cached.handoffLineage.ancestors : [];
     const parent = rawAncestors.length > 0 ? rawAncestors[rawAncestors.length - 1] : null;
-    if (parent?.cid) dismissedStripKeys.delete(stripKey(cid, `anc:${parent.cid}`));
-    persistDismissedStrips();
+    if (parent?.cid) dismissedStrips.delete(stripKey(cid, `anc:${parent.cid}`));
+    dismissedStrips.persist();
     pendingExpandCharterCid = cid;
     emitChange(true);
     if (!cached) fetchStatus(cid, true);
@@ -1038,17 +909,16 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
       plan.handoffBusy !== undefined ? Boolean(plan.handoffBusy || running) : isHandoffBusy(cid, { isRunning: running });
     if (cid !== prevCid) {
       prevCid = cid;
-      if (settleTimer) {
-        clearTimeout(settleTimer);
-        settleTimer = 0;
-      }
+      timers.clear('settle');
       if (cid && isEnabled()) fetchStatus(cid, true);
     } else if (prevBusy === true && handoffBusy === false && cid && isEnabled()) {
-      if (settleTimer) clearTimeout(settleTimer);
-      settleTimer = setTimeout(() => {
-        settleTimer = 0;
-        if (!disposed && isEnabled() && !isHandoffBusy(cid)) fetchStatus(cid, true);
-      }, 450);
+      timers.schedule(
+        'settle',
+        () => {
+          if (isEnabled() && !isHandoffBusy(cid)) fetchStatus(cid, true);
+        },
+        450
+      );
     }
     prevBusy = handoffBusy;
     const nextSig = computeSignalSig(getSignal(cid));
@@ -1066,18 +936,14 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     disposed = true;
     offStudioPrefs?.();
     handoffInFlight = false;
-    reqSeq += 1;
-    statusByCid.clear();
+    statusGuard.clear();
     nextStepByCid.clear();
     optionsByCid.clear();
     charterViewByCid.clear();
     forceCharterVisibleCids.clear();
     pendingExpandCharterCid = '';
     handoffFeedback = { cid: '', tone: '', text: '' };
-    if (handoffFeedbackTimer) clearTimeout(handoffFeedbackTimer);
-    if (settleTimer) clearTimeout(settleTimer);
-    for (const tid of activeTimers) clearTimeout(tid);
-    activeTimers.clear();
+    timers.clearAll();
   }
 
   return {

@@ -6,33 +6,22 @@
  *   parent Model+Effort & active sub-worktree badge, plus 1-click checkboxes for archiving the old window,
  *   retiring parent schedules, and syncing detected `Doc-Drift` benchmark changes.
  */
-import { markOwn, setAttr } from '../core/dom.mjs';
+import { makeOwnEl } from '../core/composer-dom.mjs';
+import { setAttr } from '../core/dom.mjs';
 import { createAutonomyIconSvg } from '../shared/autonomy-icons.mjs';
 import { appendCharterPreviewToHandoffCard, getHardFactCounts } from './lineage-charter-card.mjs';
 
-function makeEl(tag, className, text) {
-  const el = document.createElement(tag);
-  markOwn(el);
-  if (className) el.className = className;
-  if (text !== undefined && text !== null) el.textContent = String(text);
-  return el;
-}
-
 function buildOptionCheckboxRow({ key, checked, disabled = false, labelText, noteText = '' }) {
-  const wrap = makeEl('label', `agy-am-opt-row${disabled ? ' is-disabled' : ''}`);
-  const cb = document.createElement('input');
-  markOwn(cb);
-  cb.type = 'checkbox';
-  cb.className = 'agy-am-opt-cb';
-  cb.checked = Boolean(checked);
-  cb.disabled = Boolean(disabled);
-  cb.setAttribute('data-agy-handoff-opt', key);
-
-  const body = makeEl('span', 'agy-am-opt-body');
-  body.appendChild(makeEl('span', 'agy-am-opt-lbl', labelText));
-  if (noteText) {
-    body.appendChild(makeEl('span', 'agy-am-opt-note', noteText));
-  }
+  const wrap = makeOwnEl('label', `agy-am-opt-row${disabled ? ' is-disabled' : ''}`);
+  const cb = makeOwnEl('input', 'agy-am-opt-cb', null, {
+    type: 'checkbox',
+    checked: Boolean(checked),
+    disabled: Boolean(disabled),
+    'data-agy-handoff-opt': key,
+  });
+  const body = makeOwnEl('span', 'agy-am-opt-body');
+  body.appendChild(makeOwnEl('span', 'agy-am-opt-lbl', labelText));
+  if (noteText) body.appendChild(makeOwnEl('span', 'agy-am-opt-note', noteText));
   wrap.append(cb, body);
   return wrap;
 }
@@ -104,30 +93,29 @@ export function appendHandoffCardsToFragment(frag, { cid, handoff, isZh, isRunni
   if (showHandoff) {
     const highlightWarn = Boolean(handoff?.recommended ?? genCount >= 2) && !handoff?.handedOff;
     const isDiscussPending = handoff?.phase === 'DISCUSS_PENDING' && !String(handoff?.nextStep || '').trim();
-    const card = makeEl('div', `agy-am-card${highlightWarn ? ' is-warn' : ''}`);
+    const card = makeOwnEl('div', `agy-am-card${highlightWarn ? ' is-warn' : ''}`);
     const scopeLabel =
       handoff.projectName || (handoff.repoRoot ? String(handoff.repoRoot).split(/[\\/]/).filter(Boolean).pop() : '');
 
-    const hdrRow = makeEl('div', 'agy-am-card-hdr');
-    hdrRow.appendChild(
-      makeEl(
+    const hdrRow = makeOwnEl('div', 'agy-am-card-hdr');
+    hdrRow.append(
+      makeOwnEl(
         'span',
         'agy-am-card-title',
         highlightWarn
           ? tr(`⚓ 已历经 G=${genCount} 次压缩 · 建议换窗`, `⚓ Compaction G=${genCount} · Handoff Suggested`)
           : tr(`⚓ 谱系换窗交接 (G=${genCount})`, `⚓ Lineage Handoff (G=${genCount})`)
+      ),
+      makeOwnEl(
+        'span',
+        `agy-am-phase-chip ${isDiscussPending ? 'is-discuss' : 'is-exec'}`,
+        isDiscussPending ? tr('待拍板 · 防抢跑', 'Discuss Gate') : tr('执行接续', 'Execute')
       )
     );
-    const phaseChip = makeEl(
-      'span',
-      `agy-am-phase-chip ${isDiscussPending ? 'is-discuss' : 'is-exec'}`,
-      isDiscussPending ? tr('待拍板 · 防抢跑', 'Discuss Gate') : tr('执行接续', 'Execute')
-    );
-    hdrRow.appendChild(phaseChip);
     card.appendChild(hdrRow);
 
     card.appendChild(
-      makeEl(
+      makeOwnEl(
         'div',
         'agy-am-card-desc',
         isDiscussPending
@@ -148,37 +136,37 @@ export function appendHandoffCardsToFragment(frag, { cid, handoff, isZh, isRunni
     );
 
     if (ancestors.length > 0) {
-      const ancRow = makeEl('div', 'agy-am-ancestor-trail');
+      const ancRow = makeOwnEl('div', 'agy-am-ancestor-trail');
       ancRow.appendChild(
-        makeEl('span', 'agy-am-ancestor-lbl', tr(`谱系溯源 (Hop ${ancestors.length}):`, `Lineage (Hop ${ancestors.length}):`))
+        makeOwnEl('span', 'agy-am-ancestor-lbl', tr(`谱系溯源 (Hop ${ancestors.length}):`, `Lineage (Hop ${ancestors.length}):`))
       );
       const recentAncestors = ancestors.length > 3 ? [ancestors[0], ...ancestors.slice(-2)] : ancestors;
       for (const anc of recentAncestors) {
         const shortTitle = anc.title || anc.cid.slice(0, 8);
-        const chip = makeEl('button', 'agy-am-ancestor-chip', `H${anc.hopIndex} · ${shortTitle}`);
-        chip.type = 'button';
-        chip.title = tr(`点击回看旧窗口：${shortTitle}`, `Open ancestor chat: ${shortTitle}`);
-        chip.setAttribute('data-agy-auto-action', 'handoff-open-ancestor');
-        chip.setAttribute('data-target-cid', anc.cid);
-        ancRow.appendChild(chip);
+        ancRow.appendChild(
+          makeOwnEl('button', 'agy-am-ancestor-chip', `H${anc.hopIndex} · ${shortTitle}`, {
+            title: tr(`点击回看旧窗口：${shortTitle}`, `Open ancestor chat: ${shortTitle}`),
+            'data-agy-auto-action': 'handoff-open-ancestor',
+            'data-target-cid': anc.cid,
+          })
+        );
       }
       card.appendChild(ancRow);
     }
 
     if (handoff?.handoffTarget?.cid) {
       const tgtTitle = handoff.handoffTarget.title || handoff.handoffTarget.cid.slice(0, 8);
-      const banner = makeEl('div', 'agy-am-handed-banner');
-      const lbl = makeEl(
+      const banner = makeOwnEl('div', 'agy-am-handed-banner');
+      const lbl = makeOwnEl(
         'span',
         'agy-am-handed-label',
-        tr(`已交接至「${tgtTitle}」`, `Handed off to "${tgtTitle}"`)
+        tr(`已交接至「${tgtTitle}」`, `Handed off to "${tgtTitle}"`),
+        { title: tgtTitle }
       );
-      lbl.title = tgtTitle;
-      const jumpBtn = makeEl('button', 'agy-am-btn is-lineage');
-      jumpBtn.type = 'button';
-      jumpBtn.setAttribute('data-agy-auto-action', 'handoff-open-target');
-      const jumpLbl = makeEl('span', 'agy-am-handed-jump-lbl', tr('前往新会话', 'Open new'));
-      jumpBtn.append(jumpLbl);
+      const jumpBtn = makeOwnEl('button', 'agy-am-btn is-lineage', null, {
+        'data-agy-auto-action': 'handoff-open-target',
+      });
+      jumpBtn.append(makeOwnEl('span', 'agy-am-handed-jump-lbl', tr('前往新会话', 'Open new')));
       const chevSvg = createAutonomyIconSvg('chevron_right', {
         size: 11,
         className: 'agy-am-handed-chev',
@@ -186,9 +174,9 @@ export function appendHandoffCardsToFragment(frag, { cid, handoff, isZh, isRunni
       });
       if (chevSvg) jumpBtn.append(chevSvg);
       banner.append(lbl, jumpBtn);
-      card.appendChild(banner);
-      card.appendChild(
-        makeEl(
+      card.append(
+        banner,
+        makeOwnEl(
           'div',
           'agy-am-handed-sub',
           tr('仍要基于当前会话再开一个新窗口？', 'Need another handoff from this chat?')
@@ -196,22 +184,21 @@ export function appendHandoffCardsToFragment(frag, { cid, handoff, isZh, isRunni
       );
     }
 
-    const nextInput = document.createElement('textarea');
-    markOwn(nextInput);
-    nextInput.className = 'agy-am-input agy-am-textarea';
-    nextInput.rows = 2;
-    nextInput.maxLength = 2000;
-    nextInput.placeholder = isDiscussPending
-      ? tr(
-          '可直接输入拍板意见（留空则在新窗口先汇总待选方案等你确认）',
-          'Optional: type your decision directly (blank summarizes options & waits in new chat)'
-        )
-      : tr(
-          '新窗口重点做什么？（可选 · 留空则自动接续未完成的下一步）',
-          'What should the new chat focus on? (optional · blank continues the next unfinished step)'
-        );
+    const nextInput = makeOwnEl('textarea', 'agy-am-input agy-am-textarea', null, {
+      rows: 2,
+      maxlength: 2000,
+      disabled: Boolean(handoff.inFlight),
+      placeholder: isDiscussPending
+        ? tr(
+            '可直接输入拍板意见（留空则在新窗口先汇总待选方案等你确认）',
+            'Optional: type your decision directly (blank summarizes options & waits in new chat)'
+          )
+        : tr(
+            '新窗口重点做什么？（可选 · 留空则自动接续未完成的下一步）',
+            'What should the new chat focus on? (optional · blank continues the next unfinished step)'
+          ),
+    });
     nextInput.value = handoff.nextStep || '';
-    nextInput.disabled = Boolean(handoff.inFlight);
     const syncTextareaHeight = () => {
       if (!nextInput.style || !nextInput.scrollHeight) return;
       nextInput.style.height = 'auto';
@@ -225,7 +212,7 @@ export function appendHandoffCardsToFragment(frag, { cid, handoff, isZh, isRunni
 
     // Interactive Handoff Lifecycle & Doc-Drift Checklist
     const opts = handoff.options || {};
-    const optGroup = makeEl('div', 'agy-am-opt-group');
+    const optGroup = makeOwnEl('div', 'agy-am-opt-group');
 
     optGroup.appendChild(
       buildOptionCheckboxRow({
@@ -268,7 +255,7 @@ export function appendHandoffCardsToFragment(frag, { cid, handoff, isZh, isRunni
         );
       } else {
         optGroup.appendChild(
-          makeEl(
+          makeOwnEl(
             'div',
             'agy-am-drift-readonly',
             tr(
@@ -278,10 +265,10 @@ export function appendHandoffCardsToFragment(frag, { cid, handoff, isZh, isRunni
           )
         );
       }
-      const diffBox = makeEl('div', 'agy-am-drift-preview');
+      const diffBox = makeOwnEl('div', 'agy-am-drift-preview');
       for (const d of docDrifts.slice(0, 3)) {
         diffBox.appendChild(
-          makeEl('div', 'agy-am-drift-line', `${d.relPath}:L${d.lineNo}  -${d.docValue}  +${d.sessionValue} (${d.key})`)
+          makeOwnEl('div', 'agy-am-drift-line', `${d.relPath}:L${d.lineNo}  -${d.docValue}  +${d.sessionValue} (${d.key})`)
         );
       }
       optGroup.appendChild(diffBox);
@@ -316,7 +303,7 @@ export function appendHandoffCardsToFragment(frag, { cid, handoff, isZh, isRunni
       }
     }
     if (metaParts.length > 0) {
-      card.appendChild(makeEl('div', 'agy-am-trust-meta', metaParts.join(' · ')));
+      card.appendChild(makeOwnEl('div', 'agy-am-trust-meta', metaParts.join(' · ')));
     }
 
     appendCharterPreviewToHandoffCard(card, {
@@ -331,30 +318,28 @@ export function appendHandoffCardsToFragment(frag, { cid, handoff, isZh, isRunni
     });
 
     if (handoff.composerDraft && handoff.composerDraft !== String(handoff.nextStep || '').trim()) {
-      const draftChip = makeEl('button', 'agy-am-draft-chip', tr('带入当前草稿', 'Use unsent draft'));
-      draftChip.type = 'button';
-      draftChip.setAttribute('data-agy-auto-action', 'handoff-draft');
-      card.appendChild(draftChip);
+      card.appendChild(
+        makeOwnEl('button', 'agy-am-draft-chip', tr('带入当前草稿', 'Use unsent draft'), {
+          'data-agy-auto-action': 'handoff-draft',
+        })
+      );
     }
 
-    const row = makeEl('div', 'agy-am-btn-row');
-    const launchBtn = makeEl(
+    const row = makeOwnEl('div', 'agy-am-btn-row');
+    const launchBtn = makeOwnEl(
       'button',
       'agy-am-btn is-primary',
       handoff.inFlight
         ? tr('正在新建并交接…', 'Handing off…')
         : isRunning
           ? tr('等待回复完成', 'Wait for reply')
-          : tr('一键新建并交接', 'Start Handoff')
+          : tr('一键新建并交接', 'Start Handoff'),
+      { disabled: Boolean(handoff.inFlight || isRunning), 'data-agy-auto-action': 'handoff-launch' }
     );
-    launchBtn.type = 'button';
-    launchBtn.disabled = Boolean(handoff.inFlight || isRunning);
-    launchBtn.setAttribute('data-agy-auto-action', 'handoff-launch');
-
-    const copyBtn = makeEl('button', 'agy-am-btn is-ghost', tr('仅复制', 'Copy Only'));
-    copyBtn.type = 'button';
-    copyBtn.disabled = Boolean(handoff.inFlight);
-    copyBtn.setAttribute('data-agy-auto-action', 'handoff-copy');
+    const copyBtn = makeOwnEl('button', 'agy-am-btn is-ghost', tr('仅复制', 'Copy Only'), {
+      disabled: Boolean(handoff.inFlight),
+      'data-agy-auto-action': 'handoff-copy',
+    });
 
     nextInput.addEventListener('keydown', (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
@@ -367,7 +352,7 @@ export function appendHandoffCardsToFragment(frag, { cid, handoff, isZh, isRunni
     card.appendChild(row);
 
     if (handoff.feedback?.text) {
-      const fb = makeEl('div', 'agy-am-feedback', handoff.feedback.text);
+      const fb = makeOwnEl('div', 'agy-am-feedback', handoff.feedback.text);
       setAttr(fb, 'data-tone', handoff.feedback.tone || 'ok');
       card.appendChild(fb);
     }
@@ -376,28 +361,30 @@ export function appendHandoffCardsToFragment(frag, { cid, handoff, isZh, isRunni
   }
 
   if (handoff?.legacyAnchorsFile) {
-    const legacyCard = makeEl('div', 'agy-am-card is-warn');
-    legacyCard.setAttribute('data-agy-auto-card', 'legacy-anchors');
-    const lTop = makeEl('div', 'agy-am-card-top');
-    lTop.appendChild(makeEl('span', 'agy-am-card-title', tr('旧版自动规则待清理', 'Retired Legacy Rules')));
-    lTop.appendChild(makeEl('span', 'agy-am-card-tag', 'anchors.local.md'));
-    legacyCard.appendChild(lTop);
-    legacyCard.appendChild(
-      makeEl(
+    const legacyCard = makeOwnEl('div', 'agy-am-card is-warn', null, { 'data-agy-auto-card': 'legacy-anchors' });
+    const lTop = makeOwnEl('div', 'agy-am-card-top');
+    lTop.append(
+      makeOwnEl('span', 'agy-am-card-title', tr('旧版自动规则待清理', 'Retired Legacy Rules')),
+      makeOwnEl('span', 'agy-am-card-tag', 'anchors.local.md')
+    );
+    const lRow = makeOwnEl('div', 'agy-am-btn-row');
+    lRow.appendChild(
+      makeOwnEl('button', 'agy-am-btn is-ghost', tr('清理旧版 anchors.local.md', 'Remove legacy anchors'), {
+        'data-agy-auto-action': 'cleanup-legacy-anchors',
+      })
+    );
+    legacyCard.append(
+      lTop,
+      makeOwnEl(
         'div',
         'agy-am-card-desc',
         tr(
           '检测到已退休的 .agents/rules/anchors.local.md（仍会被每轮注入），可一键安全清理。',
           'Found retired .agents/rules/anchors.local.md (still injected each turn). Remove safely in 1 click.'
         )
-      )
+      ),
+      lRow
     );
-    const lRow = makeEl('div', 'agy-am-btn-row');
-    const cleanBtn = makeEl('button', 'agy-am-btn is-ghost', tr('清理旧版 anchors.local.md', 'Remove legacy anchors'));
-    cleanBtn.type = 'button';
-    cleanBtn.setAttribute('data-agy-auto-action', 'cleanup-legacy-anchors');
-    lRow.appendChild(cleanBtn);
-    legacyCard.appendChild(lRow);
     frag.appendChild(legacyCard);
   }
 }

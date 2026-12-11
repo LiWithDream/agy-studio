@@ -234,3 +234,69 @@ test('studio-prefs reset cancels queued debounced patch so stale keys are not se
     harness.cleanup(studioPrefs);
   }
 });
+
+test('studio-prefs escalates failed reset + rapid patch within 450ms to full replace and syncs DOM/listeners on drifted confirm', async (t) => {
+  const savePayloads = [];
+  let daemonPrefs = sanitizeStudioPrefs({
+    appearanceAccent: 'emerald',
+    appearanceWallpaperOpacity: 80,
+    appearanceWallpaperBlur: 18,
+    updatedAt: 50,
+  });
+  let failFirstReset = true;
+
+  const harness = setupDomHarness(t, async (action, payload) => {
+    if (action === 'studio.prefs.get') return { ok: true, prefs: daemonPrefs };
+    if (action === 'studio.prefs.save') {
+      savePayloads.push(JSON.parse(JSON.stringify(payload)));
+      if (payload.reset && failFirstReset) {
+        failFirstReset = false;
+        return { ok: false, error: 'transient_pipe_busy' };
+      }
+      if (payload.replace && payload.prefs) {
+        daemonPrefs = sanitizeStudioPrefs({
+          ...payload.prefs,
+          appearanceAccent: 'indigo', // simulate daemon-side canonicalization drift
+          motionLevel: 'reduced',
+          updatedAt: Math.max(daemonPrefs.updatedAt + 1, Number(payload.updatedAt) || 0),
+        });
+      } else {
+        daemonPrefs = sanitizeStudioPrefs({
+          ...daemonPrefs,
+          ...payload,
+          updatedAt: Math.max(daemonPrefs.updatedAt + 1, Number(payload.updatedAt) || 0),
+        });
+      }
+      return { ok: true, prefs: daemonPrefs };
+    }
+    return { ok: true };
+  });
+
+  const studioPrefs = createStudioPrefsRuntime({ initialPrefs: daemonPrefs });
+  const reasons = [];
+  const off = studioPrefs.subscribe((_snap, reason) => reasons.push(reason));
+  try {
+    studioPrefs.reset();
+    await flushMicrotasks();
+    assert.equal(savePayloads.length, 1);
+    assert.equal(savePayloads[0].reset, true);
+
+    // Patch arrives within 450ms retry window after failed reset
+    t.mock.timers.tick(100);
+    studioPrefs.patch({ appearanceWallpaperBlur: 12 });
+    t.mock.timers.tick(65);
+    await flushMicrotasks();
+
+    assert.equal(savePayloads.length, 2);
+    assert.equal(savePayloads[1].replace, true, 'failed reset + rapid patch must escalate to full replace');
+    assert.equal(savePayloads[1].prefs.appearanceWallpaperOpacity, 35, 'reset default opacity must survive');
+    assert.equal(savePayloads[1].prefs.appearanceWallpaperBlur, 12, 'post-reset patch must be included');
+    assert.equal(studioPrefs.get().appearanceAccent, 'indigo');
+    assert.equal(studioPrefs.get().motionLevel, 'reduced');
+    assert.equal(harness.dom.window.document.documentElement.getAttribute('data-agy-motion'), 'reduced');
+    assert.ok(reasons.includes('daemon-confirm'), 'drifted daemon confirm must notify listeners and update DOM');
+  } finally {
+    off();
+    harness.cleanup(studioPrefs);
+  }
+});

@@ -207,6 +207,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
   let resetEpoch = 0;
   let pendingPatch = null;
   let pendingRetryPatch = null;
+  let pendingRetryFull = false;
 
   function isPlainObject(v) {
     if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
@@ -245,6 +246,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     }
     pendingPatch = null;
     pendingRetryPatch = null;
+    pendingRetryFull = false;
   }
 
   function stripUiPrefsFields(obj) {
@@ -262,8 +264,16 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     if (res && res.ok && res.prefs && typeof res.prefs === 'object') {
       const confirmed = sanitizeLocal(res.prefs);
       if (confirmed.updatedAt >= state.updatedAt) {
+        const drifted =
+          JSON.stringify(Object.assign({}, confirmed, { updatedAt: 0 })) !==
+          JSON.stringify(Object.assign({}, state, { updatedAt: 0 }));
         state = confirmed;
         writeLocalCache(state);
+        if (drifted) {
+          applyDomEffects(state);
+          pushSidecarPrefs(state);
+          notify('daemon-confirm');
+        }
       }
     }
   }
@@ -282,37 +292,64 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
         if (disposed) return;
         if (!res || !res.ok) {
           if (seq !== saveSeq || pendingPatch) {
-            if (isPatchPayload && pendingPatch && sentEpoch === resetEpoch) {
-              pendingPatch = mergePendingPatch(payload, pendingPatch);
+            if (sentEpoch === resetEpoch) {
+              if (isPatchPayload && pendingPatch) {
+                pendingPatch = mergePendingPatch(payload, pendingPatch);
+              } else if (!isPatchPayload) {
+                pendingRetryFull = true;
+                if (!pendingPatch && !saveTimer) {
+                  scheduleDaemonSave({}, true);
+                }
+              }
             }
             return;
           }
-          if (isPatchPayload && sentEpoch === resetEpoch) {
-            pendingRetryPatch = payload;
+          if (sentEpoch === resetEpoch) {
+            if (isPatchPayload) {
+              pendingRetryPatch = payload;
+            } else {
+              pendingRetryFull = true;
+            }
           }
           if (retryTimer) clearTimeout(retryTimer);
           retryTimer = setTimeout(() => {
             retryTimer = 0;
             if (!disposed && seq === saveSeq && !pendingPatch && desktopRpc.isAvailable()) {
               pendingRetryPatch = null;
-              desktopRpc.studio.prefs
-                .save(payload)
-                .then((retryRes) => applyConfirmedPrefs(retryRes, seq, sentLocalSeq));
+              pendingRetryFull = false;
+              const retryPayload = isPatchPayload
+                ? payload
+                : { replace: true, prefs: stripUiPrefsFields(state), updatedAt: state.updatedAt };
+              desktopRpc.studio.prefs.save(retryPayload).then((retryRes) => {
+                if (disposed) return;
+                if (!retryRes || !retryRes.ok) {
+                  if (sentEpoch === resetEpoch) {
+                    if (isPatchPayload) pendingRetryPatch = mergePendingPatch(retryPayload, pendingRetryPatch || {});
+                    else pendingRetryFull = true;
+                  }
+                  return;
+                }
+                applyConfirmedPrefs(retryRes, seq, sentLocalSeq);
+              });
             }
           }, 450);
           return;
         }
         if (seq !== saveSeq) return;
         pendingRetryPatch = null;
+        pendingRetryFull = false;
         applyConfirmedPrefs(res, seq, sentLocalSeq);
       });
   }
 
   function flushPendingSave(seq) {
-    if (disposed || seq !== saveSeq || !pendingPatch) return;
-    const payload = pendingPatch;
+    if (disposed || seq !== saveSeq || (!pendingPatch && !pendingRetryFull)) return;
+    const payload = pendingRetryFull
+      ? { replace: true, prefs: stripUiPrefsFields(state), updatedAt: state.updatedAt }
+      : pendingPatch;
     const sentLocalSeq = localSeq;
     pendingPatch = null;
+    pendingRetryFull = false;
     sendSaveRpc(payload, seq, sentLocalSeq);
   }
 
@@ -326,7 +363,9 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
       clearTimeout(retryTimer);
       retryTimer = 0;
     }
-    if (pendingRetryPatch) {
+    if (pendingRetryFull) {
+      pendingRetryPatch = null;
+    } else if (pendingRetryPatch) {
       pendingPatch = mergePendingPatch(pendingRetryPatch, pendingPatch || {});
       pendingRetryPatch = null;
     }

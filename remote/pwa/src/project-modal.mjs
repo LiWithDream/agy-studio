@@ -26,8 +26,11 @@ export function openNewProjectModal({
   const prevActiveEl = document.activeElement || null;
   const existing = document.getElementById('project-modal') || document.querySelector('.rc-project-modal-overlay');
   if (existing) {
-    releaseFocusTrap(existing, false);
-    existing.remove();
+    if (typeof existing.__rcClose === 'function') existing.__rcClose({ fromHistory: true, restoreFocus: false });
+    else {
+      releaseFocusTrap(existing, false);
+      existing.remove();
+    }
   }
 
   const local = {
@@ -54,14 +57,15 @@ export function openNewProjectModal({
   overlay.appendChild(card);
 
   let closed = false;
-  const close = ({ fromHistory = false } = {}) => {
+  const close = ({ fromHistory = false, restoreFocus = true } = {}) => {
     if (closed) return;
     closed = true;
     overlay.remove();
     document.removeEventListener('keydown', onKeydown);
-    releaseFocusTrap(overlay);
+    releaseFocusTrap(overlay, restoreFocus !== false);
     if (!fromHistory) onLeaveModal?.();
   };
+  overlay.__rcClose = close;
   const onKeydown = (ev) => {
     if (ev.key === 'Escape' && !local.creating) close();
   };

@@ -53,9 +53,26 @@ export function evaluatePostCompactionReanchor(...args) { return loadModSync('re
 const ANCHOR_RECORD_DIRECT_TOOL_RE =
   /^(?:(?:default_api:)?(?:mcp_maga-anchors(?:_maga-anchors)?_anchor_record|maga-anchors[:/.]anchor_record)|anchor_record)$/;
 const ANCHOR_NOMINATION_ID_RE = /"nominationId"\s*:\s*"(nom:[0-9a-f]{8,24})"/i;
-const ANCHOR_RECEIPT_MARKER = 'Nomination received; daemon verifies trajectory authority';
+const ANCHOR_RECEIPT_FULL_NOTE = 'Nomination received; daemon verifies trajectory authority before durable commit.';
+const ANCHOR_RECEIPT_KINDS = new Set(['user_veto', 'verified_dead_end', 'quant_anchor']);
+const ANCHOR_TRANSCRIPT_HDR_RE = /^(?:Created At:|Completed At:|Completed$|Status:)/i;
 function mayBeAnchorRecordTool(toolName) {
   return toolName === 'call_mcp_tool' || ANCHOR_RECORD_DIRECT_TOOL_RE.test(toolName);
+}
+function extractVerifiedAnchorReceiptNominationId(content) {
+  if (typeof content !== 'string' || !content || content.length > 1024 || !content.includes(ANCHOR_RECEIPT_FULL_NOTE)) return '';
+  const lines = content.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (!lines.length || lines.length > 4) return '';
+  let idx = 0;
+  while (idx < lines.length - 1 && ANCHOR_TRANSCRIPT_HDR_RE.test(lines[idx])) idx += 1;
+  if (idx !== lines.length - 1 || !lines[idx].startsWith('{') || !lines[idx].endsWith('}')) return '';
+  try {
+    const obj = JSON.parse(lines[idx]);
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return '';
+    if (obj.ok !== true || obj.received !== true || obj.note !== ANCHOR_RECEIPT_FULL_NOTE) return '';
+    if (!ANCHOR_RECEIPT_KINDS.has(obj.kind) || (obj.scope !== 'session' && obj.scope !== 'repo')) return '';
+    return typeof obj.nominationId === 'string' && /^nom:[0-9a-f]{8,24}$/i.test(obj.nominationId) ? obj.nominationId.toLowerCase() : '';
+  } catch { return ''; }
 }
 function extractNominationIdFromToolResult(outText, toolResult) {
   if (toolResult && typeof toolResult === 'object') {
@@ -1071,15 +1088,9 @@ export function scanTranscriptTailForCheckpoints(transcriptFullPath, { byteOffse
       if (parsed && typeof parsed === 'object') {
         if (parsed.type === 'CHECKPOINT') {
           checkpointCount += 1;
-        } else if (
-          parsed.type === 'GENERIC' &&
-          typeof parsed.content === 'string' &&
-          parsed.content.includes('"nominationId"') &&
-          parsed.content.includes('"received":true') &&
-          parsed.content.includes(ANCHOR_RECEIPT_MARKER)
-        ) {
-          const m = parsed.content.match(ANCHOR_NOMINATION_ID_RE);
-          if (m?.[1]) anchorNominationIdSet.add(m[1].toLowerCase());
+        } else if (parsed.type === 'GENERIC') {
+          const nomId = extractVerifiedAnchorReceiptNominationId(parsed.content);
+          if (nomId) anchorNominationIdSet.add(nomId);
         }
       }
     } catch {}

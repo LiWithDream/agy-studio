@@ -289,14 +289,17 @@ function openProjectPickerSheet({ doc, title = '选择项目', items = [], selec
   const prevActiveEl = doc.activeElement || null;
   const existing = root.querySelector('[data-proj-picker="true"]');
   if (existing) {
-    releaseFocusTrap(existing, false);
-    existing.remove();
+    if (typeof existing.__rcClose === 'function') existing.__rcClose({ restoreFocus: false });
+    else {
+      releaseFocusTrap(existing, false);
+      existing.remove();
+    }
   }
 
-  const close = () => {
+  const close = (opts) => {
     overlay.remove();
     doc.removeEventListener('keydown', onKeydown);
-    releaseFocusTrap(overlay);
+    releaseFocusTrap(overlay, opts?.restoreFocus !== false);
   };
   const onKeydown = (ev) => {
     if (ev.key === 'Escape') close();
@@ -331,6 +334,7 @@ function openProjectPickerSheet({ doc, title = '选择项目', items = [], selec
     el('div.rc-more-body', groupEl)
   );
   const overlay = el('div.rc-more-menu.is-entering', { 'data-proj-picker': 'true', onClick: close }, sheet);
+  overlay.__rcClose = close;
 
   doc.addEventListener('keydown', onKeydown);
   root.appendChild(overlay);

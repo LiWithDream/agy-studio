@@ -92,6 +92,34 @@ function readNativeProjectMetaMap(nativeProjectsDir = NATIVE_PROJECTS_DIR) {
   return map;
 }
 
+function resolveProjectIdentity(dirPath, nativeMetaByNorm) {
+  const normDir = normalizeRealPath(dirPath);
+  const meta = nativeMetaByNorm.get(normDir) || null;
+  const id =
+    meta?.id ||
+    `proj-${crypto
+      .createHash('sha256')
+      .update(normDir || String(dirPath || ''), 'utf8')
+      .digest('hex')
+      .slice(0, 12)}`;
+  return { normDir, id, name: meta?.name || path.basename(dirPath) || 'Project' };
+}
+
+function formatUsageBucket(bucket, fallbackDate = '') {
+  const uncached = Number(bucket?.uncached || 0);
+  const cacheRead = Number(bucket?.cacheRead || 0);
+  const cacheWrite = Number(bucket?.cacheWrite || 0);
+  const output = Number(bucket?.output || 0);
+  return {
+    date: String(bucket?.date || fallbackDate),
+    requests: Number(bucket?.requests || 0),
+    totalTokens: uncached + cacheRead + cacheWrite + output,
+    uncached,
+    cacheRead,
+    output,
+  };
+}
+
 function formatLocalDay(tsMs = Date.now()) {
   const d = new Date(tsMs);
   const pad = (n) => String(n).padStart(2, '0');
@@ -241,15 +269,7 @@ export async function collectStudioOverview(params = {}, opts = {}) {
   const projects = [];
   for (let i = 0; i < wtResults.length; i++) {
     const dirPath = targetDirs[i];
-    const normDir = normalizeRealPath(dirPath);
-    const meta = nativeMetaByNorm.get(normDir) || null;
-    const fallbackId = `proj-${crypto
-      .createHash('sha256')
-      .update(normDir || String(dirPath || ''), 'utf8')
-      .digest('hex')
-      .slice(0, 12)}`;
-    const projId = meta?.id || fallbackId;
-    const projName = meta?.name || path.basename(dirPath) || 'Project';
+    const { normDir, id: projId, name: projName } = resolveProjectIdentity(dirPath, nativeMetaByNorm);
     repoMetaByNorm.set(normDir, { id: projId, name: projName });
 
     const settled = wtResults[i];
@@ -313,37 +333,10 @@ export async function collectStudioOverview(params = {}, opts = {}) {
 
   const nowMs = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
   const todayStr = formatLocalDay(nowMs);
-  let todayUsage = { date: todayStr, requests: 0, totalTokens: 0, uncached: 0, cacheRead: 0, output: 0 };
   const days = Array.isArray(usageRes?.days) ? usageRes.days : [];
   const todayBucket = days.find((d) => d?.date === todayStr);
-  if (todayBucket) {
-    const uncached = Number(todayBucket.uncached || 0);
-    const cacheRead = Number(todayBucket.cacheRead || 0);
-    const cacheWrite = Number(todayBucket.cacheWrite || 0);
-    const output = Number(todayBucket.output || 0);
-    todayUsage = {
-      date: todayStr,
-      requests: Number(todayBucket.requests || 0),
-      totalTokens: uncached + cacheRead + cacheWrite + output,
-      uncached,
-      cacheRead,
-      output,
-    };
-  }
-  const usageDays = days.slice(-30).map((d) => {
-    const uncached = Number(d?.uncached || 0);
-    const cacheRead = Number(d?.cacheRead || 0);
-    const cacheWrite = Number(d?.cacheWrite || 0);
-    const output = Number(d?.output || 0);
-    return {
-      date: String(d?.date || ''),
-      requests: Number(d?.requests || 0),
-      totalTokens: uncached + cacheRead + cacheWrite + output,
-      uncached,
-      cacheRead,
-      output,
-    };
-  });
+  const todayUsage = formatUsageBucket(todayBucket, todayStr);
+  const usageDays = days.slice(-30).map((d) => formatUsageBucket(d));
 
   let activeCascade;
   if (cascadeId) {
@@ -517,15 +510,7 @@ export async function getRemoteConversationReceipt(params = {}, opts = {}) {
   if (projectId) {
     const nativeMetaByNorm = readNativeProjectMetaMap(nativeProjectsDir);
     for (const dirPath of authorizedDirs) {
-      const norm = normalizeRealPath(dirPath);
-      const meta = nativeMetaByNorm.get(norm) || null;
-      const fallbackId = `proj-${crypto
-        .createHash('sha256')
-        .update(norm || String(dirPath || ''), 'utf8')
-        .digest('hex')
-        .slice(0, 12)}`;
-      const id = meta?.id || fallbackId;
-      if (id === projectId) {
+      if (resolveProjectIdentity(dirPath, nativeMetaByNorm).id === projectId) {
         resolvedRepoRoot = dirPath;
         break;
       }

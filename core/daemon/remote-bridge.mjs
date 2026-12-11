@@ -694,24 +694,14 @@ function mergeDiskProjects(liveProjects) {
   return out;
 }
 
-function resolveSnapshotStepMeta(raw, steps) {
-  const totalSteps = Number.isInteger(raw?.totalSteps) && raw.totalSteps >= 0 ? raw.totalSteps : undefined;
-  const rawLast = Number.isInteger(raw?.lastStepIdx) && raw.lastStepIdx >= 0 ? raw.lastStepIdx : undefined;
-  const tailIdx =
-    Array.isArray(steps) &&
-    steps.length > 0 &&
-    Number.isInteger(steps[steps.length - 1]?.idx) &&
-    steps[steps.length - 1].idx >= 0
-      ? steps[steps.length - 1].idx
-      : undefined;
-  return { totalSteps, lastStepIdx: rawLast ?? tailIdx };
-}
-
-function attachDiskSnapshotStepMeta(diskSnap) {
-  const { totalSteps, lastStepIdx } = resolveSnapshotStepMeta(diskSnap, diskSnap?.steps);
-  if (totalSteps !== undefined) diskSnap.totalSteps = totalSteps;
-  if (lastStepIdx !== undefined) diskSnap.lastStepIdx = lastStepIdx;
-  return diskSnap;
+function attachSnapshotResumeState(snap, cascadeId, status, liveWaiting) {
+  snap.cascadeId = cascadeId;
+  snap.resumeState = getRemoteResumeState(cascadeId, {
+    liveBusy: /RUNNING|BUSY|CANCEL/i.test(String(status || '')),
+    liveWaiting: Boolean(liveWaiting),
+    ...(bridgeState?.conversationsDir ? { conversationsDir: bridgeState.conversationsDir } : {}),
+  });
+  return snap;
 }
 
 async function handleConvoSnapshot(params = {}) {
@@ -741,7 +731,7 @@ async function handleConvoSnapshot(params = {}) {
       diskPage.steps[diskPage.steps.length - 1]?.idx === beforeIdx - 1
     ) {
       diskPage.cascadeId = cascadeId;
-      return attachDiskSnapshotStepMeta(diskPage);
+      return diskPage;
     }
   }
 
@@ -777,13 +767,7 @@ async function handleConvoSnapshot(params = {}) {
           diskSnap.turnActive = Boolean(meta.turnActive);
           diskSnap.backgroundRunning = Boolean(meta.backgroundRunning || diskSnap.backgroundRunning);
           diskSnap.waitingSteps = [];
-          diskSnap.cascadeId = cascadeId;
-          diskSnap.resumeState = getRemoteResumeState(cascadeId, {
-            liveBusy: /RUNNING|BUSY|CANCEL/i.test(mergedStatus),
-            liveWaiting: false,
-            ...(bridgeState?.conversationsDir ? { conversationsDir: bridgeState.conversationsDir } : {}),
-          });
-          return attachDiskSnapshotStepMeta(diskSnap);
+          return attachSnapshotResumeState(diskSnap, cascadeId, mergedStatus, false);
         }
       }
     }
@@ -801,7 +785,6 @@ async function handleConvoSnapshot(params = {}) {
       const snapStatus = String(r.value.status || 'IDLE');
       const waitingSteps = normalizeWaitingStepsWithSha(cascadeId, r.value.waitingSteps);
       const enrichedSteps = enrichSnapshotToolArgsFromDisk(cascadeId, r.value.steps);
-      const { totalSteps, lastStepIdx } = resolveSnapshotStepMeta(r.value, enrichedSteps);
       const rawActiveIndices = Array.isArray(r.value.activeStepIndices)
         ? r.value.activeStepIndices.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 0).slice(-64)
         : null;
@@ -823,8 +806,8 @@ async function handleConvoSnapshot(params = {}) {
         ...(typeof r.value.turnActive === 'boolean' ? { turnActive: r.value.turnActive } : {}),
         ...(typeof r.value.backgroundRunning === 'boolean' ? { backgroundRunning: r.value.backgroundRunning } : {}),
         steps: enrichedSteps,
-        ...(totalSteps !== undefined ? { totalSteps } : {}),
-        ...(lastStepIdx !== undefined ? { lastStepIdx } : {}),
+        ...(Number.isInteger(r.value.totalSteps) && r.value.totalSteps >= 0 ? { totalSteps: r.value.totalSteps } : {}),
+        ...(Number.isInteger(r.value.lastStepIdx) && r.value.lastStepIdx >= 0 ? { lastStepIdx: r.value.lastStepIdx } : {}),
         ...(Array.isArray(rawActiveIndices) ? { activeStepIndices: rawActiveIndices } : {}),
         ...(enrichedOlderActive.length > 0 ? { activeOlderTasks: enrichedOlderActive } : {}),
         ...(latestStepPlan ? { latestStepPlan } : {}),
@@ -833,26 +816,19 @@ async function handleConvoSnapshot(params = {}) {
         waitingSteps,
         streamingText: String(r.value.streamingText || '')
       });
-      snap.cascadeId = cascadeId;
-      snap.resumeState = getRemoteResumeState(cascadeId, {
-        liveBusy: /RUNNING|BUSY|CANCEL/i.test(snapStatus),
-        liveWaiting: waitingSteps.length > 0,
-        ...(bridgeState?.conversationsDir ? { conversationsDir: bridgeState.conversationsDir } : {}),
-      });
-      return snap;
+      return attachSnapshotResumeState(snap, cascadeId, snapStatus, waitingSteps.length > 0);
     }
   }
   const disk = readConversationSnapshotFromDisk(cascadeId, { beforeIdx, ...(limit ? { limit } : {}) });
   if (disk.ok === false) {
     throw Object.assign(new Error(disk.error || 'snapshot_failed'), { code: disk.error || 'snapshot_failed' });
   }
-  disk.cascadeId = cascadeId;
-  disk.resumeState = getRemoteResumeState(cascadeId, {
-    liveBusy: /RUNNING|BUSY|CANCEL/i.test(String(disk.status || '')),
-    liveWaiting: Array.isArray(disk.waitingSteps) && disk.waitingSteps.length > 0,
-    ...(bridgeState?.conversationsDir ? { conversationsDir: bridgeState.conversationsDir } : {}),
-  });
-  return attachDiskSnapshotStepMeta(disk);
+  return attachSnapshotResumeState(
+    disk,
+    cascadeId,
+    disk.status,
+    Array.isArray(disk.waitingSteps) && disk.waitingSteps.length > 0
+  );
 }
 
 async function handleConvoWatch(client, params = {}) {
@@ -960,35 +936,11 @@ async function releaseClientWatches(client) {
   }
 }
 
-async function handleOpusDismiss(params = {}) {
-  return handleRemoteOpusDismiss(params, bridgeState?.studioOpts);
-}
-
-async function handleConvoArtifacts(params = {}) {
-  return listConversationArtifacts(params?.cascadeId, bridgeState?.studioOpts);
-}
-
-async function handleConvoArtifactRead(params = {}) {
-  return readConversationArtifact(params?.cascadeId, params?.fileName, bridgeState?.studioOpts);
-}
-
-async function handleProjectGitStatus(params = {}) {
-  return getRemoteProjectGitStatus(params, bridgeState?.studioOpts);
-}
-
-async function handleProjectGitDiff(params = {}) {
-  return getRemoteGitDiff(params, bridgeState?.studioOpts);
-}
-
-async function handleConvoReceipt(params = {}) {
-  return getRemoteConversationReceipt(params, {
+function getBridgeStudioOpts() {
+  return {
     ...(bridgeState?.studioOpts || {}),
     ...(bridgeState?.conversationsDir ? { conversationsDir: bridgeState.conversationsDir } : {}),
-  });
-}
-
-async function handleFsListDirs(params = {}) {
-  return listHostDirectories(params, bridgeState?.studioOpts || {});
+  };
 }
 
 async function handleProjectCreate(params = {}) {
@@ -1000,24 +952,42 @@ async function handleProjectCreate(params = {}) {
   return res;
 }
 
-async function handleFileResolveDownload(params = {}) {
-  return resolveDownloadableFile(params, bridgeState?.studioOpts || {});
-}
-
-async function handleFilePrepareUpload(params = {}) {
-  return prepareUploadTarget(params, bridgeState?.studioOpts || {});
-}
-
-async function handleStudioInbox(params = {}) {
-  return getRemoteDecisionInbox(params, {
-    ...(bridgeState?.studioOpts || {}),
-    ...(bridgeState?.conversationsDir ? { conversationsDir: bridgeState.conversationsDir } : {}),
-    getLiveConversations: async () => {
-      const list = await handleConvoList({ includeSubagents: true });
-      return Array.isArray(list?.conversations) ? list.conversations : [];
-    },
-  });
-}
+const UDS_RPC_HANDLERS = Object.assign(Object.create(null), {
+  'bridge.health': (params) => probeRemoteCapabilities({ bypassCache: Boolean(params?.fresh) }),
+  'tap.setActive': (params) => setTapActive(Boolean(params.active)),
+  'convo.list': handleConvoList,
+  'convo.snapshot': handleConvoSnapshot,
+  'convo.watch': (params, client) => handleConvoWatch(client, params),
+  'convo.create': handleConvoCreate,
+  'convo.send': handleConvoSend,
+  'convo.approve': handleConvoApprove,
+  'convo.cancel': handleConvoCancel,
+  'convo.resumeState': handleConvoResumeState,
+  'convo.resume': handleConvoResume,
+  'convo.compact': handleConvoCompact,
+  'convo.annotate': handleConvoAnnotate,
+  'studio.overview': handleStudioOverview,
+  'models.list': handleModelsList,
+  'models.select': handleModelsSelect,
+  'opus.dismiss': (params) => handleRemoteOpusDismiss(params, bridgeState?.studioOpts),
+  'convo.artifacts': (params) => listConversationArtifacts(params?.cascadeId, bridgeState?.studioOpts),
+  'convo.artifactRead': (params) => readConversationArtifact(params?.cascadeId, params?.fileName, bridgeState?.studioOpts),
+  'project.gitStatus': (params) => getRemoteProjectGitStatus(params, bridgeState?.studioOpts),
+  'project.gitDiff': (params) => getRemoteGitDiff(params, bridgeState?.studioOpts),
+  'convo.receipt': (params) => getRemoteConversationReceipt(params, getBridgeStudioOpts()),
+  'studio.inbox': (params) =>
+    getRemoteDecisionInbox(params, {
+      ...getBridgeStudioOpts(),
+      getLiveConversations: async () => {
+        const list = await handleConvoList({ includeSubagents: true });
+        return Array.isArray(list?.conversations) ? list.conversations : [];
+      },
+    }),
+  'fs.listDirs': (params) => listHostDirectories(params, bridgeState?.studioOpts || {}),
+  'project.create': handleProjectCreate,
+  'file.resolveDownload': (params) => resolveDownloadableFile(params, bridgeState?.studioOpts || {}),
+  'file.prepareUpload': (params) => prepareUploadTarget(params, bridgeState?.studioOpts || {}),
+});
 
 async function dispatchUdsRpc(client, req) {
   const id = req?.id;
@@ -1034,7 +1004,6 @@ async function dispatchUdsRpc(client, req) {
     reply(false, null, 'invalid_request');
     return;
   }
-
   if (REMOTE_WRITE_ACTIONS.has(method) && !verifyUdsWriteToken(req?.udsToken, bridgeState?.udsWriteToken)) {
     reply(false, null, 'uds_unauthorized');
     return;
@@ -1044,91 +1013,13 @@ async function dispatchUdsRpc(client, req) {
     return;
   }
 
+  const handler = UDS_RPC_HANDLERS[method];
+  if (!handler) {
+    reply(false, null, 'method_not_supported');
+    return;
+  }
   try {
-    if (method === 'bridge.health') {
-      const res = await probeRemoteCapabilities({ bypassCache: Boolean(params?.fresh) });
-      reply(true, res, null);
-    } else if (method === 'tap.setActive') {
-      const res = await setTapActive(Boolean(params.active));
-      reply(true, res, null);
-    } else if (method === 'convo.list') {
-      const res = await handleConvoList(params);
-      reply(true, res, null);
-    } else if (method === 'convo.snapshot') {
-      const res = await handleConvoSnapshot(params);
-      reply(true, res, null);
-    } else if (method === 'convo.watch') {
-      const res = await handleConvoWatch(client, params);
-      reply(true, res, null);
-    } else if (method === 'convo.create') {
-      const res = await handleConvoCreate(params);
-      reply(true, res, null);
-    } else if (method === 'convo.send') {
-      const res = await handleConvoSend(params);
-      reply(true, res, null);
-    } else if (method === 'convo.approve') {
-      const res = await handleConvoApprove(params);
-      reply(true, res, null);
-    } else if (method === 'convo.cancel') {
-      const res = await handleConvoCancel(params);
-      reply(true, res, null);
-    } else if (method === 'convo.resumeState') {
-      const res = await handleConvoResumeState(params);
-      reply(true, res, null);
-    } else if (method === 'convo.resume') {
-      const res = await handleConvoResume(params);
-      reply(true, res, null);
-    } else if (method === 'convo.compact') {
-      const res = await handleConvoCompact(params);
-      reply(true, res, null);
-    } else if (method === 'convo.annotate') {
-      const res = await handleConvoAnnotate(params);
-      reply(true, res, null);
-    } else if (method === 'studio.overview') {
-      const res = await handleStudioOverview(params);
-      reply(true, res, null);
-    } else if (method === 'models.list') {
-      const res = await handleModelsList(params);
-      reply(true, res, null);
-    } else if (method === 'models.select') {
-      const res = await handleModelsSelect(params);
-      reply(true, res, null);
-    } else if (method === 'opus.dismiss') {
-      const res = await handleOpusDismiss(params);
-      reply(true, res, null);
-    } else if (method === 'convo.artifacts') {
-      const res = await handleConvoArtifacts(params);
-      reply(true, res, null);
-    } else if (method === 'convo.artifactRead') {
-      const res = await handleConvoArtifactRead(params);
-      reply(true, res, null);
-    } else if (method === 'project.gitStatus') {
-      const res = await handleProjectGitStatus(params);
-      reply(true, res, null);
-    } else if (method === 'project.gitDiff') {
-      const res = await handleProjectGitDiff(params);
-      reply(true, res, null);
-    } else if (method === 'convo.receipt') {
-      const res = await handleConvoReceipt(params);
-      reply(true, res, null);
-    } else if (method === 'studio.inbox') {
-      const res = await handleStudioInbox(params);
-      reply(true, res, null);
-    } else if (method === 'fs.listDirs') {
-      const res = await handleFsListDirs(params);
-      reply(true, res, null);
-    } else if (method === 'project.create') {
-      const res = await handleProjectCreate(params);
-      reply(true, res, null);
-    } else if (method === 'file.resolveDownload') {
-      const res = await handleFileResolveDownload(params);
-      reply(true, res, null);
-    } else if (method === 'file.prepareUpload') {
-      const res = await handleFilePrepareUpload(params);
-      reply(true, res, null);
-    } else {
-      reply(false, null, 'method_not_supported');
-    }
+    reply(true, await handler(params, client), null);
   } catch (err) {
     reply(false, null, String(err?.code || err?.message || err || 'rpc_error'));
   }

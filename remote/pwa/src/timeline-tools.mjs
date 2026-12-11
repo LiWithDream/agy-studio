@@ -10,6 +10,13 @@ import {
   isRunningStatus,
   normalizeStepStatus,
 } from './ui-helpers.mjs';
+import {
+  getChecklistStatusIcon,
+  isNonEmptyToolArgs as hasUsefulArgs,
+  parseChecklistSteps,
+  parseToolArgsObject,
+  unwrapNestedString,
+} from '../../shared/step-normalize.mjs';
 
 const TOOL_CATEGORY_LABELS = [
   [/^(?:read_file|view_file|viewFile|view_file_outline|view_code_item|read_resource)$/i, '读取'],
@@ -85,32 +92,6 @@ export function makeTrackedDetails(props, detailKey, cid, ...children) {
   return detailsEl;
 }
 
-function unwrapNestedString(val) {
-  if (typeof val !== 'string') return '';
-  let s = val.trim();
-  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
-    try {
-      const unq = JSON.parse(s);
-      if (typeof unq === 'string') s = unq.trim();
-    } catch {}
-  }
-  return s;
-}
-
-function parseToolArgsObject(rawArgs) {
-  if (!rawArgs) return null;
-  if (typeof rawArgs === 'object' && !Array.isArray(rawArgs)) return rawArgs;
-  if (typeof rawArgs !== 'string') return null;
-  const trimmed = rawArgs.trim();
-  if (!trimmed) return null;
-  try {
-    const parsed = JSON.parse(trimmed);
-    return parsed && typeof parsed === 'object' ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
 function shortenDisplayPath(rawPath) {
   const line = unwrapNestedString(rawPath).split('\n')[0];
   if (!line) return '';
@@ -129,29 +110,6 @@ export function humanizeToolCategory(toolName) {
     if (re.test(clean)) return label;
   }
   return clean;
-}
-
-function parseChecklistSteps(parsed) {
-  const rawSteps = parsed?.steps ?? parsed?.Steps;
-  let arr = Array.isArray(rawSteps) ? rawSteps : null;
-  if (!arr && typeof rawSteps === 'string') {
-    try {
-      const dec = JSON.parse(rawSteps);
-      if (Array.isArray(dec)) arr = dec;
-    } catch {}
-  }
-  if (!arr || arr.length === 0) return null;
-  const items = [];
-  for (const s of arr) {
-    if (!s || typeof s !== 'object') continue;
-    const title = unwrapNestedString(String(s.title || s.Title || '')).trim();
-    const status = unwrapNestedString(String(s.status || s.Status || 'pending')).toLowerCase();
-    if (title) items.push({ title, status });
-  }
-  if (items.length === 0) return null;
-  const done = items.filter((x) => x.status === 'done').length;
-  const inProgress = items.filter((x) => x.status === 'in_progress').length;
-  return { items, done, inProgress, total: items.length };
 }
 
 function extractToolPreview(tc, fallbackText = '') {
@@ -239,13 +197,6 @@ export function isVisibleActivityStep(step, hideThinkingProse = true) {
   return false;
 }
 
-function hasUsefulArgs(raw) {
-  if (!raw) return false;
-  if (typeof raw === 'object') return Object.keys(raw).length > 0;
-  const s = String(raw).trim();
-  return Boolean(s && s !== '{}' && s !== 'null' && s !== '[]');
-}
-
 export function buildToolExecutionIndex(steps) {
   const execById = new Map();
   const planArgsById = new Map();
@@ -278,24 +229,14 @@ function buildChecklistNode(cl) {
   return el(
     'div',
     { className: 'rc-checklist' },
-    ...cl.items.map((item) => {
-      const icon =
-        item.status === 'done'
-          ? '✓'
-          : item.status === 'in_progress'
-            ? '●'
-            : item.status === 'failed'
-              ? '✕'
-              : item.status === 'skipped'
-                ? '–'
-                : '○';
-      return el(
+    ...cl.items.map((item) =>
+      el(
         'div',
         { className: 'rc-checklist-item', 'data-status': item.status },
-        el('span', { className: 'rc-checklist-icon', text: icon }),
+        el('span', { className: 'rc-checklist-icon', text: getChecklistStatusIcon(item.status) }),
         el('span', { className: 'rc-checklist-text', text: item.title })
-      );
-    })
+      )
+    )
   );
 }
 

@@ -13,6 +13,21 @@ import {
   getRemotePaths as getSharedRemotePaths,
 } from '../../../remote/shared/fs-paths.mjs';
 import { splitHallucinatedSystemTail } from '../../../studio/shared/eos-leak-guard.mjs';
+import {
+  MAX_FIELD_CHARS,
+  UPDATE_STEPS_TOOL_RE,
+  buildWaitingStepCanonicalKey,
+  extractLatestStepPlanFromStepsList,
+  isNonEmptyToolArgs,
+  normalizeGlobalPreset as normalizeGlobalPresetValue,
+  normalizeStepStatus,
+  normalizeStepType,
+  parseStepPlanItemsFromRawArgs,
+  truncateText,
+} from '../../../remote/shared/step-normalize.mjs';
+import { parsePbMap, readUtf8 as asUtf8 } from '../../shared/proto-wire.mjs';
+
+export { MAX_FIELD_CHARS, extractLatestStepPlanFromStepsList, normalizeGlobalPresetValue, truncateText };
 
 export const DEFAULT_REMOTE_CONFIG = Object.freeze({
   enabled: false,
@@ -29,7 +44,6 @@ export const DEFAULT_REMOTE_CONFIG = Object.freeze({
 export const MAX_SNAPSHOT_STEPS = 200;
 export const MAX_SNAPSHOT_BYTES = Math.floor(1.5 * 1024 * 1024);
 export const MAX_TRANSCRIPT_TAIL_BYTES = 512 * 1024;
-export const MAX_FIELD_CHARS = 16384;
 
 export function resolveRemotePaths(env = process.env) {
   const effectiveEnv = env?.ANTI_CLAUDE_STATE_DIR ? env : { ...env, ANTI_CLAUDE_STATE_DIR: STATE_DIR };
@@ -41,26 +55,6 @@ export function ensureRemoteDir(remoteDir) {
   return ensureSharedRemoteDir(remoteDir, 0o700);
 }
 
-export function truncateText(val, max = MAX_FIELD_CHARS) {
-  const s = String(val ?? '');
-  if (s.length <= max) return s;
-  const prefix = '…(truncated)\n';
-  const keep = Math.max(256, max - prefix.length);
-  return `${prefix}${s.slice(-keep)}`;
-}
-
-export function normalizeGlobalPresetValue(raw) {
-  if (raw === null || raw === undefined || raw === '') return null;
-  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
-  const s = String(raw).trim();
-  if (/^\d+$/.test(s)) return Number(s);
-  if (/TURBO/i.test(s)) return 3;
-  if (/REQUEST_REVIEW|REVIEW/i.test(s)) return 2;
-  if (/AUTO|SAFE|DEFAULT/i.test(s)) return 1;
-  if (/OFF|READ_ONLY|NONE/i.test(s)) return 0;
-  return null;
-}
-
 export function readDiskGlobalPreset(configPath = path.join(HOME, '.gemini', 'config', 'config.json')) {
   const cfg = readJsonOrFallback(configPath, null);
   const us = cfg && typeof cfg === 'object' ? cfg.userSettings || cfg : null;
@@ -70,15 +64,9 @@ export function readDiskGlobalPreset(configPath = path.join(HOME, '.gemini', 'co
 }
 
 export function computeWaitingStepHash(cascadeId, step) {
-  const stepIndex = Number(step?.stepIndex ?? 0);
-  const trajectoryId = String(step?.trajectoryId || '');
-  const interactionCase = String(step?.interactionCase || '');
-  const toolName = String(step?.toolName || '');
-  const action = String(step?.action || '');
-  const commandLine = String(step?.commandLine || '');
   return crypto
     .createHash('sha256')
-    .update(`${cascadeId}|${trajectoryId}|${stepIndex}|${interactionCase}|${toolName}|${action}|${commandLine}`)
+    .update(buildWaitingStepCanonicalKey(cascadeId, step))
     .digest('hex')
     .slice(0, 16);
 }
@@ -101,8 +89,6 @@ export function normalizeWaitingStepsWithSha(cascadeId, list) {
     return item;
   });
 }
-
-import { parsePbMap, readUtf8 as asUtf8 } from '../../shared/proto-wire.mjs';
 
 function decodeProtoTimestamp(buf) {
   if (!(buf instanceof Uint8Array)) return '';
@@ -147,37 +133,6 @@ function mapDiskSummaryStatus(row) {
   if (/CANCEL/i.test(raw)) return 'CANCELED';
   if (/ERROR/i.test(raw)) return 'ERROR';
   return 'IDLE';
-}
-
-function mapDiskStepType(stepType, txType = '') {
-  if (stepType === 14) return 'USER_INPUT';
-  if (stepType === 15) return 'PLANNER_RESPONSE';
-  if (stepType === 17) return 'ERROR_MESSAGE';
-  if (stepType === 23) return 'CHECKPOINT';
-  if (stepType === 101) return 'SYSTEM_MESSAGE';
-  if (stepType === 132) return 'TOOL_CALL';
-  return txType || 'GENERIC';
-}
-
-function mapDiskStepStatus(status, txStatus = '') {
-  switch (status) {
-    case 1:
-      return 'PENDING';
-    case 2:
-    case 8:
-      return 'RUNNING';
-    case 3:
-      return 'DONE';
-    case 4:
-    case 7:
-      return 'ERROR';
-    case 5:
-      return 'CLEARED';
-    case 6:
-      return 'CANCELED';
-    default:
-      return txStatus || 'IDLE';
-  }
 }
 
 export function decodePinnedFromRawSummary(rawSummary) {
@@ -598,7 +553,7 @@ export function readConversationSnapshotFromDisk(
       if (db) {
         const mapRowToStep = (row) => {
           const pb = decodeProtoStepFields(row);
-          const stepType = mapDiskStepType(row.step_type);
+          const stepType = normalizeStepType(row.step_type);
           const needsTxFallback =
             (stepType === 'USER_INPUT' && !pb.text) ||
             (stepType === 'PLANNER_RESPONSE' && !pb.text && pb.toolCalls.length === 0) ||
@@ -606,8 +561,8 @@ export function readConversationSnapshotFromDisk(
             pb.toolCalls.some((tc) => isEmptyToolArgs(tc.args)) ||
             !pb.createdAt;
           const tx = needsTxFallback && safeTx ? getTxMap().get(row.idx) : null;
-          const finalType = mapDiskStepType(row.step_type, tx?.type);
-          const normStatus = mapDiskStepStatus(row.status, tx?.status);
+          const finalType = normalizeStepType(row.step_type, '', tx?.type);
+          const normStatus = normalizeStepStatus(row.status, tx?.status);
           const rawTxContent = typeof tx?.content === 'string' ? tx.content : '';
           const txContent = finalType === 'USER_INPUT' ? unwrapTranscriptUserText(rawTxContent) : rawTxContent;
           const txThinking = typeof tx?.thinking === 'string' ? tx.thinking : '';
@@ -810,72 +765,6 @@ export function readConversationSnapshotFromDisk(
   });
 }
 
-function parseStepPlanItemsFromRawArgs(rawArgs) {
-  if (!rawArgs) return null;
-  let obj = null;
-  if (typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
-    obj = rawArgs;
-  } else if (typeof rawArgs === 'string') {
-    const s = rawArgs.trim();
-    if (!s || s === '{}' || s === 'null' || s === '[]') return null;
-    try {
-      const parsed = JSON.parse(s);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) obj = parsed;
-    } catch {
-      return null;
-    }
-  }
-  if (!obj) return null;
-  let rawSteps = obj.steps ?? obj.Steps;
-  if (typeof rawSteps === 'string') {
-    try {
-      rawSteps = JSON.parse(rawSteps);
-    } catch {
-      rawSteps = null;
-    }
-  }
-  if (!Array.isArray(rawSteps) || rawSteps.length === 0) return null;
-  const items = [];
-  for (const s of rawSteps.slice(0, 24)) {
-    if (!s || typeof s !== 'object') continue;
-    const title = String(s.title || s.Title || s.description || s.text || '').trim().slice(0, 160);
-    const st = String(s.status || s.Status || 'pending').trim().toLowerCase().slice(0, 24);
-    if (title) items.push({ title, status: st || 'pending' });
-  }
-  return items.length > 0 ? items : null;
-}
-
-export function extractLatestStepPlanFromStepsList(steps) {
-  if (!Array.isArray(steps) || steps.length === 0) return null;
-  let lastUserIdx = -1;
-  let found = null;
-  for (let i = steps.length - 1; i >= 0; i -= 1) {
-    const s = steps[i];
-    if (!s) continue;
-    const idx = Number.isInteger(s.idx) ? s.idx : i;
-    const t = String(s.type || '');
-    if (lastUserIdx < 0 && (t === 'USER_INPUT' || t === '14')) {
-      lastUserIdx = idx;
-    }
-    const tcs = Array.isArray(s.toolCalls) ? s.toolCalls : [];
-    for (let j = tcs.length - 1; j >= 0; j -= 1) {
-      const tc = tcs[j];
-      const name = String(tc?.name || tc?.toolName || '').trim();
-      if (!/^(?:.*:)?update_?steps$/i.test(name)) continue;
-      const items = parseStepPlanItemsFromRawArgs(tc?.args);
-      if (!items) continue;
-      found = {
-        stepIdx: idx,
-        items,
-        hasLaterUserTurn: lastUserIdx > idx,
-      };
-      break;
-    }
-    if (found) break;
-  }
-  return found;
-}
-
 export const MAX_STEP_PLAN_LOOKBACK_STEPS = 400;
 export const MAX_DEEP_STEP_PLAN_LOOKBACK_STEPS = 2500;
 const DEEP_PLAN_CACHE_MAX = 64;
@@ -889,7 +778,7 @@ function decodeStepPlanFromDbRow(row, effectiveLastUserIdx) {
     if (tcBuf instanceof Uint8Array) {
       const tcMap = parsePbMap(tcBuf);
       const name = asUtf8(tcMap.get(2)?.[0]);
-      if (/^(?:.*:)?update_?steps$/i.test(name.trim())) {
+      if (UPDATE_STEPS_TOOL_RE.test(name.trim())) {
         const items = parseStepPlanItemsFromRawArgs(asUtf8(tcMap.get(3)?.[0]));
         if (items) {
           return { stepIdx: idx, items, hasLaterUserTurn: effectiveLastUserIdx > idx };
@@ -901,7 +790,7 @@ function decodeStepPlanFromDbRow(row, effectiveLastUserIdx) {
     const pb = decodeProtoStepFields(row);
     for (let j = pb.toolCalls.length - 1; j >= 0; j -= 1) {
       const tc = pb.toolCalls[j];
-      if (!/^(?:.*:)?update_?steps$/i.test(String(tc?.name || '').trim())) continue;
+      if (!UPDATE_STEPS_TOOL_RE.test(String(tc?.name || '').trim())) continue;
       const items = parseStepPlanItemsFromRawArgs(tc?.args);
       if (items) {
         return { stepIdx: idx, items, hasLaterUserTurn: effectiveLastUserIdx > idx };
@@ -1043,11 +932,7 @@ export function extractLatestStepPlanFromDisk(
   return null;
 }
 
-function isEmptyToolArgs(raw) {
-  if (typeof raw !== 'string') return true;
-  const s = raw.trim();
-  return !s || s === '{}' || s === 'null' || s === '[]';
-}
+const isEmptyToolArgs = (raw) => typeof raw !== 'string' || !isNonEmptyToolArgs(raw);
 
 function unwrapTranscriptUserText(raw) {
   const s = String(raw || '');

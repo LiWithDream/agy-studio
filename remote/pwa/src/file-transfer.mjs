@@ -4,6 +4,7 @@
  * and one-click file downloads across Web browsers and Android WebView shell.
  */
 import { downloadNativeFile, isNativeAndroidApp } from './native-bridge.mjs';
+import { formatBytes } from './ui-helpers.mjs';
 
 export const MAX_NON_IMAGE_UPLOAD_BYTES = 25 * 1024 * 1024;
 
@@ -18,13 +19,7 @@ export function isInlineImageFile(file) {
   return false;
 }
 
-export function formatAttachmentSize(bytes) {
-  const n = Number(bytes || 0);
-  if (!Number.isFinite(n) || n <= 0) return '0 B';
-  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-  if (n >= 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
-  return `${Math.round(n)} B`;
-}
+export const formatAttachmentSize = (bytes) => formatBytes(bytes, { kbDecimals: 0 });
 
 export function composeTextWithUploadedFiles(text, uploadedFiles = []) {
   const baseText = String(text || '');

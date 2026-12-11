@@ -296,12 +296,26 @@ test('SQLite temp-copy skips stale -shm, recovers hot -journal read-write withou
   }
   const defaultFallbackVal = withReadOnlyDb(
     nonAsciiPath,
-    (db) => db.prepare('SELECT n FROM t').get().n,
+    (db) => {
+      assert.throws(() => db.exec('INSERT INTO t VALUES (99)'), /readonly/i, 'temp-copy DB must enforce PRAGMA query_only = ON');
+      return db.prepare('SELECT n FROM t').get().n;
+    },
     { platform: 'win32', tmpDir: customTmpDir, DatabaseSyncImpl: LocationSpyDb }
   );
   assert.equal(defaultFallbackVal, 7);
   assert.equal(path.dirname(openedLocations.at(-1).loc), customTmpDir, 'withReadOnlyDb must default tempCopyFallback to unc');
   assert.deepEqual(fs.readdirSync(customTmpDir), []);
+
+  // walTolerant: false must still throw sqlite_sidecars_present on win32 non-ASCII paths before temp-copy fallback
+  fs.writeFileSync(`${nonAsciiPath}-journal`, '');
+  try {
+    assert.throws(
+      () => withReadOnlyDb(nonAsciiPath, () => {}, { platform: 'win32', walTolerant: false, tmpDir: customTmpDir }),
+      /sqlite_sidecars_present/
+    );
+  } finally {
+    fs.unlinkSync(`${nonAsciiPath}-journal`);
+  }
 
   const optOutVal = withReadOnlyDb(
     nonAsciiPath,

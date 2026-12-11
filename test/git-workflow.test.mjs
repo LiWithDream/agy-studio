@@ -218,7 +218,7 @@ test('Local Worktree-Only guidance uses the documented command and portable work
   });
   const guidance = result.injectSteps[0].systemMessage.systemMessage;
   assert.match(guidance, /repo's documented worktree command/);
-  assert.match(guidance, /maga-git-workflow\/bin\/wt\.mjs \/ git worktree add/);
+  assert.match(guidance, /maga-git-workflow[\\/]bin[\\/]wt\.mjs"? \/ git worktree add/);
 });
 
 test('self-tampering, anti-forgery defer check, submodule separation, parser hardening, args.Cwd, and deny ring buffer', () => {

@@ -201,16 +201,23 @@ test('INV-02: auto-discovered process.argv[1] CLIs, no URL.pathname / unbound fs
     (f) => !f.startsWith('test/') && !f.startsWith('vendor/') && f !== 'user/custom.js'
   );
 
+  const allJsForUrlCheck = gitLsFiles(['*.mjs', '*.js']).filter(
+    (f) => !f.startsWith('vendor/') && f !== 'user/custom.js'
+  );
+  for (const rel of allJsForUrlCheck) {
+    const src = fs.readFileSync(path.join(REPO, rel), 'utf8');
+    const codeNoComments = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+    // Ban URL.pathname derived from import.meta.url across runtime AND tests (corrupts /D:/ on Windows)
+    assert.equal(
+      /new\s+URL\s*\([^)]*\bimport\.meta\.url\b[^)]*\)\s*\.pathname\b/.test(codeNoComments),
+      false,
+      `${rel} must use fileURLToPath(import.meta.url) instead of URL.pathname (breaks win32 drive prefix)`
+    );
+  }
+
   for (const rel of trackedJs) {
     const src = fs.readFileSync(path.join(REPO, rel), 'utf8');
     const codeNoComments = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
-
-    // Ban new URL(import.meta.url).pathname (corrupts /C:/ on Windows)
-    assert.equal(
-      /new\s+URL\s*\(\s*import\.meta\.url\s*\)\s*\.pathname\b/.test(codeNoComments),
-      false,
-      `${rel} must not use new URL(import.meta.url).pathname (breaks win32 drive prefix)`
-    );
 
     // Ban unbound fsImpl method extraction (`const fn = fsImpl.existsSync;`)
     assert.equal(

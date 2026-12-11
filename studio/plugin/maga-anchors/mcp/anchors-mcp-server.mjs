@@ -9,6 +9,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
+import { resolveAnchorPaths } from '../hooks/lib/anchor-paths.mjs';
+import { recordAnchorAdoptionCall } from '../hooks/lib/pulse-adoption.mjs';
 
 const DEFAULT_PROTOCOL_VERSION = '2025-03-26';
 const VALID_KINDS = Object.freeze(['user_veto', 'verified_dead_end', 'quant_anchor']);
@@ -215,15 +217,38 @@ function makeToolResultPayload(obj, isError = false) {
   };
 }
 
-export async function handleToolCall(name, rawArgs = {}) {
+export function resolveMcpAdoptionPaths(opts = {}) {
+  if (opts.adoptionPaths && typeof opts.adoptionPaths === 'object') return opts.adoptionPaths;
+  const base = resolveAnchorPaths(opts);
+  const hasExplicitAntigravityDir =
+    typeof opts.antigravityDir === 'string' && opts.antigravityDir.trim().length > 0;
+  // Hooks receive PLUGIN_DATA from the host, while stdio MCP servers may not.
+  // Target `<antigravityDir>/plugin_data/maga-anchors` to stay aligned with plugin-pulse.mjs.
+  const pluginDataDir =
+    opts.pluginDataDir ||
+    (!hasExplicitAntigravityDir && process.env.PLUGIN_DATA) ||
+    path.join(base.antigravityDir, 'plugin_data', 'maga-anchors');
+  return { ...base, pluginDataDir };
+}
+
+export async function handleToolCall(name, rawArgs = {}, opts = {}) {
   if (name === 'anchor_record') {
     const res = handleAnchorRecordCall(rawArgs);
+    if (res.ok && (opts.recordAdoption === true || opts.adoptionPaths || opts.pluginDataDir)) {
+      try {
+        const paths = resolveMcpAdoptionPaths(opts);
+        recordAnchorAdoptionCall(paths, opts.cid || '', {
+          now: opts.now,
+          callKey: res.nominationId,
+        });
+      } catch {}
+    }
     return makeToolResultPayload(res, !res.ok);
   }
   return null;
 }
 
-export async function dispatchJsonRpcMessage(msg) {
+export async function dispatchJsonRpcMessage(msg, opts = {}) {
   if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
     return makeJsonRpcError(null, -32600, 'Invalid Request');
   }
@@ -268,7 +293,7 @@ export async function dispatchJsonRpcMessage(msg) {
     if (!toolName) {
       return makeJsonRpcError(id, -32602, 'Invalid params: missing tool name');
     }
-    const toolRes = await handleToolCall(toolName, msg.params?.arguments || {});
+    const toolRes = await handleToolCall(toolName, msg.params?.arguments || {}, opts);
     if (!toolRes) {
       return makeJsonRpcError(id, -32602, `Invalid params: unknown tool '${toolName}'`);
     }
@@ -307,7 +332,7 @@ export function createMcpServer(opts = {}) {
     }
 
     try {
-      const resp = await dispatchJsonRpcMessage(parsed);
+      const resp = await dispatchJsonRpcMessage(parsed, opts);
       if (resp) writeMessage(resp);
     } catch (err) {
       const hasId = parsed && typeof parsed === 'object' && parsed.id !== undefined;
@@ -393,6 +418,7 @@ function isDirectMain() {
 
 if (isDirectMain()) {
   const server = createMcpServer({
+    recordAdoption: true,
     onShutdown: () => {
       const exitTimer = setTimeout(() => process.exit(0), 25);
       exitTimer.unref?.();

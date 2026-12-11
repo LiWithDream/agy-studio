@@ -15,6 +15,8 @@ export const ADOPTION_LOCK_NAME = '_adoption.lock';
 export const ADOPTION_TOOL_NAME = 'anchor_record';
 export const HEARTBEAT_INTERVAL_MS = 5 * 60 * 1000;
 export const MAX_RECENT_SESSION_IDS = 64;
+export const ADOPTION_CALL_DEDUP_WINDOW_MS = 30 * 60 * 1000;
+export const MAX_RECENT_CALL_KEYS = 64;
 const LOCK_STALE_MS = 5000;
 const LOCK_RETRY_ATTEMPTS = 8;
 const LOCK_RETRY_DELAY_MS = 15;
@@ -38,6 +40,25 @@ function normalizeSessionId(raw) {
   return s ? s.slice(0, 128) : '';
 }
 
+function normalizeCallKey(raw) {
+  const s = typeof raw === 'string' ? raw.trim() : '';
+  return s ? s.slice(0, 64) : '';
+}
+
+function normalizeRecentCallKeys(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    const k = normalizeCallKey(typeof item === 'string' ? item : item?.k);
+    const t = Math.max(0, Math.floor(Number(typeof item === 'object' && item ? item.t : 0) || 0));
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    out.push({ k, t });
+  }
+  return out.slice(-MAX_RECENT_CALL_KEYS);
+}
+
 function normalizeAdoptionRecord(raw) {
   const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const seen = new Set();
@@ -51,12 +72,14 @@ function normalizeAdoptionRecord(raw) {
     }
   }
   const capped = recentSessionIds.slice(-MAX_RECENT_SESSION_IDS);
+  const recentCallKeys = normalizeRecentCallKeys(obj.recentCallKeys);
   return {
     schema: 1,
     toolName: ADOPTION_TOOL_NAME,
     calls: Math.max(0, Math.floor(Number(obj.calls) || 0)),
     sessions: Math.max(capped.length, Math.floor(Number(obj.sessions) || 0)),
     recentSessionIds: capped,
+    ...(recentCallKeys.length > 0 ? { recentCallKeys } : {}),
     lastCallAt: Math.max(0, Math.floor(Number(obj.lastCallAt) || 0)),
     lastSessionAt: Math.max(0, Math.floor(Number(obj.lastSessionAt) || 0)),
     lastHeartbeatAt: Math.max(0, Math.floor(Number(obj.lastHeartbeatAt) || 0)),
@@ -176,23 +199,54 @@ export function recordSessionPulseAndHeartbeat(paths, cid, opts = {}) {
 
 export function recordAnchorAdoptionCall(paths, cid, opts = {}) {
   const cleanCid = normalizeSessionId(cid);
-  if (!paths?.pluginDataDir || !cleanCid) return null;
+  const callKey = normalizeCallKey(opts.callKey);
+  if (!paths?.pluginDataDir || (!cleanCid && !callKey)) return null;
 
   const filePath = path.join(paths.pluginDataDir, ADOPTION_FILE_NAME);
   const now = Number(opts.now) > 0 ? Math.floor(Number(opts.now)) : Date.now();
+  const dedupWindowMs =
+    Number(opts.dedupWindowMs) > 0 ? Math.floor(Number(opts.dedupWindowMs)) : ADOPTION_CALL_DEDUP_WINDOW_MS;
 
   return withAdoptionFileLock(paths.pluginDataDir, () => {
     const data = normalizeAdoptionRecord(readJsonSafe(filePath, null));
-    pushBoundedSessionId(data, cleanCid, now);
+    const addedSession = cleanCid ? pushBoundedSessionId(data, cleanCid, now) : false;
+
+    const existingKeys = Array.isArray(data.recentCallKeys) ? data.recentCallKeys : [];
+    const activeKeys = existingKeys.filter((entry) => entry.t > 0 && now - entry.t <= dedupWindowMs && entry.t <= now + 60_000);
+    const alreadyRecorded = Boolean(callKey && activeKeys.some((entry) => entry.k === callKey));
+
+    if (alreadyRecorded) {
+      if (activeKeys.length > 0) data.recentCallKeys = activeKeys.slice(-MAX_RECENT_CALL_KEYS);
+      else delete data.recentCallKeys;
+      if (!addedSession) {
+        return { written: false, deduplicated: true, data };
+      }
+      data.lastHeartbeatAt = Math.max(data.lastHeartbeatAt || 0, now);
+      try {
+        writeAtomicJson(filePath, data);
+        return { written: true, deduplicated: true, data };
+      } catch {
+        return { written: false, deduplicated: true, data };
+      }
+    }
+
     data.calls += 1;
-    data.lastCallAt = now;
-    data.lastHeartbeatAt = now;
+    data.lastCallAt = Math.max(data.lastCallAt || 0, now);
+    data.lastHeartbeatAt = Math.max(data.lastHeartbeatAt || 0, now);
+    if (callKey) {
+      activeKeys.push({ k: callKey, t: now });
+      data.recentCallKeys = activeKeys.slice(-MAX_RECENT_CALL_KEYS);
+    } else if (activeKeys.length > 0) {
+      data.recentCallKeys = activeKeys.slice(-MAX_RECENT_CALL_KEYS);
+    } else {
+      delete data.recentCallKeys;
+    }
 
     try {
       writeAtomicJson(filePath, data);
-      return { written: true, data };
+      return { written: true, deduplicated: false, data };
     } catch {
-      return { written: false, data };
+      return { written: false, deduplicated: false, data };
     }
   });
 }

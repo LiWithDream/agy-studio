@@ -1,4 +1,4 @@
-// @generated from core/shared@c18a909fed5f64733ff00ba397cf12576eb79e6e DO NOT EDIT
+// @generated from core/shared@e57d7ea0987ccedb24b1e927639e4773bfab76f0 DO NOT EDIT
 // core/shared/auto-compact-core.mjs
 import os2 from "node:os";
 import path2 from "node:path";
@@ -283,6 +283,14 @@ function withTempCopyDb(dbPath, fn, DbCtor, timeout, tmpDir = os.tmpdir()) {
       } catch {
       }
     }
+    try {
+      tmpDb.prepare("SELECT 1 FROM sqlite_master LIMIT 1").get();
+    } catch {
+    }
+    try {
+      tmpDb.exec("PRAGMA query_only = ON");
+    } catch {
+    }
     return fn(tmpDb);
   } finally {
     try {
@@ -335,11 +343,20 @@ function withReadOnlyDb(dbPath, fn, {
   if (!DbCtor) throw new Error("sqlite_unavailable");
   const requestedTimeout = Number(busyTimeoutMs ?? timeoutMs ?? 150);
   const timeout = Number.isFinite(requestedTimeout) ? Math.max(0, Math.trunc(requestedTimeout)) : 150;
+  let fileMeta;
+  if (!walTolerant) {
+    fileMeta = meta !== void 0 ? meta : inspectSqliteFiles(dbPath);
+    if (fileMeta?.hasSidecars) {
+      throw new Error("sqlite_sidecars_present");
+    }
+  }
   if (forceTempCopy === true || tempCopyFallback && needsTempCopyForSqlite(dbPath, { platform })) {
     return withTempCopyDb(dbPath, fn, DbCtor, timeout, tmpDir);
   }
   const options = { readOnly: true, timeout };
-  const fileMeta = meta !== void 0 ? meta : inspectSqliteFiles(dbPath);
+  if (fileMeta === void 0) {
+    fileMeta = meta !== void 0 ? meta : inspectSqliteFiles(dbPath);
+  }
   let db = null;
   let usedImmutable = false;
   if (immutable && fileMeta && !fileMeta.hasSidecars) {

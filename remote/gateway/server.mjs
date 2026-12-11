@@ -769,6 +769,17 @@ export async function createGatewayServer(options = {}) {
             bytes: rangeReq ? rangeReq.end - rangeReq.start + 1 : st.size,
             ...(rangeReq ? { range: `${rangeReq.start}-${rangeReq.end}` } : {}),
           });
+          // Settle the ticket claim as soon as the HTTP response finishes flushing, rather than waiting
+          // for pipeline()'s async fs.close() on dlStream (prevents rapid sequential Range requests from
+          // racing against a lingering activeShared count and getting a spurious 403).
+          res.once('finish', () => {
+            if (dlStream.errored || res.errored) return;
+            if (isPartialRange) {
+              releaseClaim();
+            } else {
+              consumeClaim();
+            }
+          });
           pipeline(dlStream, res, (err) => {
             if (err) {
               if (!res.headersSent) {

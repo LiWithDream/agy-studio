@@ -219,10 +219,9 @@ html[data-agy-wallpaper="on"] #ag-claude-recent-section .ag-recent-title {
   white-space: nowrap;
 }
 
-/* Subtle backdrop blur ONLY on non-Windows hosts (macOS/Linux) */
+/* Subtle backdrop blur ONLY on non-Windows hosts (macOS/Linux); composer stays blur-free so it never traps position:fixed @// popups */
 html[data-agy-wallpaper="on"]:not([data-agy-platform="win32"]) .bg-sidebar:not([data-has-browser-hole="true"]):not([data-has-drawer-browser-hole="true"]),
 html[data-agy-wallpaper="on"]:not([data-agy-platform="win32"]) [data-testid="overview-panel-host-sibling"],
-html[data-agy-wallpaper="on"]:not([data-agy-platform="win32"]) :is(#antigravity\.agentSidePanelInputBox, [id="antigravity.agentSidePanelInputBox"], .surface-composer.bg-card-border),
 html[data-agy-wallpaper="on"]:not([data-agy-platform="win32"]) #agy-maga-settings-drawer {
   backdrop-filter: blur(12px) saturate(122%);
   -webkit-backdrop-filter: blur(12px) saturate(122%);

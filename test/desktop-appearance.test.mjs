@@ -607,10 +607,15 @@ test('appearance runtime: Pure-DOM mount/update/race-guard/preview/upload/clear/
   assert.ok(appearanceCss.includes('.agy-ms-btn.is-primary'));
   assert.ok(appearanceCss.includes('color: var(--agy-accent-fg, #FFFFFF);'));
 
-  // Every backdrop-filter blur rule must exclude win32 on every selector branch, and win32 must explicitly disable backdrop-filter
+  // Every backdrop-filter blur rule must exclude win32 on every selector branch, never blur the composer (fixed-popup safety), and win32 must explicitly disable backdrop-filter
   const blurBlocks = [...appearanceCss.matchAll(/([^{}]+)\{[^}]*backdrop-filter\s*:\s*blur\([^}]*\}/g)];
   assert.ok(blurBlocks.length >= 1, 'expected non-Windows backdrop-filter blur rule in appearance.css');
   for (const [, selector] of blurBlocks) {
+    assert.equal(
+      /agentSidePanelInputBox|surface-composer/.test(selector),
+      false,
+      `composer must not receive backdrop-filter blur (prevents position:fixed containing block trapping @// popups): ${selector.trim()}`
+    );
     const topBranches = selector.split(/,\s*(?=html)/);
     for (const branch of topBranches) {
       assert.ok(

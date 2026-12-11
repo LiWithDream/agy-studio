@@ -19,15 +19,21 @@ import { completeGatewayPairing, fetchGatewayHealth } from './ws-client.mjs';
 export function normalizePairingCodeInput(raw) {
   let s = String(raw || '').trim();
   if (!s) return '';
-  // Allow pasting a full pairing URL containing ?code=... or #code=...
-  if (/^https?:\/\//i.test(s) || /[?&#]code=/i.test(s)) {
+  // Allow pasting a full pairing URL or fragment containing ?code=, ?pair=, #code=, or #pair=
+  if (/^https?:\/\//i.test(s) || /[?&#](?:code|pair)=/i.test(s)) {
     try {
       const u = new URL(/^https?:\/\//i.test(s) ? s : `https://local.invalid/${s.replace(/^\/+/, '')}`);
-      const qCode = u.searchParams.get('code');
+      const qCode = u.searchParams.get('code') || u.searchParams.get('pair');
       if (qCode) s = qCode.trim();
       else if (u.hash) {
-        const hm = /(?:^|[&#])code=([^&#]+)/i.exec(u.hash.slice(1));
-        if (hm) s = decodeURIComponent(hm[1]).trim();
+        const hm = /(?:^|[&#])(?:code|pair)=([^&#]+)/i.exec(u.hash.slice(1));
+        if (hm) {
+          try {
+            s = decodeURIComponent(hm[1]).trim();
+          } catch {
+            s = hm[1].trim();
+          }
+        }
       }
     } catch {}
   }
@@ -73,6 +79,7 @@ export function formatPairingError(err) {
 export function createPairViewController({ state, rootEl, render, onPaired }) {
   let pairSubmitBtn = null;
   let pairCodeWarnEl = null;
+  let healthReqSeq = 0;
 
   function computePairSubmitDisabled() {
     if (state.pairingBusy) return true;
@@ -83,9 +90,10 @@ export function createPairViewController({ state, rootEl, render, onPaired }) {
   }
 
   function updatePairSubmitButton() {
-    const btn = pairSubmitBtn || document.getElementById('rc-pair-submit');
+    const doc = typeof document !== 'undefined' ? document : null;
+    const btn = pairSubmitBtn || doc?.getElementById('rc-pair-submit') || null;
     if (btn) btn.disabled = computePairSubmitDisabled();
-    const warn = pairCodeWarnEl || document.getElementById('rc-pair-code-warn');
+    const warn = pairCodeWarnEl || doc?.getElementById('rc-pair-code-warn') || null;
     if (warn) {
       const check = classifyPairingCodeInput(state.pairingCode);
       if (check.error) {
@@ -99,26 +107,29 @@ export function createPairViewController({ state, rootEl, render, onPaired }) {
   }
 
   async function loadHealthForPairing() {
+    const seq = ++healthReqSeq;
     try {
       const health = await fetchGatewayHealth();
+      if (seq !== healthReqSeq || state.identity) return;
       state.health = health;
       state.globalPreset = health.globalPreset ?? null;
       state.hostAttached = Boolean(health.hostAttached);
       state.capabilities = health.capabilities || null;
       state.pairingError = '';
     } catch (err) {
+      if (seq !== healthReqSeq || state.identity) return;
       state.pairingError = String(err?.message || '无法连接到 AGY Studio Remote 网关');
     }
     render();
   }
 
   async function handlePairSubmit(ev) {
-    ev.preventDefault();
+    ev?.preventDefault?.();
     if (state.pairingBusy) return;
     const check = classifyPairingCodeInput(state.pairingCode);
     const code = check.normalized;
     state.pairingCode = code;
-    const deviceName = state.deviceName.trim() || defaultDeviceName();
+    const deviceName = String(state.deviceName || '').trim() || defaultDeviceName();
     if (check.kind === 'proxy_token') {
       state.pairingError = check.error;
       render();
@@ -130,6 +141,7 @@ export function createPairViewController({ state, rootEl, render, onPaired }) {
       return;
     }
 
+    healthReqSeq += 1;
     state.pairingBusy = true;
     state.pairingError = '';
     render();
@@ -139,6 +151,8 @@ export function createPairViewController({ state, rootEl, render, onPaired }) {
       const freshHealth = await fetchGatewayHealth();
       state.health = freshHealth;
       state.globalPreset = freshHealth.globalPreset ?? null;
+      state.hostAttached = Boolean(freshHealth.hostAttached);
+      state.capabilities = freshHealth.capabilities || null;
 
       if (requiresTurboAck(freshHealth.globalPreset) && !state.turboAcknowledged) {
         state.pairingBusy = false;
@@ -167,6 +181,7 @@ export function createPairViewController({ state, rootEl, render, onPaired }) {
         publicKeyJwk,
       });
 
+      healthReqSeq += 1;
       state.identity = identity;
       state.pairingCode = '';
       state.pairingBusy = false;

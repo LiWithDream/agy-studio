@@ -38,7 +38,7 @@ export function composeTextWithUploadedFiles(text, uploadedFiles = []) {
   return `${baseText.trimEnd()}\n\n${block}`;
 }
 
-export async function uploadNonImageAttachment({ wsClient, cascadeId, file }) {
+export async function uploadNonImageAttachment({ wsClient, cascadeId, file, signal = null }) {
   if (!wsClient || typeof wsClient.requestUploadTicket !== 'function') {
     throw new Error('upload_unavailable');
   }
@@ -57,7 +57,7 @@ export async function uploadNonImageAttachment({ wsClient, cascadeId, file }) {
   }
 
   const fileName = String(file.name || 'attachment.bin').slice(0, 160);
-  const mimeType = String(file.type || '').slice(0, 128);
+  const mimeType = String(file.type || '').replace(/[\r\n]+/g, '').trim().slice(0, 128);
   const ticketRes = await wsClient.requestUploadTicket({
     cascadeId,
     fileName,
@@ -68,25 +68,42 @@ export async function uploadNonImageAttachment({ wsClient, cascadeId, file }) {
     throw new Error(ticketRes?.error || 'upload_ticket_failed');
   }
 
-  const resp = await fetch(ticketRes.url, {
+  const fetchOpts = {
     method: 'POST',
     credentials: 'same-origin',
     headers: {
       'Content-Type': mimeType || 'application/octet-stream',
     },
     body: file,
-  });
+  };
+  if (signal) fetchOpts.signal = signal;
+  const resp = await fetch(ticketRes.url, fetchOpts);
+  const respStatus = Number(resp.status || 0);
+  const respCt = String(resp.headers?.get?.('content-type') || '').toLowerCase();
+  const isAuthRedirect =
+    resp.type === 'opaqueredirect' ||
+    (respStatus >= 301 && respStatus <= 308 && respStatus !== 304 && respStatus !== 305 && respStatus !== 306) ||
+    (respCt.includes('text/html') && (respStatus === 200 || respStatus === 401 || respStatus === 403));
+  if (isAuthRedirect) {
+    const err = new Error('auth_expired');
+    err.code = 'auth_expired';
+    throw err;
+  }
   const data = await resp.json().catch(() => null);
   if (!resp.ok || !data?.ok || !data?.hostPath) {
-    throw new Error(data?.error || `upload_http_${resp.status}`);
+    const code = data?.error || `upload_http_${resp.status}`;
+    const err = new Error(code);
+    err.code = code;
+    throw err;
   }
 
+  const uploadedBytes = Number(data.bytes);
   return {
     id: `file-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
     kind: 'file',
     name: String(data.fileName || fileName),
     mimeType: String(data.mimeType || mimeType || 'application/octet-stream'),
-    sizeBytes: Number(data.bytes || sizeBytes),
+    sizeBytes: Number.isFinite(uploadedBytes) && uploadedBytes > 0 ? uploadedBytes : sizeBytes,
     hostPath: String(data.hostPath),
   };
 }
@@ -111,12 +128,26 @@ export async function downloadRemoteFile({
     if (!res?.url) {
       throw new Error(res?.error || 'download_ticket_failed');
     }
+    const rawUrl = String(res.url).trim();
+    const origin = typeof window !== 'undefined' ? String(window.location?.origin || '') : '';
+    let absUrl = rawUrl;
+    if (/^https?:\/\//i.test(origin)) {
+      let parsedUrl;
+      try {
+        parsedUrl = new URL(rawUrl, origin);
+      } catch {
+        throw new Error('invalid_download_url');
+      }
+      if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+        throw new Error('invalid_download_url');
+      }
+      absUrl = parsedUrl.href;
+    } else if (!/^(?:\/(?!\/)|https?:\/\/)/i.test(rawUrl)) {
+      throw new Error('invalid_download_url');
+    }
+
     const fileName = String(res.fileName || 'download.bin');
     const mimeType = String(res.mimeType || 'application/octet-stream');
-    const absUrl =
-      typeof window !== 'undefined' && window.location?.origin
-        ? new URL(res.url, window.location.origin).href
-        : res.url;
 
     if (isNativeAndroidApp() && downloadNativeFile(absUrl, fileName, mimeType)) {
       setActionNotice?.(`正在下载 ${fileName} 到手机下载目录…`);
@@ -125,7 +156,7 @@ export async function downloadRemoteFile({
 
     if (typeof document !== 'undefined' && document.body) {
       const a = document.createElement('a');
-      a.href = res.url;
+      a.href = rawUrl;
       a.download = fileName;
       a.rel = 'noopener noreferrer';
       a.style.display = 'none';
@@ -138,6 +169,7 @@ export async function downloadRemoteFile({
       setActionNotice?.(`已开始下载 ${fileName}`);
       return true;
     }
+    setActionError?.('当前环境不支持文件下载');
     return false;
   } catch (err) {
     const code = String(err?.code || err?.message || 'download_failed');
@@ -146,6 +178,8 @@ export async function downloadRemoteFile({
       file_path_forbidden: '安全限制：仅允许下载已授权项目或当前会话目录内的非敏感文件',
       file_too_large: '文件超过 30 MB 远程下载上限',
       invalid_file_path: '无效的文件路径',
+      invalid_download_url: '无效的下载地址',
+      download_ticket_failed: '获取下载凭证失败',
     };
     setActionError?.(msgMap[code] || `下载失败 (${code})`);
     return false;

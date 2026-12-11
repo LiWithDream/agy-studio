@@ -42,7 +42,7 @@ export function renderL2Workspace(p, base, { state, L, doc }) {
           renderSwitchRow(
             'sidebarProjectCapEnabled', 'studio',
             L('侧栏项目区对话上限', 'Cap Sidebar Project Chats'),
-            L('防止单个展开项目占满左侧栏，按公平注水算法分配展示名额并置顶保护运行/待确认对话', 'Prevents one expanded project from flooding the sidebar using fair water-filling with active/pending priority'),
+            L('按活跃（运行/子代理/待确认）、未读与近期活跃权重动态分配展示名额，项目合上再展开时自动恢复精简视图', 'Dynamically weights sidebar slots toward active (running/subagent/pending), unread & recent projects, and resets expanded projects to compact view on collapse'),
             p.sidebarProjectCapEnabled !== false, doc
           ),
           ...(p.sidebarProjectCapEnabled !== false

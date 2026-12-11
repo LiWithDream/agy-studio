@@ -844,3 +844,143 @@ test('PWA SW update banner renders persistent reload control & Android Back coor
     else delete globalThis.document;
   }
 });
+
+test('Concurrent partial Range requests succeed on same ticket without rejected requests burning rangeCount', async (t) => {
+  const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-rem-range-conc-')));
+  const remoteDir = path.join(tmpDir, 'remote');
+  const brainDir = path.join(tmpDir, 'brain');
+  fs.mkdirSync(brainDir, { recursive: true });
+  const bigFile = path.join(brainDir, 'stream.bin');
+  const totalBytes = 2 * 1024 * 1024;
+  const bigBuf = Buffer.allocUnsafe(totalBytes);
+  for (let i = 0; i < totalBytes; i += 1) bigBuf[i] = i & 0xff;
+  fs.writeFileSync(bigFile, bigBuf);
+
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const mockUds = {
+    onTap: () => () => {},
+    onConnect: () => () => {},
+    async request(method) {
+      if (method === 'bridge.health') return { ok: true, hostAttached: true, globalPreset: 2, capabilities: {} };
+      if (method === 'convo.list') return { ok: true, conversations: [] };
+      if (method === 'file.resolveDownload') {
+        return {
+          ok: true,
+          absPath: bigFile,
+          fileName: 'stream.bin',
+          mimeType: 'application/octet-stream',
+          bytes: totalBytes,
+          maxBytes: 4 * 1024 * 1024,
+        };
+      }
+      return { ok: true };
+    },
+  };
+
+  const gw = await serverMod.createGatewayServer({
+    remoteDir,
+    port: 0,
+    writePid: false,
+    enableCompanionSocket: false,
+    udsClient: mockUds,
+  });
+  t.after(() => gw.close());
+
+  const { kp, deviceId } = await pairDevice(gw, remoteDir, { role: 'steer', code: 'RANGE001' });
+  const { nonce } = await (await fetch(`http://127.0.0.1:${gw.port}/api/auth/challenge`)).json();
+  const ws = await rawWsUpgrade(gw.port, { Origin: `http://127.0.0.1:${gw.port}` });
+  t.after(() => ws.socket.destroy());
+  const reader = readServerFrames(ws.socket, ws.head);
+  const sig = await signHello(kp.privateKey, { nonce, deviceId });
+  ws.socket.write(makeMaskedClientFrame(1, Buffer.from(JSON.stringify({
+    type: 'hello', protocol: 'maga-remote/1', deviceId, nonce, signature: sig, lastSeq: 0, lastEpoch: '',
+  }))));
+  assert.equal(JSON.parse((await reader.nextFrame()).payload).type, 'welcome');
+
+  const rpc = async (reqId, method, params) => {
+    ws.socket.write(makeMaskedClientFrame(1, Buffer.from(JSON.stringify({ type: 'req', reqId, method, params }))));
+    while (true) {
+      const m = JSON.parse((await reader.nextFrame()).payload);
+      if (m.type === 'res' && m.reqId === reqId) return m;
+    }
+  };
+
+  const openPausedGet = (reqPath, headers = {}) =>
+    new Promise((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port: gw.port, path: reqPath, method: 'GET', headers }, (res) => {
+        res.pause();
+        const chunks = [];
+        const done = new Promise((resEnd, rejEnd) => {
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => resEnd(Buffer.concat(chunks)));
+          res.on('error', rejEnd);
+        });
+        resolve({ status: res.statusCode, headers: res.headers, resume: () => res.resume(), done });
+      });
+      req.on('error', reject);
+      req.end();
+    });
+
+  // 1. Two simultaneous partial Range GETs BOTH succeed; 70 rejected concurrent final-range GETs do NOT burn the 64-range budget
+  const dl1 = await rpc('dl-conc-1', 'file.downloadTicket', {
+    cascadeId: '11111111-1111-4111-8111-111111111111',
+    filePath: bigFile,
+  });
+  assert.equal(dl1.ok, true);
+  const dl1Path = dl1.result.url;
+  const dl1Url = `http://127.0.0.1:${gw.port}${dl1Path}`;
+
+  // Hold partial Range #1 (1.5MB) paused in flight so activeShared === 1 server-side
+  const firstPartial = await openPausedGet(dl1Path, { Range: 'bytes=0-1500000' });
+  assert.equal(firstPartial.status, 206);
+
+  // Simultaneous partial Range #2 on the SAME ticket must succeed (no 403)
+  const secondPartial = await fetch(dl1Url, { headers: { Range: 'bytes=16-79' } });
+  assert.equal(secondPartial.status, 206, 'simultaneous partial Range GET must succeed while another partial Range is in flight');
+  assert.deepEqual(Buffer.from(await secondPartial.arrayBuffer()), bigBuf.subarray(16, 80));
+
+  // Send 70 rejected non-partial Range requests while partial #1 is active -> all 403, ZERO rangeCount burned
+  const rejectedStatuses = await Promise.all(
+    Array.from({ length: 70 }, () =>
+      fetch(dl1Url, { headers: { Range: `bytes=${totalBytes - 64}-${totalBytes - 1}` } }).then((r) => r.status)
+    )
+  );
+  assert.ok(rejectedStatuses.every((s) => s === 403), 'exclusive final-range GETs must be rejected while partial Range is in flight');
+
+  // Resume & finish partial #1 cleanly
+  firstPartial.resume();
+  const firstBuf = await firstPartial.done;
+  assert.equal(firstBuf.length, 1500001);
+  assert.deepEqual(firstBuf.subarray(0, 64), bigBuf.subarray(0, 64));
+
+  // Ticket must STILL have budget remaining (if the 70 rejected requests had burned rangeCount, this would 403)
+  const thirdPartial = await fetch(dl1Url, { headers: { Range: 'bytes=80-143' } });
+  assert.equal(thirdPartial.status, 206, 'rejected Range requests must NOT burn the 64-request rangeCount budget');
+  assert.deepEqual(Buffer.from(await thirdPartial.arrayBuffer()), bigBuf.subarray(80, 144));
+
+  // Final range completes and consumes ticket
+  const finalRange = await fetch(dl1Url, { headers: { Range: `bytes=${totalBytes - 32}-${totalBytes - 1}` } });
+  assert.equal(finalRange.status, 206);
+  assert.deepEqual(Buffer.from(await finalRange.arrayBuffer()), bigBuf.subarray(totalBytes - 32));
+  assert.equal((await fetch(dl1Url)).status, 403, 'ticket must be consumed after final range completes');
+
+  // 2. Exclusive full non-range GET still blocks concurrent requests (single-use semantics preserved)
+  const dl2 = await rpc('dl-conc-2', 'file.downloadTicket', {
+    cascadeId: '11111111-1111-4111-8111-111111111111',
+    filePath: bigFile,
+  });
+  assert.equal(dl2.ok, true);
+  const fullPaused = await openPausedGet(dl2.result.url);
+  assert.equal(fullPaused.status, 200);
+
+  const concurrentWhileFull = await fetch(`http://127.0.0.1:${gw.port}${dl2.result.url}`, {
+    headers: { Range: 'bytes=0-31' },
+  });
+  assert.equal(concurrentWhileFull.status, 403, 'full non-range download must hold exclusive inFlight claim');
+
+  fullPaused.resume();
+  const fullBuf = await fullPaused.done;
+  assert.equal(fullBuf.length, totalBytes);
+  assert.equal((await fetch(`http://127.0.0.1:${gw.port}${dl2.result.url}`)).status, 403);
+});

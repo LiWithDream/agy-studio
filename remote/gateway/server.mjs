@@ -88,16 +88,26 @@ function createFileTicketStore(now = Date.now) {
       if (entry) map.delete(String(ticket).trim());
       return entry;
     },
-    claim(ticket, kind) {
+    claim(ticket, kind, { shared = false } = {}) {
       const entry = this.peek(ticket, kind);
       if (!entry || entry.inFlight) return null;
+      if (shared) {
+        entry.activeShared = (entry.activeShared || 0) + 1;
+        return entry;
+      }
+      if ((entry.activeShared || 0) > 0) return null;
       entry.inFlight = true;
       return entry;
     },
-    release(ticket) {
+    release(ticket, { shared = false } = {}) {
       const key = typeof ticket === 'string' ? ticket.trim() : '';
       const entry = key ? map.get(key) : null;
-      if (entry) entry.inFlight = false;
+      if (!entry) return;
+      if (shared) {
+        entry.activeShared = Math.max(0, (entry.activeShared || 0) - 1);
+      } else {
+        entry.inFlight = false;
+      }
     },
     clear() {
       map.clear();
@@ -709,19 +719,32 @@ export async function createGatewayServer(options = {}) {
           return;
         }
         const isPartialRange = Boolean(rangeReq && rangeReq.end < st.size - 1);
-        if (rangeReq) {
-          entry.rangeCount = (entry.rangeCount || 0) + 1;
-          if (entry.rangeCount > 64) {
-            fileTickets.consume(ticket, 'download');
-            sendJson(res, 403, { ok: false, error: 'invalid_or_expired_ticket' });
-            return;
-          }
-        }
-        const claimed = fileTickets.claim(ticket, 'download');
+        const claimed = fileTickets.claim(ticket, 'download', { shared: isPartialRange });
         if (!claimed) {
           sendJson(res, 403, { ok: false, error: 'invalid_or_expired_ticket' });
           return;
         }
+        if (rangeReq) {
+          if ((claimed.rangeCount || 0) >= 64) {
+            fileTickets.release(ticket, { shared: isPartialRange });
+            fileTickets.consume(ticket, 'download');
+            sendJson(res, 403, { ok: false, error: 'invalid_or_expired_ticket' });
+            return;
+          }
+          claimed.rangeCount = (claimed.rangeCount || 0) + 1;
+        }
+        let settled = false;
+        const releaseClaim = () => {
+          if (settled) return;
+          settled = true;
+          fileTickets.release(ticket, { shared: isPartialRange });
+        };
+        const consumeClaim = () => {
+          if (settled) return;
+          settled = true;
+          fileTickets.release(ticket, { shared: isPartialRange });
+          fileTickets.consume(ticket, 'download');
+        };
         const dlStream = rangeReq
           ? fs.createReadStream(realTarget, { start: rangeReq.start, end: rangeReq.end })
           : fs.createReadStream(realTarget);
@@ -749,29 +772,29 @@ export async function createGatewayServer(options = {}) {
           pipeline(dlStream, res, (err) => {
             if (err) {
               if (!res.headersSent) {
-                fileTickets.release(ticket);
+                releaseClaim();
                 sendJson(res, 500, { ok: false, error: 'file_read_error' });
                 return;
               }
               entry.retries = (entry.retries || 0) + 1;
               if (entry.retries <= 1) {
-                fileTickets.release(ticket);
+                releaseClaim();
               } else {
-                fileTickets.consume(ticket, 'download');
+                consumeClaim();
               }
               return;
             }
             if (isPartialRange) {
-              fileTickets.release(ticket);
+              releaseClaim();
             } else {
-              fileTickets.consume(ticket, 'download');
+              consumeClaim();
             }
           });
         };
         dlStream.once('open', startDownloadStream);
         dlStream.once('error', () => {
           if (!res.headersSent) {
-            fileTickets.release(ticket);
+            releaseClaim();
             sendJson(res, 500, { ok: false, error: 'file_read_error' });
           }
         });

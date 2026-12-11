@@ -14,6 +14,8 @@ import { dispatchRpc } from './rpc/dispatch.mjs';
 import { buildRuntimeScript, getActiveConfig, getBundleHash } from './prefs-bundle.mjs';
 
 const NON_HOST_SKIP_TTL_MS = 15000;
+const INJECT_BACKOFF_BASE_MS = 1000;
+const INJECT_BACKOFF_MAX_MS = 60000;
 
 export function isAllowedOrigin(rawUrl) {
   const s = String(rawUrl || '');
@@ -103,6 +105,8 @@ function resolveParentHostTheme(page) {
 
 export async function attachTarget(page, endpoint, opts = {}) {
   const readOnly = Boolean(opts && opts.readOnly);
+  const nowFn = typeof opts?.now === 'function' ? opts.now : Date.now;
+  const bundleHashFn = typeof opts?.getBundleHash === 'function' ? opts.getBundleHash : getBundleHash;
   const wsUrl = String(page.webSocketDebuggerUrl || '').replace(/^ws:\/\/localhost:/i, 'ws://127.0.0.1:');
   if (!wsUrl) return;
 
@@ -162,6 +166,9 @@ export async function attachTarget(page, endpoint, opts = {}) {
     defaultContextByFrame: new Map(),
     newDocScriptId: null,
     injectedBundleHash: '',
+    injectFailCount: 0,
+    injectFailBundleHash: '',
+    nextInjectRetryAt: 0,
     watchedCascadeId: '',
     lastMetricsSig: '',
     revokeHostAuth() {
@@ -171,6 +178,9 @@ export async function attachTarget(page, endpoint, opts = {}) {
       entry.rpcToken = '';
       entry.rpcSessionId = '';
       entry.injectedBundleHash = '';
+      entry.injectFailCount = 0;
+      entry.injectFailBundleHash = '';
+      entry.nextInjectRetryAt = 0;
       if (wasConfirmed && entry.type === 'page') {
         try {
           runtimeState.onHostTargetClosed?.(entry);
@@ -311,7 +321,12 @@ export async function attachTarget(page, endpoint, opts = {}) {
       issueRpcAuth && page.type === 'page' ? entry.rpcSessionId : ''
     );
     if (!scriptSource) return;
-    const targetBundleHash = getBundleHash();
+    const targetBundleHash = bundleHashFn();
+    if (entry.injectFailBundleHash && entry.injectFailBundleHash !== targetBundleHash) {
+      entry.injectFailCount = 0;
+      entry.injectFailBundleHash = '';
+      entry.nextInjectRetryAt = 0;
+    }
     const evalRes = await evalInHostContext(scriptSource, true).catch(() => null);
     const evalFailed = Boolean(
       !evalRes || evalRes.error || evalRes.exceptionDetails || evalRes.result?.exceptionDetails
@@ -320,8 +335,26 @@ export async function attachTarget(page, endpoint, opts = {}) {
       if (entry.injectedBundleHash === targetBundleHash) {
         entry.injectedBundleHash = '';
       }
+      entry.injectFailCount += 1;
+      entry.injectFailBundleHash = targetBundleHash;
+      const delayMs = Math.min(
+        INJECT_BACKOFF_MAX_MS,
+        INJECT_BACKOFF_BASE_MS * (2 ** Math.min(entry.injectFailCount - 1, 16))
+      );
+      entry.nextInjectRetryAt = nowFn() + delayMs;
+      if (entry.injectFailCount === 1) {
+        const detail =
+          evalRes?.result?.exceptionDetails?.text ||
+          evalRes?.exceptionDetails?.text ||
+          evalRes?.error?.message ||
+          'eval_failed';
+        console.warn(`[Anti-Claude Daemon] CDP injection failed for target ${page.id}: ${detail}`);
+      }
       return false;
     }
+    entry.injectFailCount = 0;
+    entry.injectFailBundleHash = '';
+    entry.nextInjectRetryAt = 0;
     entry.injectedBundleHash = targetBundleHash;
     const resolvedMode = evalRes?.result?.result?.value;
     if (page.type === 'page' && (resolvedMode === 'dark' || resolvedMode === 'light')) {
@@ -337,7 +370,16 @@ export async function attachTarget(page, endpoint, opts = {}) {
 
   entry.checkAndInject = async (force = false) => {
     if (!entry.hostConfirmed) return;
-    if (force || entry.injectedBundleHash !== getBundleHash()) {
+    const targetBundleHash = bundleHashFn();
+    if (entry.injectFailBundleHash && entry.injectFailBundleHash !== targetBundleHash) {
+      entry.injectFailCount = 0;
+      entry.injectFailBundleHash = '';
+      entry.nextInjectRetryAt = 0;
+    }
+    if (!force && entry.nextInjectRetryAt && nowFn() < entry.nextInjectRetryAt) {
+      return;
+    }
+    if (force || entry.injectedBundleHash !== targetBundleHash) {
       await entry.injectNow();
       return;
     }

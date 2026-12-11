@@ -1,4 +1,4 @@
-// @generated from core/shared@1a31043113977671acf93b2351cd5e82919ba1e0 DO NOT EDIT
+// @generated from core/shared@c18a909fed5f64733ff00ba397cf12576eb79e6e DO NOT EDIT
 // core/shared/auto-compact-core.mjs
 import os2 from "node:os";
 import path2 from "node:path";
@@ -268,7 +268,7 @@ function withTempCopyDb(dbPath, fn, DbCtor, timeout, tmpDir = os.tmpdir()) {
   let tmpDb = null;
   try {
     copyFileSync(dbPath, tmpBase);
-    for (const suffix of ["-wal", "-shm", "-journal"]) {
+    for (const suffix of ["-wal", "-journal"]) {
       if (existsSync(`${dbPath}${suffix}`)) {
         try {
           copyFileSync(`${dbPath}${suffix}`, `${tmpBase}${suffix}`);
@@ -276,7 +276,7 @@ function withTempCopyDb(dbPath, fn, DbCtor, timeout, tmpDir = os.tmpdir()) {
         }
       }
     }
-    tmpDb = new DbCtor(tmpBase, { readOnly: true, timeout });
+    tmpDb = new DbCtor(tmpBase, { readOnly: false, timeout });
     if (timeout > 0) {
       try {
         tmpDb.exec(`PRAGMA busy_timeout = ${timeout}`);
@@ -324,7 +324,7 @@ function withReadOnlyDb(dbPath, fn, {
   busyTimeoutMs,
   walTolerant = true,
   immutable = true,
-  tempCopyFallback = false,
+  tempCopyFallback = "unc",
   platform = process.platform,
   forceTempCopy = false,
   tmpDir = os.tmpdir(),

@@ -44,19 +44,23 @@ function encodeLengthDelimited(fieldNum, payloadBuf) {
   return Buffer.concat([encodeVarint((fieldNum << 3) | 2), encodeVarint(buf.length), buf]);
 }
 
-test('Fix 1: CDP injectNow refuses to lock injectedBundleHash on failed/exception eval and retries cleanly', async () => {
+test('Fix 1: CDP injectNow refuses to lock injectedBundleHash on failed eval and applies exponential backoff until expiry or bundle hash change', async () => {
   const daemon = await importRepo('core/daemon.mjs');
   const { runtimeState, targetThemeModes } = await importRepo('core/daemon/env.mjs');
   const { getBundleHash } = await importRepo('core/daemon/prefs-bundle.mjs');
 
   const realWS = globalThis.WebSocket;
+  const realWarn = console.warn;
   const prevInjected = runtimeState.onHostTargetInjected;
   daemon.rebuildBundleIfNeeded();
   daemon.attachedTargets.clear();
   daemon.skippedNonHostTargets.clear();
 
+  let fakeNow = 100_000;
+  let fakeBundleHash = getBundleHash() || 'bundle-hash-v1';
   let injectEvalAttempt = 0;
   let injectedCallbacks = 0;
+  let warnLogs = [];
   let mode = 'exception'; // 'exception' -> 'cdp_error' -> 'ok' -> 'exception'
 
   class FlakyInjectSocket extends EventTarget {
@@ -113,6 +117,9 @@ test('Fix 1: CDP injectNow refuses to lock injectedBundleHash on failed/exceptio
 
   try {
     globalThis.WebSocket = FlakyInjectSocket;
+    console.warn = (...args) => {
+      warnLogs.push(args.join(' '));
+    };
     runtimeState.onHostTargetInjected = () => {
       injectedCallbacks += 1;
     };
@@ -123,39 +130,83 @@ test('Fix 1: CDP injectNow refuses to lock injectedBundleHash on failed/exceptio
       url: 'https://127.0.0.1:60000/c/11111111-1111-1111-1111-111111111111',
       webSocketDebuggerUrl: 'ws://127.0.0.1:60000/devtools/page/flaky-cdp-target',
     };
-    await daemon.attachTarget(fakePage, { channel: 'test', portFile: '', fallbackPort: 0, conversationsDir: os.tmpdir() });
+    await daemon.attachTarget(
+      fakePage,
+      { channel: 'test', portFile: '', fallbackPort: 0, conversationsDir: os.tmpdir() },
+      { now: () => fakeNow, getBundleHash: () => fakeBundleHash }
+    );
     const entry = daemon.attachedTargets.get(fakePage.id);
     assert.ok(entry, 'target must attach');
     assert.equal(injectEvalAttempt, 1);
     assert.equal(entry.injectedBundleHash, '', 'exception eval must NOT lock injectedBundleHash');
+    assert.equal(entry.injectFailCount, 1);
+    assert.equal(entry.nextInjectRetryAt, fakeNow + 1000, 'first failure schedules 1000ms backoff');
+    assert.equal(warnLogs.length, 1, 'first failure of streak logs once');
     assert.equal(injectedCallbacks, 0, 'failed eval must NOT fire onHostTargetInjected');
 
-    // Retry on CDP protocol error -> still not locked
+    // Immediate non-forced retry during backoff window must be skipped (zero CPU spin)
+    fakeNow += 500;
+    await entry.checkAndInject(false);
+    assert.equal(injectEvalAttempt, 1, 'checkAndInject must skip immediate retry while inside backoff window');
+
+    // Retry once 1000ms backoff expires -> CDP protocol error doubles backoff to 2000ms without re-logging
+    fakeNow += 500;
     mode = 'cdp_error';
     await entry.checkAndInject(false);
-    assert.equal(injectEvalAttempt, 2, 'checkAndInject must retry when hash was not locked');
+    assert.equal(injectEvalAttempt, 2, 'checkAndInject must retry once backoff expires');
     assert.equal(entry.injectedBundleHash, '', 'CDP error must NOT lock injectedBundleHash');
+    assert.equal(entry.injectFailCount, 2);
+    assert.equal(entry.nextInjectRetryAt, fakeNow + 2000, 'second failure schedules 2000ms backoff');
+    assert.equal(warnLogs.length, 1, 'repeated failures in same streak must NOT spam logs');
     assert.equal(injectedCallbacks, 0);
 
-    // Retry succeeds -> locks hash, sets theme mode, fires callback
+    // Verify exponential progression caps at 60000ms
+    const expectedDelays = [4000, 8000, 16000, 32000, 60000, 60000];
+    for (const expectedDelay of expectedDelays) {
+      fakeNow = entry.nextInjectRetryAt - 1;
+      const beforeSkip = injectEvalAttempt;
+      await entry.checkAndInject(false);
+      assert.equal(injectEvalAttempt, beforeSkip, 'must skip 1ms before backoff expiry');
+      fakeNow = entry.nextInjectRetryAt;
+      await entry.checkAndInject(false);
+      assert.equal(injectEvalAttempt, beforeSkip + 1);
+      assert.equal(entry.nextInjectRetryAt, fakeNow + expectedDelay, `backoff delay must equal ${expectedDelay}ms`);
+    }
+    assert.equal(warnLogs.length, 1, 'persistent failure streak logs only once');
+
+    // Bundle hash change resets backoff immediately without waiting 60s, and healthy eval resets counters
+    fakeNow += 10;
+    fakeBundleHash = `${fakeBundleHash}-v2`;
     mode = 'ok';
     await entry.checkAndInject(false);
-    assert.equal(injectEvalAttempt, 3);
-    assert.equal(entry.injectedBundleHash, getBundleHash());
+    assert.equal(injectEvalAttempt, 9, 'bundle hash change must bypass active backoff and retry immediately');
+    assert.equal(entry.injectedBundleHash, fakeBundleHash);
+    assert.equal(entry.injectFailCount, 0, 'healthy eval must reset injectFailCount to 0');
+    assert.equal(entry.nextInjectRetryAt, 0, 'healthy eval must clear nextInjectRetryAt');
     assert.equal(targetThemeModes.get(fakePage.id), 'dark');
     assert.equal(injectedCallbacks, 1);
 
-    // Forced re-inject failure clears locked hash so next non-forced checkAndInject retries
+    // Forced re-inject failure clears locked hash & starts a fresh streak (logs once); recovers after backoff expiry
     mode = 'exception';
     await entry.checkAndInject(true);
-    assert.equal(injectEvalAttempt, 4);
+    assert.equal(injectEvalAttempt, 10);
     assert.equal(entry.injectedBundleHash, '', 'failed forced reinject must unlock hash for retry');
+    assert.equal(entry.injectFailCount, 1);
+    assert.equal(entry.nextInjectRetryAt, fakeNow + 1000);
+    assert.equal(warnLogs.length, 2, 'new failure streak after recovery logs once');
+
     mode = 'ok';
     await entry.checkAndInject(false);
-    assert.equal(injectEvalAttempt, 5);
-    assert.equal(entry.injectedBundleHash, getBundleHash());
+    assert.equal(injectEvalAttempt, 10, 'must still respect backoff after forced failure');
+    fakeNow += 1000;
+    await entry.checkAndInject(false);
+    assert.equal(injectEvalAttempt, 11);
+    assert.equal(entry.injectedBundleHash, fakeBundleHash);
+    assert.equal(entry.injectFailCount, 0);
+    assert.equal(entry.nextInjectRetryAt, 0);
     assert.equal(injectedCallbacks, 2);
   } finally {
+    console.warn = realWarn;
     runtimeState.onHostTargetInjected = prevInjected;
     for (const [, e] of daemon.attachedTargets.entries()) {
       try {

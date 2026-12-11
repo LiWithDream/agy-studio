@@ -70,7 +70,10 @@ export function createAppearanceRuntime({ studioPrefs, rpc = desktopRpc, doc: do
     if (!doc.getElementById(APPEARANCE_BG_SCRIM_ID)) {
       host.appendChild(h('div', { doc, id: APPEARANCE_BG_SCRIM_ID, className: APPEARANCE_BG_SCRIM_ID, 'aria-hidden': true }));
     }
-    if (doc.body.firstChild !== host) doc.body.insertBefore(host, doc.body.firstChild);
+    if (doc.body.firstChild !== host) {
+      if (typeof doc.body.prepend === 'function') doc.body.prepend(host);
+      else doc.body.insertBefore(host, doc.body.firstChild);
+    }
     return img;
   }
 

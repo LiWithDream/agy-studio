@@ -442,7 +442,16 @@ test('appearance runtime: Pure-DOM mount/update/race-guard/preview/upload/clear/
     const scrim = doc.getElementById(APPEARANCE_BG_SCRIM_ID);
     assert.ok(host && img && scrim, 'wallpaper host, img, and scrim must mount');
     assert.equal(doc.body.firstChild, host, '#agy-appearance-bg must be body.firstChild');
+    assert.equal(doc.body.firstElementChild, host, '#agy-appearance-bg must be body.firstElementChild');
+    assert.equal(host.nextElementSibling, doc.getElementById('root'), '#agy-appearance-bg must mount strictly before #root');
     assert.equal(host.getAttribute('data-maga-own'), '1');
+
+    // Regression: if host DOM re-appends #agy-appearance-bg after #root, apply() prepends it back before #root
+    doc.body.appendChild(host);
+    assert.notEqual(doc.body.firstElementChild, host);
+    rt.apply();
+    assert.equal(doc.body.firstElementChild, host, 'apply() must prepend #agy-appearance-bg back before #root');
+    assert.equal(host.nextElementSibling, doc.getElementById('root'));
     assert.equal(img.getAttribute('src'), wp2Url);
     assert.equal(rootEl.getAttribute('data-agy-wallpaper'), 'on');
     assert.equal(rootEl.getAttribute('data-agy-radius'), 'rounded');
@@ -552,10 +561,13 @@ test('appearance runtime: Pure-DOM mount/update/race-guard/preview/upload/clear/
   assert.ok(appearanceCss.includes('html[data-agy-wallpaper="on"] body[data-agy-theme].dark'));
   assert.ok(appearanceCss.includes('html[data-agy-wallpaper="on"]:not([data-ag-theme-mode="dark"]) body:not(.dark)'));
 
-  // Regression: narrow host stacking rule to #root/#app only (never broad body > div)
+  // Regression: narrow host stacking rule to #root/#app only (never broad body > div) with explicit z-index: 1 above bg (z-index: 0)
   assert.equal(appearanceCss.includes('body > div:not('), false, 'must not apply position:relative to arbitrary body > div portals');
-  assert.ok(appearanceCss.includes('html[data-agy-wallpaper="on"] body > #root'));
-  assert.ok(appearanceCss.includes('html[data-agy-wallpaper="on"] body > #app'));
+  assert.match(
+    appearanceCss,
+    /html\[data-agy-wallpaper="on"\]\s+body\s*>\s*#root,\s*\nhtml\[data-agy-wallpaper="on"\]\s+body\s*>\s*#app\s*\{[^}]*position\s*:\s*relative\s*;[^}]*z-index\s*:\s*1\s*;/,
+    'appearance.css must give body > #root and body > #app position: relative and explicit z-index: 1 above #agy-appearance-bg'
+  );
 
   // Regression: composer (#antigravity.agentSidePanelInputBox), Overview panel & Autonomy Pill selectors win cleanly
   assert.ok(appearanceCss.includes('html[data-agy-wallpaper="on"] :is(#antigravity\\.agentSidePanelInputBox'));

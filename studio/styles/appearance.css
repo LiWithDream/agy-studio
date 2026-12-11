@@ -57,10 +57,11 @@ html[data-agy-motion="off"] #agy-appearance-bg-scrim {
   transition: none;
 }
 
-/* Keep host app root painted above #agy-appearance-bg without creating a new stacking context or clobbering portals */
+/* Keep host app root painted strictly above #agy-appearance-bg (z-index: 0) while staying below body portals (z-50 / --agy-z-*) */
 html[data-agy-wallpaper="on"] body > #root,
 html[data-agy-wallpaper="on"] body > #app {
   position: relative;
+  z-index: 1;
 }
 
 /* --- 2. Adaptive Light / Dark Surface Tokens for Active Wallpaper --- */

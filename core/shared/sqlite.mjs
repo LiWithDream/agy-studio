@@ -43,14 +43,16 @@ function withTempCopyDb(dbPath, fn, DbCtor, timeout, tmpDir = os.tmpdir()) {
   let tmpDb = null;
   try {
     copyFileSync(dbPath, tmpBase);
-    for (const suffix of ['-wal', '-shm', '-journal']) {
+    // Copy only -wal and -journal; skip -shm so SQLite cleanly rebuilds it from -wal without stale index corruption
+    for (const suffix of ['-wal', '-journal']) {
       if (existsSync(`${dbPath}${suffix}`)) {
         try {
           copyFileSync(`${dbPath}${suffix}`, `${tmpBase}${suffix}`);
         } catch {}
       }
     }
-    tmpDb = new DbCtor(tmpBase, { readOnly: true, timeout });
+    // Open the isolated disposable copy read-write so hot -journal recovery and -shm rebuild succeed without touching the live DB
+    tmpDb = new DbCtor(tmpBase, { readOnly: false, timeout });
     if (timeout > 0) {
       try {
         tmpDb.exec(`PRAGMA busy_timeout = ${timeout}`);
@@ -95,7 +97,7 @@ export function inspectSqliteFiles(dbPath) {
 /**
  * Open a short-lived read-only DB for a synchronous callback.
  * Supports idle ?immutable=1 reads (leaving zero -wal/-shm sidecars), active-WAL fallback,
- * optional UNC/WSL/Windows non-ASCII or busy temp-copy fallback (`tempCopyFallback: 'unc' | true`
+ * UNC/WSL/Windows non-ASCII temp-copy fallback by default (`tempCopyFallback: 'unc' | true | false`
  * or `forceTempCopy: true`), injectable `platform`/`tmpDir`, and custom DB ctor.
  */
 export function withReadOnlyDb(
@@ -106,7 +108,7 @@ export function withReadOnlyDb(
     busyTimeoutMs,
     walTolerant = true,
     immutable = true,
-    tempCopyFallback = false,
+    tempCopyFallback = 'unc',
     platform = process.platform,
     forceTempCopy = false,
     tmpDir = os.tmpdir(),

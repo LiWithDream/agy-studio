@@ -1,4 +1,4 @@
-// @generated from core/shared@c0c8b7d2dd270d80429dddb2c4879a875ae0616d DO NOT EDIT
+// @generated from core/shared@4d26dc378b9a320bacf43f2b87253f0c5ae97eda DO NOT EDIT
 // core/shared/anchor-paths.mjs
 import fs3 from "node:fs";
 import os3 from "node:os";
@@ -362,7 +362,7 @@ function withTempCopyDb(dbPath, fn, DbCtor, timeout, tmpDir = os2.tmpdir()) {
   let tmpDb = null;
   try {
     copyFileSync(dbPath, tmpBase);
-    for (const suffix of ["-wal", "-shm", "-journal"]) {
+    for (const suffix of ["-wal", "-journal"]) {
       if (existsSync(`${dbPath}${suffix}`)) {
         try {
           copyFileSync(`${dbPath}${suffix}`, `${tmpBase}${suffix}`);
@@ -370,7 +370,7 @@ function withTempCopyDb(dbPath, fn, DbCtor, timeout, tmpDir = os2.tmpdir()) {
         }
       }
     }
-    tmpDb = new DbCtor(tmpBase, { readOnly: true, timeout });
+    tmpDb = new DbCtor(tmpBase, { readOnly: false, timeout });
     if (timeout > 0) {
       try {
         tmpDb.exec(`PRAGMA busy_timeout = ${timeout}`);
@@ -418,7 +418,7 @@ function withReadOnlyDb(dbPath, fn, {
   busyTimeoutMs,
   walTolerant = true,
   immutable = true,
-  tempCopyFallback = false,
+  tempCopyFallback = "unc",
   platform = process.platform,
   forceTempCopy = false,
   tmpDir = os2.tmpdir(),

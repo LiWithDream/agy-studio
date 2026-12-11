@@ -7,9 +7,20 @@ import {
   formatRunningBreakdownTooltip,
   formatRunningStatusTooltip,
   pickDominantRunningSubkind,
-  renderRunningGlyphHtml,
+  renderRunningGlyphEl,
 } from './sidebar-status.mjs';
 import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
+import { createDomKit } from '../../../studio/shared/dom-kit.mjs';
+import {
+  setChildren,
+  strokeSvg,
+  renderIcon,
+  iconPlus16,
+  iconChevronDown16,
+  iconRecentPin,
+  iconRecentMore,
+  iconPendingGlyph,
+} from '../core/dom-svg.mjs';
 
 const COLLAPSED_PROJS_KEY = 'agy_sbp_collapsed_v1';
 const COLLAPSED_SECS_KEY = 'agy_sbp_sec_collapsed_v1';
@@ -23,18 +34,12 @@ const VALID_SORT_MODES = new Set(['recent', 'fixed', 'name', 'usage']);
 const VALID_SORT_COOLDOWNS = new Set([0, 60, 300]);
 const USAGE_CACHE_TTL_MS = 25000;
 
-const SvgFolder =
-  '<svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4.4A1.2 1.2 0 0 1 3.2 3.2h3.1l1.2 1.3h5.3a1.2 1.2 0 0 1 1.2 1.2v6.1a1.2 1.2 0 0 1-1.2 1.2H3.2A1.2 1.2 0 0 1 2 11.8V4.4z"/></svg>';
-const SvgChev =
-  '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.2L8 9.8l3.5-3.6"/></svg>';
-const SvgCockpit =
-  '<svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1"/><rect x="9" y="9" width="4.5" height="4.5" rx="1"/></svg>';
-const SvgPlus =
-  '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>';
-const SvgSort =
-  '<svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.2 3.2v9.6M5.2 3.2L3.2 5.2M5.2 3.2l2 2M10.8 12.8V3.2M10.8 12.8l-2-2M10.8 12.8l2-2"/></svg>';
-const SvgRefresh =
-  '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 7.5A5 5 0 1 0 11.7 11.4"/><path d="M13.2 4.1v3.4H9.8"/></svg>';
+const svgFolder = (doc) => strokeSvg(13.5, ['M2 4.4A1.2 1.2 0 0 1 3.2 3.2h3.1l1.2 1.3h5.3a1.2 1.2 0 0 1 1.2 1.2v6.1a1.2 1.2 0 0 1-1.2 1.2H3.2A1.2 1.2 0 0 1 2 11.8V4.4z'], { 'stroke-width': '1.35' }, '0 0 16 16', doc);
+const svgChev = (doc) => iconChevronDown16(12, '1.6', {}, doc);
+const svgCockpit = (doc) => strokeSvg(12.5, [['rect', { x: 2.5, y: 2.5, width: 4.5, height: 4.5, rx: 1 }], ['rect', { x: 9, y: 2.5, width: 4.5, height: 4.5, rx: 1 }], ['rect', { x: 2.5, y: 9, width: 4.5, height: 4.5, rx: 1 }], ['rect', { x: 9, y: 9, width: 4.5, height: 4.5, rx: 1 }]], { 'stroke-width': '1.4' }, '0 0 16 16', doc);
+const svgPlus = (doc) => iconPlus16(13, '1.55', {}, doc);
+const svgSort = (doc) => strokeSvg(12.5, ['M5.2 3.2v9.6M5.2 3.2L3.2 5.2M5.2 3.2l2 2M10.8 12.8V3.2M10.8 12.8l-2-2M10.8 12.8l2-2'], { 'stroke-width': '1.45' }, '0 0 16 16', doc);
+const svgRefresh = (doc) => strokeSvg(12, ['M13 7.5A5 5 0 1 0 11.7 11.4', 'M13.2 4.1v3.4H9.8'], { 'stroke-width': '1.45' }, '0 0 16 16', doc);
 
 function isPriorityChat(chat, activeId) {
   if (!chat) return false;
@@ -241,7 +246,7 @@ function hasIndexKey(idxCol, id) {
 }
 
 export function createSidebarProjectsModule(rt) {
-  const { FEAT, L, docRoot, state: rtState, escapeHtml, frame, hooks } = rt;
+  const { FEAT, L, docRoot, state: rtState, frame, hooks } = rt;
 
   let lastSig = '';
   let lastActiveId = '';
@@ -479,31 +484,45 @@ export function createSidebarProjectsModule(rt) {
       ['name', L('按名称 (A–Z)', 'Name (A–Z)')],
       ['usage', L('按用量 (Token)', 'Token usage')],
     ];
-    const itemsHtml = modeOpts
-      .map(([val, lbl]) => {
-        const active = sortMode === val;
-        return `<button type="button" class="ag-sbp-sm-item" role="menuitemradio" aria-checked="${active ? 'true' : 'false'}" data-ag-sbp-sort-mode="${val}"><span>${escapeHtml(lbl)}</span><span class="ag-sbp-sm-check" aria-hidden="true">${active ? '✓' : ''}</span></button>`;
-      })
-      .join('');
-
-    const cdHtml =
+    const doc = menu.ownerDocument || document;
+    const { h: kh } = createDomKit(doc);
+    const itemEls = modeOpts.map(([val, lbl]) => {
+      const active = sortMode === val;
+      return kh(
+        'button',
+        { type: 'button', className: 'ag-sbp-sm-item', role: 'menuitemradio', 'aria-checked': active ? 'true' : 'false', 'data-ag-sbp-sort-mode': val },
+        kh('span', null, lbl),
+        kh('span', { className: 'ag-sbp-sm-check', 'aria-hidden': 'true' }, active ? '✓' : '')
+      );
+    });
+    const cdNodes =
       sortMode === 'recent'
-        ? `<div class="ag-sbp-sm-sep"></div>` +
-          `<div class="ag-sbp-sm-cd-wrap">` +
-          `<div class="ag-sbp-sm-cd-hdr"><span>${escapeHtml(L('重排冷却', 'Reorder cooldown'))}</span><button type="button" class="ag-sbp-sm-now" data-ag-sbp-menu-refresh="1">${escapeHtml(L('立即重排', 'Refresh'))}</button></div>` +
-          `<div class="ag-sbp-sm-cd-pills">${[
-            [60, '1m'],
-            [300, '5m'],
-            [0, L('仅手动', 'Manual')],
+        ? [
+            kh('div', { className: 'ag-sbp-sm-sep' }),
+            kh(
+              'div',
+              { className: 'ag-sbp-sm-cd-wrap' },
+              kh(
+                'div',
+                { className: 'ag-sbp-sm-cd-hdr' },
+                kh('span', null, L('重排冷却', 'Reorder cooldown')),
+                kh('button', { type: 'button', className: 'ag-sbp-sm-now', 'data-ag-sbp-menu-refresh': '1' }, L('立即重排', 'Refresh'))
+              ),
+              kh(
+                'div',
+                { className: 'ag-sbp-sm-cd-pills' },
+                [
+                  [60, '1m'],
+                  [300, '5m'],
+                  [0, L('仅手动', 'Manual')],
+                ].map(([val, lbl]) =>
+                  kh('button', { type: 'button', className: 'ag-sbp-sm-cd-pill', 'data-active': cooldownSec === val ? 'true' : 'false', 'data-ag-sbp-sort-cd': String(val) }, lbl)
+                )
+              )
+            ),
           ]
-            .map(
-              ([val, lbl]) =>
-                `<button type="button" class="ag-sbp-sm-cd-pill" data-active="${cooldownSec === val ? 'true' : 'false'}" data-ag-sbp-sort-cd="${val}">${escapeHtml(lbl)}</button>`
-            )
-            .join('')}</div></div>`
-        : '';
-
-    menu.innerHTML = `<div class="ag-sbp-sm-hdr">${escapeHtml(L('项目排序', 'Sort Projects'))}</div>${itemsHtml}${cdHtml}`;
+        : [];
+    setChildren(menu, kh('div', { className: 'ag-sbp-sm-hdr' }, L('项目排序', 'Sort Projects')), ...itemEls, ...cdNodes);
 
     const r = trigger.getBoundingClientRect ? trigger.getBoundingClientRect() : { left: 16, right: 180, bottom: 40 };
     const menuW = 196;
@@ -731,24 +750,21 @@ export function createSidebarProjectsModule(rt) {
     return { projects, standaloneChats };
   }
 
-  function renderSideHtml(item, nowSec) {
+  function renderSideNodes(item, nowSec, kh, doc) {
     const age = hooks.formatRelativeAge ? hooks.formatRelativeAge(item.updatedAt, nowSec) : '';
     if (item.status && item.status.kind === 'pending') {
-      const svg = hooks.pendingGlyphSvg ? hooks.pendingGlyphSvg(item.status.subkind) : '!';
-      return `<span class="ag-claude-folder-badge" data-kind="pending">${svg}</span>`;
+      return [kh('span', { className: 'ag-claude-folder-badge', 'data-kind': 'pending' }, iconPendingGlyph(item.status.subkind, doc))];
     }
     if (item.status && item.status.kind === 'running') {
-      return hooks.renderRunningGlyphHtml
-        ? hooks.renderRunningGlyphHtml(item.status.subkind)
-        : renderRunningGlyphHtml(item.status.subkind);
+      return [renderRunningGlyphEl(item.status.subkind, doc)];
     }
     if (item.status && item.status.kind === 'unread') {
-      return `<span class="ag-claude-unread-dot"></span>${age ? `<span>${escapeHtml(age)}</span>` : ''}`;
+      return [kh('span', { className: 'ag-claude-unread-dot' }), age && kh('span', null, age)];
     }
-    return age ? `<span>${escapeHtml(age)}</span>` : '';
+    return age ? [kh('span', null, age)] : [];
   }
 
-  function renderCollapsedProjBadgesHtml(chats) {
+  function renderCollapsedProjBadgeNodes(chats, kh, doc) {
     const counts = { pending: 0, running: 0, unread: 0, subkind: null };
     const runSubkinds = [];
     for (const c of chats) {
@@ -765,18 +781,16 @@ export function createSidebarProjectsModule(rt) {
     }
     const parts = [];
     if (counts.pending > 0) {
-      const svg = hooks.pendingGlyphSvg ? hooks.pendingGlyphSvg(counts.subkind) : '!';
-      parts.push(`<span class="ag-claude-folder-badge" data-kind="pending">${svg}<span>${counts.pending}</span></span>`);
+      parts.push(kh('span', { className: 'ag-claude-folder-badge', 'data-kind': 'pending' }, iconPendingGlyph(counts.subkind, doc), kh('span', null, String(counts.pending))));
     }
     if (counts.running > 0) {
       const domSub = (hooks.pickDominantRunningSubkind || pickDominantRunningSubkind)(runSubkinds);
-      const glyph = (hooks.renderRunningGlyphHtml || renderRunningGlyphHtml)(domSub);
-      parts.push(`<span class="ag-claude-folder-badge" data-kind="running" data-subkind="${escapeHtml(domSub)}">${glyph}<span>${counts.running}</span></span>`);
+      parts.push(kh('span', { className: 'ag-claude-folder-badge', 'data-kind': 'running', 'data-subkind': domSub }, renderRunningGlyphEl(domSub, doc), kh('span', null, String(counts.running))));
     }
     if (counts.unread > 0 && parts.length < 2) {
-      parts.push(`<span class="ag-claude-folder-badge" data-kind="unread"><span class="ag-claude-unread-dot"></span><span>${counts.unread}</span></span>`);
+      parts.push(kh('span', { className: 'ag-claude-folder-badge', 'data-kind': 'unread' }, kh('span', { className: 'ag-claude-unread-dot' }), kh('span', null, String(counts.unread))));
     }
-    return parts.slice(0, 2).join('');
+    return parts.slice(0, 2);
   }
 
   function buildCollapsedProjHeaderTitle(p) {
@@ -801,34 +815,43 @@ export function createSidebarProjectsModule(rt) {
     return parts.join('\n');
   }
 
-  function renderRowHtml(it, activeId, nowSec, indented) {
+  function renderRowEl(it, activeId, nowSec, indented, kh, doc) {
     const isAct = it.id === activeId;
     const isRenaming = Boolean(renamingId && renamingId === it.id);
     const wtBranch = hooks.getConversationBranchBadge?.(it.id) || '';
-    const sideHtml = renderSideHtml(it, nowSec);
+    const sideNodes = renderSideNodes(it, nowSec, kh, doc);
     const tipParts = [it.title];
     if (it.status && it.status.kind === 'running') {
       tipParts.push((hooks.formatRunningStatusTooltip || formatRunningStatusTooltip)(it.status, L));
     }
     if (it.project) tipParts.push(`${L('所属项目：', 'Project: ')}${it.project}`);
     if (wtBranch) tipParts.push(`Worktree: ${wtBranch}`);
-    const pinSvg = hooks.RECENT_PIN_SVG || '';
-    const moreSvg = hooks.RECENT_MORE_SVG || '⋯';
+    const pinIcon = renderIcon(typeof hooks.RECENT_PIN_SVG === 'function' ? hooks.RECENT_PIN_SVG : iconRecentPin, doc);
+    const moreIcon = renderIcon(typeof hooks.RECENT_MORE_SVG === 'function' ? hooks.RECENT_MORE_SVG : iconRecentMore, doc);
     const mainInner = isRenaming
-      ? `<input type="text" class="ag-sbp-rename-input" data-ag-sbp-rename-input="${escapeHtml(it.id)}" data-orig-title="${escapeHtml(it.title)}" value="${escapeHtml(it.title)}" />`
-      : `<div class="ag-sbp-title">${escapeHtml(it.title)}</div>`;
-    const tailHtml = isRenaming
-      ? ''
-      : `<div class="ag-sbp-side">${sideHtml}</div>` +
-        `<div class="ag-sbp-actions">` +
-        `<button type="button" class="ag-sbp-act-btn" data-ag-sbp-pin="${escapeHtml(it.id)}" title="${escapeHtml(L('置顶对话', 'Pin'))}" aria-label="${escapeHtml(L('置顶对话', 'Pin'))}">${pinSvg}</button>` +
-        `<button type="button" class="ag-sbp-act-btn" data-ag-sbp-menu="${escapeHtml(it.id)}" title="${escapeHtml(L('更多选项', 'More options'))}" aria-label="${escapeHtml(L('更多选项', 'More options'))}">${moreSvg}</button>` +
-        `</div>`;
-    return (
-      `<div class="ag-sbp-row${indented ? ' is-indented' : ''}" role="button" tabindex="0"${isRenaming ? '' : ' draggable="true"'}` +
-      ` data-ag-sbp-id="${escapeHtml(it.id)}" data-ag-sbp-title="${escapeHtml(it.title)}"` +
-      ` data-active="${isAct ? 'true' : 'false'}"${isRenaming ? ' data-renaming="true"' : ''} title="${escapeHtml(tipParts.join('\n'))}">` +
-      `<div class="ag-sbp-main">${mainInner}</div>${tailHtml}</div>`
+      ? kh('input', { type: 'text', className: 'ag-sbp-rename-input', 'data-ag-sbp-rename-input': it.id, 'data-orig-title': it.title, value: it.title })
+      : kh('div', { className: 'ag-sbp-title' }, it.title);
+    return kh(
+      'div',
+      {
+        className: indented ? 'ag-sbp-row is-indented' : 'ag-sbp-row',
+        role: 'button',
+        tabindex: '0',
+        ...(isRenaming ? { 'data-renaming': 'true' } : { draggable: 'true' }),
+        'data-ag-sbp-id': it.id,
+        'data-ag-sbp-title': it.title,
+        'data-active': isAct ? 'true' : 'false',
+        title: tipParts.join('\n'),
+      },
+      kh('div', { className: 'ag-sbp-main' }, mainInner),
+      !isRenaming && kh('div', { className: 'ag-sbp-side' }, sideNodes),
+      !isRenaming &&
+        kh(
+          'div',
+          { className: 'ag-sbp-actions' },
+          kh('button', { type: 'button', className: 'ag-sbp-act-btn', 'data-ag-sbp-pin': it.id, title: L('置顶对话', 'Pin'), 'aria-label': L('置顶对话', 'Pin') }, pinIcon),
+          kh('button', { type: 'button', className: 'ag-sbp-act-btn', 'data-ag-sbp-menu': it.id, title: L('更多选项', 'More options'), 'aria-label': L('更多选项', 'More options') }, moreIcon)
+        )
     );
   }
 
@@ -1203,57 +1226,64 @@ export function createSidebarProjectsModule(rt) {
     lastSig = sig;
     lastActiveId = activeId;
 
-    const projCountHint =
+    const doc = sec.ownerDocument || document;
+    const { h: kh } = createDomKit(doc);
+
+    const projCountHintEl =
       allocated.hiddenTotal > 0
-        ? `<span class="ag-sbp-budget-pill" title="${escapeHtml(
-            L(
-              `项目区上限：单项目 ${maxPerProject || '∞'} · 合计 ${maxTotal || '∞'}（当前展示 ${allocated.totalVisible}/${allocated.totalChats}）`,
-              `Sidebar cap: ${maxPerProject || '∞'}/project · ${maxTotal || '∞'} total (${allocated.totalVisible}/${allocated.totalChats} shown)`
+        ? kh(
+            'span',
+            {
+              className: 'ag-sbp-budget-pill',
+              title: L(
+                `项目区上限：单项目 ${maxPerProject || '∞'} · 合计 ${maxTotal || '∞'}（当前展示 ${allocated.totalVisible}/${allocated.totalChats}）`,
+                `Sidebar cap: ${maxPerProject || '∞'}/project · ${maxTotal || '∞'} total (${allocated.totalVisible}/${allocated.totalChats} shown)`
+              ),
+            },
+            `${allocated.totalVisible}/${allocated.totalChats}`
+          )
+        : null;
+
+    const projectsBodyEls = projSecCollapsed
+      ? []
+      : allocated.items.map((p) => {
+          const collapsedAttr = p.collapsed ? 'true' : 'false';
+          const badgeNodes = p.collapsed && FEAT.folderStatus ? renderCollapsedProjBadgeNodes(p.chats, kh, doc) : [];
+          const hdrTitle = buildCollapsedProjHeaderTitle(p);
+          const hdrEl = kh(
+            'div',
+            { className: 'ag-sbp-proj-hdr-wrap', 'data-collapsed': collapsedAttr },
+            kh(
+              'button',
+              { type: 'button', className: 'ag-sbp-proj-hdr', 'data-ag-sbp-proj-toggle': p.id, 'aria-expanded': p.collapsed ? 'false' : 'true', title: hdrTitle },
+              kh('span', { className: 'ag-sbp-proj-chev' }, svgChev(doc)),
+              kh('span', { className: 'ag-sbp-proj-ico' }, svgFolder(doc)),
+              kh('span', { className: 'ag-sbp-proj-name' }, p.name)
+            ),
+            badgeNodes.length > 0 && kh('div', { className: 'ag-sbp-proj-badges', 'aria-hidden': 'true' }, badgeNodes),
+            kh(
+              'div',
+              { className: 'ag-sbp-proj-actions' },
+              FEAT.projects &&
+                kh('button', { type: 'button', className: 'ag-sbp-act-btn', 'data-ag-sbp-proj-open': p.id, title: L('在项目页打开', 'Open in Projects'), 'aria-label': L('在项目页打开', 'Open in Projects') }, svgCockpit(doc)),
+              kh('button', { type: 'button', className: 'ag-sbp-act-btn', 'data-ag-sbp-proj-new': p.id, title: L('在项目中新建对话', 'New chat in project'), 'aria-label': L('在项目中新建对话', 'New chat in project') }, svgPlus(doc))
             )
-          )}">${allocated.totalVisible}/${allocated.totalChats}</span>`
-        : '';
-
-    const projectsBodyHtml = projSecCollapsed
-      ? ''
-      : allocated.items
-          .map((p) => {
-            const collapsedAttr = p.collapsed ? 'true' : 'false';
-            const badgesHtml = p.collapsed && FEAT.folderStatus ? renderCollapsedProjBadgesHtml(p.chats) : '';
-            const cockpitBtnHtml = FEAT.projects
-              ? `<button type="button" class="ag-sbp-act-btn" data-ag-sbp-proj-open="${escapeHtml(p.id)}" title="${escapeHtml(L('在项目页打开', 'Open in Projects'))}" aria-label="${escapeHtml(L('在项目页打开', 'Open in Projects'))}">${SvgCockpit}</button>`
-              : '';
-            const hdrTitle = buildCollapsedProjHeaderTitle(p);
-            const hdrHtml =
-              `<div class="ag-sbp-proj-hdr-wrap" data-collapsed="${collapsedAttr}">` +
-              `<button type="button" class="ag-sbp-proj-hdr" data-ag-sbp-proj-toggle="${escapeHtml(p.id)}" aria-expanded="${p.collapsed ? 'false' : 'true'}" title="${escapeHtml(hdrTitle)}">` +
-              `<span class="ag-sbp-proj-chev">${SvgChev}</span>` +
-              `<span class="ag-sbp-proj-ico">${SvgFolder}</span>` +
-              `<span class="ag-sbp-proj-name">${escapeHtml(p.name)}</span>` +
-              `</button>` +
-              `${badgesHtml ? `<div class="ag-sbp-proj-badges" aria-hidden="true">${badgesHtml}</div>` : ''}` +
-              `<div class="ag-sbp-proj-actions">` +
-              `${cockpitBtnHtml}` +
-              `<button type="button" class="ag-sbp-act-btn" data-ag-sbp-proj-new="${escapeHtml(p.id)}" title="${escapeHtml(L('在项目中新建对话', 'New chat in project'))}" aria-label="${escapeHtml(L('在项目中新建对话', 'New chat in project'))}">${SvgPlus}</button>` +
-              `</div></div>`;
-
-            let childrenHtml = '';
-            if (!p.collapsed) {
-              const rows = p.visibleChats.map((c) => renderRowHtml(c, activeId, nowSec, true)).join('');
-              let footerToggle = '';
-              if (p.hiddenCount > 0) {
-                footerToggle = `<button type="button" class="ag-sbp-more-btn is-indented" data-ag-sbp-more-proj="${escapeHtml(p.id)}">${escapeHtml(
-                  FEAT.i18n ? `展开余下 ${p.hiddenCount} 条` : `Show ${p.hiddenCount} more`
-                )}</button>`;
-              } else if (p.expandedOverride && p.chats.length > (maxPerProject || DEFAULT_MAX_PER_PROJECT)) {
-                footerToggle = `<button type="button" class="ag-sbp-more-btn is-indented" data-ag-sbp-less-proj="${escapeHtml(p.id)}">${escapeHtml(
-                  L('收起至精简视图', 'Show less')
-                )}</button>`;
-              }
-              childrenHtml = rows || footerToggle ? `<div class="ag-sbp-proj-rows">${rows}${footerToggle}</div>` : '';
+          );
+          let childrenEl = null;
+          if (!p.collapsed) {
+            const rows = p.visibleChats.map((c) => renderRowEl(c, activeId, nowSec, true, kh, doc));
+            let footerToggle = null;
+            if (p.hiddenCount > 0) {
+              footerToggle = kh('button', { type: 'button', className: 'ag-sbp-more-btn is-indented', 'data-ag-sbp-more-proj': p.id }, FEAT.i18n ? `展开余下 ${p.hiddenCount} 条` : `Show ${p.hiddenCount} more`);
+            } else if (p.expandedOverride && p.chats.length > (maxPerProject || DEFAULT_MAX_PER_PROJECT)) {
+              footerToggle = kh('button', { type: 'button', className: 'ag-sbp-more-btn is-indented', 'data-ag-sbp-less-proj': p.id }, L('收起至精简视图', 'Show less'));
             }
-            return `<div class="ag-sbp-proj-block" data-proj-id="${escapeHtml(p.id)}">${hdrHtml}${childrenHtml}</div>`;
-          })
-          .join('');
+            if (rows.length > 0 || footerToggle) {
+              childrenEl = kh('div', { className: 'ag-sbp-proj-rows' }, rows, footerToggle);
+            }
+          }
+          return kh('div', { className: 'ag-sbp-proj-block', 'data-proj-id': p.id }, hdrEl, childrenEl);
+        });
 
     const sortModeLabel =
       sortMode === 'fixed'
@@ -1269,48 +1299,65 @@ export function createSidebarProjectsModule(rt) {
         : orderRes.hasPendingDrift
           ? L('有新的活跃项目 · 点击立即重排', 'Recent activity changed · Click to reorder now')
           : L('手动刷新项目排序', 'Refresh project order');
-    const refreshBtnHtml =
-      sortMode === 'recent' || sortMode === 'usage'
-        ? `<button type="button" class="ag-sbp-sec-tool ag-sbp-refresh-btn" data-ag-sbp-sort-refresh="1" data-stale="${orderRes.hasPendingDrift ? '1' : '0'}" title="${escapeHtml(refreshTip)}" aria-label="${escapeHtml(refreshTip)}">${SvgRefresh}</button>`
-        : '';
-    const sortBtnHtml = `<button type="button" class="ag-sbp-sec-tool ag-sbp-sort-btn" data-ag-sbp-sort-toggle="1" data-sort-mode="${escapeHtml(sortMode)}" aria-haspopup="menu" aria-expanded="${sortMenuOpen ? 'true' : 'false'}" title="${escapeHtml(L(`排序方式：${sortModeLabel}`, `Sort: ${sortModeLabel}`))}" aria-label="${escapeHtml(L('切换项目排序方式', 'Sort projects'))}">${SvgSort}</button>`;
 
-    const projectsSecHtml = allocated.items.length
-      ? `<div class="ag-sbp-section" data-section="projects" data-collapsed="${projSecCollapsed ? '1' : '0'}">` +
-        `<div class="ag-sbp-sec-hdr-bar">` +
-        `<button type="button" class="ag-sbp-sec-hdr" data-ag-sbp-sec-toggle="projects" aria-expanded="${!projSecCollapsed}">` +
-        `<span>${escapeHtml(L('项目', 'Projects'))}</span>${projCountHint}<span class="ag-sbp-sec-chev">${SvgChev}</span>` +
-        `</button>` +
-        `<div class="ag-sbp-sec-tools">${refreshBtnHtml}${sortBtnHtml}` +
-        `<button type="button" class="ag-sbp-sec-add" data-ag-sbp-new-proj="1" title="${escapeHtml(L('新建项目', 'New project'))}" aria-label="${escapeHtml(L('新建项目', 'New project'))}">${SvgPlus}</button>` +
-        `</div></div>` +
-        `<div class="ag-sbp-proj-list">${projectsBodyHtml}</div></div>`
-      : '';
+    const projectsSecEl = allocated.items.length
+      ? kh(
+          'div',
+          { className: 'ag-sbp-section', 'data-section': 'projects', 'data-collapsed': projSecCollapsed ? '1' : '0' },
+          kh(
+            'div',
+            { className: 'ag-sbp-sec-hdr-bar' },
+            kh(
+              'button',
+              { type: 'button', className: 'ag-sbp-sec-hdr', 'data-ag-sbp-sec-toggle': 'projects', 'aria-expanded': !projSecCollapsed },
+              kh('span', null, L('项目', 'Projects')),
+              projCountHintEl,
+              kh('span', { className: 'ag-sbp-sec-chev' }, svgChev(doc))
+            ),
+            kh(
+              'div',
+              { className: 'ag-sbp-sec-tools' },
+              (sortMode === 'recent' || sortMode === 'usage') &&
+                kh('button', { type: 'button', className: 'ag-sbp-sec-tool ag-sbp-refresh-btn', 'data-ag-sbp-sort-refresh': '1', 'data-stale': orderRes.hasPendingDrift ? '1' : '0', title: refreshTip, 'aria-label': refreshTip }, svgRefresh(doc)),
+              kh('button', { type: 'button', className: 'ag-sbp-sec-tool ag-sbp-sort-btn', 'data-ag-sbp-sort-toggle': '1', 'data-sort-mode': sortMode, 'aria-haspopup': 'menu', 'aria-expanded': sortMenuOpen ? 'true' : 'false', title: L(`排序方式：${sortModeLabel}`, `Sort: ${sortModeLabel}`), 'aria-label': L('切换项目排序方式', 'Sort projects') }, svgSort(doc)),
+              kh('button', { type: 'button', className: 'ag-sbp-sec-add', 'data-ag-sbp-new-proj': '1', title: L('新建项目', 'New project'), 'aria-label': L('新建项目', 'New project') }, svgPlus(doc))
+            )
+          ),
+          kh('div', { className: 'ag-sbp-proj-list' }, projectsBodyEls)
+        )
+      : null;
 
-    const standaloneMoreHtml =
+    const standaloneMoreEl =
       !convSecCollapsed && standaloneChats.length > standaloneShown.length
-        ? `<button type="button" class="ag-sbp-more-btn" data-ag-sbp-more-chats="1">${escapeHtml(
+        ? kh(
+            'button',
+            { type: 'button', className: 'ag-sbp-more-btn', 'data-ag-sbp-more-chats': '1' },
             FEAT.i18n
               ? `显示更多（还有 ${standaloneChats.length - standaloneShown.length} 条）`
               : `Show more (${standaloneChats.length - standaloneShown.length} left)`
-          )}</button>`
-        : '';
+          )
+        : null;
 
-    const standaloneSecHtml = standaloneChats.length
-      ? `<div class="ag-sbp-section" data-section="conversations" data-collapsed="${convSecCollapsed ? '1' : '0'}">` +
-        `<div class="ag-sbp-sec-hdr-bar">` +
-        `<button type="button" class="ag-sbp-sec-hdr" data-ag-sbp-sec-toggle="conversations" aria-expanded="${!convSecCollapsed}">` +
-        `<span>${escapeHtml(L('对话', 'Conversations'))}</span><span class="ag-sbp-sec-chev">${SvgChev}</span>` +
-        `</button>` +
-        `<button type="button" class="ag-sbp-sec-add" data-ag-sbp-new-chat="1" title="${escapeHtml(L('新建对话', 'New conversation'))}" aria-label="${escapeHtml(L('新建对话', 'New conversation'))}">${SvgPlus}</button>` +
-        `</div>` +
-        (convSecCollapsed
-          ? ''
-          : `<div class="ag-sbp-conv-list">${standaloneShown.map((c) => renderRowHtml(c, activeId, nowSec, false)).join('')}${standaloneMoreHtml}</div>`) +
-        `</div>`
-      : '';
+    const standaloneSecEl = standaloneChats.length
+      ? kh(
+          'div',
+          { className: 'ag-sbp-section', 'data-section': 'conversations', 'data-collapsed': convSecCollapsed ? '1' : '0' },
+          kh(
+            'div',
+            { className: 'ag-sbp-sec-hdr-bar' },
+            kh(
+              'button',
+              { type: 'button', className: 'ag-sbp-sec-hdr', 'data-ag-sbp-sec-toggle': 'conversations', 'aria-expanded': !convSecCollapsed },
+              kh('span', null, L('对话', 'Conversations')),
+              kh('span', { className: 'ag-sbp-sec-chev' }, svgChev(doc))
+            ),
+            kh('button', { type: 'button', className: 'ag-sbp-sec-add', 'data-ag-sbp-new-chat': '1', title: L('新建对话', 'New conversation'), 'aria-label': L('新建对话', 'New conversation') }, svgPlus(doc))
+          ),
+          !convSecCollapsed && kh('div', { className: 'ag-sbp-conv-list' }, standaloneShown.map((c) => renderRowEl(c, activeId, nowSec, false, kh, doc)), standaloneMoreEl)
+        )
+      : null;
 
-    sec.innerHTML = `${projectsSecHtml}${standaloneSecHtml}`;
+    setChildren(sec, projectsSecEl, standaloneSecEl);
     if (sortMenuOpen) renderSortMenu();
     return true;
   }

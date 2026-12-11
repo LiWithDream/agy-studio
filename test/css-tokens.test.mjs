@@ -137,7 +137,7 @@ test('Zero literal z-index > 5, valid token refs, fallback safety in standalone 
 
   // Verify exact relative stacking order across all 17 z-index > 5 layers matches baseline:
   // folder-menu (20) < crumb-menu (30) < projects-view (42) < model-menu (60) < mention-popover (65)
-  // < settings-drawer (950) < drag-ghost (9500) < quota-popover (9999) < autonomy-menu (99992) < wt-menu (99999)
+  // < settings-drawer == drag-ghost (9500) < quota-popover (9999) < autonomy-menu (99992) < wt-menu (99999)
   // < conv-project-menu (2147482600) < sbp-sort-menu (2147482900)
   // < project-modal == row/action-menu (2147483640) < subagent-menu (2147483646) < usage-tooltip == live-metrics-tooltip (2147483647)
   assert.equal(resolvedByFileSelector.length, 17, `Expected 17 tokenized z-index > 5 rules, got ${resolvedByFileSelector.length}`);
@@ -151,7 +151,7 @@ test('Zero literal z-index > 5, valid token refs, fallback safety in standalone 
   const vProjView = findVal('projects-grid-modal.css', 42);
   const vModelMenu = findVal('projects-detail-composer.css', 60);
   const vMention = findVal('projects-pickers-tasks.css', 65);
-  const vDrawer = findVal('studio-settings.css', 950);
+  const vDrawer = findVal('studio-settings.css', 9500);
   const vGhost = findVal('user/custom.css', 9500);
   const vQuota = findVal('composer-bar-undo.css', 9999);
   const vAutoMenu = findVal('autonomy-pill.css', 99992);
@@ -170,7 +170,7 @@ test('Zero literal z-index > 5, valid token refs, fallback safety in standalone 
       vProjView < vModelMenu &&
       vModelMenu < vMention &&
       vMention < vDrawer &&
-      vDrawer < vGhost &&
+      vDrawer === vGhost &&
       vGhost < vQuota &&
       vQuota < vAutoMenu &&
       vAutoMenu < vWtMenu &&

@@ -3,13 +3,13 @@
  * Extracted verbatim from projects/index.mjs to keep modules well under the 2,000-line ceiling.
  */
 import { desktopRpc } from '../../../../studio/shared/rpc-client.mjs';
+import { h, setChildren, renderIcon } from '../../core/dom-svg.mjs';
 
 export function createProjectDetailView(projectCtx, deps = {}) {
   const {
     FEAT,
     L,
     later,
-    escapeHtml,
     pState,
     ICONS = {},
     modelApi = {},
@@ -60,17 +60,17 @@ export function createProjectDetailView(projectCtx, deps = {}) {
     fetchProjectWorkspaceStatus,
     bindProjectWorkspaceEvents,
     formatInstructionsPreview,
-    buildTopbarHtml,
-    buildProjectHeroHtml,
-    buildWorkspacePulseSectionHtml,
-    buildCockpitGovernanceCardHtml,
+    buildTopbar,
+    buildProjectHero,
+    buildWorkspacePulseSection,
+    buildCockpitGovernanceCard,
     bindCockpitGovernanceEvents,
-    buildQuickActionsStripHtml,
-    buildRecentsHeaderHtml,
-    buildDetailChatsHtml,
-    buildDetailFilesHtml,
-    buildDetailScheduledHtml,
-    buildFolderMenuHtml,
+    buildQuickActionsStrip,
+    buildRecentsHeader,
+    buildDetailChats,
+    buildDetailFiles,
+    buildDetailScheduled,
+    buildFolderMenu,
     suggestionsUi,
     renderProjectsView,
     enterProjectWorkspace,
@@ -113,8 +113,9 @@ export function createProjectDetailView(projectCtx, deps = {}) {
 
     const modelParts = formatProjectComposerModelParts(buildReduxModelSelectorApi() || discoverModelSelectorApi());
 
+    const doc = el.ownerDocument || document;
     const chatQueryRaw = pState.projectChatSearchQuery || '';
-    const chatsHtml = buildDetailChatsHtml({
+    const chatsNodes = buildDetailChats({
       project,
       hasLocalDir,
       wsStatus,
@@ -126,17 +127,14 @@ export function createProjectDetailView(projectCtx, deps = {}) {
 
     const agentsFilePath = hasLocalDir ? `${String(project.dirPath).replace(/[\\/]+$/, '')}/AGENTS.md` : '';
     const instPreview = instructions ? formatInstructionsPreview(instructions) : null;
-    const instBodyHtml = instPreview
-      ? instPreview.html
-      : `<div class="ag-pd-card-muted">${L(
-          '编写项目指令，保存后直接生成或更新项目根目录下的 AGENTS.md',
-          'Write project instructions — saved directly to root AGENTS.md'
-        )}</div>`;
+    const instBodyNode = instPreview?.node
+      ? instPreview.node
+      : h('div', { doc, className: 'ag-pd-card-muted' }, L('编写项目指令，保存后直接生成或更新项目根目录下的 AGENTS.md', 'Write project instructions — saved directly to root AGENTS.md'));
 
-    const filesBodyHtml = buildDetailFilesHtml({ files });
+    const filesBodyNode = buildDetailFiles({ files });
     const scheduledTasks = ctx && Array.isArray(ctx.scheduledTasks) ? ctx.scheduledTasks : [];
-    const scheduledBodyHtml = buildDetailScheduledHtml({ scheduledTasks });
-    const folderMenuHtml = buildFolderMenuHtml({ allFolders, activeFolder });
+    const scheduledBodyNodes = buildDetailScheduled({ scheduledTasks });
+    const folderMenuNode = buildFolderMenu({ allFolders, activeFolder });
 
     const prevFmSearch = el.querySelector('#ag-pd-fm-search-input');
     const hadFmFocus = prevFmSearch && document.activeElement === prevFmSearch;
@@ -157,17 +155,17 @@ export function createProjectDetailView(projectCtx, deps = {}) {
     const savedDraft = pState.projectComposerDrafts.get(project.id) || '';
     el.setAttribute('data-ag-pd-proj-id', project.id);
 
-    const topbarHtml = buildTopbarHtml({ project, allProjects });
-    const heroHtml = buildProjectHeroHtml({
+    const topbarNode = buildTopbar({ project, allProjects });
+    const heroNode = buildProjectHero({
       project,
       wsStatus,
       hasLocalDir,
       shortPath: hasLocalDir ? formatShortHomePath(project.dirPath) : '',
     });
-    const governanceCardHtml = buildCockpitGovernanceCardHtml
-      ? buildCockpitGovernanceCardHtml({ project, wsStatus, hasLocalDir })
-      : '';
-    const repoSectionHtml = buildWorkspacePulseSectionHtml({
+    const governanceCardNode = buildCockpitGovernanceCard
+      ? buildCockpitGovernanceCard({ project, wsStatus, hasLocalDir })
+      : null;
+    const repoSectionNode = buildWorkspacePulseSection({
       project,
       hasLocalDir,
       wsStatus,
@@ -176,7 +174,7 @@ export function createProjectDetailView(projectCtx, deps = {}) {
     const aiSuggestionsState = hasLocalDir ? (pState.projectSuggestionsMap[project.dirPath] || null) : null;
     const isLoadingAi = Boolean(hasLocalDir && pState.projectSuggestionsBusyDirs.has(project.dirPath));
     const isLoadingLearn = Boolean(pState.projectLearnBusyIds?.has(project.id));
-    const quickStripHtml = buildQuickActionsStripHtml({
+    const quickStripNode = buildQuickActionsStrip({
       project,
       hasLocalDir,
       wsStatus,
@@ -187,129 +185,156 @@ export function createProjectDetailView(projectCtx, deps = {}) {
     });
     const pdChatIds = (Array.isArray(project.chats) ? project.chats : []).map((c) => c && c.id).filter(Boolean);
 
-    el.innerHTML = `
-      ${topbarHtml}
-      <div class="ag-pd-shell">
-        <div class="ag-pd-columns">
-          <div class="ag-pd-left">
-            ${heroHtml}
-            <div class="ag-pd-composer-anchor">
-              <div class="ag-pd-composer-wrap">
-                <div class="ag-pd-composer-box" data-ag-pd-composer-box="true">
-                  <div id="ag-pd-media-strip" class="ag-pd-media-strip" style="display:none"></div>
-                  <div id="ag-pd-mention-pills" class="ag-pd-mention-pills" style="display:none"></div>
-                  <textarea id="ag-pd-composer-input" class="ag-pd-composer-input" rows="2" placeholder="${escapeHtml(
-                    L('想在这个项目里处理什么？（输入 @ 引用，支持直接粘贴图片）', 'What would you like to work on? (Type @ to mention, paste images directly)')
-                  )}">${escapeHtml(savedDraft)}</textarea>
-                  <div class="ag-pd-composer-foot">
-                    ${
-                      hasLocalDir
-                        ? `<button type="button" class="ag-pd-composer-add" data-ag-pd-composer-add="true" title="${escapeHtml(L('添加参考文件到本项目', 'Add context files to project'))}" aria-label="${escapeHtml(L('添加参考文件', 'Add files'))}">${SVG_PROJ_PLUS}</button>`
-                        : '<span></span>'
-                    }
-                    <div class="ag-pd-composer-right">
-                      <button type="button" id="ag-pd-model-btn" class="ag-pd-model-btn" data-ag-pd-model-trigger="true" aria-haspopup="menu" aria-expanded="false">
-                        <span class="ag-pd-model-name">${escapeHtml(modelParts.name)}</span>
-                        <span class="ag-pd-model-effort"${modelParts.effort ? '' : ' style="display:none"'}>${escapeHtml(modelParts.effort)}</span>
-                        <span class="ag-pd-model-chev">${SVG_PROJ_CHEVRON}</span>
-                      </button>
-                      <button type="button" class="ag-pd-send-btn" data-ag-pd-send="true" aria-label="${escapeHtml(L('发送', 'Send'))}" disabled>${SVG_PROJ_SEND_ARROW}</button>
-                    </div>
-                  </div>
-                </div>
-                ${
-                  hasLocalDir
-                    ? `<div class="ag-pd-folder-bar">
-                        <button type="button" class="ag-pd-folder-trigger" data-ag-pd-folder-toggle="true" data-open="${pState.projectFolderDropdownOpen ? 'true' : 'false'}" title="${escapeHtml(activeFolder.absPath)}">
-                          <span class="ag-pd-folder-strip-icon">${SVG_CLAUDE_PROJECTS_ICON}</span>
-                          <span class="ag-pd-folder-strip-path">${escapeHtml(folderTriggerLabel)}</span>
-                          <span class="ag-pd-folder-chevron">${SVG_PROJ_CHEVRON}</span>
-                        </button>
-                      </div>`
-                    : `<div class="ag-pd-folder-bar">
-                        <span class="ag-pd-virtual-note">${SVG_CLAUDE_PROJECTS_ICON}<span>${
-                          project.isCliProject
-                            ? L('终端 CLI 会话分组（未绑定本地文件夹）', 'CLI session container (no local folder)')
-                            : L('未绑定本地文件夹', 'No local folder linked')
-                        }</span></span>
-                      </div>`
-                }
-              </div>
-              ${hasLocalDir ? folderMenuHtml : ''}
-              <div id="ag-pd-mention-popover" class="ag-pd-mention-popover" role="listbox" data-open="false"></div>
-            </div>
-
-            ${quickStripHtml}
-
-            <div class="ag-pd-recents">
-              ${buildRecentsHeaderHtml({ totalCount: project.chats.length, query: chatQueryRaw })}
-              <div class="ag-pd-chat-list">${chatsHtml}</div>
-            </div>
-          </div>
-
-          <aside class="ag-pd-right">
-            <div class="ag-pd-sidecard">
-              <div class="ag-pd-section"${hasLocalDir ? ' data-ag-pd-inst-sec="true"' : ''}>
-                <div class="ag-pd-sec-hdr">
-                  <span class="ag-pd-sec-title">${L('项目指令', 'Instructions')} <span class="ag-pd-sec-file-tag"${agentsFilePath ? ` title="${escapeHtml(agentsFilePath)}"` : ''}>AGENTS.md</span>${
-                    instPreview ? `<span class="ag-pd-sec-file-tag">${instPreview.lineCount} ${L('行', 'L')}</span>` : ''
-                  }</span>
-                  ${
+    setChildren(
+      el,
+      topbarNode,
+      h(
+        'div',
+        { doc, className: 'ag-pd-shell' },
+        h(
+          'div',
+          { doc, className: 'ag-pd-columns' },
+          h(
+            'div',
+            { doc, className: 'ag-pd-left' },
+            heroNode,
+            h(
+              'div',
+              { doc, className: 'ag-pd-composer-anchor' },
+              h(
+                'div',
+                { doc, className: 'ag-pd-composer-wrap' },
+                h(
+                  'div',
+                  { doc, className: 'ag-pd-composer-box', 'data-ag-pd-composer-box': 'true' },
+                  h('div', { doc, id: 'ag-pd-media-strip', className: 'ag-pd-media-strip', style: { display: 'none' } }),
+                  h('div', { doc, id: 'ag-pd-mention-pills', className: 'ag-pd-mention-pills', style: { display: 'none' } }),
+                  h(
+                    'textarea',
+                    {
+                      doc,
+                      id: 'ag-pd-composer-input',
+                      className: 'ag-pd-composer-input',
+                      rows: '2',
+                      value: savedDraft,
+                      placeholder: L('想在这个项目里处理什么？（输入 @ 引用，支持直接粘贴图片）', 'What would you like to work on? (Type @ to mention, paste images directly)'),
+                    },
+                    savedDraft
+                  ),
+                  h(
+                    'div',
+                    { doc, className: 'ag-pd-composer-foot' },
                     hasLocalDir
-                      ? `<button type="button" class="ag-pd-sec-btn" data-ag-pd-edit-inst="true" aria-label="${escapeHtml(L('编辑 AGENTS.md', 'Edit AGENTS.md'))}">${
-                          instructions ? SVG_PROJ_EDIT : SVG_PROJ_PLUS
-                        }</button>`
-                      : ''
-                  }
-                </div>
-                ${
-                  hasLocalDir
-                    ? instBodyHtml
-                    : `<div class="ag-pd-card-muted">${L('该分组无对应本地文件夹，暂不支持写入项目级 AGENTS.md。', 'Virtual container without a local folder.')}</div>`
-                }
-              </div>
-
-              ${governanceCardHtml}
-
-              ${repoSectionHtml}
-
-              <div class="ag-pd-section${hasLocalDir ? ' ag-pd-drop-sec' : ''}"${hasLocalDir ? ' data-ag-pd-ctx-drop="true"' : ''}>
-                <div class="ag-pd-sec-hdr">
-                  <span class="ag-pd-sec-title">${L('参考文件', 'Context')}</span>
-                  ${
-                    hasLocalDir
-                      ? `<button type="button" class="ag-pd-sec-btn" data-ag-pd-add-files="true" aria-label="${escapeHtml(L('添加参考文件', 'Add context files'))}">${SVG_PROJ_PLUS}</button>`
-                      : ''
-                  }
-                </div>
-                ${
-                  hasLocalDir
-                    ? filesBodyHtml
-                    : `<div class="ag-pd-card-muted">${L('仅绑定本地文件夹的项目支持添加参考文件。', 'Available for projects linked to a local folder.')}</div>`
-                }
-              </div>
-
-              <div class="ag-pd-section" data-ag-pd-sched-sec="true">
-                <div class="ag-pd-sec-hdr">
-                  <span class="ag-pd-sec-title">${L('定时任务', 'Scheduled')}</span>
-                  ${
-                    hasLocalDir
-                      ? `<button type="button" class="ag-pd-sec-btn" data-ag-pd-add-sched="true" aria-label="${escapeHtml(L('创建定时任务', 'Create scheduled task'))}">${SVG_PROJ_PLUS}</button>`
-                      : ''
-                  }
-                </div>
-                ${
-                  hasLocalDir
-                    ? scheduledBodyHtml
-                    : `<div class="ag-pd-card-muted">${L('仅绑定本地文件夹的项目支持创建项目定时任务。', 'Available for projects linked to a local folder.')}</div>`
-                }
-              </div>
-            </div>
-            <div id="agy-pd-usage-slot" data-maga-own="1" data-ag-pd-proj-id="${escapeHtml(project.id)}" data-ag-pd-chat-ids="${escapeHtml(pdChatIds.join(','))}"></div>
-          </aside>
-        </div>
-      </div>
-    `;
+                      ? h('button', { doc, type: 'button', className: 'ag-pd-composer-add', 'data-ag-pd-composer-add': 'true', title: L('添加参考文件到本项目', 'Add context files to project'), 'aria-label': L('添加参考文件', 'Add files') }, renderIcon(SVG_PROJ_PLUS, doc))
+                      : h('span', { doc }),
+                    h(
+                      'div',
+                      { doc, className: 'ag-pd-composer-right' },
+                      h(
+                        'button',
+                        { doc, type: 'button', id: 'ag-pd-model-btn', className: 'ag-pd-model-btn', 'data-ag-pd-model-trigger': 'true', 'aria-haspopup': 'menu', 'aria-expanded': 'false' },
+                        h('span', { doc, className: 'ag-pd-model-name' }, modelParts.name),
+                        h('span', { doc, className: 'ag-pd-model-effort', ...(modelParts.effort ? {} : { style: { display: 'none' } }) }, modelParts.effort || ''),
+                        h('span', { doc, className: 'ag-pd-model-chev' }, renderIcon(SVG_PROJ_CHEVRON, doc))
+                      ),
+                      h('button', { doc, type: 'button', className: 'ag-pd-send-btn', 'data-ag-pd-send': 'true', 'aria-label': L('发送', 'Send'), disabled: true }, renderIcon(SVG_PROJ_SEND_ARROW, doc))
+                    )
+                  )
+                ),
+                hasLocalDir
+                  ? h(
+                      'div',
+                      { doc, className: 'ag-pd-folder-bar' },
+                      h(
+                        'button',
+                        { doc, type: 'button', className: 'ag-pd-folder-trigger', 'data-ag-pd-folder-toggle': 'true', 'data-open': pState.projectFolderDropdownOpen ? 'true' : 'false', title: activeFolder.absPath },
+                        h('span', { doc, className: 'ag-pd-folder-strip-icon' }, renderIcon(SVG_CLAUDE_PROJECTS_ICON, doc)),
+                        h('span', { doc, className: 'ag-pd-folder-strip-path' }, folderTriggerLabel),
+                        h('span', { doc, className: 'ag-pd-folder-chevron' }, renderIcon(SVG_PROJ_CHEVRON, doc))
+                      )
+                    )
+                  : h(
+                      'div',
+                      { doc, className: 'ag-pd-folder-bar' },
+                      h(
+                        'span',
+                        { doc, className: 'ag-pd-virtual-note' },
+                        renderIcon(SVG_CLAUDE_PROJECTS_ICON, doc),
+                        h('span', { doc }, project.isCliProject ? L('终端 CLI 会话分组（未绑定本地文件夹）', 'CLI session container (no local folder)') : L('未绑定本地文件夹', 'No local folder linked'))
+                      )
+                    )
+              ),
+              hasLocalDir && folderMenuNode,
+              h('div', { doc, id: 'ag-pd-mention-popover', className: 'ag-pd-mention-popover', role: 'listbox', 'data-open': 'false' })
+            ),
+            quickStripNode,
+            h(
+              'div',
+              { doc, className: 'ag-pd-recents' },
+              buildRecentsHeader({ totalCount: project.chats.length, query: chatQueryRaw }),
+              h('div', { doc, className: 'ag-pd-chat-list' }, chatsNodes)
+            )
+          ),
+          h(
+            'aside',
+            { doc, className: 'ag-pd-right' },
+            h(
+              'div',
+              { doc, className: 'ag-pd-sidecard' },
+              h(
+                'div',
+                { doc, className: 'ag-pd-section', ...(hasLocalDir ? { 'data-ag-pd-inst-sec': 'true' } : {}) },
+                h(
+                  'div',
+                  { doc, className: 'ag-pd-sec-hdr' },
+                  h(
+                    'span',
+                    { doc, className: 'ag-pd-sec-title' },
+                    `${L('项目指令', 'Instructions')} `,
+                    h('span', { doc, className: 'ag-pd-sec-file-tag', ...(agentsFilePath ? { title: agentsFilePath } : {}) }, 'AGENTS.md'),
+                    instPreview && h('span', { doc, className: 'ag-pd-sec-file-tag' }, `${instPreview.lineCount} ${L('行', 'L')}`)
+                  ),
+                  hasLocalDir &&
+                    h('button', { doc, type: 'button', className: 'ag-pd-sec-btn', 'data-ag-pd-edit-inst': 'true', 'aria-label': L('编辑 AGENTS.md', 'Edit AGENTS.md') }, renderIcon(instructions ? SVG_PROJ_EDIT : SVG_PROJ_PLUS, doc))
+                ),
+                hasLocalDir
+                  ? instBodyNode
+                  : h('div', { doc, className: 'ag-pd-card-muted' }, L('该分组无对应本地文件夹，暂不支持写入项目级 AGENTS.md。', 'Virtual container without a local folder.'))
+              ),
+              governanceCardNode,
+              repoSectionNode,
+              h(
+                'div',
+                { doc, className: `ag-pd-section${hasLocalDir ? ' ag-pd-drop-sec' : ''}`, ...(hasLocalDir ? { 'data-ag-pd-ctx-drop': 'true' } : {}) },
+                h(
+                  'div',
+                  { doc, className: 'ag-pd-sec-hdr' },
+                  h('span', { doc, className: 'ag-pd-sec-title' }, L('参考文件', 'Context')),
+                  hasLocalDir && h('button', { doc, type: 'button', className: 'ag-pd-sec-btn', 'data-ag-pd-add-files': 'true', 'aria-label': L('添加参考文件', 'Add context files') }, renderIcon(SVG_PROJ_PLUS, doc))
+                ),
+                hasLocalDir
+                  ? filesBodyNode
+                  : h('div', { doc, className: 'ag-pd-card-muted' }, L('仅绑定本地文件夹的项目支持添加参考文件。', 'Available for projects linked to a local folder.'))
+              ),
+              h(
+                'div',
+                { doc, className: 'ag-pd-section', 'data-ag-pd-sched-sec': 'true' },
+                h(
+                  'div',
+                  { doc, className: 'ag-pd-sec-hdr' },
+                  h('span', { doc, className: 'ag-pd-sec-title' }, L('定时任务', 'Scheduled')),
+                  hasLocalDir && h('button', { doc, type: 'button', className: 'ag-pd-sec-btn', 'data-ag-pd-add-sched': 'true', 'aria-label': L('创建定时任务', 'Create scheduled task') }, renderIcon(SVG_PROJ_PLUS, doc))
+                ),
+                hasLocalDir
+                  ? scheduledBodyNodes
+                  : h('div', { doc, className: 'ag-pd-card-muted' }, L('仅绑定本地文件夹的项目支持创建项目定时任务。', 'Available for projects linked to a local folder.'))
+              )
+            ),
+            h('div', { doc, id: 'agy-pd-usage-slot', 'data-maga-own': '1', 'data-ag-pd-proj-id': project.id, 'data-ag-pd-chat-ids': pdChatIds.join(',') })
+          )
+        )
+      )
+    );
 
     const backBtn = el.querySelector('[data-ag-pd-back]');
     if (backBtn) {

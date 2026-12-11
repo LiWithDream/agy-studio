@@ -1,8 +1,10 @@
 /**
  * Inline Undo & Edit (Claude-style in-bubble message re-edit with revert previews).
  */
+import { h, clear, setChildren } from '../core/dom-svg.mjs';
+
 export function createInlineUndoModule(rt) {
-  const { FEAT, L, state: rtState, frame, later, escapeHtml, hooks, platform } = rt;
+  const { FEAT, L, state: rtState, frame, later, hooks, platform } = rt;
   const discoverAgentInputProps = (...args) => hooks.discoverAgentInputProps?.(...args);
 
   /* ==========================================================================
@@ -246,32 +248,78 @@ export function createInlineUndoModule(rt) {
     );
     const hasRichRefs = Boolean(cur && cur.hasRichItems);
     const isMac = !platform || platform === 'darwin';
-    metaEl.innerHTML =
-      (rState.conversationOnlyRevertEnabled
-        ? `<button type="button" class="ag-claude-switch" role="switch" data-ag-revert-files-switch aria-label="${escapeHtml(L('同步撤回文件修改', 'Revert modified files'))}" aria-checked="${!convOnly}"><span></span></button><span>${L('同步撤回文件', 'Revert files')}</span><span style="opacity:0.45">·</span>`
-        : '') +
-      `<span>${escapeHtml(fileSummary)}</span>` +
-      (hasRichRefs
-        ? `<span style="opacity:0.75" title="${escapeHtml(L(`自动保留原消息中的 @ 引用、斜杠命令与技能胶囊；按住 ${isMac ? '⌥' : 'Alt'} 点撤回可打开官方撤回界面`, `Preserves original @ mentions, slash commands & skills; ${isMac ? 'Option' : 'Alt'}+click Revert for native UI`))}">· ${L('保留原引用', 'Keep mentions')}</span>`
-        : '') +
-      (hasMedia
-        ? `<span style="opacity:0.75" title="${escapeHtml(L('重发时自动保留原消息图片/附件；如需增删附件请点「移至底栏」', 'Keeps original attachments on resend; click Move to input to edit attachments'))}">· ${L('保留原附件', 'Keep attachments')}</span>`
-        : '');
+    setChildren(
+      metaEl,
+      ...(rState.conversationOnlyRevertEnabled
+        ? [
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'ag-claude-switch',
+                role: 'switch',
+                'data-ag-revert-files-switch': '',
+                'aria-label': L('同步撤回文件修改', 'Revert modified files'),
+                'aria-checked': String(!convOnly),
+              },
+              h('span')
+            ),
+            h('span', null, L('同步撤回文件', 'Revert files')),
+            h('span', { style: { opacity: '0.45' } }, '·'),
+          ]
+        : []),
+      h('span', null, fileSummary),
+      hasRichRefs &&
+        h(
+          'span',
+          {
+            style: { opacity: '0.75' },
+            title: L(
+              `自动保留原消息中的 @ 引用、斜杠命令与技能胶囊；按住 ${isMac ? '⌥' : 'Alt'} 点撤回可打开官方撤回界面`,
+              `Preserves original @ mentions, slash commands & skills; ${isMac ? 'Option' : 'Alt'}+click Revert for native UI`
+            ),
+          },
+          `· ${L('保留原引用', 'Keep mentions')}`
+        ),
+      hasMedia &&
+        h(
+          'span',
+          {
+            style: { opacity: '0.75' },
+            title: L(
+              '重发时自动保留原消息图片/附件；如需增删附件请点「移至底栏」',
+              'Keeps original attachments on resend; click Move to input to edit attachments'
+            ),
+          },
+          `· ${L('保留原附件', 'Keep attachments')}`
+        )
+    );
 
     if (filesEl) {
       if (!convOnly && !loading && !stObj.previewError && stObj.preview && stObj.preview.length) {
-        const chips = stObj.preview
-          .slice(0, 8)
-          .map((p) => {
-            const raw = String(p.fileUri || p.uri || 'file');
-            const base = decodeURIComponent(raw.split('/').pop() || raw);
-            return `<span class="ag-claude-inline-file-chip">${escapeHtml(base)}</span>`;
-          })
-          .join('');
-        const extra = stObj.preview.length > 8 ? `<span class="ag-claude-inline-file-chip">+${stObj.preview.length - 8}</span>` : '';
-        filesEl.innerHTML = `<div>${L(`撤回此步将一并还原以下 ${stObj.preview.length} 个文件至提问前状态：`, `Reverting will restore these ${stObj.preview.length} ${stObj.preview.length === 1 ? 'file' : 'files'}:`)}</div><div class="ag-claude-inline-file-chips">${chips}${extra}</div>`;
+        const chips = stObj.preview.slice(0, 8).map((p) => {
+          const raw = String(p.fileUri || p.uri || 'file');
+          const base = decodeURIComponent(raw.split('/').pop() || raw);
+          return h('span', { className: 'ag-claude-inline-file-chip' }, base);
+        });
+        const extra =
+          stObj.preview.length > 8
+            ? h('span', { className: 'ag-claude-inline-file-chip' }, `+${stObj.preview.length - 8}`)
+            : null;
+        setChildren(
+          filesEl,
+          h(
+            'div',
+            null,
+            L(
+              `撤回此步将一并还原以下 ${stObj.preview.length} 个文件至提问前状态：`,
+              `Reverting will restore these ${stObj.preview.length} ${stObj.preview.length === 1 ? 'file' : 'files'}:`
+            )
+          ),
+          h('div', { className: 'ag-claude-inline-file-chips' }, chips, extra)
+        );
       } else {
-        filesEl.innerHTML = '';
+        clear(filesEl);
       }
     }
 
@@ -435,21 +483,56 @@ export function createInlineUndoModule(rt) {
     };
     rtState.activeInlineEdit = stObj;
 
-    editorBox.innerHTML = `
-      <textarea class="ag-claude-inline-textarea" aria-label="${escapeHtml(L('编辑消息内容', 'Edit message'))}" rows="1"></textarea>
-      <div class="ag-claude-inline-files" data-ag-inline-files></div>
-      <div class="ag-claude-inline-footer">
-        <div class="ag-claude-inline-meta">
-          <span data-ag-inline-meta style="display:inline-flex;align-items:center;gap:7px;flex-wrap:wrap"></span>
-          <span class="ag-claude-inline-warn" data-ag-inline-warn role="status"></span>
-        </div>
-        <div class="ag-claude-inline-actions">
-          <button type="button" class="ag-claude-inline-btn" data-ag-inline-cancel>${L('取消', 'Cancel')}</button>
-          <button type="button" class="ag-claude-inline-btn" data-ag-inline-bottom title="${escapeHtml(L('撤回并移回底部输入框（可增删图片附件或切换模型）', 'Revert and move to bottom input (to edit attachments or switch model)'))}">${L('移至底栏', 'Move to input')}</button>
-          <button type="button" class="ag-claude-inline-btn" data-primary="true" data-ag-inline-send>${L('重发', 'Resend')}</button>
-        </div>
-      </div>
-    `;
+    setChildren(
+      editorBox,
+      h('textarea', {
+        className: 'ag-claude-inline-textarea',
+        'aria-label': L('编辑消息内容', 'Edit message'),
+        rows: '1',
+      }),
+      h('div', { className: 'ag-claude-inline-files', 'data-ag-inline-files': '' }),
+      h(
+        'div',
+        { className: 'ag-claude-inline-footer' },
+        h(
+          'div',
+          { className: 'ag-claude-inline-meta' },
+          h('span', {
+            'data-ag-inline-meta': '',
+            style: { display: 'inline-flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' },
+          }),
+          h('span', { className: 'ag-claude-inline-warn', 'data-ag-inline-warn': '', role: 'status' })
+        ),
+        h(
+          'div',
+          { className: 'ag-claude-inline-actions' },
+          h('button', { type: 'button', className: 'ag-claude-inline-btn', 'data-ag-inline-cancel': '' }, L('取消', 'Cancel')),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'ag-claude-inline-btn',
+              'data-ag-inline-bottom': '',
+              title: L(
+                '撤回并移回底部输入框（可增删图片附件或切换模型）',
+                'Revert and move to bottom input (to edit attachments or switch model)'
+              ),
+            },
+            L('移至底栏', 'Move to input')
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'ag-claude-inline-btn',
+              'data-primary': 'true',
+              'data-ag-inline-send': '',
+            },
+            L('重发', 'Resend')
+          )
+        )
+      )
+    );
     bubble.appendChild(editorBox);
 
     const ta = editorBox.querySelector('.ag-claude-inline-textarea');

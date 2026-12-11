@@ -1,8 +1,10 @@
 /**
  * Project Detail @ Mentions engine, image paste/drop staging, URI/RPC & URL caret helpers.
  */
+import { h, clear, setChildren, renderIcon } from '../../core/dom-svg.mjs';
+
 export function createProjectMentionsMedia(ctx) {
-  const { FEAT, L, rtState, escapeHtml, pState, ICONS, pHooks, activeReactFiber, isSidebarVisibleSummary, isSummaryPinned, protoSeconds } = ctx;
+  const { FEAT, L, rtState, pState, ICONS, pHooks, activeReactFiber, isSidebarVisibleSummary, isSummaryPinned, protoSeconds } = ctx;
   const {
     SVG_PROJ_FOLDER_OPEN,
     SVG_PD_MENTION_FILE,
@@ -81,16 +83,16 @@ export function createProjectMentionsMedia(ctx) {
     return m || null;
   }
 
-  function iconForMentionKind(kind, logoUrl = '') {
+  function iconForMentionKind(kind, logoUrl = '', doc = null) {
     if (logoUrl && /^(https?:|data:|blob:)/i.test(logoUrl)) {
-      return `<img src="${escapeHtml(logoUrl)}" alt="" />`;
+      return h('img', { ...(doc ? { doc } : {}), src: logoUrl, alt: '' });
     }
-    if (kind === 'directory') return SVG_PROJ_FOLDER_OPEN;
-    if (kind === 'file') return SVG_PD_MENTION_FILE;
-    if (kind === 'rule') return SVG_PD_MENTION_RULE;
-    if (kind === 'conversation') return SVG_PD_MENTION_CHAT;
-    if (kind === 'drive') return SVG_PD_MENTION_DRIVE;
-    return SVG_PD_MENTION_PLUGIN;
+    if (kind === 'directory') return renderIcon(SVG_PROJ_FOLDER_OPEN, doc);
+    if (kind === 'file') return renderIcon(SVG_PD_MENTION_FILE, doc);
+    if (kind === 'rule') return renderIcon(SVG_PD_MENTION_RULE, doc);
+    if (kind === 'conversation') return renderIcon(SVG_PD_MENTION_CHAT, doc);
+    if (kind === 'drive') return renderIcon(SVG_PD_MENTION_DRIVE, doc);
+    return renderIcon(SVG_PD_MENTION_PLUGIN, doc);
   }
 
   function closePdMentionMenu() {
@@ -101,7 +103,7 @@ export function createProjectMentionsMedia(ctx) {
     const pop = document.getElementById('ag-pd-mention-popover');
     if (pop) {
       pop.setAttribute('data-open', 'false');
-      pop.innerHTML = '';
+      clear(pop);
     }
   }
 
@@ -437,7 +439,7 @@ export function createProjectMentionsMedia(ctx) {
     if (!pop) return;
     if (!pState.pdMentionState.open) {
       pop.setAttribute('data-open', 'false');
-      pop.innerHTML = '';
+      clear(pop);
       return;
     }
     pop.setAttribute('data-open', 'true');
@@ -453,44 +455,60 @@ export function createProjectMentionsMedia(ctx) {
       drive: 'Google Drive'
     };
 
-    let html = '';
+    const doc = pop.ownerDocument || document;
+    const nodes = [];
     if (pState.pdMentionState.category) {
-      html += `<div class="ag-pd-mention-sec-hdr">
-        <button type="button" class="ag-pd-mention-back" data-ag-pd-m-back="true">← ${escapeHtml(L('返回分类', 'Back'))}</button>
-        <span>${escapeHtml(catLabels[pState.pdMentionState.category] || pState.pdMentionState.category)}</span>
-      </div>`;
+      nodes.push(
+        h(
+          'div',
+          { doc, className: 'ag-pd-mention-sec-hdr' },
+          h('button', { doc, type: 'button', className: 'ag-pd-mention-back', 'data-ag-pd-m-back': 'true' }, `← ${L('返回分类', 'Back')}`),
+          h('span', { doc }, catLabels[pState.pdMentionState.category] || pState.pdMentionState.category)
+        )
+      );
     }
 
     if (!items.length) {
       const emptyMsg = pState.pdMentionState.loading
         ? L('正在加载选项…', 'Loading options…')
         : L('没有匹配的引用项', 'No matching items');
-      html += `<div class="ag-pd-mention-empty">${escapeHtml(emptyMsg)}</div>`;
+      nodes.push(h('div', { doc, className: 'ag-pd-mention-empty' }, emptyMsg));
     } else {
       let lastSection = '';
       items.forEach((it, idx) => {
         if (it.section && it.section !== lastSection && !pState.pdMentionState.category) {
           lastSection = it.section;
-          html += `<div class="ag-pd-mention-sec-hdr"><span>${escapeHtml(it.section)}</span></div>`;
+          nodes.push(h('div', { doc, className: 'ag-pd-mention-sec-hdr' }, h('span', { doc }, it.section)));
         }
         const active = idx === pState.pdMentionState.activeIndex;
-        const iconHtml = iconForMentionKind(it.kind, it.logo || '');
-        html += `<button type="button" class="ag-pd-mention-row" role="option" aria-selected="${active ? 'true' : 'false'}" data-active="${active ? 'true' : 'false'}" data-ag-pd-m-idx="${idx}">
-          <span class="ag-pd-mention-icon">${iconHtml}</span>
-          <span class="ag-pd-mention-label">${escapeHtml(it.label)}</span>
-          ${it.desc ? `<span class="ag-pd-mention-desc">${escapeHtml(it.desc)}</span>` : '<span class="ag-pd-mention-desc"></span>'}
-          ${it.isCategory ? '<span class="ag-pd-mention-chev">›</span>' : ''}
-        </button>`;
+        nodes.push(
+          h(
+            'button',
+            {
+              doc,
+              type: 'button',
+              className: 'ag-pd-mention-row',
+              role: 'option',
+              'aria-selected': active ? 'true' : 'false',
+              'data-active': active ? 'true' : 'false',
+              'data-ag-pd-m-idx': String(idx),
+            },
+            h('span', { doc, className: 'ag-pd-mention-icon' }, iconForMentionKind(it.kind, it.logo || '', doc)),
+            h('span', { doc, className: 'ag-pd-mention-label' }, it.label),
+            h('span', { doc, className: 'ag-pd-mention-desc' }, it.desc || ''),
+            it.isCategory && h('span', { doc, className: 'ag-pd-mention-chev' }, '›')
+          )
+        );
       });
     }
 
-    pop.innerHTML = html;
+    setChildren(pop, nodes);
 
     pop.querySelectorAll('img').forEach((img) => {
       img.addEventListener(
         'error',
         () => {
-          if (img.parentElement) img.parentElement.innerHTML = SVG_PD_MENTION_PLUGIN;
+          if (img.parentElement) setChildren(img.parentElement, renderIcon(SVG_PD_MENTION_PLUGIN, doc));
         },
         { once: true }
       );
@@ -540,7 +558,7 @@ export function createProjectMentionsMedia(ctx) {
     if (!mMap || !mMap.size || !val) {
       if (mMap && !val) mMap.clear();
       bar.style.display = 'none';
-      bar.innerHTML = '';
+      clear(bar);
       return;
     }
     const activeEntries = [];
@@ -553,19 +571,33 @@ export function createProjectMentionsMedia(ctx) {
     }
     if (!activeEntries.length) {
       bar.style.display = 'none';
-      bar.innerHTML = '';
+      clear(bar);
       return;
     }
+    const doc = bar.ownerDocument || document;
     bar.style.display = 'flex';
-    bar.innerHTML = activeEntries
-      .map(
-        (en) => `<span class="ag-pd-mention-pill" data-ag-pd-pill-tok="${escapeHtml(en.token)}">
-          <span class="ag-pd-mention-pill-icon">${iconForMentionKind(en.kind, en.logo || '')}</span>
-          <span class="ag-pd-mention-pill-lbl">${escapeHtml(en.label)}</span>
-          <button type="button" class="ag-pd-mention-pill-rm" data-ag-pd-pill-rm="${escapeHtml(en.token)}" aria-label="${escapeHtml(L('移除引用', 'Remove mention'))}">×</button>
-        </span>`
+    setChildren(
+      bar,
+      activeEntries.map((en) =>
+        h(
+          'span',
+          { doc, className: 'ag-pd-mention-pill', 'data-ag-pd-pill-tok': en.token },
+          h('span', { doc, className: 'ag-pd-mention-pill-icon' }, iconForMentionKind(en.kind, en.logo || '', doc)),
+          h('span', { doc, className: 'ag-pd-mention-pill-lbl' }, en.label),
+          h(
+            'button',
+            {
+              doc,
+              type: 'button',
+              className: 'ag-pd-mention-pill-rm',
+              'data-ag-pd-pill-rm': en.token,
+              'aria-label': L('移除引用', 'Remove mention'),
+            },
+            '×'
+          )
+        )
       )
-      .join('');
+    );
 
     bar.querySelectorAll('[data-ag-pd-pill-rm]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
@@ -701,18 +733,32 @@ export function createProjectMentionsMedia(ctx) {
     strip.dataset.agMediaSig = sig;
     if (!list || !list.length) {
       strip.style.display = 'none';
-      strip.innerHTML = '';
+      clear(strip);
       return;
     }
+    const doc = strip.ownerDocument || document;
     strip.style.display = 'flex';
-    strip.innerHTML = list
-      .map(
-        (m) => `<div class="ag-pd-media-card" data-ag-pd-media-id="${escapeHtml(m.id)}" title="${escapeHtml(m.name)}">
-          <img class="ag-pd-media-img" src="${escapeHtml(m.dataUrl)}" alt="${escapeHtml(m.name)}" />
-          <button type="button" class="ag-pd-media-rm" data-ag-pd-media-rm="${escapeHtml(m.id)}" aria-label="${escapeHtml(L('移除图片', 'Remove image'))}">×</button>
-        </div>`
+    setChildren(
+      strip,
+      list.map((m) =>
+        h(
+          'div',
+          { doc, className: 'ag-pd-media-card', 'data-ag-pd-media-id': m.id, title: m.name },
+          h('img', { doc, className: 'ag-pd-media-img', src: m.dataUrl, alt: m.name }),
+          h(
+            'button',
+            {
+              doc,
+              type: 'button',
+              className: 'ag-pd-media-rm',
+              'data-ag-pd-media-rm': m.id,
+              'aria-label': L('移除图片', 'Remove image'),
+            },
+            '×'
+          )
+        )
       )
-      .join('');
+    );
     strip.querySelectorAll('[data-ag-pd-media-rm]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.preventDefault();

@@ -451,15 +451,6 @@ import { createRemoteTapModule } from './modules/remote-tap.mjs';
     launchMilestoneHandoffChat(opts) {
       return projects.launchMilestoneHandoffChat(opts);
     },
-    launchRaceContendersSerial(opts) {
-      return projects.launchRaceContendersSerial(opts);
-    },
-    listAvailableRaceModels() {
-      return projects.listAvailableRaceModels();
-    },
-    isRaceLaunchInFlight() {
-      return projects.isRaceLaunchInFlight();
-    },
     showProjectsFloatingNotice(msg) {
       return projects.showProjectsFloatingNotice(msg);
     },

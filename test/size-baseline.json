@@ -11,7 +11,7 @@
   },
   "oversizeRatchet": {},
   "cssImportantMax": 2888,
-  "userInnerHtmlMax": 46,
+  "userInnerHtmlMax": 0,
   "runtimeHooksMax": 79,
   "authoredMjsLineExceptions": {
     "test/anchors.test.mjs": 2152,

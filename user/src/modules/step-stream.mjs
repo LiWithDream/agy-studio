@@ -2,6 +2,7 @@
  * Conversation step stream unfold, 190ms collapse ghost, live orbiting running timer,
  * CJK inline-pill boundary hygiene, long code block folding & sticky headers, and custom DOM flags.
  */
+import { h, svgEl } from '../../../studio/shared/dom-kit.mjs';
 import { createEosLeakQuarantine } from './eos-leak-quarantine.mjs';
 
 export function createStepStreamModule(rt) {
@@ -19,9 +20,21 @@ export function createStepStreamModule(rt) {
   const autoCollapseToolBurst = new WeakMap();
   const programmaticToolCollapse = new WeakSet();
   const autoCollapsedToolGroups = new WeakSet();
+  const autoCollapsedToolGroupRefs = new Set();
   const seenRunningToolGroups = new WeakSet();
   let stepRowCache = new WeakMap();
+  let hasToolsRowCache = new WeakMap();
+  let settledTurnActionCache = new WeakMap();
+  let settledWorkedCache = new WeakMap();
   let timerIntervalId = null;
+
+  function invalidateTurnCachesForNode(node) {
+    if (!node || !node.closest) return;
+    const turn = node.closest('[data-testid="agent-response"]');
+    if (turn) settledTurnActionCache.delete(turn);
+    const stepRows = node.closest('[data-step-rows="true"]');
+    if (stepRows) hasToolsRowCache.delete(stepRows);
+  }
 
   function isCollapseToolDetailsEnabled() {
     const docRoot = typeof document !== 'undefined' ? document.documentElement : null;
@@ -156,6 +169,7 @@ export function createStepStreamModule(rt) {
     openSnapshots.delete(btn);
     programmaticToolCollapse.add(btn);
     autoCollapsedToolGroups.add(btn);
+    autoCollapsedToolGroupRefs.add(btn);
     btn.click();
     return true;
   }
@@ -173,6 +187,7 @@ export function createStepStreamModule(rt) {
         toolGroupHasWaitingStep(root)
       ) {
         autoCollapsedToolGroups.delete(root);
+        autoCollapsedToolGroupRefs.delete(root);
         root.click();
       }
     }
@@ -181,10 +196,19 @@ export function createStepStreamModule(rt) {
     for (const btn of openBtns) {
       tryAutoCollapseToolGroup(btn);
     }
-    const closedBtns = root.querySelectorAll('button[data-testid="tool-group-collapsible"][aria-expanded="false"]');
-    for (const btn of closedBtns) {
+    for (const btn of Array.from(autoCollapsedToolGroupRefs)) {
+      if (!btn || !btn.isConnected) {
+        autoCollapsedToolGroupRefs.delete(btn);
+        continue;
+      }
+      if (root !== document && typeof root.contains === 'function' && !root.contains(btn)) continue;
+      if (btn.getAttribute('aria-expanded') !== 'false') {
+        autoCollapsedToolGroupRefs.delete(btn);
+        continue;
+      }
       if (autoCollapsedToolGroups.has(btn) && !isToolGroupManuallyCollapsed(btn) && toolGroupHasWaitingStep(btn)) {
         autoCollapsedToolGroups.delete(btn);
+        autoCollapsedToolGroupRefs.delete(btn);
         btn.click();
       }
     }
@@ -349,12 +373,8 @@ export function createStepStreamModule(rt) {
     const panes = panesArg || collectPanes();
     for (const p of panes) {
       if (!p.root.contains(resp)) continue;
-      const turns = p.root.querySelectorAll('[data-testid="agent-response"]');
-      if (!turns.length || turns[turns.length - 1] !== resp) return false;
-      return (
-        Boolean(p.root.querySelector('button[data-testid="input-cancel-button"]')) ||
-        paneHasWorkingHeading(p.root)
-      );
+      if (p.lastTurn !== resp) return false;
+      return Boolean(p.isGenerating);
     }
     return false;
   }
@@ -409,15 +429,23 @@ export function createStepStreamModule(rt) {
   const onDocClick = (e) => {
     if (!isTrustedClick(e)) return;
     const btn = e.target && e.target.closest && e.target.closest('button[data-testid="worked-for-collapsible"]');
-    if (btn) userToggled.add(btn);
+    if (btn) {
+      userToggled.add(btn);
+      settledWorkedCache.delete(btn);
+      invalidateTurnCachesForNode(btn);
+    }
     const toolBtn = e.target && e.target.closest && e.target.closest('button[data-testid="tool-group-collapsible"]');
     if (toolBtn) {
       programmaticToolCollapse.delete(toolBtn);
       autoCollapsedToolGroups.delete(toolBtn);
+      autoCollapsedToolGroupRefs.delete(toolBtn);
       const nextPref = toolBtn.getAttribute('aria-expanded') === 'true' ? 'closed' : 'open';
       userToolGroupPref.set(toolBtn, nextPref);
       if (nextPref === 'closed') toolBtn.setAttribute('data-maga-user-collapsed', '1');
       else toolBtn.removeAttribute('data-maga-user-collapsed');
+      invalidateTurnCachesForNode(toolBtn);
+    } else if (e.target && e.target.closest) {
+      invalidateTurnCachesForNode(e.target);
     }
   };
   document.addEventListener('click', onDocClick, true);
@@ -486,7 +514,13 @@ export function createStepStreamModule(rt) {
       let cur = inputBox.parentElement;
       for (let i = 0; i < 16 && cur; i++, cur = cur.parentElement) {
         if (cur.querySelector('[data-testid="agent-response"], [data-testid="subagent-tab-conversation"]')) {
-          if (cur.querySelectorAll(INPUT_BOX_SEL).length === 1) panes.push({ root: cur, inputBox });
+          if (cur.querySelectorAll(INPUT_BOX_SEL).length === 1) {
+            const turns = cur.querySelectorAll('[data-testid="agent-response"]');
+            const lastTurn = turns.length ? turns[turns.length - 1] : null;
+            const hasCancel = Boolean(cur.querySelector('button[data-testid="input-cancel-button"]'));
+            const isGenerating = hasCancel || (lastTurn ? turnHasWorkingHeading(lastTurn) : false);
+            panes.push({ root: cur, inputBox, lastTurn, isGenerating });
+          }
           break;
         }
       }
@@ -500,11 +534,8 @@ export function createStepStreamModule(rt) {
   }
 
   const AGENT_WORKING_H6_RE = /^(?:Agent\s+working|Agent\s*正在执行|Agent\s*正在工作|正在工作)$/i;
-  function paneHasWorkingHeading(root) {
-    if (!root || !root.querySelectorAll) return false;
-    const turns = root.querySelectorAll('[data-testid="agent-response"]');
-    if (!turns.length) return false;
-    const lastTurn = turns[turns.length - 1];
+  function turnHasWorkingHeading(lastTurn) {
+    if (!lastTurn) return false;
     const h6 = lastTurn.querySelector(':scope > h6.sr-only, :scope > h6');
     if (!h6) return false;
     const origMap = window.__ag_orig_text_map;
@@ -513,6 +544,13 @@ export function createStepStreamModule(rt) {
       h6.textContent ||
       '';
     return AGENT_WORKING_H6_RE.test(raw.trim());
+  }
+
+  function paneHasWorkingHeading(root) {
+    if (!root || !root.querySelectorAll) return false;
+    const turns = root.querySelectorAll('[data-testid="agent-response"]');
+    if (!turns.length) return false;
+    return turnHasWorkingHeading(turns[turns.length - 1]);
   }
 
   function isActivelyRunningRow(el, isLastCandidate, turnGenerating) {
@@ -538,8 +576,8 @@ export function createStepStreamModule(rt) {
       : [];
     const panes = panesArg || collectPanes();
     const globalGenerating =
-      Boolean(document.querySelector('button[data-testid="input-cancel-button"]')) ||
-      panes.some((p) => paneHasWorkingHeading(p.root));
+      panes.some((p) => p.isGenerating) ||
+      (panes.length === 0 && Boolean(document.querySelector('button[data-testid="input-cancel-button"]')));
 
     /* "last row" and "generating" are evaluated per pane, so a busy pane never lights up another one */
     const lastInPane = new Map();
@@ -549,29 +587,7 @@ export function createStepStreamModule(rt) {
       paneOfEl.set(el, pane);
       lastInPane.set(pane, el);
     }
-    const generatingCache = new Map();
-    const paneHasCancelBtn = (pane) => {
-      if (!pane) return false;
-      if (pane.inputBox.querySelector?.('button[data-testid="input-cancel-button"]')) return true;
-      const parent = pane.inputBox.parentElement;
-      if (parent && parent !== pane.root && parent.querySelectorAll?.(INPUT_BOX_SEL).length === 1) {
-        if (parent.querySelector?.('button[data-testid="input-cancel-button"]')) return true;
-      }
-      return Boolean(
-        pane.root.querySelector?.('button[data-testid="input-cancel-button"]') &&
-          pane.root.querySelectorAll?.(INPUT_BOX_SEL).length === 1
-      );
-    };
-    const paneGenerating = (pane) => {
-      if (!pane) return panes.length === 0 && globalGenerating;
-      if (!generatingCache.has(pane)) {
-        generatingCache.set(
-          pane,
-          paneHasCancelBtn(pane) || paneHasWorkingHeading(pane.root)
-        );
-      }
-      return generatingCache.get(pane);
-    };
+    const paneGenerating = (pane) => (pane ? Boolean(pane.isGenerating) : panes.length === 0 && globalGenerating);
 
     let activeCount = 0;
     const now = Date.now();
@@ -596,10 +612,7 @@ export function createStepStreamModule(rt) {
           runningTimers.set(el, startTs);
         }
         if (!orbit) {
-          orbit = document.createElement('span');
-          orbit.className = 'ag-orbit-dots';
-          orbit.setAttribute('aria-hidden', 'true');
-          orbit.innerHTML = '<i></i><i></i>';
+          orbit = h('span', { className: 'ag-orbit-dots', 'aria-hidden': 'true' }, h('i'), h('i'));
           el.insertBefore(orbit, el.firstChild);
         }
         if (hasNativeElapsed) {
@@ -780,10 +793,19 @@ export function createStepStreamModule(rt) {
   const CODE_FOLD_KEYS_MAX = 300;
   const codeFoldUserState = new Map();
   const codeBlockMetricCache = new WeakMap();
-  const SVG_CODE_FOLD_CHEVRON =
-    '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
-    '<path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>' +
-    '</svg>';
+  function createCodeFoldChevronSvg() {
+    return svgEl(
+      'svg',
+      { width: '14', height: '14', viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+      svgEl('path', {
+        d: 'M4 6L8 10L12 6',
+        stroke: 'currentColor',
+        'stroke-width': '1.6',
+        'stroke-linecap': 'round',
+        'stroke-linejoin': 'round',
+      })
+    );
+  }
 
   function findNativeCodeBlocks() {
     const blocks = [];
@@ -900,7 +922,7 @@ export function createStepStreamModule(rt) {
         toggleBtn.className =
           'ag-code-fold-toggle appearance-none bg-transparent border-0 p-0 cursor-pointer text-secondary-foreground hover:text-foreground transition-colors';
         toggleBtn.setAttribute('data-ag-i18n-ignore', '1');
-        toggleBtn.innerHTML = SVG_CODE_FOLD_CHEVRON;
+        toggleBtn.appendChild(createCodeFoldChevronSvg());
         toggleBtn.addEventListener('click', onCodeFoldClick);
         const btnGroup =
           header.lastElementChild && header.lastElementChild !== header.firstElementChild
@@ -1084,15 +1106,34 @@ export function createStepStreamModule(rt) {
     syncAttrTargetSet('data-maga-step-static', stepStatics);
 
     const hasToolsRows = new Set();
-    document.querySelectorAll('[data-step-rows="true"]').forEach((row) => {
+    const stepRowContainers = document.querySelectorAll('[data-step-rows="true"]');
+    const rowTailStart = Math.max(0, stepRowContainers.length - 2);
+    for (let i = 0; i < stepRowContainers.length; i += 1) {
+      const row = stepRowContainers[i];
+      const childCount = row.childElementCount;
+      const firstChild = row.firstElementChild;
+      const lastChild = row.lastElementChild;
+      const isTail = i >= rowTailStart;
+      const cached = !isTail ? hasToolsRowCache.get(row) : null;
       if (
+        cached &&
+        cached.childCount === childCount &&
+        cached.firstChild === firstChild &&
+        cached.lastChild === lastChild
+      ) {
+        if (cached.hasTools) hasToolsRows.add(row);
+        continue;
+      }
+      const hasTools = Boolean(
         row.querySelector(
           '[data-testid="tool-group-collapsible"], :scope > [data-step-index] > div > div > div[role="button"][aria-expanded], [data-maga-step-trigger="1"]'
         )
-      ) {
-        hasToolsRows.add(row);
+      );
+      if (hasTools) hasToolsRows.add(row);
+      if (!isTail) {
+        hasToolsRowCache.set(row, { childCount, firstChild, lastChild, hasTools });
       }
-    });
+    }
     syncAttrTargetSet('data-maga-has-tools', hasToolsRows);
 
     const browserHoles = new Set();
@@ -1106,60 +1147,109 @@ export function createStepStreamModule(rt) {
     const actionCardWraps = new Set();
     const CHROME_RE = /\b(?:border|rounded-(?:md|lg|xl)|bg-(?:muted|secondary|card|accent|background|zinc|neutral|stone|slate))\b/;
     const ACTION_CARD_RE = /(?:^|\b)(?:Ran|Running)\b|已运行|正在运行|Exited with code/i;
-    document.querySelectorAll('[data-testid="agent-response"] :is(button, [role="button"])').forEach((btn) => {
-      if (btn.hasAttribute('data-maga-own') || stepTriggers.has(btn)) return;
-      const tid = btn.getAttribute('data-testid');
+    const turns = document.querySelectorAll('[data-testid="agent-response"]');
+    const turnTailStart = Math.max(0, turns.length - 2);
+    for (let ti = 0; ti < turns.length; ti += 1) {
+      const turn = turns[ti];
+      const isTail = ti >= turnTailStart;
+      const childCount = turn.childElementCount;
+      const firstChild = turn.firstElementChild;
+      const lastChild = turn.lastElementChild;
+      const btnCount = turn.getElementsByTagName('button').length;
+      const cached = !isTail ? settledTurnActionCache.get(turn) : null;
       if (
-        tid === 'worked-for-collapsible' ||
-        tid === 'tool-group-collapsible' ||
-        tid === 'progress-updates-collapsible' ||
-        tid === 'step-plan-chip' ||
-        tid === 'changed-files-card-review' ||
-        tid === 'markdown-table-menu' ||
-        tid === 'thinking-collapsible-trigger'
+        cached &&
+        cached.childCount === childCount &&
+        cached.firstChild === firstChild &&
+        cached.lastChild === lastChild &&
+        cached.btnCount === btnCount &&
+        cached.cards.every((c) => c.isConnected && !c.hasAttribute('data-maga-own') && !stepTriggers.has(c))
       ) {
-        return;
+        for (const btn of cached.cards) {
+          actionCards.add(btn);
+          if (cached.wrapCandidates.has(btn) && btn.getAttribute('aria-expanded') !== 'true' && btn.parentElement) {
+            actionCardWraps.add(btn.parentElement);
+          }
+        }
+        continue;
       }
-      if (btn.matches('[role="combobox"], [aria-haspopup]')) return;
+
+      const turnCards = [];
+      const turnWrapCandidates = new Set();
+      turn.querySelectorAll(':is(button, [role="button"])').forEach((btn) => {
+        if (btn.hasAttribute('data-maga-own') || stepTriggers.has(btn)) return;
+        const tid = btn.getAttribute('data-testid');
+        if (
+          tid === 'worked-for-collapsible' ||
+          tid === 'tool-group-collapsible' ||
+          tid === 'progress-updates-collapsible' ||
+          tid === 'step-plan-chip' ||
+          tid === 'changed-files-card-review' ||
+          tid === 'markdown-table-menu' ||
+          tid === 'thinking-collapsible-trigger'
+        ) {
+          return;
+        }
+        if (btn.matches('[role="combobox"], [aria-haspopup]')) return;
+        if (
+          btn.closest(
+            '[data-markdown-root], [data-testid="planner-response-text"], .context-scope-mention, [data-maga-own], [data-testid="changed-files-card"], [data-testid="tool-group-collapsible"] + div'
+          )
+        ) {
+          return;
+        }
+        if (btn.querySelector('pre, table')) return;
+        const cls = typeof btn.className === 'string' ? btn.className : '';
+        const p = btn.parentElement;
+        const pCls = p && typeof p.className === 'string' ? p.className : '';
+        const hasCardChrome = CHROME_RE.test(cls) || CHROME_RE.test(pCls);
+        if (!hasCardChrome) return;
+        const txt = readStepRowText(btn);
+        if (!txt || txt.length > 240 || !ACTION_CARD_RE.test(txt)) return;
+        actionCards.add(btn);
+        turnCards.push(btn);
+        if (
+          p &&
+          p.tagName === 'DIV' &&
+          !p.hasAttribute('data-maga-own') &&
+          p.children &&
+          p.children.length === 1 &&
+          CHROME_RE.test(pCls) &&
+          !p.querySelector(
+            'p, pre, [data-markdown-root], [data-testid="planner-response-text"], [data-testid="changed-files-card"]'
+          )
+        ) {
+          turnWrapCandidates.add(btn);
+          if (btn.getAttribute('aria-expanded') !== 'true') {
+            actionCardWraps.add(p);
+          }
+        }
+      });
       if (
-        btn.closest(
-          '[data-markdown-root], [data-testid="planner-response-text"], .context-scope-mention, [data-maga-own], [data-testid="changed-files-card"], [data-testid="tool-group-collapsible"] + div'
-        )
+        !isTail &&
+        !turnHasWorkingHeading(turn) &&
+        !turn.querySelector('[data-maga-running="1"], [data-testid="ephemeral-tool-status"], .ag-orbit-dots')
       ) {
-        return;
+        settledTurnActionCache.set(turn, {
+          childCount,
+          firstChild,
+          lastChild,
+          btnCount,
+          cards: turnCards,
+          wrapCandidates: turnWrapCandidates,
+        });
       }
-      if (btn.querySelector('pre, table')) return;
-      const cls = typeof btn.className === 'string' ? btn.className : '';
-      const p = btn.parentElement;
-      const pCls = p && typeof p.className === 'string' ? p.className : '';
-      const hasCardChrome = CHROME_RE.test(cls) || CHROME_RE.test(pCls);
-      if (!hasCardChrome) return;
-      const txt = readStepRowText(btn);
-      if (!txt || txt.length > 240 || !ACTION_CARD_RE.test(txt)) return;
-      actionCards.add(btn);
-      if (
-        p &&
-        p.tagName === 'DIV' &&
-        !p.hasAttribute('data-maga-own') &&
-        p.children &&
-        p.children.length === 1 &&
-        btn.getAttribute('aria-expanded') !== 'true' &&
-        CHROME_RE.test(pCls) &&
-        !p.querySelector(
-          'p, pre, [data-markdown-root], [data-testid="planner-response-text"], [data-testid="changed-files-card"]'
-        )
-      ) {
-        actionCardWraps.add(p);
-      }
-    });
+    }
     syncAttrTargetSet('data-maga-action-card', actionCards);
     syncAttrTargetSet('data-maga-action-card-wrap', actionCardWraps);
   }
 
   function handleAriaExpandedMutation(t) {
     if (!t || !t.getAttribute) return;
+    invalidateTurnCachesForNode(t);
     const testid = t.getAttribute('data-testid');
     if (testid === 'worked-for-collapsible') {
+      settledWorkedCache.delete(t);
       if (FEAT.stepUnfold && t.getAttribute('aria-expanded') === 'false' && !userToggled.has(t)) {
         if (workedKind.get(t) === 'tools') {
           applyWorkedInlineSummary(t, workedSummary.get(t) || '');
@@ -1207,6 +1297,7 @@ export function createStepStreamModule(rt) {
         }
         if (autoCollapsedToolGroups.has(t) && !isToolGroupManuallyCollapsed(t) && toolGroupHasWaitingStep(t)) {
           autoCollapsedToolGroups.delete(t);
+          autoCollapsedToolGroupRefs.delete(t);
           t.click();
           return;
         }
@@ -1217,6 +1308,7 @@ export function createStepStreamModule(rt) {
   }
 
   function teardownWorkedInlineState() {
+    settledWorkedCache = new WeakMap();
     document.querySelectorAll('.ag-worked-inline-summary').forEach((el) => el.remove());
     document.querySelectorAll('[data-ag-inline-stream]').forEach((el) => {
       el.removeAttribute('data-ag-inline-stream');
@@ -1231,9 +1323,34 @@ export function createStepStreamModule(rt) {
     if (rtState.disposed) return;
     const panes = collectPanes();
     if (FEAT.stepUnfold) {
+      const activeLastTurns = new Set(panes.filter((p) => p.isGenerating && p.lastTurn).map((p) => p.lastTurn));
       const workedBtns = document.querySelectorAll('button[data-testid="worked-for-collapsible"]');
-      for (const btn of workedBtns) {
+      const workedTailStart = Math.max(0, workedBtns.length - 2);
+      for (let bi = 0; bi < workedBtns.length; bi += 1) {
+        const btn = workedBtns[bi];
+        const isTail = bi >= workedTailStart;
         const wrap = resolveWorkedStreamHost(btn);
+        const panel = resolveWorkedPanel(btn);
+        const exp = btn.getAttribute('aria-expanded');
+        const cached = !isTail && !pendingProbes.has(btn) ? settledWorkedCache.get(btn) : null;
+        if (
+          cached &&
+          cached.expanded === exp &&
+          cached.wrap === wrap &&
+          cached.panel === panel &&
+          cached.kind === workedKind.get(btn) &&
+          btn.hasAttribute('data-ag-inline-worked') &&
+          (!wrap || (wrap.hasAttribute('data-ag-inline-stream') && wrap.childElementCount === cached.wrapChildCount)) &&
+          (!panel || panel.childElementCount === cached.panelChildCount) &&
+          !btn.classList?.contains?.('hidden') &&
+          !findWorkedCollapsibleFiberActive(btn) &&
+          !(cached.turn && activeLastTurns.has(cached.turn)) &&
+          !(cached.subConv && cached.subConv.getAttribute('data-agy-sub-active') === '1') &&
+          ((exp === 'false' && cached.kind === 'tools') || (exp === 'true' && cached.kind === 'prose'))
+        ) {
+          continue;
+        }
+
         if (wrap) {
           if (!wrap.hasAttribute('data-ag-inline-stream')) {
             wrap.setAttribute('data-ag-inline-stream', 'true');
@@ -1248,12 +1365,13 @@ export function createStepStreamModule(rt) {
         if (!btn.hasAttribute('data-ag-inline-worked')) {
           btn.setAttribute('data-ag-inline-worked', 'true');
         }
-        if (btn.getAttribute('aria-expanded') === 'true') {
+        if (exp === 'true') {
           classifyAndReconcileWorkedBtn(btn, panes);
         } else {
           const kind = workedKind.get(btn);
-          if (kind === 'tools' && !userToggled.has(btn) && isWorkedTurnActive(btn, resolveWorkedPanel(btn), panes)) {
+          if (kind === 'tools' && !userToggled.has(btn) && isWorkedTurnActive(btn, panel, panes)) {
             workedKind.delete(btn);
+            settledWorkedCache.delete(btn);
             applyWorkedInlineSummary(btn, '');
             if (wrap && wrap.hasAttribute('data-ag-inline-kind')) wrap.removeAttribute('data-ag-inline-kind');
             tryToggleWorkedBtn(btn);
@@ -1278,6 +1396,28 @@ export function createStepStreamModule(rt) {
             } else {
               pendingProbes.delete(btn);
             }
+          }
+        }
+
+        if (!isTail && !pendingProbes.has(btn)) {
+          const postExp = btn.getAttribute('aria-expanded');
+          const postKind = workedKind.get(btn);
+          if (
+            ((postExp === 'false' && postKind === 'tools') || (postExp === 'true' && postKind === 'prose')) &&
+            !isWorkedTurnActive(btn, resolveWorkedPanel(btn), panes)
+          ) {
+            settledWorkedCache.set(btn, {
+              wrap,
+              panel: resolveWorkedPanel(btn),
+              turn: btn.closest ? btn.closest('[data-testid="agent-response"]') : null,
+              subConv: btn.closest ? btn.closest('[data-testid="subagent-tab-conversation"]') : null,
+              expanded: postExp,
+              kind: postKind,
+              wrapChildCount: wrap ? wrap.childElementCount : 0,
+              panelChildCount: resolveWorkedPanel(btn) ? resolveWorkedPanel(btn).childElementCount : 0,
+            });
+          } else {
+            settledWorkedCache.delete(btn);
           }
         }
       }
@@ -1305,6 +1445,10 @@ export function createStepStreamModule(rt) {
       timerIntervalId = null;
     }
     activeTimerEntries.clear();
+    autoCollapsedToolGroupRefs.clear();
+    hasToolsRowCache = new WeakMap();
+    settledTurnActionCache = new WeakMap();
+    settledWorkedCache = new WeakMap();
     document.removeEventListener('click', onDocClick, true);
     restoreInlinePillBoundaries();
     document.querySelectorAll('.ag-collapse-ghost, .ag-orbit-dots, .ag-elapsed-timer').forEach((el) => el.remove());

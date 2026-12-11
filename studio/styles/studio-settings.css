@@ -48,7 +48,7 @@
   right: 10px;
   bottom: 10px;
   width: min(444px, calc(100vw - 24px));
-  z-index: var(--agy-z-dropdown);
+  z-index: var(--agy-z-popover);
   display: flex;
   flex-direction: column;
   border-radius: 13px;

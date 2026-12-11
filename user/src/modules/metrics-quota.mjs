@@ -3,6 +3,7 @@
  */
 import { createCompactController } from './compact-controller.mjs';
 import { createQuotaPopoverController } from './quota-popover.mjs';
+import { strokeSvg } from '../core/dom-svg.mjs';
 import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
 
 export function createMetricsQuotaModule(rt) {
@@ -16,14 +17,10 @@ export function createMetricsQuotaModule(rt) {
    *    - Mounts radial context progress ring right beside the Model Selector
    *    - Clicking opens real-time Usage Popover (`retrieveUserQuotaSummary` 5h & weekly buckets)
    * ========================================================================== */
-  const SVG_COMPACT_ICON =
-    '<svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
-    '<path d="M4.5 2.75L8 6.25L11.5 2.75M4.5 13.25L8 9.75L11.5 13.25" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/>' +
-    '</svg>';
-  const SVG_COMPACT_DONE =
-    '<svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
-    '<path d="M3.5 8.3L6.6 11.4L12.6 4.8" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>' +
-    '</svg>';
+  const SVG_COMPACT_ICON = (doc) =>
+    strokeSvg(11, ['M4.5 2.75L8 6.25L11.5 2.75M4.5 13.25L8 9.75L11.5 13.25'], { 'stroke-width': '1.55' }, '0 0 16 16', doc);
+  const SVG_COMPACT_DONE = (doc) =>
+    strokeSvg(11, ['M3.5 8.3L6.6 11.4L12.6 4.8'], { 'stroke-width': '1.65' }, '0 0 16 16', doc);
   const QUOTA_CACHE_STORAGE_KEY = 'ag_claude_ux_quota_cache_v1';
   function loadPersistedQuotaSnapshot() {
     try {
@@ -243,10 +240,72 @@ export function createMetricsQuotaModule(rt) {
     return 'low';
   }
 
+  function decodeHtmlText(raw) {
+    return String(raw || '')
+      .replace(/<[^>]*>/g, '')
+      .replace(/&nbsp;/g, ' ')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&amp;/g, '&');
+  }
+
+  function extractWarnDivHtml(rawTooltip) {
+    if (!rawTooltip || !rawTooltip.includes('ag-tt-warn')) return '';
+    const openRe = /<div\b[^>]*\bclass=(?:"[^"]*\bag-tt-warn\b[^"]*"|'[^']*\bag-tt-warn\b[^']*')[^>]*>/i;
+    const m = openRe.exec(rawTooltip);
+    if (!m) return '';
+    const start = m.index;
+    const tagRe = /<\/?div\b[^>]*>/gi;
+    tagRe.lastIndex = start;
+    let depth = 0;
+    let hit;
+    while ((hit = tagRe.exec(rawTooltip))) {
+      if (hit[0].startsWith('</')) depth -= 1;
+      else depth += 1;
+      if (depth === 0) return rawTooltip.slice(start, tagRe.lastIndex);
+    }
+    return '';
+  }
+
+  function splitTopLevelSpans(html) {
+    const out = [];
+    const tagRe = /<\/?span\b([^>]*)>/gi;
+    let depth = 0;
+    let startIdx = -1;
+    let innerStart = -1;
+    let openAttrs = '';
+    let m;
+    while ((m = tagRe.exec(html))) {
+      const isClose = m[0].startsWith('</');
+      if (!isClose) {
+        if (depth === 0) {
+          startIdx = m.index;
+          openAttrs = m[1] || '';
+          innerStart = tagRe.lastIndex;
+        }
+        depth += 1;
+      } else if (depth > 0) {
+        depth -= 1;
+        if (depth === 0 && startIdx >= 0) {
+          const clsM = openAttrs.match(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+          const classes = new Set(String(clsM ? clsM[1] ?? clsM[2] ?? '' : '').split(/\s+/).filter(Boolean));
+          out.push({
+            raw: html.slice(startIdx, tagRe.lastIndex),
+            attrs: openAttrs,
+            classes,
+            text: decodeHtmlText(html.slice(innerStart, m.index)).trim(),
+          });
+          startIdx = -1;
+        }
+      }
+    }
+    return out;
+  }
+
   function parseMetricsTooltipData(rawTooltip) {
     if (!rawTooltip || typeof rawTooltip !== 'string') return null;
-    const tmp = document.createElement('div');
-    tmp.innerHTML = rawTooltip;
     const data = {
       streamTps: NaN,
       isBuffered: false,
@@ -269,19 +328,29 @@ export function createMetricsQuotaModule(rt) {
       warnHtml: ''
     };
 
-    const secHdr = tmp.querySelector('.ag-tt-hdr.ag-tt-sec');
-    if (secHdr) {
-      const m = (secHdr.textContent || '').match(/(\d+)\s*轮提问\s*\/\s*(\d+)\s*次/);
-      if (m) {
-        data.sessionTurns = Number(m[1]) || 1;
-        data.sessionCalls = Number(m[2]) || 1;
+    const hdrRe = /<div\b[^>]*\bclass=(?:"([^"]*)"|'([^']*)')[^>]*>([\s\S]*?)<\/div>/gi;
+    let hm;
+    while ((hm = hdrRe.exec(rawTooltip))) {
+      const cls = String(hm[1] ?? hm[2] ?? '');
+      if (/\bag-tt-hdr\b/.test(cls) && /\bag-tt-sec\b/.test(cls)) {
+        const m = decodeHtmlText(hm[3]).match(/(\d+)\s*轮提问\s*\/\s*(\d+)\s*次/);
+        if (m) {
+          data.sessionTurns = Number(m[1]) || 1;
+          data.sessionCalls = Number(m[2]) || 1;
+        }
+        break;
       }
     }
 
-    tmp.querySelectorAll('.ag-tt-row').forEach((row) => {
-      const lbl = (row.querySelector('.ag-tt-lbl')?.textContent || '').trim();
-      const val = (row.querySelector('.ag-tt-val')?.textContent || '').trim();
-      if (!lbl) return;
+    const rowRe = /<div\b[^>]*\bclass=(?:"[^"]*\bag-tt-row\b[^"]*"|'[^']*\bag-tt-row\b[^']*')[^>]*>([\s\S]*?)<\/div>/gi;
+    let rm;
+    while ((rm = rowRe.exec(rawTooltip))) {
+      const body = rm[1];
+      const lblM = body.match(/<span\b[^>]*\bclass=(?:"[^"]*\bag-tt-lbl\b[^"]*"|'[^']*\bag-tt-lbl\b[^']*')[^>]*>([\s\S]*?)<\/span>/i);
+      const valM = body.match(/<span\b[^>]*\bclass=(?:"[^"]*\bag-tt-val\b[^"]*"|'[^']*\bag-tt-val\b[^']*')[^>]*>([\s\S]*?)<\/span>/i);
+      const lbl = lblM ? decodeHtmlText(lblM[1]).trim() : '';
+      const val = valM ? decodeHtmlText(valM[1]).trim() : '';
+      if (!lbl) continue;
 
       if (lbl === '生成速度') {
         const sm = val.match(/流式\s*([\d.]+)\s*tok\/s/i);
@@ -323,8 +392,8 @@ export function createMetricsQuotaModule(rt) {
           data.ctxPct = wm[2];
         }
       } else if (lbl === '累计输入量') {
-        const hm = val.match(/命中率\s*([\d.]+)%/);
-        if (hm) data.sessionCacheRate = Number(hm[1]);
+        const hitM = val.match(/命中率\s*([\d.]+)%/);
+        if (hitM) data.sessionCacheRate = Number(hitM[1]);
       } else if (/^子\s*Agent/i.test(lbl)) {
         const cm = lbl.match(/\((\d+)/);
         const syncing = lbl.includes('同步中');
@@ -340,10 +409,9 @@ export function createMetricsQuotaModule(rt) {
         const om = val.match(/总计\s*([^\s(]+)/);
         if (om) data.sessionTotalOut = om[1];
       }
-    });
+    }
 
-    const warnEl = tmp.querySelector('.ag-tt-warn');
-    if (warnEl) data.warnHtml = warnEl.outerHTML;
+    data.warnHtml = extractWarnDivHtml(rawTooltip);
 
     if (!Number.isFinite(data.streamTps) && !data.ctxRatio) return null;
     return data;
@@ -464,12 +532,7 @@ export function createMetricsQuotaModule(rt) {
       const totDurNum = Number(m.totDur);
       const hasTurn = Number(m.turnSteps) > 1;
       const totalOutCombined = Number(m.childCount) > 0 ? Number(m.totalOut || 0) + Number(m.childOut || 0) : Number(m.totalOut || 0);
-      let warnHtml = '';
-      if (rawTooltip && rawTooltip.includes('ag-tt-warn')) {
-        const tmpW = document.createElement('div');
-        tmpW.innerHTML = rawTooltip;
-        warnHtml = tmpW.querySelector('.ag-tt-warn')?.outerHTML || '';
-      }
+      const warnHtml = extractWarnDivHtml(rawTooltip);
 
       const parsedTt = {
         streamTps: Number.isFinite(streamTpsVal) ? Number(streamTpsVal.toFixed(1)) : NaN,
@@ -529,32 +592,39 @@ export function createMetricsQuotaModule(rt) {
 
     if (payload.hasData && rawInline && (!curCid || payload.cascadeId === curCid)) {
       const parsedTt = parseMetricsTooltipData(rawTooltip);
-      const tmp = document.createElement('div');
-      tmp.innerHTML = rawInline;
+      const tokens = splitTopLevelSpans(rawInline).map((tok) => ({ ...tok, removed: false }));
       let ratioText = '';
       let pct = 0;
       let outText = '';
 
-      const kids = Array.from(tmp.children);
-      for (let i = 0; i < kids.length; i++) {
-        const el = kids[i];
-        const txt = (el.textContent || '').trim();
+      const findAdjacent = (idx, dir) => {
+        for (let j = idx + dir; j >= 0 && j < tokens.length; j += dir) {
+          if (!tokens[j].removed) return tokens[j];
+        }
+        return null;
+      };
+
+      for (let i = 0; i < tokens.length; i++) {
+        const tok = tokens[i];
+        if (tok.removed) continue;
+        const txt = tok.text;
         if (/^0(?:\.0+)?\s*tok\/s$/i.test(txt)) {
           if (parsedTt && Number.isFinite(parsedTt.streamTps) && parsedTt.streamTps > 0 && parsedTt.streamTps < 1) {
-            el.textContent = `${parsedTt.streamTps.toFixed(1)} tok/s`;
+            tok.raw = `<span${tok.attrs}>${parsedTt.streamTps.toFixed(1)} tok/s</span>`;
           } else {
-            const next = el.nextElementSibling;
-            if (next && next.classList.contains('ag-sep')) next.remove();
-            else if (el.previousElementSibling && el.previousElementSibling.classList.contains('ag-sep')) {
-              el.previousElementSibling.remove();
+            const next = findAdjacent(i, 1);
+            if (next && next.classes.has('ag-sep')) next.removed = true;
+            else {
+              const prev = findAdjacent(i, -1);
+              if (prev && prev.classes.has('ag-sep')) prev.removed = true;
             }
-            el.remove();
+            tok.removed = true;
           }
         } else if (/^(TTFT|Hold)\s+([\d.]+)s$/i.test(txt)) {
           const dm = txt.match(/^(TTFT|Hold)\s+([\d.]+)s$/i);
           const sec = dm ? Number(dm[2]) : NaN;
           if (Number.isFinite(sec) && sec >= 60) {
-            el.textContent = `${dm[1]} ${fmtDurationSec(sec)}`;
+            tok.raw = `<span${tok.attrs}>${dm[1]} ${fmtDurationSec(sec)}</span>`;
           }
         } else if (/^Ctx\b/i.test(txt)) {
           const m = txt.match(/Ctx\s+([^\s(]+)\s*(?:\((\d+)%\))?/i);
@@ -562,23 +632,23 @@ export function createMetricsQuotaModule(rt) {
             ratioText = m[1].replace('/', ' / ');
             pct = Math.max(0, Math.min(100, Number(m[2] || 0)));
           }
-          const prev = el.previousElementSibling;
-          if (prev && prev.classList.contains('ag-sep')) prev.remove();
-          el.remove();
+          const prev = findAdjacent(i, -1);
+          if (prev && prev.classes.has('ag-sep')) prev.removed = true;
+          tok.removed = true;
         } else if (/^Out\b/i.test(txt)) {
           outText = txt;
-          const prev = el.previousElementSibling;
-          if (prev && prev.classList.contains('ag-sep')) prev.remove();
-          el.remove();
-        } else if (el.classList.contains('ag-sub-badge') || /^\+?\d+\s*sub\b/i.test(txt)) {
-          const prev = el.previousElementSibling;
-          if (prev && prev.classList.contains('ag-sep')) prev.remove();
-          el.remove();
+          const prev = findAdjacent(i, -1);
+          if (prev && prev.classes.has('ag-sep')) prev.removed = true;
+          tok.removed = true;
+        } else if (tok.classes.has('ag-sub-badge') || /^\+?\d+\s*sub\b/i.test(txt)) {
+          const prev = findAdjacent(i, -1);
+          if (prev && prev.classes.has('ag-sep')) prev.removed = true;
+          tok.removed = true;
         }
       }
-      while (tmp.firstElementChild && tmp.firstElementChild.classList.contains('ag-sep')) {
-        tmp.firstElementChild.remove();
-      }
+      const kept = tokens.filter((t) => !t.removed);
+      while (kept.length && kept[0].classes.has('ag-sep')) kept.shift();
+      const slimInlineHtml = tokens.length ? kept.map((t) => t.raw).join('') : rawInline;
 
       const nextCtx = {
         pct,
@@ -597,7 +667,7 @@ export function createMetricsQuotaModule(rt) {
       const slimmed = Object.assign({}, payload, {
         __agOrigInlineHtml: rawInline,
         __agOrigTooltipHtml: rawTooltip,
-        inlineHtml: tmp.innerHTML,
+        inlineHtml: slimInlineHtml,
         tooltipHtml: nextTooltipHtml
       });
       return slimmed;

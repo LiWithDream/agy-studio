@@ -2,9 +2,10 @@
  * Project Context/Instructions Modal & Scheduled Task Editor Modal.
  */
 import { desktopRpc } from '../../../../studio/shared/rpc-client.mjs';
+import { h, setChildren, renderIcon } from '../../core/dom-svg.mjs';
 
 export function createProjectModals(ctx) {
-  const { FEAT, L, FILE_MANAGER_ZH, FILE_MANAGER_EN, rtState, later, escapeHtml, invalidateOverviewSnapshotCache, pState, ICONS, pHooks, modelApi } = ctx;
+  const { FEAT, L, FILE_MANAGER_ZH, FILE_MANAGER_EN, rtState, later, invalidateOverviewSnapshotCache, pState, ICONS, pHooks, modelApi } = ctx;
   const { SVG_CLAUDE_PROJECTS_ICON } = ICONS;
   const {
     displayEffortLabel,
@@ -69,42 +70,70 @@ export function createProjectModals(ctx) {
     }
 
     const st = rtState.projectsModalState;
-    const errHtml = st.error ? `<div class="ag-pm-error">${escapeHtml(st.error)}</div>` : '';
-
-    rtState.projectsModalEl.innerHTML = `
-      <div class="ag-pm-dialog" role="dialog" aria-modal="true" aria-label="${escapeHtml(L('编辑项目 AGENTS.md', 'Edit project AGENTS.md'))}">
-        <div class="ag-pm-hdr">
-          <div class="ag-pm-title-wrap">
-            <span class="ag-pm-icon">${SVG_CLAUDE_PROJECTS_ICON}</span>
-            <h2 class="ag-pm-title">${escapeHtml(st.project.name)} · AGENTS.md</h2>
-          </div>
-          <button type="button" class="ag-pm-close" data-ag-pm-close="true" aria-label="${escapeHtml(L('关闭', 'Close'))}">×</button>
-        </div>
-        <p class="ag-pm-desc">${L(
-          '直接读写项目根目录下的 AGENTS.md 正文（右侧添加的「参考文件」与「关联文件夹」会自动维护在文件末尾，互不覆盖）。',
-          'Directly reads and writes root AGENTS.md for this project (attached context files and linked folders are maintained automatically at the end of the file).'
-        )}</p>
-        <div class="ag-pm-field">
-          <textarea id="ag-pm-instructions" class="ag-pm-textarea" rows="12" placeholder="${escapeHtml(
-            L('例如：填写本项目的架构约定、目录结构、测试命令或回复风格约束……', 'Write project rules, architecture notes, or constraints for AGENTS.md…')
-          )}">${escapeHtml(st.instructions)}</textarea>
-        </div>
-        ${errHtml}
-        <div class="ag-pm-footer${st.hasAgentsMd ? ' ag-pm-footer-split' : ''}">
-          ${
-            st.hasAgentsMd
-              ? `<button type="button" class="ag-pm-reveal-link" data-ag-pm-reveal-agents="true">${L(`在 ${FILE_MANAGER_ZH} 中定位 AGENTS.md`, `Reveal AGENTS.md in ${FILE_MANAGER_EN}`)}</button>`
-              : ''
-          }
-          <div class="ag-pm-footer-actions">
-            <button type="button" class="ag-pm-secondary-btn" data-ag-pm-close="true">${L('取消', 'Cancel')}</button>
-            <button type="button" class="ag-pm-primary-btn" data-ag-pm-save="true" ${st.saving ? 'disabled' : ''}>${
+    const doc = rtState.projectsModalEl.ownerDocument || document;
+    setChildren(
+      rtState.projectsModalEl,
+      h(
+        'div',
+        { doc, className: 'ag-pm-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': L('编辑项目 AGENTS.md', 'Edit project AGENTS.md') },
+        h(
+          'div',
+          { doc, className: 'ag-pm-hdr' },
+          h(
+            'div',
+            { doc, className: 'ag-pm-title-wrap' },
+            h('span', { doc, className: 'ag-pm-icon' }, renderIcon(SVG_CLAUDE_PROJECTS_ICON, doc)),
+            h('h2', { doc, className: 'ag-pm-title' }, `${st.project.name} · AGENTS.md`)
+          ),
+          h('button', { doc, type: 'button', className: 'ag-pm-close', 'data-ag-pm-close': 'true', 'aria-label': L('关闭', 'Close') }, '×')
+        ),
+        h(
+          'p',
+          { doc, className: 'ag-pm-desc' },
+          L(
+            '直接读写项目根目录下的 AGENTS.md 正文（右侧添加的「参考文件」与「关联文件夹」会自动维护在文件末尾，互不覆盖）。',
+            'Directly reads and writes root AGENTS.md for this project (attached context files and linked folders are maintained automatically at the end of the file).'
+          )
+        ),
+        h(
+          'div',
+          { doc, className: 'ag-pm-field' },
+          h(
+            'textarea',
+            {
+              doc,
+              id: 'ag-pm-instructions',
+              className: 'ag-pm-textarea',
+              rows: '12',
+              value: st.instructions,
+              placeholder: L('例如：填写本项目的架构约定、目录结构、测试命令或回复风格约束……', 'Write project rules, architecture notes, or constraints for AGENTS.md…'),
+            },
+            st.instructions
+          )
+        ),
+        st.error && h('div', { doc, className: 'ag-pm-error' }, st.error),
+        h(
+          'div',
+          { doc, className: `ag-pm-footer${st.hasAgentsMd ? ' ag-pm-footer-split' : ''}` },
+          st.hasAgentsMd &&
+            h(
+              'button',
+              { doc, type: 'button', className: 'ag-pm-reveal-link', 'data-ag-pm-reveal-agents': 'true' },
+              L(`在 ${FILE_MANAGER_ZH} 中定位 AGENTS.md`, `Reveal AGENTS.md in ${FILE_MANAGER_EN}`)
+            ),
+          h(
+            'div',
+            { doc, className: 'ag-pm-footer-actions' },
+            h('button', { doc, type: 'button', className: 'ag-pm-secondary-btn', 'data-ag-pm-close': 'true' }, L('取消', 'Cancel')),
+            h(
+              'button',
+              { doc, type: 'button', className: 'ag-pm-primary-btn', 'data-ag-pm-save': 'true', disabled: Boolean(st.saving) },
               st.saving ? L('保存中…', 'Saving…') : L('保存 AGENTS.md', 'Save AGENTS.md')
-            }</button>
-          </div>
-        </div>
-      </div>
-    `;
+            )
+          )
+        )
+      )
+    );
 
     const textarea = rtState.projectsModalEl.querySelector('#ag-pm-instructions');
     if (textarea) {
@@ -257,7 +286,6 @@ export function createProjectModals(ctx) {
       const flatOptions = [
         { value: 'gemini-4-neon-high', label: 'Gemini 4 Neon High' },
         { value: 'gemini-4-argon-high', label: 'Gemini 4 Argon High' },
-        { value: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon High' },
         { value: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen Low' }
       ];
       if (currentModelId && !flatOptions.some((m) => m.value === currentModelId)) {
@@ -333,19 +361,15 @@ export function createProjectModals(ctx) {
       folderOptions.push({ absPath: st.folderPath, label: segs[segs.length - 1] || st.folderPath });
     }
 
+    const doc = rtState.projectsModalEl.ownerDocument || document;
     const modelData = buildScheduledTaskModelGroups(st.model);
-    const renderSchedModelOpt = (m) =>
-      `<option value="${escapeHtml(m.value)}"${m.value === st.model ? ' selected' : ''}>${escapeHtml(m.label)}</option>`;
-    const modelOptionsHtml =
-      renderSchedModelOpt({ value: '', label: L('默认模型', 'Default model') }) +
-      modelData.flatOptions.map(renderSchedModelOpt).join('') +
-      modelData.groups
-        .map(
-          (grp) =>
-            `<optgroup label="${escapeHtml(grp.label)}">${grp.options.map(renderSchedModelOpt).join('')}</optgroup>`
-        )
-        .join('') +
-      modelData.extraOptions.map(renderSchedModelOpt).join('');
+    const mkModelOpt = (m) => h('option', { doc, value: m.value, selected: m.value === st.model }, m.label);
+    const modelOptNodes = [
+      mkModelOpt({ value: '', label: L('默认模型', 'Default model') }),
+      ...modelData.flatOptions.map(mkModelOpt),
+      ...modelData.groups.map((grp) => h('optgroup', { doc, label: grp.label }, grp.options.map(mkModelOpt))),
+      ...modelData.extraOptions.map(mkModelOpt),
+    ];
 
     const freqOptions = [
       { value: 'manual', label: L('手动', 'Manual') },
@@ -353,17 +377,20 @@ export function createProjectModals(ctx) {
       { value: 'daily', label: L('每天', 'Daily') },
       { value: 'weekdays', label: L('工作日（周一至周五）', 'Weekdays (Mon–Fri)') },
       { value: 'weekly', label: L('每周', 'Weekly') },
-      { value: 'custom', label: L('自定义 Cron', 'Custom cron') }
+      { value: 'custom', label: L('自定义 Cron', 'Custom cron') },
     ];
 
-    let freqExtraHtml = '';
+    const freqExtraNodes = [];
     if (st.frequency === 'hourly') {
-      const mins = [0, 15, 30, 45];
-      freqExtraHtml = `<select id="ag-sched-minute" class="ag-sched-select" aria-label="${escapeHtml(L('分钟', 'Minute'))}">${mins
-        .map((m) => `<option value="${m}"${Number(st.minute) === m ? ' selected' : ''}>:${String(m).padStart(2, '0')}</option>`)
-        .join('')}</select>`;
+      freqExtraNodes.push(
+        h(
+          'select',
+          { doc, id: 'ag-sched-minute', className: 'ag-sched-select', 'aria-label': L('分钟', 'Minute'), value: String(Number(st.minute) || 0) },
+          [0, 15, 30, 45].map((m) => h('option', { doc, value: String(m), selected: Number(st.minute) === m }, `:${String(m).padStart(2, '0')}`))
+        )
+      );
     } else if (st.frequency === 'daily' || st.frequency === 'weekdays') {
-      freqExtraHtml = `<input id="ag-sched-time" class="ag-sched-time-input" type="time" value="${escapeHtml(st.time || '09:00')}" />`;
+      freqExtraNodes.push(h('input', { doc, id: 'ag-sched-time', className: 'ag-sched-time-input', type: 'time', value: st.time || '09:00' }));
     } else if (st.frequency === 'weekly') {
       const days = [
         { v: 1, l: L('周一', 'Monday') },
@@ -372,111 +399,139 @@ export function createProjectModals(ctx) {
         { v: 4, l: L('周四', 'Thursday') },
         { v: 5, l: L('周五', 'Friday') },
         { v: 6, l: L('周六', 'Saturday') },
-        { v: 0, l: L('周日', 'Sunday') }
+        { v: 0, l: L('周日', 'Sunday') },
       ];
-      freqExtraHtml = `<select id="ag-sched-dow" class="ag-sched-select" aria-label="${escapeHtml(L('星期', 'Day of week'))}">${days
-        .map((d) => `<option value="${d.v}"${Number(st.dayOfWeek) === d.v ? ' selected' : ''}>${escapeHtml(d.l)}</option>`)
-        .join('')}</select><input id="ag-sched-time" class="ag-sched-time-input" type="time" value="${escapeHtml(st.time || '09:00')}" />`;
+      freqExtraNodes.push(
+        h(
+          'select',
+          { doc, id: 'ag-sched-dow', className: 'ag-sched-select', 'aria-label': L('星期', 'Day of week'), value: String(Number(st.dayOfWeek)) },
+          days.map((d) => h('option', { doc, value: String(d.v), selected: Number(st.dayOfWeek) === d.v }, d.l))
+        ),
+        h('input', { doc, id: 'ag-sched-time', className: 'ag-sched-time-input', type: 'time', value: st.time || '09:00' })
+      );
     } else if (st.frequency === 'custom') {
-      freqExtraHtml = `<input id="ag-sched-cron" class="ag-sched-cron-input" type="text" value="${escapeHtml(st.customCron || '0 9 * * *')}" placeholder="0 9 * * *" />`;
+      freqExtraNodes.push(
+        h('input', { doc, id: 'ag-sched-cron', className: 'ag-sched-cron-input', type: 'text', value: st.customCron || '0 9 * * *', placeholder: '0 9 * * *' })
+      );
     }
 
     const canSave = Boolean(st.name.trim() && st.description.trim() && st.instructions.trim() && !st.saving);
-    const errHtml = st.error ? `<div class="ag-pm-error">${escapeHtml(st.error)}</div>` : '';
-    const autoHintHtml =
-      st.frequency !== 'manual'
-        ? `<div class="ag-sched-hint">${escapeHtml(
+    const titleStr = isEdit ? L('编辑定时任务', 'Edit scheduled task') : L('创建定时任务', 'Create scheduled task');
+    setChildren(
+      rtState.projectsModalEl,
+      h(
+        'div',
+        { doc, className: 'ag-pm-dialog ag-pm-sched-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': titleStr },
+        h(
+          'div',
+          { doc, className: 'ag-pm-hdr ag-sched-hdr' },
+          h('h2', { doc, className: 'ag-pm-title' }, titleStr),
+          h('button', { doc, type: 'button', className: 'ag-pm-close', 'data-ag-pm-close': 'true', 'aria-label': L('关闭', 'Close') }, '×')
+        ),
+        h(
+          'div',
+          { doc, className: 'ag-sched-field' },
+          h('label', { doc, className: 'ag-sched-label', for: 'ag-sched-name' }, `${L('名称', 'Name')} `, h('span', { doc, className: 'ag-sched-req' }, '*')),
+          h('input', { doc, id: 'ag-sched-name', className: 'ag-sched-input', type: 'text', value: st.name, placeholder: 'daily-briefing' })
+        ),
+        h(
+          'div',
+          { doc, className: 'ag-sched-field' },
+          h('label', { doc, className: 'ag-sched-label', for: 'ag-sched-desc' }, `${L('描述', 'Description')} `, h('span', { doc, className: 'ag-sched-req' }, '*')),
+          h('input', {
+            doc,
+            id: 'ag-sched-desc',
+            className: 'ag-sched-input',
+            type: 'text',
+            value: st.description,
+            placeholder: L('汇总今日日程与待办事项', 'Summarize my calendar and inbox for the day'),
+          })
+        ),
+        h(
+          'div',
+          { doc, className: 'ag-sched-field' },
+          h('label', { doc, className: 'ag-sched-label', for: 'ag-sched-instructions' }, `${L('执行指令', 'Instructions')} `, h('span', { doc, className: 'ag-sched-req' }, '*')),
+          h(
+            'div',
+            { doc, className: 'ag-sched-inst-box' },
+            h(
+              'textarea',
+              {
+                doc,
+                id: 'ag-sched-instructions',
+                className: 'ag-sched-textarea',
+                rows: '5',
+                value: st.instructions,
+                placeholder: L('汇总今日日程与未读邮件，标出需要优先处理的紧急事项。', 'Summarize my calendar and unread emails. Flag anything urgent.'),
+              },
+              st.instructions
+            ),
+            h(
+              'div',
+              { doc, className: 'ag-sched-inst-bar' },
+              h(
+                'label',
+                { doc, className: 'ag-sched-picker-wrap' },
+                h('span', { doc, className: 'ag-sched-picker-icon' }, renderIcon(SVG_CLAUDE_PROJECTS_ICON, doc)),
+                h(
+                  'select',
+                  { doc, id: 'ag-sched-folder', className: 'ag-sched-inline-select', 'aria-label': L('工作文件夹', 'Work in a folder'), value: st.folderPath },
+                  folderOptions.map((o) => h('option', { doc, value: o.absPath, selected: o.absPath === st.folderPath }, o.label)),
+                  h('option', { doc, value: '__add_folder__' }, L('+ 添加文件夹…', '+ Add folder…'))
+                )
+              ),
+              h(
+                'label',
+                { doc, className: 'ag-sched-picker-wrap ag-sched-picker-model' },
+                h('select', { doc, id: 'ag-sched-model', className: 'ag-sched-inline-select', 'aria-label': L('模型', 'Model'), value: st.model }, modelOptNodes)
+              )
+            )
+          )
+        ),
+        h(
+          'div',
+          { doc, className: 'ag-sched-freq-row' },
+          h('label', { doc, className: 'ag-sched-label ag-sched-freq-lbl', for: 'ag-sched-freq' }, L('执行频率', 'Frequency')),
+          h(
+            'div',
+            { doc, className: 'ag-sched-freq-controls' },
+            h(
+              'select',
+              { doc, id: 'ag-sched-freq', className: 'ag-sched-select', value: st.frequency },
+              freqOptions.map((o) => h('option', { doc, value: o.value, selected: o.value === st.frequency }, o.label))
+            ),
+            freqExtraNodes
+          )
+        ),
+        st.frequency !== 'manual' &&
+          h(
+            'div',
+            { doc, className: 'ag-sched-hint' },
             L(
               `保存后同步写入 Antigravity 原生「自动化任务」（时区 ${st.timezone}），可在左侧「自动化任务」中启用调度，或直接点 ▶ 立即试跑。`,
               `Syncs to Antigravity Automations (${st.timezone}). Enable it in the Automations dashboard or click ▶ to run now.`
             )
-          )}</div>`
-        : '';
-
-    rtState.projectsModalEl.innerHTML = `
-      <div class="ag-pm-dialog ag-pm-sched-dialog" role="dialog" aria-modal="true" aria-label="${escapeHtml(
-        isEdit ? L('编辑定时任务', 'Edit scheduled task') : L('创建定时任务', 'Create scheduled task')
-      )}">
-        <div class="ag-pm-hdr ag-sched-hdr">
-          <h2 class="ag-pm-title">${escapeHtml(
-            isEdit ? L('编辑定时任务', 'Edit scheduled task') : L('创建定时任务', 'Create scheduled task')
-          )}</h2>
-          <button type="button" class="ag-pm-close" data-ag-pm-close="true" aria-label="${escapeHtml(L('关闭', 'Close'))}">×</button>
-        </div>
-
-        <div class="ag-sched-field">
-          <label class="ag-sched-label" for="ag-sched-name">${L('名称', 'Name')} <span class="ag-sched-req">*</span></label>
-          <input id="ag-sched-name" class="ag-sched-input" type="text" value="${escapeHtml(st.name)}" placeholder="daily-briefing" />
-        </div>
-
-        <div class="ag-sched-field">
-          <label class="ag-sched-label" for="ag-sched-desc">${L('描述', 'Description')} <span class="ag-sched-req">*</span></label>
-          <input id="ag-sched-desc" class="ag-sched-input" type="text" value="${escapeHtml(st.description)}" placeholder="${escapeHtml(
-            L('汇总今日日程与待办事项', 'Summarize my calendar and inbox for the day')
-          )}" />
-        </div>
-
-        <div class="ag-sched-field">
-          <label class="ag-sched-label" for="ag-sched-instructions">${L('执行指令', 'Instructions')} <span class="ag-sched-req">*</span></label>
-          <div class="ag-sched-inst-box">
-            <textarea id="ag-sched-instructions" class="ag-sched-textarea" rows="5" placeholder="${escapeHtml(
-              L('汇总今日日程与未读邮件，标出需要优先处理的紧急事项。', 'Summarize my calendar and unread emails. Flag anything urgent.')
-            )}">${escapeHtml(st.instructions)}</textarea>
-            <div class="ag-sched-inst-bar">
-              <label class="ag-sched-picker-wrap">
-                <span class="ag-sched-picker-icon">${SVG_CLAUDE_PROJECTS_ICON}</span>
-                <select id="ag-sched-folder" class="ag-sched-inline-select" aria-label="${escapeHtml(L('工作文件夹', 'Work in a folder'))}">
-                  ${folderOptions
-                    .map(
-                      (o) =>
-                        `<option value="${escapeHtml(o.absPath)}"${o.absPath === st.folderPath ? ' selected' : ''}>${escapeHtml(o.label)}</option>`
-                    )
-                    .join('')}
-                  <option value="__add_folder__">${L('+ 添加文件夹…', '+ Add folder…')}</option>
-                </select>
-              </label>
-              <label class="ag-sched-picker-wrap ag-sched-picker-model">
-                <select id="ag-sched-model" class="ag-sched-inline-select" aria-label="${escapeHtml(L('模型', 'Model'))}">
-                  ${modelOptionsHtml}
-                </select>
-              </label>
-            </div>
-          </div>
-        </div>
-
-        <div class="ag-sched-freq-row">
-          <label class="ag-sched-label ag-sched-freq-lbl" for="ag-sched-freq">${L('执行频率', 'Frequency')}</label>
-          <div class="ag-sched-freq-controls">
-            <select id="ag-sched-freq" class="ag-sched-select">
-              ${freqOptions
-                .map(
-                  (o) =>
-                    `<option value="${escapeHtml(o.value)}"${o.value === st.frequency ? ' selected' : ''}>${escapeHtml(o.label)}</option>`
-                )
-                .join('')}
-            </select>
-            ${freqExtraHtml}
-          </div>
-        </div>
-
-        ${autoHintHtml}
-        ${errHtml}
-
-        <div class="ag-pm-footer ag-sched-footer">
-          ${
-            isEdit
-              ? `<button type="button" class="ag-sched-del-btn" data-ag-sched-del="true" ${st.saving ? 'disabled' : ''}>${L('删除任务', 'Delete')}</button>`
-              : '<span></span>'
-          }
-          <div class="ag-sched-footer-right">
-            <button type="button" class="ag-pm-secondary-btn" data-ag-pm-close="true">${L('取消', 'Cancel')}</button>
-            <button type="button" class="ag-pm-primary-btn" data-ag-sched-save="true" ${canSave ? '' : 'disabled'}>${
+          ),
+        st.error && h('div', { doc, className: 'ag-pm-error' }, st.error),
+        h(
+          'div',
+          { doc, className: 'ag-pm-footer ag-sched-footer' },
+          isEdit
+            ? h('button', { doc, type: 'button', className: 'ag-sched-del-btn', 'data-ag-sched-del': 'true', disabled: Boolean(st.saving) }, L('删除任务', 'Delete'))
+            : h('span', { doc }),
+          h(
+            'div',
+            { doc, className: 'ag-sched-footer-right' },
+            h('button', { doc, type: 'button', className: 'ag-pm-secondary-btn', 'data-ag-pm-close': 'true' }, L('取消', 'Cancel')),
+            h(
+              'button',
+              { doc, type: 'button', className: 'ag-pm-primary-btn', 'data-ag-sched-save': 'true', disabled: !canSave },
               st.saving ? L('保存中…', 'Saving…') : L('保存', 'Save')
-            }</button>
-          </div>
-        </div>
-      </div>
-    `;
+            )
+          )
+        )
+      )
+    );
 
     const nameEl = rtState.projectsModalEl.querySelector('#ag-sched-name');
     const descEl = rtState.projectsModalEl.querySelector('#ag-sched-desc');

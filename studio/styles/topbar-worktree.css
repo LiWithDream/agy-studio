@@ -89,12 +89,12 @@
 }
 #agy-conv-project-bar .ag-cpb-git span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #agy-conv-project-bar .ag-cpb-git:hover { background: rgba(0, 0, 0, 0.075); color: #191918; }
-:is(html[data-ag-theme-mode="dark"] body, body.dark) #agy-conv-project-bar .ag-cpb-git {
+:where(html[data-ag-theme-mode="dark"] body, body.dark) #agy-conv-project-bar .ag-cpb-git {
   background: rgba(255, 255, 255, 0.05);
   border-color: rgba(255, 255, 255, 0.1);
   color: #B4B3AE;
 }
-:is(html[data-ag-theme-mode="dark"] body, body.dark) #agy-conv-project-bar .ag-cpb-git:hover {
+:where(html[data-ag-theme-mode="dark"] body, body.dark) #agy-conv-project-bar .ag-cpb-git:hover {
   background: rgba(255, 255, 255, 0.1);
   color: #ECECEA;
 }
@@ -476,13 +476,13 @@ html body .bg-sidebar [data-testid="conversation-list-sidebar"] div[data-sidebar
 }
 #agy-conv-project-bar .ag-cpb-gov-lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #agy-conv-project-bar .ag-cpb-gov:hover { background: rgba(217, 119, 6, 0.18); }
-:is(html[data-ag-theme-mode="dark"] body, body.dark) #agy-conv-project-bar .ag-cpb-gov { border-color: rgba(251, 191, 36, 0.32); background: rgba(251, 191, 36, 0.14); color: #fbbf24; }
+:where(html[data-ag-theme-mode="dark"] body, body.dark) #agy-conv-project-bar .ag-cpb-gov { border-color: rgba(251, 191, 36, 0.32); background: rgba(251, 191, 36, 0.14); color: #fbbf24; }
 #agy-conv-project-bar .ag-cpb-gov[data-kind="down"] { border-color: var(--agy-accent-border, rgba(47, 117, 195, 0.34)); background: var(--agy-accent-soft, rgba(47, 117, 195, 0.1)); color: var(--agy-accent-link, #2f75c3); }
 #agy-conv-project-bar .ag-cpb-gov[data-kind="down"]:hover { background: color-mix(in srgb, var(--agy-accent, #2f75c3) 18%, transparent); }
 @media (max-width: 640px) { #agy-conv-project-bar .ag-cpb-gov { display: none; } }
 #ag-claude-projects-view .ag-pd-gov-card { display: flex; flex-direction: column; gap: 6px; }
 #ag-claude-projects-view .ag-pd-gov-pill { font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 999px; background: rgba(217, 119, 6, 0.14); color: #b45309; }
-:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-pd-gov-pill { color: #fbbf24; background: rgba(251, 191, 36, 0.16); }
+:where(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-pd-gov-pill { color: #fbbf24; background: rgba(251, 191, 36, 0.16); }
 #ag-claude-projects-view .ag-pd-gov-pill[data-kind="down"] { background: var(--agy-accent-soft, rgba(47, 117, 195, 0.14)); color: var(--agy-accent-link, #2f75c3); }
 #ag-claude-projects-view .ag-pd-gov-pill[data-kind="nogit"] { background: rgba(128, 128, 128, 0.14); color: #52524e; }
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-pd-gov-pill[data-kind="nogit"] { color: #b4b3ae; background: rgba(255, 255, 255, 0.1); }

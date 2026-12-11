@@ -155,7 +155,7 @@ test('SQLite reads active WAL and closes connections even when the callback thro
   }
   assert.throws(() => withReadOnlyDb(path.join(path.dirname(dbPath), 'missing.db'), () => {}), /unable to open|ENOENT/i);
   assert.throws(
-    () => withReadOnlyDb(path.join(path.dirname(dbPath), 'missing.db'), () => {}, { tempCopyFallback: 'never' }),
+    () => withReadOnlyDb(path.join(path.dirname(dbPath), 'missing.db'), () => {}, { tempCopyFallback: false }),
     /unable to open/i
   );
 });

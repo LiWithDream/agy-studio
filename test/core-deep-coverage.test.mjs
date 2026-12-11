@@ -1210,13 +1210,17 @@ test('install/service: ensureCoreDaemon, disableCoreDaemon & inspectCoreDaemon a
 
   // linux systemd: `%`, `$`, and `"` escaping in ExecStart, systemctl success & fallback, inspect & disable
   const sysCalls = [];
+  const linUserDir = path.join(root, process.platform === 'win32' ? '100%_$HOME_user' : '100%_$HOME_"user"');
+  const linNodePath = '/opt/100%_$HOME_"node"/node';
   const linRes = ensureCoreDaemon({
-    platform: 'linux', noLaunchd: false, home, stateDir, userDir: path.join(root, '100%_$HOME_"user"'),
-    daemonScript: fakeScript, nodePathOverride: fakeNode,
+    platform: 'linux', noLaunchd: false, home, stateDir, userDir: linUserDir,
+    daemonScript: fakeScript, nodePathOverride: linNodePath,
     execFileSyncFn: (bin, args) => { sysCalls.push([bin, ...args]); return ''; },
   });
   assert.equal(linRes.systemdUnit, linuxUnit);
-  assert.ok(fs.readFileSync(linuxUnit, 'utf8').includes('100%%_$$HOME_\\"user\\"'));
+  const unitText = fs.readFileSync(linuxUnit, 'utf8');
+  assert.ok(unitText.includes('100%%_$$HOME_\\"node\\"'));
+  assert.ok(unitText.includes(process.platform === 'win32' ? '100%%_$$HOME_user' : '100%%_$$HOME_\\"user\\"'));
   assert.equal(sysCalls.length, 3);
 
   assert.deepEqual(
@@ -1256,6 +1260,7 @@ test('install/service: macOS AutoUpdate LaunchAgent enable, legacy migration, in
   const autosyncPlist = path.join(root, 'LaunchAgents', 'autosync.plist');
   const legacyPlist = path.join(root, 'LaunchAgents', 'legacy.plist');
   const cellarNode = path.join(root, 'Cellar', 'node', '22', 'bin', 'node');
+  const cellarNodePosix = cellarNode.replace(/\\/g, '/');
   fs.mkdirSync(path.dirname(cellarNode), { recursive: true });
   fs.mkdirSync(permRepo, { recursive: true });
   fs.mkdirSync(tempRepo, { recursive: true });
@@ -1276,7 +1281,7 @@ test('install/service: macOS AutoUpdate LaunchAgent enable, legacy migration, in
   const en = enableMacAutoUpdateAgent({
     platform: 'darwin', noLaunchd: false, repoRoot: permRepo, tmpDir: fakeTmp, stateDir,
     autosyncPlist, legacyAutosyncPlist: legacyPlist, autosyncLabel: 'test.autosync',
-    launchdLogFile: path.join(stateDir, 'launchd.log'), nodePathOverride: cellarNode, uidOverride: 501,
+    launchdLogFile: path.join(stateDir, 'launchd.log'), nodePathOverride: cellarNodePosix, uidOverride: 501,
     execFileSyncFn: (_b, args) => { calls.push(args); return ''; },
   });
   assert.equal(en.ok, true);

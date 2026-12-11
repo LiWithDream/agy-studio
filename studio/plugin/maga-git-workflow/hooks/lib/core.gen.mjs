@@ -1,4 +1,4 @@
-// @generated from core/shared@4bb5c8a9f6048b4d3d8f225e4f8acc99157773ee DO NOT EDIT
+// @generated from core/shared@2779da0c0418de409c02b992f044d3157d9d5294 DO NOT EDIT
 // core/shared/git-workflow-core.mjs
 import { execFileSync } from "node:child_process";
 import fs2 from "node:fs";
@@ -288,6 +288,11 @@ function splitShellSegmentsWithOffsets(commandLine, platform = process.platform)
     }
     if (inDouble) {
       if (!isWin && ch === "\\") {
+        if (next === "\r" && commandLine[i + 2] === "\n") {
+          buf += "\\\r\n";
+          i += 2;
+          continue;
+        }
         escaped = true;
         buf += ch;
         continue;
@@ -302,6 +307,11 @@ function splitShellSegmentsWithOffsets(commandLine, platform = process.platform)
       continue;
     }
     if (!isWin && ch === "\\") {
+      if (next === "\r" && commandLine[i + 2] === "\n") {
+        buf += "\\\r\n";
+        i += 2;
+        continue;
+      }
       escaped = true;
       buf += ch;
       continue;
@@ -384,13 +394,13 @@ function splitShellSegmentsWithOps(commandLine, platform = process.platform) {
 function splitShellSegments(commandLine, platform = process.platform) {
   return splitShellSegmentsWithOps(commandLine, platform).map((s) => s.text);
 }
-function countUnquotedParens(text) {
+function countUnquotedParens(text, start = 0, end = text.length) {
   let open = 0;
   let close = 0;
   let inSingle = false;
   let inDouble = false;
   let escaped = false;
-  for (let i = 0; i < text.length; i += 1) {
+  for (let i = start; i < end; i += 1) {
     const ch = text[i];
     if (escaped) {
       escaped = false;
@@ -414,28 +424,38 @@ function countUnquotedParens(text) {
     else if (ch === "(") open += 1;
     else if (ch === ")") close += 1;
   }
-  return { open, close };
+  return { open, close, inQuoteAtEnd: inSingle || inDouble || escaped };
 }
 function stripUnquotedGroupDelimiters(segmentText) {
-  let s = String(segmentText || "").trim();
-  while (s.startsWith("(") || s.startsWith("{")) {
-    if (s.startsWith("{") && !/^\{\s/.test(s) && s !== "{") break;
-    s = s.slice(1).trimStart();
+  const raw = String(segmentText || "");
+  const isWs = (c) => c === " " || c === "	" || c === "\n" || c === "\r" || c === "\f" || c === "\v";
+  let start = 0;
+  let end = raw.length;
+  while (start < end && isWs(raw[start])) start += 1;
+  while (end > start && isWs(raw[end - 1])) end -= 1;
+  while (start < end && (raw[start] === "(" || raw[start] === "{")) {
+    if (raw[start] === "{" && start + 1 < end && !isWs(raw[start + 1])) break;
+    start += 1;
+    while (start < end && isWs(raw[start])) start += 1;
   }
-  while (s.endsWith(")") || s.endsWith("}")) {
-    const last = s[s.length - 1];
-    const prev = s.length >= 2 ? s[s.length - 2] : "";
+  let parenCounts = null;
+  while (end > start && (raw[end - 1] === ")" || raw[end - 1] === "}")) {
+    const last = raw[end - 1];
+    const prev = end - start >= 2 ? raw[end - 2] : "";
     if (prev === "'" || prev === '"' || prev === "\\") break;
     if (last === "}") {
-      if (s !== "}" && !/\s\}$/.test(s)) break;
-      s = s.slice(0, -1).trimEnd();
+      if (end - start > 1 && !isWs(prev)) break;
+      end -= 1;
+      while (end > start && isWs(raw[end - 1])) end -= 1;
       continue;
     }
-    const { open, close } = countUnquotedParens(s);
-    if (close <= open) break;
-    s = s.slice(0, -1).trimEnd();
+    if (parenCounts === null) parenCounts = countUnquotedParens(raw, start, end);
+    if (parenCounts.inQuoteAtEnd || parenCounts.close <= parenCounts.open) break;
+    parenCounts.close -= 1;
+    end -= 1;
+    while (end > start && isWs(raw[end - 1])) end -= 1;
   }
-  return s;
+  return raw.slice(start, end);
 }
 function tryExpandDollar(segment, idx, shellVars) {
   if (!shellVars || shellVars.size === 0) return null;

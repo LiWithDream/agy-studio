@@ -3,10 +3,12 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import test from 'node:test';
 import { makeTempDir } from './helpers/tmp.mjs';
 
 import * as sp from '../core/shared/shell-parser.mjs';
+import { evaluateT0CommandGuards } from '../studio/plugin/maga-git-workflow/lib/t0-guards.mjs';
 import {
   attachedTargets,
   fallbackBackoffUntil,
@@ -103,9 +105,37 @@ test('shell-parser: expandHome, splitShellSegmentsWithOffsets, comments, >|, |&,
     'echo "a `" ; b"',
     'echo `| lit',
   ]);
+
+  // P1 #1: CRLF line continuation (`\\\r\n`) keeps single segment and preserves offsets & guards
+  const crlfGit = 'git \\\r\n push --force origin main';
+  const crlfGitSegs = sp.splitShellSegmentsWithOffsets(crlfGit, 'darwin');
+  assert.equal(crlfGitSegs.length, 1);
+  assert.equal(crlfGitSegs[0].start, 0);
+  assert.equal(crlfGitSegs[0].end, crlfGit.length);
+  const crlfInv = sp.extractGitInvocationsDetailed(crlfGit, '/tmp', 0, 'darwin');
+  assert.equal(crlfInv.invocations.length, 1);
+  assert.equal(crlfInv.invocations[0].subcommand, 'push');
+  assert.deepEqual(crlfInv.invocations[0].subArgs, ['--force', 'origin', 'main']);
+
+  const crlfRedir = 'echo hi > \\\r\n /tmp/secret';
+  const crlfRedirSegs = sp.splitShellSegments(crlfRedir, 'darwin');
+  assert.equal(crlfRedirSegs.length, 1);
+  assert.deepEqual(sp.extractWriteRedirectTargets(crlfRedirSegs[0], 'darwin'), ['/tmp/secret']);
+
+  const crlfRm = 'rm \\\r\n -rf /';
+  assert.equal(sp.splitShellSegments(crlfRm, 'darwin').length, 1);
+  assert.deepEqual(sp.tokenizeSegment(crlfRm, null, 'darwin'), ['rm', '-rf', '/']);
+  const t0Res = evaluateT0CommandGuards(crlfRm, '/tmp', {}, { platform: 'darwin' });
+  assert.equal(t0Res?.decision, 'force_ask', 'T0 guard must still catch rm \\r\\n -rf /');
+
+  const crlfDquote = 'echo "a\\\r\nb"; echo ok';
+  const crlfDqSegs = sp.splitShellSegmentsWithOffsets(crlfDquote, 'darwin');
+  assert.equal(crlfDqSegs.length, 2);
+  assert.equal(crlfDqSegs[1].text, 'echo ok');
+  assert.equal(crlfDqSegs[1].start, crlfDquote.indexOf(';') + 1);
 });
 
-test('shell-parser: stripUnquotedGroupDelimiters preserves @{upstream}, %(refname), balanced parens & strips outer groups', () => {
+test('shell-parser: stripUnquotedGroupDelimiters preserves @{upstream}, %(refname), balanced parens & stays O(N)', () => {
   assert.equal(sp.stripUnquotedGroupDelimiters('(cd /repo && git status)'), 'cd /repo && git status');
   assert.equal(sp.stripUnquotedGroupDelimiters('{ git status; }'), 'git status;');
   assert.equal(sp.stripUnquotedGroupDelimiters('{'), '');
@@ -120,6 +150,14 @@ test('shell-parser: stripUnquotedGroupDelimiters preserves @{upstream}, %(refnam
   assert.equal(sp.stripUnquotedGroupDelimiters("echo 'a)'"), "echo 'a)'");
   assert.equal(sp.stripUnquotedGroupDelimiters('echo \\)'), 'echo \\)');
   assert.equal(sp.stripUnquotedGroupDelimiters('git commit -m ok)'), 'git commit -m ok');
+  assert.equal(sp.stripUnquotedGroupDelimiters('echo "unclosed )'), 'echo "unclosed )');
+
+  // P1 #2: adversarial O(N) performance regression guard (< 100ms)
+  const t0 = performance.now();
+  assert.equal(sp.stripUnquotedGroupDelimiters(')'.repeat(50000)), '');
+  assert.equal(sp.stripUnquotedGroupDelimiters('('.repeat(25000) + ')'.repeat(25000)), '');
+  const elapsedMs = performance.now() - t0;
+  assert.ok(elapsedMs < 100, `stripUnquotedGroupDelimiters took ${elapsedMs.toFixed(1)}ms (>= 100ms)`);
 });
 
 test('shell-parser: tokenizeSegment handles escapes, line continuations, $VAR/${VAR}, and win32 backticks', () => {
@@ -1154,15 +1192,15 @@ test('install/service: ensureCoreDaemon, disableCoreDaemon & inspectCoreDaemon a
     installed: false, running: false, pid: null,
   });
 
-  // linux systemd: `%` and `"` escaping in ExecStart, systemctl success & fallback, inspect & disable
+  // linux systemd: `%`, `$`, and `"` escaping in ExecStart, systemctl success & fallback, inspect & disable
   const sysCalls = [];
   const linRes = ensureCoreDaemon({
-    platform: 'linux', noLaunchd: false, home, stateDir, userDir: path.join(root, '100%_"user"'),
+    platform: 'linux', noLaunchd: false, home, stateDir, userDir: path.join(root, '100%_$HOME_"user"'),
     daemonScript: fakeScript, nodePathOverride: fakeNode,
     execFileSyncFn: (bin, args) => { sysCalls.push([bin, ...args]); return ''; },
   });
   assert.equal(linRes.systemdUnit, linuxUnit);
-  assert.ok(fs.readFileSync(linuxUnit, 'utf8').includes('100%%_\\"user\\"'));
+  assert.ok(fs.readFileSync(linuxUnit, 'utf8').includes('100%%_$$HOME_\\"user\\"'));
   assert.equal(sysCalls.length, 3);
 
   assert.deepEqual(

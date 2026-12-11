@@ -53,7 +53,8 @@ function escapeSystemdExecArg(s) {
     .replace(/[\r\n]/g, '')
     .replace(/\\/g, '\\\\')
     .replace(/"/g, '\\"')
-    .replace(/%/g, '%%');
+    .replace(/%/g, '%%')
+    .replace(/\$/g, '$$$$');
 }
 
 function parseStrictPid(raw) {

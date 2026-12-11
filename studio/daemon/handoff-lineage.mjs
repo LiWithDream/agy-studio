@@ -314,37 +314,6 @@ export function recordHandoffLineage(payload = {}, opts = {}) {
   };
 }
 
-export function updateHandoffLineageTitle({ toCid: rawToCid, title: rawTitle } = {}, opts = {}) {
-  const toCid = getSafeCid(rawToCid);
-  const cleanTitle = sanitizeTitleText(rawTitle, 120);
-  if (!toCid || !cleanTitle) return { ok: false, updated: false };
-
-  const { filePath, doc } = readLineageStore(opts);
-  let targetFromCid = doc.byTo[toCid]?.fromCid || '';
-  if (!targetFromCid) {
-    for (const [fCid, list] of Object.entries(doc.byFrom)) {
-      if (Array.isArray(list) && list.some((e) => e.toCid === toCid)) {
-        targetFromCid = fCid;
-        break;
-      }
-    }
-  }
-  if (!targetFromCid || !Array.isArray(doc.byFrom[targetFromCid])) {
-    return { ok: false, updated: false };
-  }
-
-  let updated = false;
-  doc.byFrom[targetFromCid] = doc.byFrom[targetFromCid].map((entry) => {
-    if (entry.toCid !== toCid) return entry;
-    updated = true;
-    return { ...entry, title: cleanTitle };
-  });
-  if (!updated) return { ok: false, updated: false };
-
-  writeLineageStore(filePath, doc);
-  return { ok: true, updated: true, title: cleanTitle };
-}
-
 export function buildFallbackHandoffTitle({ oldTitle = '', nextStep = '', lang = 'zh' } = {}) {
   const isZh = String(lang || 'zh').toLowerCase().startsWith('zh');
   const cleanOld = sanitizeTitleText(oldTitle, 120);

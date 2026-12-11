@@ -1482,9 +1482,12 @@ test('PreInvocation charter sync: injects once per charter revision on lineage h
     const v4Doc = {
       schema: 4, cid: 'child-1', rootCid: 'root-0', revision: 3, rootUserGoal: 'Initial goal',
       userGoalOverride: 'Updated root objective',
-      milestones: [{ id: 'ms:u:1', text: 'Verify PreInvocation hook', status: 'pending', hopIndex: 1, source: 'user' }],
-      userGuardrails: [{ id: 'grd:u:1', rule: 'Never bypass worktree isolation', createdAtMs: 1 }],
-      userTombstones: [], dismissedIds: [],
+      phaseOverride: 'EXECUTING',
+      v4Items: [
+        { id: 'v4:user_veto:1', kind: 'user_veto', statement: 'Never bypass worktree isolation' },
+        { id: 'v4:quant_anchor:1', kind: 'quant_anchor', metricOrKey: 'p95_ms', value: '12', statement: 'Keep sync bounded' },
+      ],
+      dismissedIds: [],
     };
     fs.writeFileSync(v4CharterFile, JSON.stringify(v4Doc), 'utf8');
 
@@ -1492,8 +1495,9 @@ test('PreInvocation charter sync: injects once per charter revision on lineage h
     const msg1 = inj1?.injectSteps?.[0]?.systemMessage?.systemMessage || '';
     assert.match(msg1, /rev 3/);
     assert.match(msg1, /Updated root objective/);
-    assert.match(msg1, /Verify PreInvocation hook/);
+    assert.match(msg1, /Phase: EXECUTING/);
     assert.match(msg1, /Never bypass worktree isolation/);
+    assert.match(msg1, /p95_ms=12: Keep sync bounded/);
 
     // Same revision must NOT re-inject
     assert.deepEqual(
@@ -1512,12 +1516,12 @@ test('PreInvocation charter sync: injects once per charter revision on lineage h
 
     // New rev 4 on v4 doc injects delta
     v4Doc.revision = 4;
-    v4Doc.userTombstones.push({ id: 'tomb:u:1', text: 'Avoid sync git scans', createdAtMs: 2 });
+    v4Doc.v4Items.push({ id: 'v4:verified_dead_end:1', kind: 'verified_dead_end', statement: 'Avoid sync git scans', whyFailed: 'blocked main loop' });
     fs.writeFileSync(v4CharterFile, JSON.stringify(v4Doc), 'utf8');
     const inj2 = evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: 'child-1' }, opts);
     const msg2 = inj2?.injectSteps?.[0]?.systemMessage?.systemMessage || '';
     assert.match(msg2, /rev 4/);
-    assert.match(msg2, /Avoid sync git scans/);
+    assert.match(msg2, /Avoid sync git scans \(blocked main loop\)/);
   } finally {
     clearPendingHandoffNonces();
     fs.rmSync(stateDir, { recursive: true, force: true });
@@ -1567,34 +1571,25 @@ test('PreInvocation parity & anchors-service conv-worktrees: distilled milestone
     await new Promise((r) => setTimeout(r, 60));
     assert.equal(fs.existsSync(v4CharterPath), true, 'background projection persists lineage-v4 charter file');
 
-    // Write distilled v3 derivedSummary into v4 charter + 10 milestones + stable IDs + dismissed legacy inv & dtomb
-    const grdKeep = 'Keep pure DOM rendering';
-    const grdDismissLegacy = 'Legacy invariant dismissed via inv prefix';
-    const grdDismissStable = 'Tweaked guardrail dismissed via inherited id';
-    const tombKeep = 'Avoid sync git on main loop';
-    const tombDismiss = 'Dismissed dead end with extra   spaces';
-    const msDistilled = Array.from({ length: 10 }, (_, idx) => ({
-      id: `dms:H${idx}:m${idx}`, stage: `H${idx}`, text: `Distilled step ${idx}`, status: idx < 9 ? 'done' : 'active', hopIndex: idx, source: 'distilled',
-    }));
-
+    // Write pure-v4 charter with v4Items + dismissedIds (and stale legacy v3 derivedSummary ignored)
     fs.writeFileSync(
       v4CharterPath,
       JSON.stringify({
         schema: 4, cid, rootCid: cid, revision: 3, rootUserGoal: 'Raw root goal',
-        milestones: [
-          { id: 'dms:H9:m9', stage: 'H9', text: 'Distilled step 9', status: 'done', hopIndex: 9, source: 'distilled', updatedAtMs: 100 },
-          { id: 'ms:u:custom', text: 'User custom final step', status: 'pending', hopIndex: 9, source: 'user', updatedAtMs: 200 },
+        userGoalOverride: 'Pure v4 overarching project goal',
+        phaseOverride: 'DISCUSS_PENDING',
+        v4Items: [
+          { id: 'v4:user_veto:keep', kind: 'user_veto', statement: 'Keep pure DOM rendering' },
+          { id: 'v4:user_veto:dismissed', kind: 'user_veto', statement: 'Dismissed guardrail item' },
+          { id: 'v4:verified_dead_end:keep', kind: 'verified_dead_end', statement: 'Avoid sync git on main loop' },
+          { id: 'v4:verified_dead_end:dismissed', kind: 'verified_dead_end', statement: 'Dismissed dead end' },
+          { id: 'v4:quant_anchor:keep', kind: 'quant_anchor', metricOrKey: 'budget', value: '50KB', statement: 'Bundle cap' },
         ],
-        dismissedIds: [
-          'dms:H0:m0', `inv:${sha1Short(grdDismissLegacy)}`, 'dgrd:stable-inherited-id', `dtomb:${sha1Short('Dismissed dead end with extra spaces')}`,
-        ],
+        dismissedIds: ['v4:user_veto:dismissed', 'v4:verified_dead_end:dismissed'],
         derivedSummary: {
-          distillVersion: 3, goal: 'Distilled overarching project goal', milestones: msDistilled,
-          guardrails: [grdKeep, grdDismissLegacy, grdDismissStable],
-          guardrailIds: { [grdKeep]: `dgrd:${sha1Short(grdKeep)}`, [grdDismissLegacy]: `dgrd:${sha1Short(grdDismissLegacy)}`, [grdDismissStable]: 'dgrd:stable-inherited-id' },
-          tombstones: [tombKeep, tombDismiss],
-          tombstoneIds: { [tombKeep]: `dtomb:${sha1Short(tombKeep)}`, [tombDismiss]: `dtomb:${sha1Short('Dismissed dead end with extra spaces')}` },
-          activeInvariants: ['Should NOT show when guardrails array exists'],
+          distillVersion: 3, goal: 'Legacy v3 goal should be ignored',
+          guardrails: ['Legacy v3 guardrail should be ignored'],
+          activeInvariants: ['Should NOT show'],
         },
       }),
       'utf8'
@@ -1602,16 +1597,14 @@ test('PreInvocation parity & anchors-service conv-worktrees: distilled milestone
 
     const inj = evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cid }, opts);
     const msg = inj?.injectSteps?.[0]?.systemMessage?.systemMessage || '';
-    assert.match(msg, /Goal: Distilled overarching project goal/);
-    assert.match(msg, /\[✓\] \[H9\] Distilled step 9/, 'reflects user-toggled status from charter.milestones on distilled milestone');
-    assert.match(msg, /User custom final step/, 'keeps >8 recent milestones so active tip & user items are not cut off');
-    assert.doesNotMatch(msg, /Distilled step 0/, 'respects dismissed distilled milestone');
+    assert.match(msg, /Goal: Pure v4 overarching project goal/);
+    assert.match(msg, /Phase: DISCUSS_PENDING/);
     assert.match(msg, /Keep pure DOM rendering/);
-    assert.doesNotMatch(msg, /Legacy invariant dismissed/, 'legacy inv: dismissal suppresses matching guardrail');
-    assert.doesNotMatch(msg, /Tweaked guardrail dismissed/, 'guardrailIds stable ID dismissal suppresses tweaked guardrail');
-    assert.doesNotMatch(msg, /Should NOT show/, 'does not mix activeInvariants when guardrails array exists');
+    assert.doesNotMatch(msg, /Dismissed guardrail item/, 'dismissed v4 user_veto is suppressed');
     assert.match(msg, /Avoid sync git on main loop/);
-    assert.doesNotMatch(msg, /Dismissed dead end/, 'cleaned tombstone hash dismissal suppresses tombstone');
+    assert.doesNotMatch(msg, /Dismissed dead end/, 'dismissed v4 dead-end is suppressed');
+    assert.match(msg, /budget=50KB: Bundle cap/);
+    assert.doesNotMatch(msg, /Legacy v3|Should NOT show/, 'retired v3 derivedSummary fields are never injected');
   } finally {
     try {
       execFileSync('git', ['-C', repo, 'worktree', 'remove', '--force', wtDir], { stdio: 'ignore' });

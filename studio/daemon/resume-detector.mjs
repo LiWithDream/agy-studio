@@ -5,11 +5,9 @@
  * genuine interruptions (abort, cancel, error, max-steps, mid-tool stop, unanswered)
  * from normal completion or intentional waits (subagents, timers, swarm_wait, user input).
  */
-import { statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { DatabaseSync } from 'node:sqlite';
+import { inspectSqliteFiles, withReadOnlyDb } from '../../core/shared/sqlite.mjs';
 import { parseProtoFields, readUtf8 } from './lib/proto-wire.mjs';
 
 const CONV_DIR = path.join(homedir(), '.gemini', 'antigravity', 'conversations');
@@ -23,8 +21,6 @@ const STEP_CHECKPOINT = 23;
 const STEP_EPHEMERAL_MESSAGE = 90;
 const STEP_SYSTEM_MESSAGE = 101;
 const STEP_WAIT = 102;
-const STEP_INVOKE_SUBAGENT = 127;
-const STEP_TOOL_CALL = 132;
 const STEP_ASK_QUESTION = 138;
 
 const META_STEP_TYPES = new Set([STEP_SYSTEM_MESSAGE, STEP_EPHEMERAL_MESSAGE, STEP_CHECKPOINT]);
@@ -35,7 +31,6 @@ const STATUS_PENDING = 1;
 const STATUS_RUNNING = 2;
 const STATUS_DONE = 3;
 const STATUS_INVALID = 4;
-const STATUS_CLEARED = 5;
 const STATUS_CANCELED = 6;
 const STATUS_ERROR = 7;
 const STATUS_GENERATING = 8;
@@ -49,7 +44,6 @@ const ABNORMAL_STOP_REASONS = new Set([1, 3, 9, 11, 13, 14, 16, 17, 18, 19, 20])
 const EXEC_ERROR = 1;
 const EXEC_USER_CANCELED = 2;
 const EXEC_MAX_INVOCATIONS = 3;
-const EXEC_NO_TOOL_CALL = 4;
 const EXEC_MAX_FORCED_INVOCATIONS = 6;
 const EXEC_TERMINAL_STEP_TYPE = 8;
 const EXEC_TERMINAL_CUSTOM_HOOK = 9;
@@ -63,49 +57,6 @@ const EXEC_MAX_LIMIT_REASONS = new Set([
 
 const cache = new Map(); // cacheKey -> { stamp, result }
 const MAX_CACHE = 48;
-
-function inspectDbFiles(dbPath) {
-  const st = statSync(dbPath, { throwIfNoEntry: false });
-  if (!st) return null;
-  const walSt = statSync(`${dbPath}-wal`, { throwIfNoEntry: false });
-  const shmSt = statSync(`${dbPath}-shm`, { throwIfNoEntry: false });
-  const hasActiveWal = Boolean((walSt && walSt.size > 0) || (shmSt && shmSt.size > 0));
-  const walStamp = walSt ? `:${walSt.size}:${Math.trunc(walSt.mtimeMs)}` : '';
-  const shmStamp = shmSt ? `:${shmSt.size}:${Math.trunc(shmSt.mtimeMs)}` : '';
-  return {
-    stamp: `${st.size}:${Math.trunc(st.mtimeMs)}${walStamp}${shmStamp}`,
-    hasActiveWal,
-  };
-}
-
-function withReadOnlyDb(dbPath, meta, fn) {
-  const run = (useImmutable) => {
-    let db = null;
-    try {
-      let location = dbPath;
-      if (useImmutable) {
-        location = pathToFileURL(dbPath);
-        location.searchParams.set('immutable', '1');
-      }
-      db = new DatabaseSync(location, { readOnly: true, timeout: 150 });
-      if (!useImmutable) db.exec('PRAGMA busy_timeout = 150');
-      return fn(db);
-    } finally {
-      if (db) {
-        try {
-          db.close();
-        } catch {}
-      }
-    }
-  };
-
-  if (meta.hasActiveWal) return run(false);
-  try {
-    return run(true);
-  } catch {
-    return run(false);
-  }
-}
 
 function extractToolName(metadataBuf) {
   if (!metadataBuf) return '';
@@ -195,7 +146,7 @@ function extractSummaryTermReason(rawSummaryBuf) {
 function readSummaryState(cid, sumDbPath, sumMeta) {
   if (!sumMeta) return null;
   try {
-    return withReadOnlyDb(sumDbPath, sumMeta, (db) => {
+    return withReadOnlyDb(sumDbPath, (db) => {
       const cols = new Set(db.prepare('PRAGMA table_info(conversation_summaries)').all().map((c) => c.name));
       if (!cols.has('conversation_id')) return null;
 
@@ -249,7 +200,7 @@ function readSummaryState(cid, sumDbPath, sumMeta) {
         stepCount,
         summaryTermReason,
       };
-    });
+    }, { meta: sumMeta });
   } catch {
     return null;
   }
@@ -271,13 +222,13 @@ export function collectResumeState(payload, { conversationsDir = CONV_DIR } = {}
 
   const liveIdle = payload?.liveIdle === true;
   const dbPath = path.join(conversationsDir, `${cid}.db`);
-  const meta = inspectDbFiles(dbPath);
+  const meta = inspectSqliteFiles(dbPath);
   if (!meta) {
     return { ok: true, cascadeId: cid, interrupted: false, reason: 'no_db', lastIdx: -1 };
   }
 
   const sumDbPath = path.join(path.dirname(conversationsDir), 'conversation_summaries.db');
-  const sumMeta = inspectDbFiles(sumDbPath);
+  const sumMeta = inspectSqliteFiles(sumDbPath);
   const stamp = `${meta.stamp}|${sumMeta ? sumMeta.stamp : 'nosum'}`;
   const cacheKey = `${conversationsDir}:${cid}:${liveIdle ? '1' : '0'}`;
   const hit = cache.get(cacheKey);
@@ -286,7 +237,7 @@ export function collectResumeState(payload, { conversationsDir = CONV_DIR } = {}
   }
 
   try {
-    const dbData = withReadOnlyDb(dbPath, meta, (db) => {
+    const dbData = withReadOnlyDb(dbPath, (db) => {
       const stepCols = new Set(db.prepare('PRAGMA table_info(steps)').all().map((c) => c.name));
       const selectCols = [
         'idx',
@@ -318,7 +269,7 @@ export function collectResumeState(payload, { conversationsDir = CONV_DIR } = {}
       } catch {}
 
       return { empty: false, rows, execMeta };
-    });
+    }, { meta });
 
     if (dbData.empty) {
       const emptyRes = { ok: true, cascadeId: cid, interrupted: false, reason: 'empty', lastIdx: -1 };

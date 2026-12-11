@@ -1225,88 +1225,47 @@ function buildIncrementalCharterSyncMessage(charter) {
 
   const lines = [`[AGY Studio Live Lineage Charter Update · rev ${rev}]`];
   if (charter.lastUserEditSummary) lines.push(`Recent Edit: ${cleanLine(charter.lastUserEditSummary, 180)}`);
-  const ds = charter.derivedSummary && typeof charter.derivedSummary === 'object' ? charter.derivedSummary : null;
-  const goal = cleanLine(charter.userGoalOverride || ds?.goal || charter.rootUserGoal || '', 260);
+  const goal = cleanLine(charter.userGoalOverride || charter.rootUserGoal || '', 260);
   if (goal) lines.push(`Goal: ${goal}`);
   if (charter.phaseOverride) lines.push(`Phase: ${cleanLine(charter.phaseOverride, 40)}`);
 
-  const msGlyph = { done: '✓', active: '▶', pending: '○' };
-  const storedList = Array.isArray(charter.milestones) ? charter.milestones : [];
-  const storedById = new Map();
-  const userCustomMs = [];
-  for (const m of storedList) {
-    if (!m?.id || dismissed.has(m.id)) continue;
-    storedById.set(m.id, m);
-    if (m.source === 'user') userCustomMs.push(m);
-  }
-  const baseMs = Array.isArray(ds?.milestones) && ds.milestones.length > 0 ? ds.milestones : storedList;
-  const [msItems, seenMsIds] = [[], new Set()];
-  for (const m of baseMs) {
-    if (!m?.id || dismissed.has(m.id) || seenMsIds.has(m.id) || !m.text) continue;
-    seenMsIds.add(m.id);
-    const override = storedById.get(m.id);
-    msItems.push(override ? { ...m, status: override.status || m.status } : m);
-  }
-  for (const u of userCustomMs) {
-    if (seenMsIds.has(u.id) || !u.text) continue;
-    seenMsIds.add(u.id);
-    msItems.push(u);
-  }
-  const recentMs = msItems.slice(-12);
-  if (recentMs.length > 0) {
-    lines.push('Execution Path:');
-    for (const m of recentMs) lines.push(`- [${msGlyph[m.status] || '○'}] ${m.stage ? `[${cleanLine(m.stage, 16)}] ` : ''}${cleanLine(m.text, 120)}`);
-  }
-
-  const pushUnique = (list, seen, id, text, altId = '') => {
-    const clean = cleanLine(text, 160);
-    if (!id || !clean || dismissed.has(id) || (altId && dismissed.has(altId))) return;
-    const key = clean.toLowerCase();
-    if (seen.has(key)) return;
-    seen.add(key);
-    list.push(clean);
-  };
-  const [guardItems, seenGuard] = [[], new Set()];
-  for (const g of Array.isArray(charter.userGuardrails) ? charter.userGuardrails : []) pushUnique(guardItems, seenGuard, g?.id, g?.rule);
-  const guardrailIds = ds?.guardrailIds && typeof ds.guardrailIds === 'object' ? ds.guardrailIds : null;
-  if (Array.isArray(ds?.guardrails)) {
-    for (const raw of ds.guardrails) {
-      const clean = cleanLine(raw, 140);
+  const v4Items = (Array.isArray(charter.v4Items) ? charter.v4Items : []).filter(
+    (it) => it && (!it.id || !dismissed.has(it.id))
+  );
+  const pushSection = (header, items, fmt, limit) => {
+    const out = [];
+    const seen = new Set();
+    for (const it of items) {
+      const clean = cleanLine(fmt(it), 160);
       if (!clean) continue;
-      pushUnique(guardItems, seenGuard, guardrailIds?.[clean] || guardrailIds?.[raw] || `${CHARTER_ID_PREFIXES.distilledGuardrail}${sha1Short(clean)}`, clean, `${CHARTER_ID_PREFIXES.legacyInvariant}${sha1Short(raw)}`);
+      const key = clean.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(clean);
+      if (out.length >= limit) break;
     }
-  } else {
-    for (const inv of Array.isArray(ds?.activeInvariants) ? ds.activeInvariants : []) {
-      const clean = cleanLine(inv, 160);
-      if (clean) pushUnique(guardItems, seenGuard, `${CHARTER_ID_PREFIXES.legacyInvariant}${sha1Short(inv)}`, clean);
+    if (out.length > 0) {
+      lines.push(header);
+      for (const entry of out) lines.push(`- ${entry}`);
     }
-    for (const g of Array.isArray(charter.guardrails) ? charter.guardrails : []) pushUnique(guardItems, seenGuard, `${CHARTER_ID_PREFIXES.autoGuardrail}${g?.hopCid}#${g?.stepIdx}`, g?.rule);
-  }
-  if (guardItems.length > 0) {
-    lines.push('Active Guardrails:');
-    for (const rule of guardItems.slice(0, 8)) lines.push(`- ${rule}`);
-  }
+  };
 
-  const [tombItems, seenTomb] = [[], new Set()];
-  for (const t of Array.isArray(charter.userTombstones) ? charter.userTombstones : []) pushUnique(tombItems, seenTomb, t?.id, t?.text);
-  const tombstoneIds = ds?.tombstoneIds && typeof ds.tombstoneIds === 'object' ? ds.tombstoneIds : null;
-  const dsTombstones = Array.isArray(ds?.tombstones) ? ds.tombstones : [];
-  for (const raw of dsTombstones) {
-    const clean = cleanLine(raw, 140);
-    if (clean) pushUnique(tombItems, seenTomb, tombstoneIds?.[clean] || tombstoneIds?.[raw] || `${CHARTER_ID_PREFIXES.distilledTombstone}${sha1Short(clean)}`, clean);
-  }
-  if (dsTombstones.length === 0) {
-    for (const d of Array.isArray(charter.decisions) ? charter.decisions : []) {
-      if (d?.supersededBy) pushUnique(tombItems, seenTomb, `${CHARTER_ID_PREFIXES.supersededDecision}${d.hopCid}#${d.stepIdx}`, `${d.userVerdict} (superseded by ${d.supersededBy})`);
-    }
-  }
-  if (tombItems.length > 0) {
-    lines.push('Falsified Dead-Ends (Do NOT Repeat):');
-    for (const tomb of tombItems.slice(0, 6)) lines.push(`- ${tomb}`);
-  }
+  pushSection('Active Guardrails:', v4Items.filter((it) => it.kind === 'user_veto'), (it) => it.statement, 8);
+  pushSection(
+    'Falsified Dead-Ends (Do NOT Repeat):',
+    v4Items.filter((it) => it.kind === 'verified_dead_end'),
+    (it) => (it.whyFailed ? `${it.statement} (${it.whyFailed})` : it.statement),
+    6
+  );
+  pushSection(
+    'Locked Quantitative Anchors:',
+    v4Items.filter((it) => it.kind === 'quant_anchor'),
+    (it) => (it.metricOrKey && it.value ? `${it.metricOrKey}=${it.value}: ${it.statement}` : it.statement),
+    6
+  );
 
   if (lines.length <= 1) return '';
-  lines.push('Follow these user-updated charter rules and execution order over any earlier conflicting context.');
+  lines.push('Follow these user-updated charter rules over any earlier conflicting context.');
   const msg = lines.join('\n');
   return msg.length > 1800 ? `${msg.slice(0, 1797)}...` : msg;
 }

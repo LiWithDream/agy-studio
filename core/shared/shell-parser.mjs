@@ -114,6 +114,7 @@ export function splitShellSegmentsWithOffsets(commandLine, platform = process.pl
   let inSingle = false;
   let inDouble = false;
   let escaped = false;
+  let prevWasUnescapedGt = false;
   let sepBefore = '';
   let segStart = 0;
 
@@ -130,6 +131,8 @@ export function splitShellSegmentsWithOffsets(commandLine, platform = process.pl
   for (let i = 0; i < commandLine.length; i += 1) {
     const ch = commandLine[i];
     const next = commandLine[i + 1];
+    const wasUnescapedGt = prevWasUnescapedGt;
+    prevWasUnescapedGt = false;
 
     if (escaped) {
       buf += ch;
@@ -182,6 +185,16 @@ export function splitShellSegmentsWithOffsets(commandLine, platform = process.pl
       continue;
     }
 
+    if (ch === '#') {
+      const prev = i > 0 ? commandLine[i - 1] : '';
+      if (i === 0 || /[\s;|&()\n\r]/.test(prev)) {
+        while (i + 1 < commandLine.length && commandLine[i + 1] !== '\n' && commandLine[i + 1] !== '\r') {
+          i += 1;
+        }
+        continue;
+      }
+    }
+
     if (ch === ';' || ch === '\n' || ch === '\r') {
       flush(';', i);
       segStart = i + 1;
@@ -204,8 +217,16 @@ export function splitShellSegmentsWithOffsets(commandLine, platform = process.pl
     }
 
     if (ch === '|') {
+      if (wasUnescapedGt) {
+        buf += ch;
+        continue;
+      }
       if (next === '|') {
         flush('||', i);
+        i += 1;
+        segStart = i + 1;
+      } else if (next === '&') {
+        flush('|', i);
         i += 1;
         segStart = i + 1;
       } else {
@@ -215,6 +236,7 @@ export function splitShellSegmentsWithOffsets(commandLine, platform = process.pl
       continue;
     }
 
+    if (ch === '>') prevWasUnescapedGt = true;
     buf += ch;
   }
 
@@ -234,6 +256,39 @@ export function splitShellSegments(commandLine, platform = process.platform) {
   return splitShellSegmentsWithOps(commandLine, platform).map((s) => s.text);
 }
 
+function countUnquotedParens(text) {
+  let open = 0;
+  let close = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (inSingle) {
+      if (ch === "'") inSingle = false;
+      continue;
+    }
+    if (inDouble) {
+      if (ch === '\\') escaped = true;
+      else if (ch === '"') inDouble = false;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (ch === "'") inSingle = true;
+    else if (ch === '"') inDouble = true;
+    else if (ch === '(') open += 1;
+    else if (ch === ')') close += 1;
+  }
+  return { open, close };
+}
+
 export function stripUnquotedGroupDelimiters(segmentText) {
   let s = String(segmentText || '').trim();
   while (s.startsWith('(') || s.startsWith('{')) {
@@ -244,9 +299,15 @@ export function stripUnquotedGroupDelimiters(segmentText) {
     const last = s[s.length - 1];
     const prev = s.length >= 2 ? s[s.length - 2] : '';
     if (prev === "'" || prev === '"' || prev === '\\') break;
-    // Do not strip balanced quoting or ${var}
-    if (last === '}' && /\$\{[^}]*\}$/.test(s)) break;
-    if (last === ')' && /\$\([^)]*\)$/.test(s)) break;
+    // Closing `}` is only a shell group delimiter when standalone (preserves `@{upstream}`, `${var}`, `foo{a,b}`).
+    if (last === '}') {
+      if (s !== '}' && !/\s\}$/.test(s)) break;
+      s = s.slice(0, -1).trimEnd();
+      continue;
+    }
+    // Only strip trailing `)` when unquoted closing parens exceed opening parens (preserves `$(...)`, `%(refname)`, `fn(x)`).
+    const { open, close } = countUnquotedParens(s);
+    if (close <= open) break;
     s = s.slice(0, -1).trimEnd();
   }
   return s;
@@ -320,6 +381,8 @@ export function tokenizeSegment(segment, shellVars = null, platform = process.pl
           escaped = true;
         } else if (next === '\n') {
           i += 1;
+        } else if (next === '\r' && segment[i + 2] === '\n') {
+          i += 2;
         } else {
           current += ch;
           hasToken = true;
@@ -355,6 +418,14 @@ export function tokenizeSegment(segment, shellVars = null, platform = process.pl
     }
 
     if (!isWin && ch === '\\') {
+      if (segment[i + 1] === '\n') {
+        i += 1;
+        continue;
+      }
+      if (segment[i + 1] === '\r' && segment[i + 2] === '\n') {
+        i += 2;
+        continue;
+      }
       escaped = true;
       hasToken = true;
       continue;
@@ -436,6 +507,7 @@ export function parseCommandWrapper(tokens, platform = process.platform) {
       while (idx < tokens.length && tokens[idx].startsWith('-')) {
         const flag = tokens[idx];
         idx += 1;
+        if (flag === '--') break;
         if ((flag === '-u' || flag === '--unset' || flag === '-C' || flag === '--chdir') && idx < tokens.length) {
           idx += 1;
         }
@@ -446,7 +518,20 @@ export function parseCommandWrapper(tokens, platform = process.platform) {
     if (base === 'command' || base === 'nohup' || base === 'time') {
       idx += 1;
       while (idx < tokens.length && tokens[idx].startsWith('-')) {
+        const flag = tokens[idx];
         idx += 1;
+        if (flag === '--') break;
+      }
+      continue;
+    }
+
+    if (base === 'exec') {
+      idx += 1;
+      while (idx < tokens.length && tokens[idx].startsWith('-')) {
+        const flag = tokens[idx];
+        idx += 1;
+        if (flag === '--') break;
+        if (flag === '-a' && idx < tokens.length) idx += 1;
       }
       continue;
     }
@@ -457,6 +542,7 @@ export function parseCommandWrapper(tokens, platform = process.platform) {
       while (idx < tokens.length && tokens[idx].startsWith('-')) {
         const flag = tokens[idx];
         idx += 1;
+        if (flag === '--') break;
         if (SUDO_VAL_FLAGS.has(flag) && idx < tokens.length) idx += 1;
       }
       continue;
@@ -467,6 +553,7 @@ export function parseCommandWrapper(tokens, platform = process.platform) {
       while (idx < tokens.length && tokens[idx].startsWith('-')) {
         const flag = tokens[idx];
         idx += 1;
+        if (flag === '--') break;
         if ((flag === '-n' || flag === '--adjustment') && idx < tokens.length) idx += 1;
       }
       continue;
@@ -478,6 +565,7 @@ export function parseCommandWrapper(tokens, platform = process.platform) {
       while (idx < tokens.length && tokens[idx].startsWith('-')) {
         const flag = tokens[idx];
         idx += 1;
+        if (flag === '--') break;
         if (XARGS_VAL_FLAGS.has(flag) && idx < tokens.length) idx += 1;
       }
       continue;
@@ -523,10 +611,15 @@ export function extractInlineShellString(cmdTokens, platform = process.platform)
   if (base !== 'sh' && base !== 'bash' && base !== 'zsh') return '';
   for (let i = 1; i < cmdTokens.length; i += 1) {
     const tok = cmdTokens[i];
+    if (tok === '--') break;
     if (tok === '-c' || tok === '-lc' || tok === '-ec' || tok === '-xc' || /^-[a-z]*c$/.test(tok)) {
       return typeof cmdTokens[i + 1] === 'string' ? cmdTokens[i + 1] : '';
     }
-    if (!tok.startsWith('-')) break;
+    if (tok === '-o' || tok === '+o') {
+      i += 1;
+      continue;
+    }
+    if (!tok.startsWith('-') && !/^\+[a-zA-Z]+$/.test(tok)) break;
   }
   return '';
 }
@@ -590,6 +683,16 @@ export function resolveDirectoryChange(
   return { nextDir, prevDir: currentDir };
 }
 
+function resolveDirForPlatform(baseDir, rawTarget, isWin) {
+  const expanded = expandHome(rawTarget);
+  if (isWin && /^[A-Za-z]:$/.test(expanded)) return `${expanded}\\`;
+  if (isWin && /^[A-Za-z]:[\\/]/.test(expanded)) return path.win32.normalize(expanded);
+  if (isWin && /^[A-Za-z]:[\\/]/.test(String(baseDir || ''))) {
+    return path.win32.resolve(baseDir, expanded);
+  }
+  return path.resolve(baseDir, expanded);
+}
+
 export function extractGitInvocationsDetailed(
   commandLine,
   initialCwd = process.cwd(),
@@ -643,7 +746,7 @@ export function extractGitInvocationsDetailed(
       continue;
     }
 
-    if (depth === 0) {
+    if (depth < 3) {
       const inlineShell = extractInlineShellString(cmdTokens, platform);
       if (inlineShell) {
         const nested = extractGitInvocationsDetailed(inlineShell, currentDir, depth + 1, platform);
@@ -672,23 +775,23 @@ export function extractGitInvocationsDetailed(
       }
 
       if (tok === '-C' && i + 1 < cmdTokens.length) {
-        targetDir = path.resolve(targetDir, expandHome(cmdTokens[i + 1]));
+        targetDir = resolveDirForPlatform(targetDir, cmdTokens[i + 1], isWin);
         i += 2;
         continue;
       }
       if (tok.startsWith('-C') && tok.length > 2) {
-        targetDir = path.resolve(targetDir, expandHome(tok.slice(2)));
+        targetDir = resolveDirForPlatform(targetDir, tok.slice(2), isWin);
         i += 1;
         continue;
       }
       if (tok.startsWith('--work-tree=')) {
         const wt = tok.slice('--work-tree='.length);
-        if (wt) targetDir = path.resolve(targetDir, expandHome(wt));
+        if (wt) targetDir = resolveDirForPlatform(targetDir, wt, isWin);
         i += 1;
         continue;
       }
       if (tok === '--work-tree' && i + 1 < cmdTokens.length) {
-        targetDir = path.resolve(targetDir, expandHome(cmdTokens[i + 1]));
+        targetDir = resolveDirForPlatform(targetDir, cmdTokens[i + 1], isWin);
         i += 2;
         continue;
       }
@@ -796,7 +899,10 @@ export function extractWriteRedirectTargets(
       while (d >= 0 && /[0-9]/.test(segmentText[d])) d -= 1;
       if (d < i - 1 && (d === -1 || /[\s;|&()<>]/.test(segmentText[d]))) {
         const fd = segmentText.slice(d + 1, i);
-        if (fd !== '1') continue;
+        if (fd !== '1') {
+          if (segmentText[i + 1] === '>' || segmentText[i + 1] === '|') i += 1;
+          continue;
+        }
       }
     }
 
@@ -806,7 +912,21 @@ export function extractWriteRedirectTargets(
       i = j;
       continue;
     }
-    while (j < segmentText.length && /\s/.test(segmentText[j])) j += 1;
+    while (j < segmentText.length) {
+      if (/\s/.test(segmentText[j])) {
+        j += 1;
+        continue;
+      }
+      if (!isWin && segmentText[j] === '\\' && segmentText[j + 1] === '\n') {
+        j += 2;
+        continue;
+      }
+      if (!isWin && segmentText[j] === '\\' && segmentText[j + 1] === '\r' && segmentText[j + 2] === '\n') {
+        j += 3;
+        continue;
+      }
+      break;
+    }
 
     let tok = '';
     let tSingle = false;
@@ -827,14 +947,31 @@ export function extractWriteRedirectTargets(
         continue;
       }
       if (tDouble) {
-        if (!isWin && c === '\\') tEsc = true;
-        else if (isWin && c === '`') tEsc = true;
+        if (!isWin && c === '\\') {
+          if (segmentText[j + 1] === '\n') {
+            j += 2;
+            continue;
+          }
+          if (segmentText[j + 1] === '\r' && segmentText[j + 2] === '\n') {
+            j += 3;
+            continue;
+          }
+          tEsc = true;
+        } else if (isWin && c === '`') tEsc = true;
         else if (c === '"') tDouble = false;
         else tok += c;
         j += 1;
         continue;
       }
       if (!isWin && c === '\\') {
+        if (segmentText[j + 1] === '\n') {
+          j += 2;
+          continue;
+        }
+        if (segmentText[j + 1] === '\r' && segmentText[j + 2] === '\n') {
+          j += 3;
+          continue;
+        }
         tEsc = true;
         j += 1;
         continue;
@@ -1027,6 +1164,11 @@ function hasTeeFileOperand(cmdTokens) {
   for (let i = 1; i < cmdTokens.length; i += 1) {
     const t = String(cmdTokens[i] || '');
     if (!t) continue;
+    if (/^(?:\d*(?:>>?|>\||<<-?|<>)|&>>?)$/.test(t)) {
+      i += 1;
+      continue;
+    }
+    if (/^(?:\d*(?:>>?|>\||<<-?|<>)|&>>?)/.test(t)) continue;
     if (afterDD) {
       if (t !== '-') return true;
       continue;
@@ -1036,7 +1178,6 @@ function hasTeeFileOperand(cmdTokens) {
       continue;
     }
     if (t.startsWith('-') && t.length > 1) continue;
-    if (/^(?:\d*(?:>>?|<<?|<>)|&>>?)/.test(t)) continue;
     if (t !== '-') return true;
   }
   return false;
@@ -1187,7 +1328,15 @@ export function stripAndExtractHeredocs(commandLine, platform = process.platform
         inDouble = true;
         continue;
       }
-      if (ch === '<' && line[i + 1] === '<' && line[i + 2] !== '<') {
+      if (ch === '#') {
+        const prev = i > 0 ? line[i - 1] : '';
+        if (i === 0 || /[\s;|&()]/.test(prev)) break;
+      }
+      if (ch === '<' && line[i + 1] === '<') {
+        if (line[i + 2] === '<') {
+          i += 2;
+          continue;
+        }
         const stripTabs = line[i + 2] === '-';
         let j = stripTabs ? i + 3 : i + 2;
         while (j < line.length && (line[j] === ' ' || line[j] === '\t')) j += 1;

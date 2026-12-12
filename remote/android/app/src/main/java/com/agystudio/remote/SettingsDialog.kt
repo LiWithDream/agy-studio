@@ -258,6 +258,16 @@ object SettingsDialog {
 
         var dialogRef: AlertDialog? = null
 
+        val downloadsBtn = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
+            text = "下载管理"
+            textSize = 14f
+            setTextColor(AppTheme.resolveColors(context, initialMode, initialPalette).accentColorInt())
+            setOnClickListener {
+                dialogRef?.dismiss()
+                DownloadsDialog.show(context)
+            }
+        }
+
         val checkUpdateBtn = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
             text = "检查 App 更新 (v${BuildConfig.VERSION_NAME})"
             textSize = 13f
@@ -296,6 +306,7 @@ object SettingsDialog {
             setPadding(0, dp(8), 0, 0)
         }
 
+        container.addView(downloadsBtn)
         container.addView(hintLabel)
         container.addView(urlInput)
         container.addView(keepAliveSwitch)

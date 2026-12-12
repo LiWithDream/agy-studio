@@ -233,6 +233,11 @@ function readAiSuggestionsInputs(root) {
   return { apiKey, model, baseUrl };
 }
 
+function syncFleetPluginByPref(enabled) {
+  if (!desktopRpc.isAvailable()) return Promise.resolve(null);
+  return desktopRpc.fleet.plugin.sync({ remove: enabled === false }, { timeoutMs: 5000 }).catch(() => null);
+}
+
 function syncAutonomyPluginsIfActivated(prev, after) {
   if (!desktopRpc.isAvailable()) return;
   if (prev?.opusGateMode === 'off' && after?.opusGateMode !== 'off') {
@@ -243,6 +248,9 @@ function syncAutonomyPluginsIfActivated(prev, after) {
   }
   if (prev?.anchorsMode === 'off' && after?.anchorsMode !== 'off') {
     desktopRpc.anchors.plugin.sync();
+  }
+  if (prev?.autonomyProfile === 'solo' && after?.autonomyProfile !== 'solo' && after?.fleetDelegationEnabled !== false) {
+    desktopRpc.fleet.plugin.sync();
   }
 }
 
@@ -499,7 +507,10 @@ export function bindSettingsRootEvents(root, {
         renderActiveHost(true);
       } else if (act === 'reset-confirm') {
         state.resetArmed = false;
+        const prevFleet = studioPrefs.get().fleetDelegationEnabled !== false;
         await studioPrefs.resetAll();
+        const afterFleet = studioPrefs.get().fleetDelegationEnabled !== false;
+        if (prevFleet !== afterFleet) syncFleetPluginByPref(afterFleet);
         state.fxPreviewSelectedByModel = buildDefaultPreviewSelectionMap(studioPrefs.get().defaultTierByFamily);
         flashToast('✓ 已恢复默认设置', '✓ Defaults restored');
       } else if (act === 'show-all-models') {
@@ -802,7 +813,19 @@ export function bindSettingsRootEvents(root, {
       const nextVal = swBtn.getAttribute('aria-checked') !== 'true';
       if (kind === 'studio') {
         studioPrefs.patch({ [key]: nextVal });
-        flashToast('✓ 已保存', '✓ Saved');
+        if (key === 'fleetDelegationEnabled' && desktopRpc.isAvailable()) {
+          const res = await syncFleetPluginByPref(nextVal);
+          if (res?.ok) {
+            flashToast(
+              nextVal ? '✓ 已开启自动派发子 Agent（插件已同步）' : '✓ 已关闭自动派发子 Agent（已立即生效，重启后移除静态规则）',
+              nextVal ? '✓ Auto subagent delegation enabled (plugin synced)' : '✓ Auto subagent delegation disabled (active now; restart clears static rules)'
+            );
+          } else {
+            flashToast('✓ 已保存（插件同步稍后重试）', '✓ Saved (plugin sync pending)');
+          }
+        } else {
+          flashToast('✓ 已保存', '✓ Saved');
+        }
       } else if (kind === 'base') {
         studioPrefs.setBaseModule(key, nextVal);
         flashToast('✓ 已保存', '✓ Saved');
@@ -1075,8 +1098,11 @@ export function bindSettingsRootEvents(root, {
       try {
         const text = await file.text();
         const parsed = JSON.parse(text);
+        const prevFleet = studioPrefs.get().fleetDelegationEnabled !== false;
         const res = await studioPrefs.importConfig(parsed);
         if (res.ok) {
+          const afterFleet = studioPrefs.get().fleetDelegationEnabled !== false;
+          if (prevFleet !== afterFleet) syncFleetPluginByPref(afterFleet);
           flashToast('✓ 已导入配置', '✓ Config imported');
         } else {
           flashToast('配置格式无效', 'Invalid config JSON', 'error');

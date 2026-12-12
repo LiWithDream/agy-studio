@@ -6,6 +6,15 @@
 import { signChallengePayload } from './crypto-store.mjs';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const OFFLINE_MSG = '网络已断开，等待恢复';
+const DEMOTED_MSG = '设备权限已降级，请重新配对或刷新权限';
+const optCid = (c) => (typeof c === 'string' && UUID_RE.test(c.trim()) ? c.trim() : '');
+const withCid = (cid, fn) => (!cid || !UUID_RE.test(String(cid)) ? Promise.reject(new Error('invalid_cascade_id')) : fn());
+const addOpt = (base, opt, skipEmpty = true) => {
+  const out = { ...base };
+  for (const [k, v] of Object.entries(opt)) if (skipEmpty ? (v && (!Array.isArray(v) || v.length)) : v !== undefined) out[k] = v;
+  return out;
+};
 const PING_INTERVAL_MS = 30_000;
 const INBOUND_LIVENESS_GRACE_MS = 25_000;
 const STALE_TIMEOUT_MS = 75_000;
@@ -441,8 +450,20 @@ export function createRemoteWsClient(identity, handlers = {}) {
       if (msg.ok) {
         entry.resolve(msg.result);
       } else {
-        const err = new Error(msg.error?.message || msg.error || '请求失败');
-        err.code = msg.error?.code || msg.error;
+        const rawErr = msg.error;
+        const hasMsgDetail = msg.detail !== undefined && msg.detail !== null && msg.detail !== '';
+        const rawObjDetail = rawErr && typeof rawErr === 'object' ? rawErr.detail : undefined;
+        const errDetail = hasMsgDetail
+          ? msg.detail
+          : (rawObjDetail !== undefined && rawObjDetail !== null && rawObjDetail !== '' ? rawObjDetail : undefined);
+        const err = new Error(rawErr?.message || rawErr || '请求失败');
+        err.code = rawErr?.code || (typeof rawErr === 'string' && rawErr.includes(':') ? rawErr.split(':')[0].trim() : rawErr);
+        if (errDetail !== undefined) err.detail = errDetail;
+        if (rawErr && typeof rawErr === 'object') {
+          err.data = errDetail !== undefined && rawErr.detail === undefined ? { ...rawErr, detail: errDetail } : rawErr;
+        } else if (errDetail !== undefined) {
+          err.data = { detail: errDetail };
+        }
         entry.reject(err);
       }
       return;
@@ -522,6 +543,7 @@ export function createRemoteWsClient(identity, handlers = {}) {
         }
         triggerBoundedResync(msg, 'deltas');
       }
+      if (!wasConnected) handlers.onDeltasReconnect?.(msg);
       return;
     }
 
@@ -931,261 +953,170 @@ export function createRemoteWsClient(identity, handlers = {}) {
     return snap;
   }
 
-  const optCid = (id) => (typeof id === 'string' && UUID_RE.test(id.trim()) ? id.trim() : '');
-  const badCid = (id) => (!id || !UUID_RE.test(String(id)) ? Promise.reject(new Error('invalid_cascade_id')) : null);
-
-  function sendMessage(
+  const sendMessage = (
     cascadeId,
     text = '',
-    { idempotencyKey = createIdempotencyKey(), turboWriteConfirmed = false, media = [] } = {}
-  ) {
-    const err = badCid(cascadeId);
-    if (err) return err;
-    const cleanText = typeof text === 'string' ? text : '';
-    const cleanMedia = Array.isArray(media)
-      ? media
-          .filter((m) => m && typeof m.dataBase64 === 'string' && typeof m.mimeType === 'string')
-          .slice(0, 4)
-          .map((m) => ({
-            name: String(m.name || 'remote-image.png').slice(0, 128),
-            mimeType: String(m.mimeType),
-            dataBase64: String(m.dataBase64),
+    { idempotencyKey = createIdempotencyKey(), turboWriteConfirmed = false, media = [], sendMode = '', approvedArtifactUri = '' } = {}
+  ) =>
+    withCid(cascadeId, () => {
+      const cleanText = typeof text === 'string' ? text : '';
+      const cleanArtifactUri = typeof approvedArtifactUri === 'string' ? approvedArtifactUri.trim() : '';
+      const cleanMedia = Array.isArray(media)
+        ? media.filter((m) => m && typeof m.dataBase64 === 'string' && typeof m.mimeType === 'string').slice(0, 12).map((m) => ({
+            name: String(m.name || 'remote-image.png').slice(0, 128), mimeType: String(m.mimeType), dataBase64: String(m.dataBase64),
           }))
-      : [];
-    if (!cleanText.trim() && cleanMedia.length === 0) {
-      return Promise.reject(new Error('empty_message'));
-    }
-    return request(
-      'convo.send',
-      {
-        cascadeId,
-        text: cleanText,
-        ...(cleanMedia.length ? { media: cleanMedia } : {}),
-        idempotencyKey,
-        turboWriteConfirmed: Boolean(turboWriteConfirmed),
-      },
-      cleanMedia.length ? 30_000 : 25_000
-    );
-  }
+        : [];
+      if (!cleanText.trim() && cleanMedia.length === 0 && !cleanArtifactUri) return Promise.reject(new Error('empty_message'));
+      const cleanMode = sendMode === 'queue' || sendMode === 'steer' || sendMode === 'auto' ? sendMode : '';
+      return request(
+        'convo.send',
+        addOpt(
+          { cascadeId, text: cleanText, idempotencyKey, turboWriteConfirmed: Boolean(turboWriteConfirmed) },
+          { media: cleanMedia, sendMode: cleanMode, ...(cleanArtifactUri ? { approvedArtifactUri: cleanArtifactUri } : {}) }
+        ),
+        cleanMedia.length ? 30_000 : 25_000
+      );
+    });
 
-  function fetchModels(cascadeId = '') {
+  const updateQueuedMessage = (cascadeId, messageId, text = '', { imageEdit, replaceFiles, turboWriteConfirmed = false, idempotencyKey = createIdempotencyKey() } = {}) =>
+    withCid(cascadeId, () => {
+      const mid = typeof messageId === 'string' ? messageId.trim() : '';
+      const cleanText = typeof text === 'string' ? text : '';
+      if (!mid) return Promise.reject(new Error('invalid_message_id'));
+      if (!cleanText.trim() && !imageEdit) return Promise.reject(new Error('empty_message'));
+      return request('convo.queue.update', { cascadeId, messageId: mid, text: cleanText, imageEdit, replaceFiles, turboWriteConfirmed: Boolean(turboWriteConfirmed), idempotencyKey }, 18_000);
+    });
+
+  const deleteQueuedMessage = (cascadeId, messageId, { idempotencyKey = createIdempotencyKey() } = {}) =>
+    withCid(cascadeId, () => {
+      const mid = typeof messageId === 'string' ? messageId.trim() : '';
+      if (!mid) return Promise.reject(new Error('invalid_message_id'));
+      return request('convo.queue.delete', { cascadeId, messageId: mid, idempotencyKey }, 15_000);
+    });
+
+  const reorderQueuedMessages = (cascadeId, messageIds, { idempotencyKey = createIdempotencyKey() } = {}) =>
+    withCid(cascadeId, () => {
+      const ids = Array.isArray(messageIds) ? messageIds.map((s) => String(s || '').trim()).filter(Boolean) : [];
+      if (!ids.length) return Promise.reject(new Error('invalid_message_ids'));
+      return request('convo.queue.reorder', { cascadeId, messageIds: ids, idempotencyKey }, 15_000);
+    });
+
+  const sendQueuedMessageNow = (cascadeId, messageId, { text = '', turboWriteConfirmed = false, idempotencyKey = createIdempotencyKey() } = {}) =>
+    withCid(cascadeId, () => {
+      const mid = typeof messageId === 'string' ? messageId.trim() : '';
+      if (!mid) return Promise.reject(new Error('invalid_message_id'));
+      return request(
+        'convo.queue.sendNow',
+        addOpt({ cascadeId, messageId: mid, turboWriteConfirmed: Boolean(turboWriteConfirmed), idempotencyKey }, { text: typeof text === 'string' ? text : '' }),
+        20_000
+      );
+    });
+
+  const mergeSendQueuedMessages = (cascadeId, messageIds, { textOverrides = null, turboWriteConfirmed = false, idempotencyKey = createIdempotencyKey() } = {}) =>
+    withCid(cascadeId, () => {
+      const ids = Array.isArray(messageIds) ? messageIds.map((s) => String(s || '').trim()).filter(Boolean) : [];
+      if (!ids.length) return Promise.reject(new Error('invalid_message_ids'));
+      const cleanOv = textOverrides && typeof textOverrides === 'object' ? textOverrides : null;
+      return request(
+        'convo.queue.mergeSend',
+        {
+          cascadeId,
+          messageIds: ids,
+          ...(cleanOv && Object.keys(cleanOv).length ? { textOverrides: cleanOv } : {}),
+          turboWriteConfirmed: Boolean(turboWriteConfirmed),
+          idempotencyKey,
+        },
+        22_000
+      );
+    });
+
+  const fetchModels = (cascadeId = '') => { const cid = optCid(cascadeId); return request('models.list', cid ? { cascadeId: cid } : {}, 8_000); };
+
+  const selectModel = ({ cascadeId = '', model, plannerModel = null, customLabel = '', idempotencyKey = createIdempotencyKey() } = {}) => {
     const cid = optCid(cascadeId);
-    return request('models.list', cid ? { cascadeId: cid } : {}, 8_000);
-  }
+    if (model === undefined || model === null || model === '') return Promise.reject(new Error('invalid_model'));
+    return request('models.select', {
+      ...addOpt({ model, idempotencyKey }, { cascadeId: cid, customLabel: customLabel ? String(customLabel) : '' }),
+      ...(plannerModel !== undefined && plannerModel !== null && plannerModel !== '' ? { plannerModel } : {}),
+    }, 12_000);
+  };
 
-  function selectModel({
-    cascadeId = '',
-    model,
-    plannerModel = null,
-    customLabel = '',
-    idempotencyKey = createIdempotencyKey(),
-  } = {}) {
+  const approveWaitingStep = (cascadeId, { stepIndex, waitingStepHash, decision, answers = null, idempotencyKey = createIdempotencyKey() } = {}) =>
+    withCid(cascadeId, () => {
+      if (!['allow_once', 'deny', 'answer_question', 'cancel_question'].includes(decision)) return Promise.reject(new Error('invalid_decision'));
+      return request('convo.approve', {
+        cascadeId, stepIndex, waitingStepHash, decision, idempotencyKey,
+        ...(decision === 'answer_question' && Array.isArray(answers) ? { answers } : {}),
+      }, 22_000);
+    });
+
+  const cancelConversation = (cascadeId, { killBackgroundTasks = false, idempotencyKey = createIdempotencyKey() } = {}) =>
+    withCid(cascadeId, () => request('convo.cancel', { cascadeId, killBackgroundTasks: Boolean(killBackgroundTasks), idempotencyKey }, 18_000));
+
+  const fetchStudioOverview = (cascadeId = '', { force = false } = {}) => {
     const cid = optCid(cascadeId);
-    if (model === undefined || model === null || model === '') {
-      return Promise.reject(new Error('invalid_model'));
-    }
-    return request(
-      'models.select',
-      {
-        ...(cid ? { cascadeId: cid } : {}),
-        model,
-        ...(plannerModel !== undefined && plannerModel !== null && plannerModel !== '' ? { plannerModel } : {}),
-        ...(customLabel ? { customLabel: String(customLabel) } : {}),
-        idempotencyKey,
-      },
-      12_000
+    return request('studio.overview', { ...(cid ? { cascadeId: cid } : {}), ...(force ? { force: true } : {}) }, 10_000);
+  };
+  const fetchDecisionInbox = ({ projectId = '' } = {}) => { const pid = typeof projectId === 'string' ? projectId.trim() : ''; return request('studio.inbox', pid ? { projectId: pid } : {}, 10_000); };
+  const fetchArtifacts = (cascadeId) => withCid(cascadeId, () => request('convo.artifacts', { cascadeId }, 8_000));
+  const readArtifact = (cascadeId, fileName) => withCid(cascadeId, () =>
+    !fileName || typeof fileName !== 'string' ? Promise.reject(new Error('invalid_artifact_name')) : request('convo.artifactRead', { cascadeId, fileName: fileName.trim() }, 10_000)
+  );
+  const fetchReceipt = (cascadeId, { projectId = '', lang = 'zh' } = {}) =>
+    withCid(cascadeId, () => request('convo.receipt', addOpt({ cascadeId }, { projectId: typeof projectId === 'string' ? projectId.trim() : '', lang }), 12_000));
+
+  const gitScopeReq = (method, timeoutMs, { projectId = '', cascadeId = '', ...extra } = {}) => {
+    const pid = typeof projectId === 'string' ? projectId.trim() : '', cid = optCid(cascadeId);
+    if (!pid && !cid) return Promise.reject(new Error('project_or_cascade_required'));
+    return request(method, addOpt({}, { projectId: pid, cascadeId: cid, ...extra }), timeoutMs);
+  };
+  const fetchProjectGitStatus = (opts = {}) => gitScopeReq('project.gitStatus', 10_000, opts);
+  const fetchProjectGitDiff = ({ filePath = '', commitHash = '', ...rest } = {}) =>
+    gitScopeReq('project.gitDiff', 12_000, { ...rest, filePath: filePath ? String(filePath).trim() : '', commitHash: commitHash ? String(commitHash).trim() : '' });
+
+  const fetchResumeState = (cascadeId) => withCid(cascadeId, () => request('convo.resumeState', { cascadeId }, 8_000));
+  const resumeConversation = (cascadeId, { expectedLastIdx, turboWriteConfirmed = false, idempotencyKey = createIdempotencyKey() } = {}) =>
+    withCid(cascadeId, () =>
+      !Number.isInteger(expectedLastIdx) || expectedLastIdx < 0
+        ? Promise.reject(new Error('invalid_expected_last_idx'))
+        : request('convo.resume', { cascadeId, expectedLastIdx, turboWriteConfirmed: Boolean(turboWriteConfirmed), idempotencyKey }, 25_000)
     );
-  }
-
-  function approveWaitingStep(
-    cascadeId,
-    { stepIndex, waitingStepHash, decision, answers = null, idempotencyKey = createIdempotencyKey() } = {}
-  ) {
-    const err = badCid(cascadeId);
-    if (err) return err;
-    const validDecision =
-      decision === 'allow_once' ||
-      decision === 'deny' ||
-      decision === 'answer_question' ||
-      decision === 'cancel_question';
-    if (!validDecision) {
-      return Promise.reject(new Error('invalid_decision'));
-    }
-    const payload = {
-      cascadeId,
-      stepIndex,
-      waitingStepHash,
-      decision,
-      idempotencyKey,
-    };
-    if (decision === 'answer_question' && Array.isArray(answers)) {
-      payload.answers = answers;
-    }
-    return request('convo.approve', payload, 22_000);
-  }
-
-  function cancelConversation(cascadeId, { killBackgroundTasks = false, idempotencyKey = createIdempotencyKey() } = {}) {
-    const err = badCid(cascadeId);
-    if (err) return err;
-    return request(
-      'convo.cancel',
-      {
-        cascadeId,
-        killBackgroundTasks: Boolean(killBackgroundTasks),
-        idempotencyKey,
-      },
-      18_000
+  const compactConversation = (cascadeId, { idempotencyKey = createIdempotencyKey() } = {}) =>
+    withCid(cascadeId, () => request('convo.compact', { cascadeId, idempotencyKey }, 18_000));
+  const dismissOpusProposal = (cascadeId, proposalId, { ts, idempotencyKey = createIdempotencyKey() } = {}) =>
+    withCid(cascadeId, () =>
+      !proposalId || typeof proposalId !== 'string'
+        ? Promise.reject(new Error('invalid_proposal_id'))
+        : request('opus.dismiss', addOpt({ cascadeId, proposalId, idempotencyKey }, { ts: Number.isFinite(Number(ts)) && Number(ts) > 0 ? Number(ts) : 0 }), 12_000)
     );
-  }
-
-  function fetchStudioOverview(cascadeId = '') {
-    const cid = optCid(cascadeId);
-    return request('studio.overview', cid ? { cascadeId: cid } : {}, 10_000);
-  }
-
-  function fetchDecisionInbox({ projectId = '' } = {}) {
-    const pid = typeof projectId === 'string' ? projectId.trim() : '';
-    return request('studio.inbox', pid ? { projectId: pid } : {}, 10_000);
-  }
-
-  function fetchArtifacts(cascadeId) {
-    return badCid(cascadeId) || request('convo.artifacts', { cascadeId }, 8_000);
-  }
-
-  function readArtifact(cascadeId, fileName) {
-    const err = badCid(cascadeId);
-    if (err) return err;
-    if (!fileName || typeof fileName !== 'string') {
-      return Promise.reject(new Error('invalid_artifact_name'));
-    }
-    return request('convo.artifactRead', { cascadeId, fileName: fileName.trim() }, 10_000);
-  }
-
-  function fetchReceipt(cascadeId, { projectId = '', lang = 'zh' } = {}) {
-    const err = badCid(cascadeId);
-    if (err) return err;
-    const pid = typeof projectId === 'string' ? projectId.trim() : '';
-    return request(
-      'convo.receipt',
-      {
-        cascadeId,
-        ...(pid ? { projectId: pid } : {}),
-        ...(lang ? { lang } : {}),
-      },
-      12_000
+  const createConversation = ({ projectId = '', text = '', idempotencyKey = '', turboWriteConfirmed = false } = {}) =>
+    !text || !String(text).trim()
+      ? Promise.reject(new Error('invalid_text_length'))
+      : request('convo.create', addOpt({ text: String(text), idempotencyKey: idempotencyKey || `create-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`, turboWriteConfirmed: Boolean(turboWriteConfirmed) }, { projectId: projectId ? String(projectId) : '' }), 20_000);
+  const annotateConversation = (cascadeId, patch, { idempotencyKey = '' } = {}) =>
+    withCid(cascadeId, () =>
+      !patch || typeof patch !== 'object'
+        ? Promise.reject(new Error('invalid_annotation_patch'))
+        : request('convo.annotate', { cascadeId, patch, idempotencyKey: idempotencyKey || createIdempotencyKey() }, 10_000)
     );
-  }
-
-  function fetchProjectGitStatus({ projectId = '', cascadeId = '' } = {}) {
-    const pid = typeof projectId === 'string' ? projectId.trim() : '';
-    const cid = optCid(cascadeId);
-    if (!pid && !cid) {
-      return Promise.reject(new Error('project_or_cascade_required'));
+  const setProjectSidebarState = ({ projectKey = '', projectName = '', collapsed, expandedMore } = {}) => {
+    const key = String(projectKey || '').trim();
+    const name = String(projectName || '').trim();
+    if (!key && !name) return Promise.reject(new Error('invalid_project_key'));
+    if (typeof collapsed !== 'boolean' && typeof expandedMore !== 'boolean') {
+      return Promise.reject(new Error('invalid_project_state'));
     }
     return request(
-      'project.gitStatus',
-      { ...(pid ? { projectId: pid } : {}), ...(cid ? { cascadeId: cid } : {}) },
-      10_000
-    );
-  }
-
-  function fetchProjectGitDiff({ projectId = '', cascadeId = '', filePath = '', commitHash = '' } = {}) {
-    const pid = typeof projectId === 'string' ? projectId.trim() : '';
-    const cid = optCid(cascadeId);
-    if (!pid && !cid) {
-      return Promise.reject(new Error('project_or_cascade_required'));
-    }
-    return request(
-      'project.gitDiff',
+      'convo.project.state',
       {
-        ...(pid ? { projectId: pid } : {}),
-        ...(cid ? { cascadeId: cid } : {}),
-        ...(filePath ? { filePath: String(filePath).trim() } : {}),
-        ...(commitHash ? { commitHash: String(commitHash).trim() } : {}),
-      },
-      12_000
-    );
-  }
-
-  function fetchResumeState(cascadeId) {
-    return badCid(cascadeId) || request('convo.resumeState', { cascadeId }, 8_000);
-  }
-
-  function resumeConversation(
-    cascadeId,
-    { expectedLastIdx, turboWriteConfirmed = false, idempotencyKey = createIdempotencyKey() } = {}
-  ) {
-    const err = badCid(cascadeId);
-    if (err) return err;
-    if (!Number.isInteger(expectedLastIdx) || expectedLastIdx < 0) {
-      return Promise.reject(new Error('invalid_expected_last_idx'));
-    }
-    return request(
-      'convo.resume',
-      {
-        cascadeId,
-        expectedLastIdx,
-        turboWriteConfirmed: Boolean(turboWriteConfirmed),
-        idempotencyKey,
-      },
-      25_000
-    );
-  }
-
-  function compactConversation(cascadeId, { idempotencyKey = createIdempotencyKey() } = {}) {
-    return badCid(cascadeId) || request('convo.compact', { cascadeId, idempotencyKey }, 18_000);
-  }
-
-  function dismissOpusProposal(cascadeId, proposalId, { ts, idempotencyKey = createIdempotencyKey() } = {}) {
-    const err = badCid(cascadeId);
-    if (err) return err;
-    if (!proposalId || typeof proposalId !== 'string') {
-      return Promise.reject(new Error('invalid_proposal_id'));
-    }
-    return request(
-      'opus.dismiss',
-      {
-        cascadeId,
-        proposalId,
-        ...(Number.isFinite(Number(ts)) && Number(ts) > 0 ? { ts: Number(ts) } : {}),
-        idempotencyKey,
-      },
-      12_000
-    );
-  }
-
-  function createConversation({ projectId = '', text = '', idempotencyKey = '', turboWriteConfirmed = false } = {}) {
-    if (!text || !String(text).trim()) {
-      return Promise.reject(new Error('invalid_text_length'));
-    }
-    return request(
-      'convo.create',
-      {
-        text: String(text),
-        ...(projectId ? { projectId: String(projectId) } : {}),
-        idempotencyKey: idempotencyKey || createIdempotencyKey(),
-        turboWriteConfirmed: Boolean(turboWriteConfirmed),
-      },
-      20_000
-    );
-  }
-
-  function annotateConversation(cascadeId, patch, { idempotencyKey = '' } = {}) {
-    const err = badCid(cascadeId);
-    if (err) return err;
-    if (!patch || typeof patch !== 'object') {
-      return Promise.reject(new Error('invalid_annotation_patch'));
-    }
-    return request(
-      'convo.annotate',
-      {
-        cascadeId,
-        patch,
-        idempotencyKey: idempotencyKey || createIdempotencyKey(),
+        projectKey: key,
+        ...(name ? { projectName: name } : {}),
+        ...(typeof collapsed === 'boolean' ? { collapsed } : {}),
+        ...(typeof expandedMore === 'boolean' ? { expandedMore } : {}),
       },
       10_000
     );
-  }
+  };
 
   function dispose() {
     disposed = true;
@@ -1221,6 +1152,8 @@ export function createRemoteWsClient(identity, handlers = {}) {
     emitStatus('disconnected', '');
   }
 
+  const cxReq = (sub, p, ms = 10_000) => request(`codex.${sub}`, p, ms);
+
   connect();
 
   return {
@@ -1230,10 +1163,17 @@ export function createRemoteWsClient(identity, handlers = {}) {
     fetchSnapshot,
     createConversation,
     sendMessage,
+    updateQueuedMessage,
+    deleteQueuedMessage,
+    reorderQueuedMessages,
+    sendQueuedMessageNow,
+    mergeSendQueuedMessages,
     approveWaitingStep,
     cancelConversation,
     fetchStudioOverview,
     fetchDecisionInbox,
+    fetchInboxHistory: (engine, projectId = '', before = null) => request('inbox.history.list', { engine, projectId, before }, 10_000),
+    clearInboxHistory: (engine, projectId = '') => request('inbox.history.clear', { engine, projectId, confirm: true }, 10_000),
     fetchArtifacts,
     readArtifact,
     fetchReceipt,
@@ -1243,25 +1183,84 @@ export function createRemoteWsClient(identity, handlers = {}) {
     resumeConversation,
     compactConversation,
     annotateConversation,
+    setProjectSidebarState,
     dismissOpusProposal,
     fetchModels,
     selectModel,
     listHostDirs: (dirPath = '') => request('fs.listDirs', dirPath ? { dirPath } : {}, 8000),
     createProject: ({ name, folderPath, createSubdir = '', idempotencyKey } = {}) =>
-      request(
-        'project.create',
+      request('project.create', addOpt({ name, folderPath, idempotencyKey: idempotencyKey || createIdempotencyKey() }, { createSubdir }), 12_000),
+    requestDownloadTicket: ({ cascadeId = '', filePath, provider = '', inline = false } = {}) =>
+      request('file.downloadTicket', addOpt({ filePath }, { cascadeId, provider, inline: Boolean(inline) }), 8000),
+    requestUploadTicket: ({ cascadeId, fileName, mimeType = '', sizeBytes, provider = '' } = {}) =>
+      request('file.uploadTicket', addOpt({ cascadeId, fileName, mimeType, sizeBytes }, { provider }), 8000),
+    codexStatus: () => cxReq('status', {}, 8000),
+    codexEnsureStarted: () => cxReq('ensureStarted', {}, 20_000),
+    codexReconnect: () => cxReq('reconnect', {}, 15_000),
+    codexRestart: () => cxReq('restart', {}, 20_000),
+    codexListProjects: () => cxReq('projects.list', {}, 12_000),
+    codexCreateProject: ({ name, folderPath, createSubdir = '', idempotencyKey } = {}) =>
+      cxReq('project.create', addOpt({ name, folderPath, idempotencyKey: idempotencyKey || createIdempotencyKey() }, { createSubdir }), 70_000),
+    codexSetProjectSidebarState: ({ projectId = '', projectLabel = '', collapsed, expandedMore } = {}) => {
+      const id = String(projectId || '').trim();
+      const label = String(projectLabel || '').trim();
+      if (!id && !label) return Promise.reject(new Error('invalid_project_id'));
+      if (typeof collapsed !== 'boolean' && typeof expandedMore !== 'boolean') {
+        return Promise.reject(new Error('invalid_project_state'));
+      }
+      return cxReq(
+        'project.state',
         {
-          name,
-          folderPath,
-          ...(createSubdir ? { createSubdir } : {}),
-          idempotencyKey: idempotencyKey || createIdempotencyKey(),
+          projectId: id,
+          ...(label ? { projectLabel: label } : {}),
+          ...(typeof collapsed === 'boolean' ? { collapsed } : {}),
+          ...(typeof expandedMore === 'boolean' ? { expandedMore } : {}),
         },
-        12_000
+        10_000
+      );
+    },
+    codexListHostDirs: (dirPath = '') => cxReq('fs.listDirs', dirPath ? { dirPath } : {}, 8000),
+    codexListThreads: ({ projectId = '', archived = false, searchTerm = '', cursor = '', limit = 50 } = {}) =>
+      cxReq('threads.list', addOpt({ limit }, { projectId, archived: Boolean(archived), searchTerm, cursor }), 15_000),
+    codexCreateThread: ({ projectId = '', cwd = '', text = '', media = [], uploadedFiles = [], model = '', effort = '', collaborationMode = null, permissionMode = '', approvalPolicy = '', sandbox = '', sandboxPolicy = null, idempotencyKey } = {}) =>
+      cxReq('thread.create', addOpt({ idempotencyKey: idempotencyKey || createIdempotencyKey() }, { projectId, cwd, text, media: Array.isArray(media) ? media : null, uploadedFiles: Array.isArray(uploadedFiles) ? uploadedFiles : null, model, effort, collaborationMode, permissionMode, approvalPolicy, sandbox, sandboxPolicy }), 25_000),
+    codexFetchSnapshot: (threadId, { cursor = '', limit = 15 } = {}) => cxReq('thread.snapshot', addOpt({ threadId, limit }, { cursor }), 20_000),
+    codexWatchThread: (threadId) => cxReq('thread.watch', { threadId }, 12_000),
+    codexSendMessage: ({ threadId, text = '', media = [], uploadedFiles = [], sendMode = 'auto', collaborationMode = null, model = '', effort = '', permissionMode = '', approvalPolicy = '', sandbox = '', sandboxPolicy = null, expectedTurnId = '', clientUserMessageId = '', forceIgnoreDesktopDraft = false } = {}) =>
+      cxReq('thread.send', addOpt({ threadId, text, sendMode, clientUserMessageId: clientUserMessageId || createIdempotencyKey() }, { media: Array.isArray(media) ? media : null, uploadedFiles: Array.isArray(uploadedFiles) ? uploadedFiles : null, collaborationMode, model, effort, permissionMode, approvalPolicy, sandbox, sandboxPolicy, expectedTurnId, forceIgnoreDesktopDraft: Boolean(forceIgnoreDesktopDraft) }), 38_000),
+    codexInterruptTurn: (threadId, turnId = '') => cxReq('thread.interrupt', addOpt({ threadId }, { turnId }), 12_000),
+    codexQueueList: (threadId) => cxReq('thread.queue.list', { threadId }, 8000),
+    codexQueueUpdate: (threadId, queuedSubmissionId, text, { imageEdit, replaceFiles } = {}) =>
+      cxReq('thread.queue.update', { threadId, queuedSubmissionId, text, imageEdit, replaceFiles }, 22_000),
+    codexQueueDelete: (threadId, queuedSubmissionId) => cxReq('thread.queue.delete', { threadId, queuedSubmissionId }, 10_000),
+    codexQueueReorder: (threadId, queuedSubmissionIds) => cxReq('thread.queue.reorder', { threadId, queuedSubmissionIds }, 10_000),
+    codexQueueStart: (threadId, queuedSubmissionId = '') => cxReq('thread.queue.start', addOpt({ threadId }, { queuedSubmissionId }), 12_000),
+    codexQueueSteer: (threadId, queuedSubmissionId, { expectedTurnId = '', text } = {}) =>
+      cxReq('thread.queue.steer', addOpt({ threadId, queuedSubmissionId }, { expectedTurnId, text }), 28_000),
+    codexQueueMergeSend: (threadId, queuedSubmissionIds, { textOverrides = null } = {}) =>
+      cxReq(
+        'thread.queue.mergeSend',
+        {
+          threadId,
+          queuedSubmissionIds: Array.isArray(queuedSubmissionIds) ? queuedSubmissionIds : [],
+          ...(textOverrides && typeof textOverrides === 'object' && Object.keys(textOverrides).length ? { textOverrides } : {}),
+        },
+        60_000
       ),
-    requestDownloadTicket: ({ cascadeId = '', filePath } = {}) =>
-      request('file.downloadTicket', { ...(cascadeId ? { cascadeId } : {}), filePath }, 8000),
-    requestUploadTicket: ({ cascadeId, fileName, mimeType = '', sizeBytes } = {}) =>
-      request('file.uploadTicket', { cascadeId, fileName, mimeType, sizeBytes }, 8000),
+    codexUpdateSettings: ({ threadId, model, effort, collaborationMode, permissionMode, approvalPolicy, sandboxPolicy } = {}) =>
+      cxReq('thread.settings', addOpt({ threadId }, { model, effort, collaborationMode, permissionMode, approvalPolicy, sandboxPolicy }), 10_000),
+    codexAnnotateThread: (threadId, patch = {}) => cxReq('thread.annotate', { threadId, ...patch }, 10_000),
+    codexForkThread: (threadId) => cxReq('thread.fork', { threadId }, 20_000),
+    codexDeleteThread: (threadId) => cxReq('thread.delete', { threadId }, 15_000),
+    codexCompactThread: (threadId) => cxReq('thread.compact', { threadId }, 15_000),
+    codexFetchModels: () => cxReq('models.list', {}, 12_000),
+    codexFetchInbox: (threadId = '') => cxReq('inbox.list', threadId ? { threadId } : {}, 10_000),
+    codexRespondInbox: ({ requestId, threadId, itemId, answers, decision, permissions, scope } = {}) =>
+      cxReq('inbox.respond', addOpt({ requestId, threadId, itemId }, { answers, decision, permissions, scope }, false), 15_000),
+    codexFetchOverview: ({ force = false } = {}) => cxReq('overview', force ? { force: true } : {}, 15_000),
+    codexFetchGitStatus: ({ projectId = '', threadId = '' } = {}) => cxReq('gitStatus', addOpt({}, { projectId, threadId }), 10_000),
+    codexFetchGitDiff: ({ projectId = '', threadId = '', filePath = '', commitHash = '' } = {}) =>
+      cxReq('gitDiff', addOpt({}, { projectId, threadId, filePath, commitHash }), 12_000),
     bindNativeWatcher: (publicKeyJwk) => request('watcher.bind', { publicKeyJwk }),
     handleNetworkChange,
     handleNativeResume,

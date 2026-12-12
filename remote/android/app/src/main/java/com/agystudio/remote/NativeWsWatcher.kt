@@ -20,6 +20,8 @@ import java.net.Socket
 import java.net.URL
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.time.Instant
+import java.time.OffsetDateTime
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -67,6 +69,28 @@ object NativeWsWatcher {
         val waitingCount: Int,
         val waitingSig: String,
         val stepCount: Int
+    )
+
+    private data class CodexThreadRec(
+        val id: String,
+        val title: String,
+        val projectId: String,
+        val projectName: String,
+        val status: String,
+        val running: Boolean,
+        val waitingCount: Int,
+        val unread: Boolean,
+        val lastReplyPreview: String,
+        val lastModifiedTime: Long = 0L,
+        val archived: Boolean = false
+    )
+
+    private data class KeepAliveItem(
+        val targetId: String,
+        val waitingCount: Int,
+        val running: Boolean,
+        val unread: Boolean,
+        val modifiedMs: Long
     )
 
     private val runningFlag = AtomicBoolean(false)
@@ -152,6 +176,14 @@ object NativeWsWatcher {
     private val lastCompletedNotifAt = ConcurrentHashMap<String, Long>()
     private val unreadIds = ConcurrentHashMap.newKeySet<String>()
 
+    private val codexProjects = ConcurrentHashMap<String, String>()
+    private val codexThreads = ConcurrentHashMap<String, CodexThreadRec>()
+    private val codexKnownInboxIds = ConcurrentHashMap.newKeySet<String>()
+    private val codexPendingInboxThreads = ConcurrentHashMap<String, String>()
+    private val codexCompletionTimers = ConcurrentHashMap<String, ScheduledFuture<*>>()
+    private val codexLastNotifiedAt = ConcurrentHashMap<String, Long>()
+    private val codexUnreadIds = ConcurrentHashMap.newKeySet<String>()
+
     fun start(context: Context) {
         val ctx = context.applicationContext
         appCtx = ctx
@@ -198,6 +230,12 @@ object NativeWsWatcher {
         prevStateById.clear()
         lastCompletedNotifAt.clear()
         unreadIds.clear()
+        codexProjects.clear()
+        codexThreads.clear()
+        codexKnownInboxIds.clear()
+        codexPendingInboxThreads.clear()
+        codexLastNotifiedAt.clear()
+        codexUnreadIds.clear()
     }
 
     fun setAppForeground(inForeground: Boolean) {
@@ -273,9 +311,19 @@ object NativeWsWatcher {
     }
 
     fun markRead(cid: String) {
-        val clean = cid.trim()
+        val (clean, engine) = NotificationHelper.parseTarget(cid, "")
         if (clean.isEmpty()) return
-        unreadIds.remove(clean)
+        if (engine != "codex") {
+            unreadIds.remove(clean)
+        }
+        if (engine != "agy") {
+            codexUnreadIds.remove(clean)
+            codexThreads[clean]?.let { cur ->
+                if (cur.unread) {
+                    codexThreads[clean] = cur.copy(unread = false)
+                }
+            }
+        }
     }
 
     private fun wakeLoop() {
@@ -289,9 +337,17 @@ object NativeWsWatcher {
         runCatching { fut?.cancel(false) }
     }
 
+    private fun cancelCodexCompletion(threadId: String) {
+        val fut = codexCompletionTimers.remove(threadId)
+        runCatching { fut?.cancel(false) }
+    }
+
     private fun cancelAllPendingCompletions() {
         for (cid in pendingCompletions.keys.toList()) {
             cancelPendingCompletion(cid)
+        }
+        for (tid in codexCompletionTimers.keys.toList()) {
+            cancelCodexCompletion(tid)
         }
     }
 
@@ -744,6 +800,7 @@ object NativeWsWatcher {
                 }
                 lastEpoch = msg.optString("epoch", "").trim()
                 lastSeq = msg.optLong("seq", 0L).coerceAtLeast(0L)
+                cancelAllPendingCompletions()
                 ingestProjects(msg.optJSONArray("projects"))
                 conversations.clear()
                 val arr = msg.optJSONArray("conversations")
@@ -755,6 +812,7 @@ object NativeWsWatcher {
                     }
                 }
                 observeSnapshot(ctx, isInitialSeed = true)
+                seedCodexFromWelcome(msg)
                 seeded = true
                 pushKeepAliveIfBackground(ctx)
                 return true
@@ -860,8 +918,34 @@ object NativeWsWatcher {
 
     private fun handleSingleDelta(ctx: Context, frame: JSONObject) {
         val kind = frame.optString("kind", "")
-        if (kind != "summaries") return
-        val data = frame.optJSONObject("data") ?: return
+        when (kind) {
+            "summaries" -> {
+                val data = frame.optJSONObject("data") ?: return
+                handleAgySummariesDelta(ctx, data)
+            }
+            "codex_projects" -> {
+                val dataObj = frame.optJSONObject("data")
+                val projectsArr = dataObj?.optJSONArray("projects")
+                    ?: frame.optJSONArray("data")
+                    ?: frame.optJSONArray("projects")
+                ingestCodexProjects(projectsArr)
+            }
+            "codex_summaries" -> {
+                val data = frame.optJSONObject("data") ?: return
+                handleCodexSummariesDelta(ctx, data)
+            }
+            "codex_turn" -> {
+                val data = frame.optJSONObject("data") ?: return
+                handleCodexTurnDelta(ctx, data)
+            }
+            "codex_inbox" -> {
+                val data = frame.optJSONObject("data") ?: return
+                handleCodexInboxDelta(ctx, data)
+            }
+        }
+    }
+
+    private fun handleAgySummariesDelta(ctx: Context, data: JSONObject) {
 
         ingestProjects(data.optJSONArray("projects"))
 
@@ -1034,30 +1118,32 @@ object NativeWsWatcher {
 
         val approvalsToNotify = mutableListOf<ConvoRec>()
         val completedToSchedule = mutableListOf<ConvoRec>()
+        val activeParents = conversations.values
+            .filter { it.parentConversationId.isNotEmpty() && (it.turnActive || isRunningStatus(it.status) || it.backgroundRunning) }
+            .map { it.parentConversationId }
+            .toSet()
 
         for (rec in conversations.values) {
-            val isRunning = rec.turnActive
+            val isBusy = rec.turnActive || isRunningStatus(rec.status) || rec.backgroundRunning || activeParents.contains(rec.id)
             val isSubagent = rec.parentConversationId.isNotEmpty()
-            if (isRunning || rec.waitingCount > 0) {
+            if (isBusy || rec.waitingCount > 0) {
                 cancelPendingCompletion(rec.id)
+                unreadIds.remove(rec.id)
             }
             val prev = prevStateById[rec.id]
-            if (isInitialSeed) {
-                if (rec.waitingCount > 0 && !isSubagent) {
-                    unreadIds.add(rec.id)
-                }
-            } else if (prev != null) {
-                if (rec.waitingCount > 0 && (rec.waitingCount > prev.waitingCount || rec.waitingSig != prev.waitingSig)) {
-                    if (!isSubagent) unreadIds.add(rec.id)
+            if (!isInitialSeed && prev != null) {
+                val parentCoversSubWait = isSubagent &&
+                    conversations[rec.parentConversationId]?.waitingSig?.contains("s:${rec.id}:") == true
+                if (!parentCoversSubWait && rec.waitingCount > 0 && (rec.waitingCount > prev.waitingCount || rec.waitingSig != prev.waitingSig)) {
                     approvalsToNotify.add(rec)
-                } else if (!isSubagent && prev.running && !isRunning && rec.waitingCount == 0) {
+                } else if (!isSubagent && prev.running && !isBusy && rec.waitingCount == 0) {
                     unreadIds.add(rec.id)
                     completedToSchedule.add(rec)
-                } else if (!isSubagent && !isRunning && rec.stepCount > prev.stepCount) {
+                } else if (!isSubagent && !isBusy && rec.waitingCount == 0 && rec.stepCount > prev.stepCount) {
                     unreadIds.add(rec.id)
                 }
             }
-            prevStateById[rec.id] = PrevState(isRunning, rec.waitingCount, rec.waitingSig, rec.stepCount)
+            prevStateById[rec.id] = PrevState(isBusy, rec.waitingCount, rec.waitingSig, rec.stepCount)
         }
 
         if (isInitialSeed || !inBg || !alertsOn) return
@@ -1090,7 +1176,10 @@ object NativeWsWatcher {
                     {
                         pendingCompletions.remove(cid)
                         val cur = conversations[cid] ?: return@schedule
-                        if (cur.turnActive || cur.waitingCount > 0) return@schedule
+                        val hasActiveChild = conversations.values.any {
+                            it.parentConversationId == cid && (it.turnActive || isRunningStatus(it.status) || it.backgroundRunning)
+                        }
+                        if (cur.turnActive || isRunningStatus(cur.status) || cur.backgroundRunning || hasActiveChild || cur.waitingCount > 0) return@schedule
                         emitCompletionNotification(ctx, cur)
                     },
                     COMPLETION_SETTLE_MS,
@@ -1102,19 +1191,62 @@ object NativeWsWatcher {
     }
 
     private fun pushKeepAliveIfBackground(ctx: Context) {
+        pushKeepAliveSnapshot(ctx)
+    }
+
+    private fun pushKeepAliveSnapshot(ctx: Context) {
         if (appInForeground || !KeepAliveService.isRunning) return
         val top = conversations.values.filter { it.parentConversationId.isEmpty() }
-        val cmp = compareByDescending<ConvoRec> { if (it.waitingCount > 0) 1 else 0 }
-            .thenByDescending { it.lastModifiedTime }
+        val activeParents = conversations.values
+            .filter { it.parentConversationId.isNotEmpty() && (it.turnActive || isRunningStatus(it.status) || it.backgroundRunning) }
+            .map { it.parentConversationId }
+            .toSet()
+        val isAgyBusy: (ConvoRec) -> Boolean = {
+            it.turnActive || isRunningStatus(it.status) || it.backgroundRunning || activeParents.contains(it.id)
+        }
 
-        val runningList = top.filter { it.turnActive || isRunningStatus(it.status) || it.backgroundRunning }.sortedWith(cmp)
-        val unreadList = top.filter { unreadIds.contains(it.id) || it.waitingCount > 0 }.sortedWith(cmp)
-        val defaultList = top.sortedWith(cmp)
+        val items = mutableListOf<KeepAliveItem>()
+        for (c in top) {
+            val busy = isAgyBusy(c)
+            val isUnread = c.waitingCount == 0 && !busy && unreadIds.contains(c.id)
+            items.add(
+                KeepAliveItem(
+                    targetId = c.id,
+                    waitingCount = c.waitingCount,
+                    running = busy,
+                    unread = isUnread,
+                    modifiedMs = parseTimestampMs(c.lastModifiedTime)
+                )
+            )
+        }
+        for (t in codexThreads.values) {
+            if (t.archived) continue
+            val effectiveWait = maxOf(t.waitingCount, countPendingCodexInboxForThread(t.id))
+            val busy = t.running
+            val isUnread = effectiveWait == 0 && !busy && (t.unread || codexUnreadIds.contains(t.id))
+            items.add(
+                KeepAliveItem(
+                    targetId = "codex:${t.id}",
+                    waitingCount = effectiveWait,
+                    running = busy,
+                    unread = isUnread,
+                    modifiedMs = t.lastModifiedTime
+                )
+            )
+        }
 
-        val firstDefault = unreadList.firstOrNull()?.id ?: runningList.firstOrNull()?.id ?: defaultList.firstOrNull()?.id.orEmpty()
-        val firstRunning = runningList.firstOrNull()?.id ?: firstDefault
-        val firstUnread = unreadList.firstOrNull()?.id ?: firstDefault
-        val waitingTotal = top.sumOf { it.waitingCount }
+        val cmp = compareByDescending<KeepAliveItem> { if (it.waitingCount > 0) 1 else 0 }
+            .thenByDescending { it.modifiedMs }
+        val runningList = items.filter { it.running }.sortedWith(cmp)
+        val unreadList = items.filter { it.unread }.sortedWith(cmp)
+        val defaultList = items.sortedWith(cmp)
+
+        val firstDefault = unreadList.firstOrNull()?.targetId
+            ?: runningList.firstOrNull()?.targetId
+            ?: defaultList.firstOrNull()?.targetId.orEmpty()
+        val firstRunning = runningList.firstOrNull()?.targetId ?: firstDefault
+        val firstUnread = unreadList.firstOrNull()?.targetId ?: firstDefault
+        val waitingTotal = items.sumOf { it.waitingCount }
         val summary = "进行中 ${runningList.size} · 未读 ${unreadList.size}"
         val statusText = if (connHint.isNotEmpty()) "$summary · $connHint" else summary
 
@@ -1129,5 +1261,592 @@ object NativeWsWatcher {
             put("firstDefaultId", firstDefault)
         }.toString()
         KeepAliveService.updateState(ctx, json)
+    }
+
+    private fun parseTimestampMs(raw: Any?): Long {
+        return when (raw) {
+            is Number -> {
+                val v = raw.toLong()
+                if (v in 1L..99_999_999_999L) v * 1000L else v.coerceAtLeast(0L)
+            }
+            is String -> {
+                val s = raw.trim()
+                if (s.isEmpty()) return 0L
+                s.toLongOrNull()?.let { n ->
+                    return if (n in 1L..99_999_999_999L) n * 1000L else n.coerceAtLeast(0L)
+                }
+                runCatching { Instant.parse(s).toEpochMilli() }
+                    .recoverCatching { OffsetDateTime.parse(s).toInstant().toEpochMilli() }
+                    .getOrDefault(0L)
+            }
+            else -> 0L
+        }
+    }
+
+    private fun seedCodexFromWelcome(msg: JSONObject) {
+        codexProjects.clear()
+        codexThreads.clear()
+        codexKnownInboxIds.clear()
+        codexPendingInboxThreads.clear()
+        codexUnreadIds.clear()
+
+        ingestCodexProjects(msg.optJSONArray("codexProjects"))
+
+        val inboxArr = msg.optJSONArray("codexInbox")
+            ?: msg.optJSONObject("codexInbox")?.optJSONArray("items")
+        if (inboxArr != null) {
+            for (i in 0 until inboxArr.length()) {
+                val item = inboxArr.optJSONObject(i) ?: continue
+                val id = extractInboxItemId(item)
+                if (id.isEmpty()) continue
+                val state = item.optString("state", "pending").trim().lowercase(Locale.US)
+                if (state == "pending") {
+                    codexKnownInboxIds.add(id)
+                    val threadId = item.optString("threadId", "").trim()
+                        .ifEmpty { item.optString("cid", "").trim() }
+                    if (threadId.isNotEmpty()) {
+                        codexPendingInboxThreads[id] = threadId
+                    }
+                }
+            }
+        }
+
+        val threadsArr = msg.optJSONArray("codexThreads")
+        if (threadsArr != null) {
+            for (i in 0 until threadsArr.length()) {
+                val obj = threadsArr.optJSONObject(i) ?: continue
+                val rec = parseCodexThread(obj) ?: continue
+                codexThreads[rec.id] = rec
+                if (rec.unread && !rec.running && rec.waitingCount == 0 && !rec.archived) {
+                    codexUnreadIds.add(rec.id)
+                }
+            }
+        }
+    }
+
+    private fun ingestCodexProjects(arr: JSONArray?) {
+        if (arr == null) return
+        for (i in 0 until arr.length()) {
+            val p = arr.optJSONObject(i) ?: continue
+            val id = p.optString("id", "").trim()
+            val name = p.optString("name", "").trim()
+            if (id.isNotEmpty() && name.isNotEmpty()) {
+                codexProjects[id] = name
+            }
+        }
+    }
+
+    private fun extractInboxItemId(item: JSONObject): String {
+        return item.optString("id", "").trim()
+            .ifEmpty { item.optString("requestId", "").trim() }
+    }
+
+    private fun countPendingCodexInboxForThread(threadId: String): Int {
+        if (threadId.isEmpty()) return 0
+        var count = 0
+        for (tid in codexPendingInboxThreads.values) {
+            if (tid == threadId) count += 1
+        }
+        return count
+    }
+
+    private fun removeCodexInboxKnownId(rawId: String) {
+        val clean = rawId.trim()
+        if (clean.isEmpty()) return
+        val stripped = clean.removePrefix("codex:")
+        val prefixed = if (clean.startsWith("codex:")) clean else "codex:$clean"
+        codexKnownInboxIds.remove(clean)
+        codexKnownInboxIds.remove(stripped)
+        codexKnownInboxIds.remove(prefixed)
+        codexPendingInboxThreads.remove(clean)
+        codexPendingInboxThreads.remove(stripped)
+        codexPendingInboxThreads.remove(prefixed)
+    }
+
+    private fun syncCodexThreadWaitingCounts() {
+        val countsByThread = HashMap<String, Int>()
+        for (tid in codexPendingInboxThreads.values) {
+            if (tid.isNotEmpty()) {
+                countsByThread[tid] = (countsByThread[tid] ?: 0) + 1
+            }
+        }
+        for ((tid, rec) in codexThreads.entries) {
+            val nextWait = countsByThread[tid] ?: 0
+            if (rec.waitingCount != nextWait) {
+                codexThreads[tid] = rec.copy(waitingCount = nextWait)
+            }
+        }
+    }
+
+    private fun isCodexRunningStatus(status: String): Boolean {
+        val up = status.trim().uppercase(Locale.US)
+        return up == "RUNNING" || up == "ACTIVE" || up == "INPROGRESS" || up == "IN_PROGRESS" ||
+            up == "WAITING" || up == "WAITINGONAPPROVAL" || up == "WAITINGONUSERINPUT"
+    }
+
+    private fun isCodexTerminalImmediateStatus(status: String): Boolean {
+        val up = status.trim().uppercase(Locale.US)
+        return up.contains("ERROR") || up.contains("FAIL") || up.contains("CANCEL") || up.contains("INTERRUPT")
+    }
+
+    private fun parseCodexThread(obj: JSONObject): CodexThreadRec? {
+        val id = obj.optString("id", "").trim()
+        if (id.isEmpty()) return null
+        val prev = codexThreads[id]
+        val title = obj.optString("title", "").trim()
+            .ifEmpty { obj.optString("name", "").trim() }
+            .ifEmpty { obj.optString("preview", "").trim() }
+            .ifEmpty { obj.optString("summary", "").trim() }
+            .ifEmpty { prev?.title.orEmpty() }
+            .ifEmpty { id.take(8) }
+        val projectId = if (obj.has("projectId") && !obj.isNull("projectId")) {
+            obj.optString("projectId", "").trim()
+        } else {
+            prev?.projectId.orEmpty()
+        }
+        val projectName = obj.optString("projectName", "").trim()
+            .ifEmpty { codexProjects[projectId].orEmpty() }
+            .ifEmpty { prev?.projectName.orEmpty() }
+
+        val rawStatusObj = obj.optJSONObject("status")
+        val status = when {
+            rawStatusObj != null -> {
+                val stType = rawStatusObj.optString("type", "idle").trim()
+                val flags = rawStatusObj.optJSONArray("activeFlags")?.toString().orEmpty()
+                when {
+                    stType.equals("active", ignoreCase = true) && flags.contains("waiting", ignoreCase = true) -> "WAITING"
+                    stType.equals("active", ignoreCase = true) -> "RUNNING"
+                    stType.isNotEmpty() -> stType.uppercase(Locale.US)
+                    else -> prev?.status ?: "IDLE"
+                }
+            }
+            obj.has("status") && !obj.isNull("status") -> {
+                obj.optString("status", prev?.status ?: "IDLE").trim()
+                    .ifEmpty { prev?.status ?: "IDLE" }
+                    .uppercase(Locale.US)
+            }
+            else -> prev?.status ?: "IDLE"
+        }
+
+        val running = when {
+            obj.has("turnActive") || obj.has("isRunning") -> {
+                obj.optBoolean("turnActive", false) ||
+                    obj.optBoolean("isRunning", false) ||
+                    status.equals("RUNNING", ignoreCase = true) ||
+                    status.equals("ACTIVE", ignoreCase = true)
+            }
+            obj.has("status") && !obj.isNull("status") -> isCodexRunningStatus(status)
+            else -> prev?.running ?: false
+        }
+
+        val inboxWait = countPendingCodexInboxForThread(id)
+        val waitingCount = when {
+            obj.has("waitingCount") -> maxOf(obj.optInt("waitingCount", 0).coerceAtLeast(0), inboxWait)
+            obj.has("pendingCount") -> maxOf(obj.optInt("pendingCount", 0).coerceAtLeast(0), inboxWait)
+            obj.has("waitingSteps") -> maxOf(obj.optJSONArray("waitingSteps")?.length() ?: 0, inboxWait)
+            else -> maxOf(prev?.waitingCount ?: 0, inboxWait)
+        }
+
+        val unread = when {
+            running || waitingCount > 0 -> false
+            obj.optBoolean("readStateCleared", false) -> false
+            obj.has("unread") -> obj.optBoolean("unread", false)
+            obj.optBoolean("justCompleted", false) -> true
+            else -> prev?.unread ?: false
+        }
+
+        val lastReplyPreview = obj.optString("lastReplyPreview", prev?.lastReplyPreview ?: "").trim()
+        val lastModifiedTime = listOf(
+            "lastModifiedTime", "recencyAtMs", "updatedAtMs", "createdAtMs", "recencyAt", "updatedAt", "createdAt"
+        ).firstNotNullOfOrNull { key ->
+            if (obj.has(key) && !obj.isNull(key)) parseTimestampMs(obj.opt(key)).takeIf { it > 0L } else null
+        } ?: (prev?.lastModifiedTime ?: 0L)
+        val archived = if (obj.has("archived")) obj.optBoolean("archived", false) else (prev?.archived ?: false)
+
+        return CodexThreadRec(
+            id = id,
+            title = title,
+            projectId = projectId,
+            projectName = projectName,
+            status = status,
+            running = running,
+            waitingCount = waitingCount,
+            unread = unread,
+            lastReplyPreview = lastReplyPreview,
+            lastModifiedTime = lastModifiedTime,
+            archived = archived
+        )
+    }
+
+    private fun handleCodexSummariesDelta(ctx: Context, data: JSONObject) {
+        ingestCodexProjects(data.optJSONArray("projects"))
+
+        val changed = data.optJSONArray("changed") ?: data.optJSONArray("threads")
+        val toSchedule = mutableListOf<CodexThreadRec>()
+
+        if (changed != null) {
+            for (i in 0 until changed.length()) {
+                val obj = changed.optJSONObject(i) ?: continue
+                val id = obj.optString("id", "").trim()
+                if (id.isEmpty()) continue
+                val prev = codexThreads[id]
+                val rec = parseCodexThread(obj) ?: continue
+                codexThreads[id] = rec
+
+                if (rec.running || rec.waitingCount > 0) {
+                    cancelCodexCompletion(id)
+                    codexUnreadIds.remove(id)
+                } else {
+                    if (rec.unread || obj.optBoolean("justCompleted", false)) {
+                        codexUnreadIds.add(id)
+                    } else if (obj.optBoolean("readStateCleared", false) || (obj.has("unread") && !obj.optBoolean("unread", false))) {
+                        codexUnreadIds.remove(id)
+                    }
+                    if (seeded && prev != null && prev.running && !rec.running && rec.waitingCount == 0 && !isCodexRunningStatus(rec.status)) {
+                        if (!obj.optBoolean("queueContinuing", false)) {
+                            codexUnreadIds.add(id)
+                            val updatedRec = rec.copy(unread = true)
+                            codexThreads[id] = updatedRec
+                            toSchedule.add(updatedRec)
+                        }
+                    }
+                }
+            }
+        }
+
+        val removed = data.optJSONArray("removed")
+        if (removed != null) {
+            for (i in 0 until removed.length()) {
+                val id = removed.optString(i, "").trim()
+                if (id.isNotEmpty()) {
+                    cancelCodexCompletion(id)
+                    codexThreads.remove(id)
+                    codexUnreadIds.remove(id)
+                    for ((itemId, mappedTid) in codexPendingInboxThreads.entries) {
+                        if (mappedTid == id) {
+                            codexPendingInboxThreads.remove(itemId)
+                            codexKnownInboxIds.remove(itemId)
+                        }
+                    }
+                }
+            }
+        }
+
+        pushKeepAliveSnapshot(ctx)
+
+        if (!seeded || appInForeground || !ServerPrefs.isAlertsEnabled(ctx)) return
+        for (rec in toSchedule) {
+            scheduleCodexCompletion(ctx, rec, isCodexTerminalImmediateStatus(rec.status))
+        }
+    }
+
+    private fun extractCodexTurnTitle(data: JSONObject, threadId: String): String {
+        return data.optString("threadTitle", "").trim()
+            .ifEmpty { data.optString("title", "").trim() }
+            .ifEmpty { threadId.take(8) }
+    }
+
+    private fun extractCodexTurnReplyPreview(turn: JSONObject?, data: JSONObject): String {
+        val explicit = data.optString("lastReplyPreview", "").trim()
+        if (explicit.isNotEmpty()) return explicit
+        val items = turn?.optJSONArray("items") ?: return ""
+        for (i in items.length() - 1 downTo 0) {
+            val it = items.optJSONObject(i) ?: continue
+            val t = it.optString("type", "").trim()
+            val ck = it.optString("codexKind", "").trim()
+            if (t == "agentMessage" || t == "assistantMessage" || ck == "agentMessage") {
+                val txt = it.optString("text", "").trim()
+                if (txt.isNotEmpty()) return txt
+            }
+        }
+        return ""
+    }
+
+    private fun upsertCodexTurnState(
+        threadId: String,
+        data: JSONObject,
+        status: String,
+        running: Boolean,
+        waitingCount: Int,
+        unread: Boolean,
+        replyPreview: String
+    ): CodexThreadRec {
+        val prev = codexThreads[threadId]
+        val nowMs = System.currentTimeMillis()
+        val projId = data.optString("projectId", "").trim()
+        val updated = if (prev != null) {
+            prev.copy(
+                status = status,
+                running = running,
+                waitingCount = waitingCount,
+                unread = unread,
+                lastReplyPreview = replyPreview.ifEmpty { prev.lastReplyPreview },
+                lastModifiedTime = maxOf(prev.lastModifiedTime, nowMs)
+            )
+        } else {
+            CodexThreadRec(
+                id = threadId,
+                title = extractCodexTurnTitle(data, threadId),
+                projectId = projId,
+                projectName = data.optString("projectName", "").trim().ifEmpty { codexProjects[projId].orEmpty() },
+                status = status,
+                running = running,
+                waitingCount = waitingCount,
+                unread = unread,
+                lastReplyPreview = replyPreview,
+                lastModifiedTime = nowMs
+            )
+        }
+        codexThreads[threadId] = updated
+        return updated
+    }
+
+    private fun handleCodexTurnDelta(ctx: Context, data: JSONObject) {
+        val threadId = data.optString("threadId", "").trim()
+        if (threadId.isEmpty()) return
+        val turn = data.optJSONObject("turn")
+        val rawStatus = turn?.optString("status", "")?.trim().orEmpty()
+            .ifEmpty { data.optString("status", "").trim() }
+        val turnStatus = rawStatus.lowercase(Locale.US)
+        val phase = data.optString("phase", "").trim().lowercase(Locale.US)
+
+        val isStart = turnStatus in setOf("inprogress", "in_progress", "running", "active") ||
+            (turnStatus.isEmpty() && phase == "started")
+        val isFinish = turnStatus in setOf("completed", "failed", "error", "interrupted", "cancelled", "canceled") ||
+            (turnStatus.isEmpty() && phase == "completed")
+
+        if (isStart) {
+            cancelCodexCompletion(threadId)
+            codexUnreadIds.remove(threadId)
+            val prev = codexThreads[threadId]
+            val waitingCount = maxOf(prev?.waitingCount ?: 0, countPendingCodexInboxForThread(threadId))
+            upsertCodexTurnState(
+                threadId = threadId,
+                data = data,
+                status = "RUNNING",
+                running = true,
+                waitingCount = waitingCount,
+                unread = false,
+                replyPreview = ""
+            )
+            pushKeepAliveSnapshot(ctx)
+            return
+        }
+
+        if (!isFinish) return
+
+        val prev = codexThreads[threadId]
+        val queueContinuing = data.optBoolean("queueContinuing", false)
+        val waitingCount = maxOf(prev?.waitingCount ?: 0, countPendingCodexInboxForThread(threadId))
+        val replyPreview = extractCodexTurnReplyPreview(turn, data)
+        val nextStatus = when {
+            turnStatus == "failed" || turnStatus == "error" -> "ERROR"
+            turnStatus == "interrupted" -> "INTERRUPTED"
+            turnStatus == "cancelled" || turnStatus == "canceled" -> "CANCELLED"
+            else -> "COMPLETED"
+        }
+        val markUnread = !queueContinuing && waitingCount == 0
+        val updated = upsertCodexTurnState(
+            threadId = threadId,
+            data = data,
+            status = nextStatus,
+            running = false,
+            waitingCount = waitingCount,
+            unread = markUnread,
+            replyPreview = replyPreview
+        )
+        if (markUnread) {
+            codexUnreadIds.add(threadId)
+        } else {
+            codexUnreadIds.remove(threadId)
+        }
+        pushKeepAliveSnapshot(ctx)
+
+        if (queueContinuing || waitingCount > 0) {
+            cancelCodexCompletion(threadId)
+            return
+        }
+        if (!seeded || appInForeground || !ServerPrefs.isAlertsEnabled(ctx)) return
+
+        scheduleCodexCompletion(ctx, updated, isCodexTerminalImmediateStatus(nextStatus))
+    }
+
+    private fun handleCodexInboxDelta(ctx: Context, data: JSONObject) {
+        val removeIds = data.optJSONArray("removeIds") ?: data.optJSONArray("removed")
+        if (removeIds != null) {
+            for (i in 0 until removeIds.length()) {
+                val rm = removeIds.optString(i, "").trim()
+                if (rm.isNotEmpty()) removeCodexInboxKnownId(rm)
+            }
+        }
+        if (data.has("resolvedId") && !data.isNull("resolvedId")) {
+            val resolvedId = data.opt("resolvedId")?.toString()?.trim().orEmpty()
+            if (resolvedId.isNotEmpty()) removeCodexInboxKnownId(resolvedId)
+        }
+
+        val upsertArr = data.optJSONArray("upsert")
+        val itemsArr = data.optJSONArray("items")
+        val singleItem = data.optJSONObject("item")
+        val toInspect = mutableListOf<JSONObject>()
+
+        if (upsertArr != null) {
+            for (i in 0 until upsertArr.length()) {
+                upsertArr.optJSONObject(i)?.let { toInspect.add(it) }
+            }
+        } else if (itemsArr != null) {
+            val pendingNow = HashSet<String>()
+            for (i in 0 until itemsArr.length()) {
+                val obj = itemsArr.optJSONObject(i) ?: continue
+                toInspect.add(obj)
+                val id = extractInboxItemId(obj)
+                val st = obj.optString("state", "pending").trim().lowercase(Locale.US)
+                if (id.isNotEmpty() && st == "pending") {
+                    pendingNow.add(id)
+                }
+            }
+            for (known in codexKnownInboxIds.toList()) {
+                if (!pendingNow.contains(known)) {
+                    codexKnownInboxIds.remove(known)
+                    codexPendingInboxThreads.remove(known)
+                }
+            }
+        } else if (singleItem != null) {
+            toInspect.add(singleItem)
+        }
+
+        val alertsOn = seeded && !appInForeground && runningFlag.get() && ServerPrefs.isAlertsEnabled(ctx)
+        val includeProj = ServerPrefs.isAlertIncludeProject(ctx)
+        var anyNotified = false
+
+        for (item in toInspect) {
+            val itemId = extractInboxItemId(item)
+            if (itemId.isEmpty()) continue
+            val state = item.optString("state", "pending").trim().lowercase(Locale.US)
+            val threadId = item.optString("threadId", "").trim()
+                .ifEmpty { item.optString("cid", "").trim() }
+
+            if (state != "pending") {
+                removeCodexInboxKnownId(itemId)
+                continue
+            }
+
+            if (threadId.isNotEmpty()) {
+                codexPendingInboxThreads[itemId] = threadId
+                cancelCodexCompletion(threadId)
+                codexUnreadIds.remove(threadId)
+                codexThreads[threadId]?.let { cur ->
+                    if (cur.unread) {
+                        codexThreads[threadId] = cur.copy(unread = false)
+                    }
+                }
+            }
+
+            if (!codexKnownInboxIds.add(itemId) || !alertsOn) continue
+
+            val kindStr = item.optString("kind", "").trim().lowercase(Locale.US)
+            val methodStr = item.optString("method", "").trim().lowercase(Locale.US)
+            val isQuestion = kindStr == "question" || kindStr == "plan" ||
+                methodStr.contains("question") ||
+                methodStr.contains("userinput") ||
+                methodStr.contains("optionpicker") ||
+                methodStr.contains("plan")
+            val notifTitle = if (isQuestion) "❓ Codex 等待你的回复" else "⏳ Codex 等待桌面端审批"
+
+            val threadRec = if (threadId.isNotEmpty()) codexThreads[threadId] else null
+            val sessionTitle = item.optString("threadTitle", "").trim()
+                .ifEmpty { item.optString("title", "").trim() }
+                .ifEmpty { threadRec?.title.orEmpty() }
+                .ifEmpty { if (threadId.isNotEmpty()) threadId.take(8) else "Codex" }
+            val projectId = item.optString("projectId", "").trim()
+                .ifEmpty { threadRec?.projectId.orEmpty() }
+            val projectName = item.optString("projectName", "").trim()
+                .ifEmpty { item.optString("project", "").trim() }
+                .ifEmpty { codexProjects[projectId].orEmpty() }
+                .ifEmpty { threadRec?.projectName.orEmpty() }
+            val detail = item.optString("summary", "").trim()
+                .ifEmpty { item.optString("question", "").trim() }
+                .ifEmpty { item.optString("command", "").trim() }
+                .ifEmpty { if (isQuestion) "等待回复" else "等待桌面端审批" }
+            val body = NotificationHelper.formatAlertBody(sessionTitle, projectName, includeProj, detail)
+            val cleanItemId = itemId.removePrefix("codex:").ifEmpty { itemId }
+            val safeThreadTag = threadId.ifEmpty { "global" }
+            NotificationHelper.showNotification(
+                ctx,
+                notifTitle,
+                body,
+                "codex-wait-$safeThreadTag-$cleanItemId",
+                "approval",
+                threadId,
+                "codex"
+            )
+            anyNotified = true
+        }
+
+        if (anyNotified) {
+            NotificationHelper.vibratePattern(ctx, longArrayOf(80, 60, 80))
+        }
+
+        syncCodexThreadWaitingCounts()
+        pushKeepAliveSnapshot(ctx)
+    }
+
+    private fun emitCodexCompletionNotification(ctx: Context, rec: CodexThreadRec) {
+        if (appInForeground || !runningFlag.get() || !ServerPrefs.isAlertsEnabled(ctx)) return
+        val nowMs = System.currentTimeMillis()
+        val prevTs = codexLastNotifiedAt[rec.id] ?: 0L
+        if (nowMs - prevTs < COMPLETION_COOLDOWN_MS) return
+        codexLastNotifiedAt[rec.id] = nowMs
+
+        val includeProj = ServerPrefs.isAlertIncludeProject(ctx)
+        val proj = rec.projectName.ifEmpty { codexProjects[rec.projectId].orEmpty() }
+        val up = rec.status.uppercase(Locale.US)
+        val isError = up.contains("ERROR") || up.contains("FAIL")
+        val isStop = up.contains("CANCEL") || up.contains("INTERRUPT")
+        val title = when {
+            isError -> "⚠️ Codex 任务异常"
+            isStop -> "⏹️ Codex 任务已停止"
+            else -> "✅ Codex 任务已完成"
+        }
+        val detail = when {
+            rec.lastReplyPreview.isNotEmpty() -> rec.lastReplyPreview
+            isError -> "执行遇到错误，点击查看详情"
+            isStop -> "任务已停止"
+            else -> "本轮处理已完成"
+        }
+        val body = NotificationHelper.formatAlertBody(rec.title, proj, includeProj, detail)
+        NotificationHelper.showNotification(
+            ctx,
+            title,
+            body,
+            "codex-done-${rec.id}",
+            "completed",
+            rec.id,
+            "codex"
+        )
+        NotificationHelper.vibratePattern(ctx, longArrayOf(35, 50, 35))
+    }
+
+    private fun scheduleCodexCompletion(ctx: Context, rec: CodexThreadRec, immediate: Boolean) {
+        if (immediate) {
+            cancelCodexCompletion(rec.id)
+            emitCodexCompletionNotification(ctx, rec)
+            return
+        }
+        val tid = rec.id
+        if (codexCompletionTimers.containsKey(tid)) return
+        val fut = scheduler.schedule(
+            {
+                codexCompletionTimers.remove(tid)
+                val cur = codexThreads[tid] ?: rec
+                if (cur.running || cur.waitingCount > 0 || isCodexRunningStatus(cur.status)) return@schedule
+                emitCodexCompletionNotification(ctx, cur)
+            },
+            COMPLETION_SETTLE_MS,
+            TimeUnit.MILLISECONDS
+        )
+        val existing = codexCompletionTimers.putIfAbsent(tid, fut)
+        if (existing != null) {
+            fut.cancel(false)
+        }
     }
 }

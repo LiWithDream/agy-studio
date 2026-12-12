@@ -1,3 +1,5 @@
+import { renderTopStatus as renderAgyStatus, renderFilterChips as renderAgyFilters } from './app-status.mjs';
+import { historyForInbox } from './inbox-history.mjs';
 /**
  * AGY Studio Remote Control PWA Entry (Zero-XSS, strict CSP, mobile + desktop responsive).
  * Strict invariant: NEVER use unsafe HTML injection APIs; build DOM with createElement + textContent only.
@@ -9,11 +11,20 @@ import {
   renderMediaPreviewStrip,
   renderStepPlanBar,
 } from './composer-bar.mjs';
+import {
+  buildAgyAttachItems,
+  buildAgyFooterStatusPills,
+  openCodexQueueModal,
+  renderCodexComposerExtras,
+} from './codex-composer.mjs';
+import { createCodexController } from './codex-controller.mjs';
 import { createConvoActionHandlers, createConvoActionSheetController } from './convo-actions.mjs';
-import { downloadRemoteFile } from './file-transfer.mjs';
+import { downloadRemoteFile, getCachedInlineImageUrl, resolveCachedInlineImageUrl } from './file-transfer.mjs';
 import { openNewProjectModal } from './project-modal.mjs';
+import { pinnedProjectsFirst, toggleProjectPin } from './project-pins.mjs';
 import { clearDeviceIdentity, loadDeviceIdentity } from './crypto-store.mjs';
 import { renderOverviewPanel } from './overview-panel.mjs';
+import { agyInboxFilter } from './inbox-filters.mjs';
 import {
   computeRemoteInboxBadgeCount,
   dismissRemoteInboxItem,
@@ -22,6 +33,8 @@ import {
 } from './inbox-view.mjs';
 import { createPairViewController } from './pair-view.mjs';
 import {
+  applyLocalProjectSidebarToggle,
+  createProjectSidebarSyncer,
   renderFilterChipsView,
   renderSidebarListView,
   resolveConversationProjectInfo,
@@ -33,8 +46,12 @@ import {
 } from './studio-panel.mjs';
 import {
   applyAppearanceTuning,
+  applyBrightnessPrefs,
   applyLiquidGlassLevel,
   applyWallpaperPrefs,
+  normalizeMaxAttachments,
+  writeBrightnessPrefs,
+  writeMaxAttachments,
 } from './wallpaper.mjs';
 import {
   STORAGE_KEYS,
@@ -44,14 +61,19 @@ import {
   bindLiquidGlassMediaListener,
   bindNativeAndroidBridge,
   bindViewportHeightSync,
+  collectEngineDraftIds,
   createAlertManager,
   createMobileHistoryController,
   createNewChatController,
   createOpusGateActions,
+  formatWriteError,
   layoutButtonLabel,
   navigateToReauth,
+  parseFocusTarget,
   renderConnectionNoticeBar,
   renderSlashCommandBar,
+  resolveAgyBusySendMode,
+  saveAgyBusySendForCid,
   saveConversationDraft,
   saveTurboConfirmedCid,
   syncTurboConfirmBar,
@@ -59,7 +81,7 @@ import {
   writeStoredPref,
 } from './mobile-enhancements.mjs';
 import { createTapSessionController } from './tap-session.mjs';
-import { renderDetailTimeline as renderTimelineView } from './timeline-view.mjs';
+import { renderDetailTimeline as renderTimelineView, syncDetailConnection, syncDetailProject } from './timeline-view.mjs';
 import { createViewerController } from './viewer-drawer.mjs';
 import {
   UUID_RE,
@@ -71,6 +93,7 @@ import {
   isSafeNonTurboPreset,
   normalizeWsStatus,
   requiresTurboAck,
+  syncEngineBadgeEl,
 } from './ui-helpers.mjs';
 import {
   createWorkspaceShellDom,
@@ -83,15 +106,19 @@ import {
   applyLayoutAttrsToDom,
   bindGlobalUiListeners,
   buildWorkspaceShellHandlers,
+  flushActiveDraft,
   resolveAppLayoutMode,
 } from './app-layout.mjs';
 
 const state = createInitialAppState();
+const isCodex = () => state.activeEngine === 'codex';
 
 const alertManager = createAlertManager({
   resolveProjectName: (c) => resolveConversationProjectInfo(state, c)?.name || '',
   getSnapshot: (cid) => state.snapshots.get(cid) || null,
-  getActiveViewedCid: () => (getResolvedLayoutMode() === 'desktop' || state.mobileView === 'detail' ? state.selectedId || '' : ''),
+  getActiveViewedCid: () =>
+    !isCodex() && (getResolvedLayoutMode() === 'desktop' || state.mobileView === 'detail') ? state.selectedId || '' : '',
+  onOpenNotification: ({ id, engine }) => focusNotificationTarget(id, engine),
 });
 
 let inboxReqSeq = 0;
@@ -102,6 +129,7 @@ let activeProjectModal = null;
 let workspaceRefs = null;
 let globalListenersBound = false;
 let lastResolvedLayoutMode = '';
+let activeAgyQueueModal = null;
 const rootEl = document.getElementById('app');
 
 function setActionNotice(msg, { persist = false } = {}) {
@@ -127,6 +155,7 @@ function getResolvedLayoutMode() {
 
 function applyLayoutAttrs() {
   const mode = applyLayoutAttrsToDom({ rootEl, state, workspaceRefs, renderMoreMenu });
+  if (rootEl) rootEl.setAttribute('data-engine', state.activeEngine || 'agy');
   if (mode) lastResolvedLayoutMode = mode;
 }
 
@@ -166,18 +195,26 @@ const pairView = createPairViewController({
 
 async function handleUnpairDevice() {
   state.moreMenuOpen = false;
+  activeAgyQueueModal?.close?.();
+  activeAgyQueueModal = null;
   tapSession.dispose();
   await clearDeviceIdentity().catch(() => {});
-  resetAppStateForUnpair(state, { alertManager, resetCancelConfirm, setActionNotice });
+  resetAppStateForUnpair(state, {
+    alertManager,
+    resetCancelConfirm,
+    setActionNotice,
+    onResetCodex: () => codexCtrl.resetOnUnpair(),
+  });
   workspaceRefs = null;
   pairView.loadHealthForPairing();
 }
 
-const { syncActiveCustomTheme, renderMoreMenu } = createAppAppearanceController({
+const appearanceCtrl = createAppAppearanceController({
   state,
   alertManager,
   getWorkspaceRefs: () => workspaceRefs,
   getTapSession: () => tapSession,
+  getCodexCtrl: () => codexCtrl,
   getResolvedLayoutMode,
   applyLayoutAttrs,
   renderFilterChips,
@@ -186,7 +223,35 @@ const { syncActiveCustomTheme, renderMoreMenu } = createAppAppearanceController(
   syncComposerControls: () => syncComposerControls(),
   setActionNotice,
   handleUnpairDevice,
+  captureExtraSnapshot: () => ({
+    brightnessMode: state.brightnessMode,
+    brightnessDelta: state.brightnessDelta,
+    brightnessFixed: state.brightnessFixed,
+    brightnessDarkOnly: state.brightnessDarkOnly,
+    maxAttachments: normalizeMaxAttachments(state.maxAttachments),
+  }),
+  onApplyCustomThemeExtras: (pack) => {
+    if (pack.maxAttachments !== undefined) {
+      state.maxAttachments = normalizeMaxAttachments(pack.maxAttachments);
+      writeMaxAttachments(state.maxAttachments);
+      syncComposerControls();
+    }
+    if (pack.brightnessMode !== undefined) {
+      Object.assign(state, {
+        brightnessMode: pack.brightnessMode,
+        brightnessDelta: pack.brightnessDelta,
+        brightnessFixed: pack.brightnessFixed,
+        brightnessDarkOnly: pack.brightnessDarkOnly,
+      });
+      writeBrightnessPrefs(state);
+    }
+  },
+  onAfterApplyThemeSpec: () => {
+    Object.assign(state, applyBrightnessPrefs(state, state.themePref));
+  },
 });
+const syncActiveCustomTheme = () => appearanceCtrl.syncActiveCustomTheme();
+const renderMoreMenu = () => appearanceCtrl.renderMoreMenu();
 
 function toggleMoreMenu(ev) {
   ev?.stopPropagation?.();
@@ -212,6 +277,7 @@ function ensureWorkspaceShell() {
       state,
       getWorkspaceRefs: () => workspaceRefs,
       getTapSession: () => tapSession,
+      getCodexCtrl: () => codexCtrl,
       syncActiveCustomTheme,
       applyLayoutAttrs,
       renderSidebarList,
@@ -229,6 +295,19 @@ function ensureWorkspaceShell() {
       handleSendDraft,
       attachImageFiles,
       handleCancelConvo,
+      onMobileTabChanged: (tab) => {
+        if (isCodex()) {
+          if (tab === 'approvals') codexCtrl.refreshInbox();
+          else if (tab === 'overview') codexCtrl.refreshOverview();
+          return;
+        }
+        if (tab === 'approvals') {
+          refreshDecisionInbox({ force: false });
+        } else if (tab === 'overview') {
+          renderStudioPanels();
+          tapSession.refreshStudioOverview(state.selectedId, { force: true });
+        }
+      },
     }),
   });
   workspaceRefs = {
@@ -244,8 +323,18 @@ function canSteer() {
   return role === 'steer' || role === 'admin';
 }
 
-const handleDownloadFile = (cid, filePath) =>
-  downloadRemoteFile({ wsClient: tapSession.getWsClient(), cascadeId: cid || state.selectedId || '', filePath, setActionNotice, setActionError: (msg) => { state.actionError = msg; syncComposerControls(); } });
+const handleDownloadFile = (cid, filePath, provider = '') =>
+  downloadRemoteFile({
+    wsClient: tapSession.getWsClient(),
+    cascadeId: cid || (provider === 'codex' ? state.codex?.selectedThreadId : state.selectedId) || '',
+    filePath,
+    provider,
+    setActionNotice,
+    setActionError: (msg) => {
+      state.actionError = msg;
+      syncComposerControls();
+    },
+  });
 
 const openProjectCreator = () => {
   activeProjectModal = openNewProjectModal({
@@ -266,10 +355,15 @@ const viewerCtrl = createViewerController({
   getHostEl: () => workspaceRefs?.viewerDrawer || null,
   getWsClient: () => tapSession.getWsClient(),
   canSteer,
+  getActiveEngine: () => state.activeEngine,
+  getCodexProjects: () => state.codex.projects,
+  getCodexDocs: (tid) => codexCtrl.getViewerDocs(tid),
+  isCodexOnline: () => codexCtrl.isOnline(),
   onEnterModal: () => mobileHistory.enterModal(),
   onLeaveModal: () => mobileHistory.leaveModal({ alreadyClosed: true }),
   onDownloadFile: handleDownloadFile,
   onInsertQuickReply: (text) => {
+    if (isCodex()) return codexCtrl.insertQuickReply(text);
     if (!state.selectedId || !text) return;
     state.draftText = text;
     saveConversationDraft(state.selectedId, text);
@@ -283,6 +377,8 @@ const convoActions = createConvoActionHandlers({
   state,
   getWsClient: () => tapSession.getWsClient(),
   canSteer,
+  getActiveEngine: () => state.activeEngine,
+  getCodexCtrl: () => codexCtrl,
   createIdempotencyKey,
   setActionNotice,
   syncComposerControls: () => syncComposerControls(),
@@ -306,6 +402,12 @@ const {
   attachImageFiles,
   handleSelectModelOption,
   handleSendDraft,
+  handleProceedArtifact,
+  handleUpdateQueuedMessage,
+  handleDeleteQueuedMessage,
+  handleReorderQueuedMessages,
+  handleSendQueuedMessageNow,
+  handleMergeSendQueuedMessages,
   handleApproveStep,
   handleCancelConvo,
   handleResumeConvo,
@@ -314,13 +416,24 @@ const {
   handleCopyConvoId,
   handleCopyConvoTranscript,
 } = convoActions;
+
 const convoActionSheet = createConvoActionSheetController({
   state,
   getRefs: () => workspaceRefs,
   canSteer,
+  getActiveEngine: () => state.activeEngine,
+  getCodexThreads: () => state.codex.threads,
+  getCodexProjects: () => state.codex.projects,
+  isCodexOnline: () => codexCtrl.isOnline(),
   handleAnnotateConvo,
   handleCopyConvoId,
   handleCopyConvoTranscript,
+  handleForkConvo: (cid) => codexCtrl.forkThread(cid),
+  handleDeleteConvo: (cid) => codexCtrl.deleteThread(cid),
+  handleCopyCwd: (c) => codexCtrl.copyCwd(c),
+  isConvoUnread: (c) => codexCtrl.isThreadUnread(c),
+  handleToggleUnread: (cid, nextUnread) => codexCtrl.toggleUnread(cid, nextUnread),
+  handleMoveProject: (cid, pid) => codexCtrl.moveProject(cid, pid),
   onEnterModal: () => mobileHistory.enterModal(),
   onLeaveModal: () => mobileHistory.leaveModal({ alreadyClosed: true }),
 });
@@ -343,19 +456,26 @@ const newChatCtrl = createNewChatController({
   },
   onRequestClose: (opts) => mobileHistory.leaveModal(opts),
 });
-const renderNewChatOverlay = () => newChatCtrl.render();
+const renderNewChatOverlay = () => (isCodex() ? codexCtrl.renderNewChat() : newChatCtrl.render());
+const hasOpenActionModal = () => Boolean(activeProjectModal || state.viewer.open || state.newChatOpen || workspaceRefs?.projectActions || convoActionSheet.isOpen() || activeAgyQueueModal || codexCtrl.hasOpenQueueModal?.());
+
 const mobileHistory = createMobileHistoryController({
   state,
   getLayoutMode: getResolvedLayoutMode,
-  hasOpenModal: () => Boolean(activeProjectModal || convoActionSheet.isOpen() || state.viewer.open || state.newChatOpen),
+  hasOpenModal: hasOpenActionModal,
   onNavigateToList: () => {
+    flushActiveDraft(state, workspaceRefs);
     state.mobileView = 'list';
-    state.moreMenuOpen = state.modelPopoverOpen = state.contextPopoverOpen = false;
+    state.moreMenuOpen = false;
+    state.modelPopoverOpen = false;
+    state.contextPopoverOpen = false;
     renderMoreMenu();
     applyLayoutAttrs();
+    renderSidebarList();
     syncComposerControls();
   },
   onNavigateToDetail: (cid) => {
+    if (isCodex()) return codexCtrl.selectThread(cid, { skipHistoryPush: true });
     if (cid && UUID_RE.test(cid)) tapSession.selectConversation(cid, { skipHistoryPush: true });
   },
   onCloseOverlays: () => {
@@ -373,6 +493,9 @@ const mobileHistory = createMobileHistoryController({
       modal.close({ fromHistory: true });
       return;
     }
+    if (workspaceRefs?.projectActions) return workspaceRefs.projectActions.close({ fromHistory: true });
+    if (activeAgyQueueModal) { activeAgyQueueModal.close(); activeAgyQueueModal = null; return; }
+    if (codexCtrl.closeQueueModal?.()) return;
     if (convoActionSheet.isOpen()) {
       convoActionSheet.close({ fromHistory: true });
       return;
@@ -431,13 +554,24 @@ function renderSidebarProjectsBar() {
   });
 }
 
+function visibleQuota() {
+  const quota = state.studioOverview?.quota;
+  if (!quota || state.codex.cdpAvailability === 'ready') return quota || null;
+  return { ...quota, codex: null, codexPlanType: '' };
+}
+
 function renderStudioPanels() {
+  if (isCodex()) return codexCtrl.renderOverview();
   const refs = ensureWorkspaceShell();
   const selectedConvo =
     state.selectedId ? state.conversations.find((c) => c.id === state.selectedId) || null : null;
   const snapshot = state.selectedId ? state.snapshots.get(state.selectedId) || null : null;
   renderOverviewPanel(refs.overviewPane, {
-    overview: state.studioOverview,
+    overview: state.studioOverview && {
+      ...state.studioOverview,
+      quota: visibleQuota(),
+      projects: pinnedProjectsFirst(state.studioOverview.projects, state.pinnedProjectIds),
+    },
     selectedConvo,
     snapshot,
     wsStatus: state.wsStatus,
@@ -450,7 +584,10 @@ function renderStudioPanels() {
     onChangeUsageRange: (nextRange) => {
       state.usageRange = nextRange;
       renderStudioPanels();
+      tapSession.refreshStudioOverview(state.selectedId);
     },
+    onRefresh: () => tapSession.refreshStudioOverview(state.selectedId, { force: true, manual: true }),
+    refreshing: Boolean(state.overviewRefreshing),
     onSelectProject: (nextPid) => {
       state.selectedProjectId = nextPid || '';
       renderStudioPanels();
@@ -465,6 +602,13 @@ function renderStudioPanels() {
 }
 
 function syncComposerControls() {
+  if (isCodex()) {
+    if (activeAgyQueueModal) {
+      activeAgyQueueModal.close();
+      activeAgyQueueModal = null;
+    }
+    return codexCtrl.syncComposerControls();
+  }
   const refs = ensureWorkspaceShell();
   const writable = canSteer();
   const online = Boolean(state.hostAttached && state.wsStatus === 'connected');
@@ -564,10 +708,30 @@ function syncComposerControls() {
 
   renderMediaPreviewStrip(refs.mediaStrip, state.draftMedia, {
     disabled: state.sendBusy,
+    onPreview: (item) => {
+      if (!item || item.uploading) return;
+      if (item.kind === 'file') {
+        if (item.hostPath) {
+          viewerCtrl.openFilePreview({ cascadeId: state.selectedId || '', filePath: item.hostPath, title: item.name || '文件' });
+        }
+        return;
+      }
+      if (item.previewUrl) {
+        viewerCtrl.openFilePreview({
+          cascadeId: state.selectedId || '',
+          filePath: item.previewUrl,
+          url: item.previewUrl,
+          title: item.name || '图片',
+          bytes: Number(item.sizeBytes || 0),
+        });
+      }
+    },
     onRemove: (imgId) => {
+      const was = Boolean(state.draftText.trim() || state.draftMedia.length);
       state.draftMedia = state.draftMedia.filter((m) => m.id !== imgId);
       state.draftIdempotencyKey = createIdempotencyKey();
       syncComposerControls();
+      if (was !== Boolean(state.draftText.trim() || state.draftMedia.length)) renderSidebarList();
     },
   });
 
@@ -590,8 +754,48 @@ function syncComposerControls() {
       refs.draftInput.focus();
     },
   });
+  const agyBusyInfo = resolveAgyBusySendMode(state, state.selectedId);
+  const agyBusyMode = agyBusyInfo.mode;
+  const setAgySessionBusyMode = (nextMode) => {
+    if (!state.selectedId) return;
+    const norm = nextMode === 'steer' ? 'steer' : 'queue';
+    state.agyBusySendByCid = saveAgyBusySendForCid(state.agyBusySendByCid, state.selectedId, norm);
+    setActionNotice(`本会话忙时发送已切为：${norm === 'steer' ? '立即发送' : '排队'}`);
+    syncComposerControls();
+  };
+  const agyQueuedItems = hasSelection ? state.queuedMessagesByCid?.get?.(state.selectedId) || activeSnap?.queuedMessages || [] : [];
+  if (activeAgyQueueModal && activeAgyQueueModal.cid && activeAgyQueueModal.cid !== state.selectedId) { activeAgyQueueModal.close(); activeAgyQueueModal = null; }
+  const runAgyQueueOp = (fn) => Promise.resolve(fn()).catch((err) => { state.actionError = formatWriteError(err); syncComposerControls(); });
+  const openAgyQueueSheet = (initialSelectAll = false) => {
+    const cid = state.selectedId;
+    if (!cid) return;
+    activeAgyQueueModal?.close?.();
+    const modal = openCodexQueueModal({
+      threadTitle: activeConvo?.title || activeConvo?.summary || cid.slice(0, 12),
+      items: state.queuedMessagesByCid?.get?.(cid) || agyQueuedItems,
+      isBusy: isStreaming, canWrite: Boolean(writable && online), allowStartWhileBusy: true,
+      startLabel: '立即发送', dialogLabel: 'AGY 待发队列管理', emptyText: '当前会话没有待发队列消息。', initialSelectAll,
+      attachments: { wsClient: tapSession.getWsClient(), cascadeId: cid, max: normalizeMaxAttachments(state.maxAttachments), viewer: viewerCtrl },
+      onUpdateItem: (it, txt, edit) => handleUpdateQueuedMessage(cid, it, txt, edit),
+      onDeleteItem: (it) => handleDeleteQueuedMessage(cid, it),
+      onReorderItems: (ids, list) => handleReorderQueuedMessages(cid, ids, list),
+      onStartItem: (it, text) => handleSendQueuedMessageNow(cid, it, text),
+      onMergeSendItems: (picked, txt, ov) => handleMergeSendQueuedMessages(cid, picked, txt, ov),
+      onClose: () => { if (activeAgyQueueModal?.modal === modal) activeAgyQueueModal = null; },
+    });
+    if (modal) activeAgyQueueModal = { cid, modal, close: () => modal.close() };
+  };
+  renderCodexComposerExtras({
+    queueBarEl: refs.codexQueueBar, items: agyQueuedItems, canWrite: Boolean(writable && online),
+    isBusy: isStreaming, allowStartWhileBusy: true, startLabel: '立即发送',
+    onOpenQueueSheet: () => openAgyQueueSheet(false),
+    onOpenMergeSheet: () => openAgyQueueSheet(true),
+    onStartQueued: (it) => runAgyQueueOp(() => handleSendQueuedMessageNow(state.selectedId, it)),
+    onDeleteQueued: (it) => runAgyQueueOp(() => handleDeleteQueuedMessage(state.selectedId, it)),
+  });
+
   refs.draftInput.disabled = !writable || !online || !hasSelection || state.sendBusy;
-  refs.sendBtn.textContent = state.sendBusy ? '发送中…' : '发送';
+  refs.sendBtn.textContent = state.sendBusy ? '发送中…' : isStreaming ? (agyBusyMode === 'steer' ? '立即' : '排队') : '发送';
   const hasDraftPayload = Boolean(state.draftText.trim()) || state.draftMedia.length > 0;
   refs.sendBtn.disabled =
     !writable ||
@@ -626,7 +830,7 @@ function syncComposerControls() {
     showHiddenModels: state.showHiddenModels,
     modelBusy: state.modelSelectBusy,
     metrics: activeMetrics,
-    quota: state.studioOverview?.quota || null,
+    quota: visibleQuota(),
     footerVis: state.composerFooterVis,
     canWrite: writable,
     online,
@@ -635,6 +839,24 @@ function syncComposerControls() {
     compactBusy: state.compactBusy,
     compactSupported: state.capabilities?.compact !== false,
     mediaCount: state.draftMedia.length,
+    maxMediaCount: normalizeMaxAttachments(state.maxAttachments),
+    extraPills:
+      hasSelection
+        ? buildAgyFooterStatusPills({
+            mode: agyBusyMode,
+            isSessionOverride: agyBusyInfo.isSessionOverride,
+            canWrite: Boolean(writable && online),
+            onToggleBusySendMode: setAgySessionBusyMode,
+          })
+        : [],
+    extraAttachItems:
+      hasSelection
+        ? buildAgyAttachItems({
+            mode: agyBusyMode,
+            canWrite: Boolean(writable && online),
+            onToggleBusySendMode: setAgySessionBusyMode,
+          })
+        : [],
     onToggleModelPopover: () => {
       state.modelPopoverOpen = !state.modelPopoverOpen;
       if (state.modelPopoverOpen) state.contextPopoverOpen = false;
@@ -707,79 +929,16 @@ const opusGateActions = createOpusGateActions({
   refreshAllData: () => tapSession.refreshAllData(),
 });
 
-function renderTopStatus() {
-  const refs = ensureWorkspaceShell();
-  applyLayoutAttrs();
-
-  const wsInfo = normalizeWsStatus(state.wsStatus, state.wsDetail);
-  refs.brandDot.setAttribute('data-state', state.wsStatus);
-  refs.wsPill.setAttribute('data-tone', wsInfo.tone);
-  refs.wsPill.textContent =
-    state.wsStatus === 'connected' && state.wsRttMs > 0 ? `${wsInfo.label} · ${state.wsRttMs}ms` : wsInfo.label;
-
-  refs.hostPill.setAttribute('data-tone', state.hostAttached ? 'ok' : 'warn');
-  refs.hostPill.setAttribute('data-connected', state.hostAttached && state.wsStatus === 'connected' ? 'true' : 'false');
-  refs.hostPill.textContent = state.hostAttached ? 'CDP' : '只读离线';
-  refs.hostPill.title = state.hostAttached
-    ? `CDP 实时 (${state.source || 'cdp'})`
-    : '宿主离线 · 磁盘只读';
-
-  const presetInfo = formatPresetBadge(state.globalPreset);
-  const isSafePreset = isSafeNonTurboPreset(state.globalPreset);
-  refs.presetPill.setAttribute('data-tone', presetInfo.tone);
-  refs.presetPill.setAttribute('data-safe', isSafePreset ? 'true' : 'false');
-  refs.presetPill.textContent = Number(state.globalPreset) === 3 ? 'TURBO' : presetInfo.label;
-  refs.presetPill.title = `本机权限策略：${presetInfo.label}`;
-
-  const devName = state.identity?.deviceName || '已配对设备';
-  const role = state.identity?.role || 'observe';
-  refs.devicePill.textContent = `${devName} (${role})`;
-
-  renderConnectionNoticeBar(refs.noticeBar, {
-    state,
-    alertManager,
-    onRepair: () => handleUnpairDevice(),
-    onReconnect: () => tapSession.getWsClient()?.reconnectNow?.(),
+function statusActions() {
+  return {
     onRelogin: () => navigateToReauth(),
-  });
-  syncComposerControls();
+    isCodex, codexCtrl, ensureWorkspaceShell, applyLayoutAttrs, state, alertManager, handleUnpairDevice,
+    tapSession, syncComposerControls, getResolvedLayoutMode, renderSidebarList, syncActiveCustomTheme,
+    renderStudioPanels,
+  };
 }
-
-function renderFilterChips() {
-  renderFilterChipsView({
-    state,
-    refs: ensureWorkspaceShell(),
-    resolvedLayoutMode: getResolvedLayoutMode(),
-    unreadIds: new Set(alertManager.getUnreadIds()),
-    onSelectFilter: (id) => {
-      state.filter = id;
-      renderFilterChips();
-      renderSidebarList();
-    },
-    onSelectGroupBy: (id) => {
-      state.sidebarGroupBy = id;
-      writeStoredPref(STORAGE_KEYS.sidebarGroupBy, id);
-      syncActiveCustomTheme();
-      renderFilterChips();
-      renderSidebarList();
-    },
-    onToggleSubagents: () => {
-      state.includeSubagents = !state.includeSubagents;
-      renderFilterChips();
-      renderSidebarList();
-      const ws = tapSession.getWsClient();
-      if (ws) {
-        ws.refreshList(state.includeSubagents).then(tapSession.applyConvoListResult).catch(() => {});
-      }
-    },
-    onSelectProject: (nextPid) => {
-      state.selectedProjectId = nextPid || '';
-      renderStudioPanels();
-      renderFilterChips();
-      renderSidebarList();
-    },
-  });
-}
+function renderTopStatus() { renderAgyStatus(statusActions()); }
+function renderFilterChips() { renderAgyFilters(statusActions()); }
 
 function handleDismissInboxItem(item) {
   if (!dismissRemoteInboxItem(item)) return;
@@ -804,6 +963,7 @@ function handleRestoreInboxDismissals(item = null) {
 
 function renderDecisionInbox() {
   if (!state.identity) return;
+  if (isCodex()) return codexCtrl.renderDecisionInbox();
   const refs = ensureWorkspaceShell();
   const fallbackPending = collectPendingApprovals(state);
   const badgeCount = computeRemoteInboxBadgeCount(state.inboxData, fallbackPending.length);
@@ -843,13 +1003,14 @@ function renderDecisionInbox() {
       renderDecisionInboxView({
         containerEl: refs.inboxHost,
         inboxData: state.inboxData,
+        history: historyForInbox(state, tapSession.getWsClient(), 'agy', renderDecisionInbox),
         fallbackPending,
         loading: state.inboxLoading,
         error: state.inboxError,
         activeFilter: state.inboxFilter,
         isOverlay: true,
         onSelectFilter: (f) => {
-          state.inboxFilter = f;
+          state.inboxFilter = agyInboxFilter.save(f);
           renderDecisionInbox();
         },
         onRefresh: () => refreshDecisionInbox(),
@@ -869,7 +1030,8 @@ function renderDecisionInbox() {
   }
 }
 
-function refreshDecisionInbox() {
+function refreshDecisionInbox({ force = false } = {}) {
+  if (isCodex()) return codexCtrl.refreshInbox();
   const ws = tapSession.getWsClient();
   if (!ws || !state.identity) return;
   const seq = ++inboxReqSeq;
@@ -908,20 +1070,23 @@ function refreshDecisionInbox() {
 }
 
 function renderSidebarList() {
+  if (isCodex()) return codexCtrl.renderSidebarList();
   const refs = ensureWorkspaceShell();
+  syncDetailProject(refs, state);
   const mode = getResolvedLayoutMode();
   if (mode === 'mobile' && state.mobileTab === 'approvals') {
     const fallbackPending = collectPendingApprovals(state);
     renderDecisionInboxView({
       containerEl: refs.sidebarList,
       inboxData: state.inboxData,
+      history: historyForInbox(state, tapSession.getWsClient(), 'agy', renderSidebarList),
       fallbackPending,
       loading: state.inboxLoading,
       error: state.inboxError,
       activeFilter: state.inboxFilter,
       isOverlay: false,
       onSelectFilter: (f) => {
-        state.inboxFilter = f;
+        state.inboxFilter = agyInboxFilter.save(f);
         renderSidebarList();
       },
       onRefresh: () => refreshDecisionInbox(),
@@ -942,6 +1107,7 @@ function renderSidebarList() {
     refs,
     resolvedLayoutMode: mode,
     unreadIds: new Set(alertManager.getUnreadIds()),
+    draftIds: collectEngineDraftIds({ engine: 'agy', activeId: state.selectedId, activeText: state.draftText, activeMedia: state.draftMedia, mediaById: state.draftMediaByCid }),
     onSelectConversation: (cid, opts) => tapSession.selectConversation(cid, opts),
     onToggleCollapsePinned: () => {
       state.pinnedCollapsed = !state.pinnedCollapsed;
@@ -950,14 +1116,52 @@ function renderSidebarList() {
     onToggleCollapseProject: (projKey) => {
       if (!projKey) return;
       state.expandedProjectGroups.delete(projKey);
-      if (state.collapsedProjects.has(projKey)) state.collapsedProjects.delete(projKey);
-      else state.collapsedProjects.add(projKey);
-      writeStoredJsonSet(STORAGE_KEYS.collapsedProjects, state.collapsedProjects);
+      const res = applyLocalProjectSidebarToggle({
+        projects: state.tapProjects,
+        groupKey: projKey,
+        targetSet: state.collapsedProjects,
+        trackerMap: state.lastDesktopCollapsed,
+        pendingMap: state.pendingDesktopCollapsed,
+        onPersistSet: (s) => writeStoredJsonSet(STORAGE_KEYS.collapsedProjects, s),
+      });
+      if (!res) return;
+      if (tapSession.getWsClient() && state.wsStatus === 'connected' && canSteer()) {
+        agyProjectSyncer.enqueue({
+          key: res.meta?.key || res.meta?.id || projKey,
+          keys: res.keys,
+          field: 'collapsed',
+          targetVal: res.nextVal,
+          payload: {
+            projectKey: res.meta?.key || res.meta?.id || projKey,
+            projectName: res.meta?.name || projKey,
+            collapsed: res.nextVal,
+          },
+        });
+      }
       renderSidebarList();
     },
-    onExpandProjectGroup: (projKey) => {
-      if (!projKey) return;
-      state.expandedProjectGroups.add(projKey);
+    onToggleExpandGroup: (projKey) => {
+      const res = applyLocalProjectSidebarToggle({
+        projects: state.tapProjects,
+        groupKey: projKey,
+        targetSet: state.expandedProjectGroups,
+        trackerMap: state.lastDesktopExpanded,
+        pendingMap: state.pendingDesktopExpanded,
+      });
+      if (!res) return;
+      if (tapSession.getWsClient() && state.wsStatus === 'connected' && canSteer()) {
+        agyProjectSyncer.enqueue({
+          key: res.meta?.key || res.meta?.id || projKey,
+          keys: res.keys,
+          field: 'expandedMore',
+          targetVal: res.nextVal,
+          payload: {
+            projectKey: res.meta?.key || res.meta?.id || projKey,
+            projectName: res.meta?.name || projKey,
+            expandedMore: res.nextVal,
+          },
+        });
+      }
       renderSidebarList();
     },
     onSelectProject: (nextPid) => {
@@ -968,6 +1172,13 @@ function renderSidebarList() {
     },
     onOpenProjectGit: ({ projectId }) => viewerCtrl.openGit({ projectId }),
     onOpenNewProject: canSteer() ? openProjectCreator : null,
+    mobileHistory,
+    onToggleProjectPin: (projectId) => {
+      toggleProjectPin('agy', state.pinnedProjectIds, projectId);
+      renderFilterChips();
+      renderStudioPanels();
+      renderSidebarList();
+    },
     onOpenNewChatInProject: (projectId) => {
       state.newChatOpen = true;
       state.newChatProjectId = projectId || '';
@@ -981,21 +1192,31 @@ function renderSidebarList() {
 }
 
 function renderDetailTimeline() {
+  if (isCodex()) return codexCtrl.renderTimeline();
   renderTimelineView({
     state,
     refs: ensureWorkspaceShell(),
     onSelectConversation: (cid, opts) => tapSession.selectConversation(cid, opts),
     onApprove: handleApproveStep,
+    onProceedArtifact: handleProceedArtifact,
     onOpenArtifact: (cid, fileName) => viewerCtrl.openArtifacts(cid, fileName),
     onDownloadFile: (href) => handleDownloadFile(state.selectedId || '', href),
+    onPreviewFile: (href, label) =>
+      viewerCtrl.openFilePreview({ cascadeId: state.selectedId || '', filePath: href, title: label || '' }),
+    getCachedImageUrl: (href) => getCachedInlineImageUrl({ cascadeId: state.selectedId || '', filePath: href }),
+    resolveImageUrl: tapSession.getWsClient()
+      ? (href) => resolveCachedInlineImageUrl({ wsClient: tapSession.getWsClient(), cascadeId: state.selectedId || '', filePath: href })
+      : null,
     onOpenGitDiff: ({ cascadeId, projectId }) => viewerCtrl.openGit({ cascadeId, projectId }),
     onLoadOlder: (cid, beforeIdx) => tapSession.handleLoadOlderMessages(cid, beforeIdx),
     loadingOlder: Boolean(state.selectedId && state.loadingOlderCid === state.selectedId),
     onTapConnStatus: toggleMoreMenu,
+    onTapProject: (name) => { setActionNotice(name); syncComposerControls(); },
   });
 }
 
 function renderWorkspace() {
+  ensureWorkspaceShell();
   renderTopStatus();
   renderStudioPanels();
   renderFilterChips();
@@ -1011,6 +1232,28 @@ function render() {
     renderWorkspace();
   }
 }
+
+const codexCtrl = createCodexController({
+  state,
+  getRefs: () => workspaceRefs,
+  getWsClient: () => tapSession.getWsClient(),
+  canSteer,
+  getLayoutMode: getResolvedLayoutMode,
+  applyLayoutAttrs,
+  getMobileHistory: () => mobileHistory,
+  getViewerCtrl: () => viewerCtrl,
+  getConvoActionSheet: () => convoActionSheet,
+  createIdempotencyKey,
+  setActionNotice,
+  renderWorkspace,
+  renderMoreMenu,
+  onSwitchToAgy: () => tapSession.refreshStudioOverview(state.selectedId),
+  onAvailabilityChange: () => {
+    if (!workspaceRefs || !state.identity || isCodex()) return;
+    renderStudioPanels();
+    syncComposerControls();
+  },
+});
 
 const tapSession = createTapSessionController({
   state,
@@ -1034,10 +1277,65 @@ const tapSession = createTapSessionController({
   renderDecisionInbox,
   renderMoreMenu,
   syncComposerControls,
+  getActiveEngine: () => state.activeEngine,
+  onCodexDelta: (d) => codexCtrl.handleDelta(d),
+  onCodexConnected: () => codexCtrl.onConnected(),
+  onCodexReconnected: () => codexCtrl.onReconnected?.(),
+  onRefreshCodex: () => codexCtrl.refreshAll(),
+  onDesktopCollapsedSync: (set) => writeStoredJsonSet(STORAGE_KEYS.collapsedProjects, set),
+  onQueuedMessagesChanged: (cid, list) => {
+    if (activeAgyQueueModal && activeAgyQueueModal.cid === cid) {
+      activeAgyQueueModal.modal.updateItems(list);
+    }
+  },
 });
+
+const agyProjectSyncer = createProjectSidebarSyncer({
+  sendFn: (p) => tapSession.getWsClient()?.setProjectSidebarState?.(p) ?? Promise.reject(new Error('ws_not_connected')),
+  pendingCollapsed: state.pendingDesktopCollapsed,
+  pendingExpanded: state.pendingDesktopExpanded,
+  onError: () =>
+    setTimeout(() => {
+      if (state.wsStatus === 'connected') {
+        tapSession
+          .getWsClient()
+          ?.refreshList?.()
+          .then((r) => {
+            if (r) {
+              tapSession.applyConvoListResult(r);
+              renderSidebarList();
+            }
+          })
+          .catch(() => {});
+      }
+    }, 220),
+});
+
+function focusNotificationTarget(rawCid, rawEngine = '') {
+  let { engine, id } = parseFocusTarget(rawCid, rawEngine);
+  if (!engine && id && !id.startsWith('__')) {
+    engine =
+      (state.codex?.threads || []).some((t) => t?.id === id) && !(state.conversations || []).some((c) => c?.id === id)
+        ? 'codex'
+        : 'agy';
+  }
+  if (engine === 'codex' || (!engine && id.startsWith('__') && isCodex())) return codexCtrl.openFromNotification(id);
+  if (engine === 'agy' && isCodex()) codexCtrl.switchEngine('agy');
+  if (state.moreMenuOpen || state.inboxOpen || state.viewer.open) {
+    state.moreMenuOpen = false;
+    state.inboxOpen = false;
+    state.viewer.open = false;
+    renderMoreMenu();
+    renderDecisionInbox();
+    viewerCtrl.render();
+  }
+  if (getResolvedLayoutMode() === 'mobile') state.mobileTab = 'chats';
+  return id.startsWith('__') ? tapSession.focusConversationTarget(id) : id ? tapSession.selectConversation(id) : false;
+}
 
 async function boot() {
   applyThemePref(state.themePref, state.palettePref);
+  applyBrightnessPrefs(state, state.themePref);
   applyLiquidGlassPref(state.liquidGlassPref);
   applyLiquidGlassLevel(state.liquidGlassLevel);
   applyWallpaperPrefs({
@@ -1056,6 +1354,9 @@ async function boot() {
     applyLiquidGlassPref(state.liquidGlassPref);
     if (state.identity && state.moreMenuOpen) renderMoreMenu();
   });
+  window.addEventListener('agy:brightnesschange', () => {
+    if (state.identity && state.moreMenuOpen) renderMoreMenu();
+  });
   bindViewportHeightSync();
   bindNativeAndroidBridge({
     state,
@@ -1064,21 +1365,21 @@ async function boot() {
     uuidRe: UUID_RE,
     selectConversation: (cid, opts) => tapSession.selectConversation(cid, opts),
     onFocusTarget: (target) => tapSession.focusConversationTarget(target),
+    onFocusConversation: (cid, engine) => focusNotificationTarget(cid, engine),
     syncComposerControls,
     setActionNotice,
     isConvoActionOpen: () => convoActionSheet.isOpen(),
     onCloseOverlays: mobileHistory.closeOverlays,
     onCloseModal: mobileHistory.leaveModal,
+    hasOpenModal: hasOpenActionModal,
     onNavigateToList: mobileHistory.leaveDetail,
     onNativeResume: () => {
-      tapSession.getWsClient()?.handleNativeResume?.();
-      if (state.selectedId && (getResolvedLayoutMode() === 'desktop' || state.mobileView === 'detail')) {
-        if (alertManager.markRead(state.selectedId) && state.identity) {
-          renderTopStatus();
-          renderSidebarList();
-        }
+      if (isCodex()) {
+        tapSession.getWsClient()?.handleNativeResume?.();
+        codexCtrl.handleResume?.();
+      } else {
+        tapSession.handleNativeResume();
       }
-      if (state.selectedId && state.wsStatus === 'connected') tapSession.scheduleSelectedSnapshotRefresh();
     },
     onNativeNetworkChange: (info) => tapSession.getWsClient()?.handleNetworkChange?.(info),
     onNativeKeepAliveChanged: () => {
@@ -1087,7 +1388,11 @@ async function boot() {
         renderTopStatus();
       }
     },
-    onNativeThemeChanged: (mode, palette) => applyNativeThemeSync(state, mode, palette, () => state.identity && renderMoreMenu()),
+    onNativeThemeChanged: (mode, palette) =>
+      applyNativeThemeSync(state, mode, palette, () => {
+        applyBrightnessPrefs(state, state.themePref);
+        if (state.identity) renderMoreMenu();
+      }),
   });
   if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
     const hadController = Boolean(navigator.serviceWorker.controller);
@@ -1100,7 +1405,10 @@ async function boot() {
               state.pairingBusy ||
               state.sendBusy ||
               (state.draftText && state.draftText.trim()) ||
-              (Array.isArray(state.draftMedia) && state.draftMedia.length > 0)
+              (Array.isArray(state.draftMedia) && state.draftMedia.length > 0) ||
+              (state.codex?.draftText && state.codex.draftText.trim()) ||
+              activeAgyQueueModal ||
+              codexCtrl.hasOpenQueueModal?.()
           );
         if (hasActiveWork()) {
           return;

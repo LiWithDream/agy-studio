@@ -18,6 +18,7 @@ import {
   clampPaneWidth,
   getDefaultPaneWidth,
   resolveLayoutMode,
+  syncEngineBadgeEl,
 } from './ui-helpers.mjs';
 import { createIdempotencyKey } from './ws-client.mjs';
 
@@ -27,6 +28,28 @@ const stateConvoActionSheet = new WeakMap();
 export function resolveAppLayoutMode(state) {
   const w = typeof window !== 'undefined' ? window.innerWidth : DESKTOP_BREAKPOINT_PX;
   return resolveLayoutMode(state.layoutPref, w);
+}
+
+export function flushActiveDraft(state, workspaceRefs = null) {
+  if (!state) return false;
+  const inputEl = workspaceRefs?.draftInput || null;
+  const liveVal = inputEl && typeof inputEl.value === 'string' ? inputEl.value : null;
+  if (state.activeEngine === 'codex') {
+    const tid = String(state.codex?.selectedThreadId || '').trim();
+    if (!tid) return false;
+    if (liveVal !== null && state.codex && state.codex.draftText !== liveVal) {
+      state.codex.draftText = liveVal;
+    }
+    saveConversationDraft(`codex:${tid}`, state.codex?.draftText || '');
+    return true;
+  }
+  const cid = String(state.selectedId || '').trim();
+  if (!cid) return false;
+  if (liveVal !== null && state.draftText !== liveVal) {
+    state.draftText = liveVal;
+  }
+  saveConversationDraft(cid, state.draftText || '');
+  return true;
 }
 
 function syncPaneAriaValues(workspaceRefs, sbRes, ovRes) {
@@ -49,6 +72,7 @@ export function applyLayoutAttrsToDom({ rootEl, state, workspaceRefs, renderMore
   const resolvedMode = resolveAppLayoutMode(state);
   const vw = typeof window !== 'undefined' ? Number(window.innerWidth || DESKTOP_BREAKPOINT_PX) : DESKTOP_BREAKPOINT_PX;
   rootEl.setAttribute('data-layout-mode', resolvedMode);
+  rootEl.setAttribute('data-engine', state.activeEngine || 'agy');
   rootEl.setAttribute('data-mobile-view', state.mobileView);
   rootEl.setAttribute('data-mobile-tab', state.mobileTab);
   rootEl.setAttribute('data-sidebar-collapsed', state.sidebarCollapsed ? 'true' : 'false');
@@ -87,18 +111,22 @@ export function applyLayoutAttrsToDom({ rootEl, state, workspaceRefs, renderMore
   syncPaneAriaValues(workspaceRefs, sbRes, ovRes);
 
   if (workspaceRefs && rootEl.contains(workspaceRefs.topbar)) {
+    const eng = state.activeEngine === 'codex' ? 'codex' : 'agy';
+    for (const b of [workspaceRefs.engineBadge, workspaceRefs.detailEngineBadge]) syncEngineBadgeEl(b, eng, state.codex?.cdpAvailability === 'ready');
     workspaceRefs.layoutModeBtn.textContent = layoutButtonLabel(state.layoutPref);
     workspaceRefs.sidebarToggleBtn.setAttribute('aria-pressed', state.sidebarCollapsed ? 'false' : 'true');
     workspaceRefs.overviewToggleBtn.setAttribute('aria-pressed', state.overviewCollapsed ? 'false' : 'true');
     workspaceRefs.navChatsBtn.setAttribute('aria-pressed', state.mobileTab === 'chats' ? 'true' : 'false');
     workspaceRefs.navApprovalsBtn.setAttribute('aria-pressed', state.mobileTab === 'approvals' ? 'true' : 'false');
     workspaceRefs.navOverviewBtn.setAttribute('aria-pressed', state.mobileTab === 'overview' ? 'true' : 'false');
-    workspaceRefs.draftInput.placeholder =
-      resolvedMode === 'mobile'
-        ? '输入指令…'
-        : vw <= 1260
-          ? '输入指令继续当前会话（⌘/Ctrl+Enter 发送，支持粘贴截图）…'
-          : '输入指令继续当前会话（Ctrl/Cmd + Enter 发送，可 Ctrl/Cmd+V 粘贴截图）…';
+    if (eng !== 'codex') {
+      workspaceRefs.draftInput.placeholder =
+        resolvedMode === 'mobile'
+          ? '输入指令…'
+          : vw <= 1260
+            ? '输入指令继续当前会话（⌘/Ctrl+Enter 发送，支持粘贴截图）…'
+            : '输入指令继续当前会话（Ctrl/Cmd + Enter 发送，可 Ctrl/Cmd+V 粘贴截图）…';
+    }
     workspaceRefs.searchInput.placeholder =
       resolvedMode === 'mobile' ? '搜索会话 / ID…' : '搜索会话 (⌘K) / ID…';
     renderMoreMenu();
@@ -126,6 +154,17 @@ export function bindGlobalUiListeners({
   if (typeof window === 'undefined') return;
   if (state && mobileHistory) stateMobileHistory.set(state, mobileHistory);
   if (state && convoActionSheet) stateConvoActionSheet.set(state, convoActionSheet);
+  if (typeof window !== 'undefined') {
+    const flushNow = () => flushActiveDraft(state, getWorkspaceRefs());
+    window.addEventListener('pagehide', flushNow);
+    window.addEventListener('beforeunload', flushNow);
+    window.addEventListener('blur', flushNow);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') flushNow();
+      });
+    }
+  }
   let resizeRaf = 0;
   window.addEventListener('resize', () => {
     if (resizeRaf) return;
@@ -292,6 +331,7 @@ export function buildWorkspaceShellHandlers({
   state,
   getWorkspaceRefs,
   getTapSession,
+  getCodexCtrl = null,
   syncActiveCustomTheme,
   applyLayoutAttrs,
   renderSidebarList,
@@ -309,9 +349,11 @@ export function buildWorkspaceShellHandlers({
   handleSendDraft,
   attachImageFiles,
   handleCancelConvo,
+  onMobileTabChanged = null,
 }) {
   if (state && mobileHistory) stateMobileHistory.set(state, mobileHistory);
   if (state && convoActionSheet) stateConvoActionSheet.set(state, convoActionSheet);
+  const isCodex = () => state.activeEngine === 'codex';
   return {
     onToggleSidebar: () => {
       state.sidebarCollapsed = !state.sidebarCollapsed;
@@ -331,6 +373,10 @@ export function buildWorkspaceShellHandlers({
       state.overviewCollapsed = !state.overviewCollapsed;
       writeStoredPref(STORAGE_KEYS.overviewCollapsed, state.overviewCollapsed ? 'true' : 'false');
       applyLayoutAttrs();
+      if (!state.overviewCollapsed) {
+        if (isCodex()) getCodexCtrl?.()?.refreshOverview?.();
+        else getTapSession().refreshStudioOverview(state.selectedId, { force: true });
+      }
     },
     onToggleInbox: () => {
       state.inboxOpen = !state.inboxOpen;
@@ -369,11 +415,14 @@ export function buildWorkspaceShellHandlers({
     },
     onUnpair: () => handleUnpairDevice(),
     onToggleMoreMenu: toggleMoreMenu,
+    onToggleEngine: () => getCodexCtrl?.()?.switchEngine?.(state.activeEngine === 'codex' ? 'agy' : 'codex'),
     onSearchInput: (q) => {
+      if (isCodex()) return getCodexCtrl?.()?.setSearchQuery?.(q);
       state.searchQuery = q;
       renderSidebarList();
     },
     onOpenNewChat: () => {
+      if (isCodex()) return getCodexCtrl?.()?.openNewChat?.();
       state.newChatOpen = true;
       state.newChatProjectId = state.selectedProjectId || '';
       state.newChatError = '';
@@ -382,19 +431,29 @@ export function buildWorkspaceShellHandlers({
       renderNewChatOverlay();
     },
     onBackToList: () => mobileHistory.leaveDetail(),
-    onOpenArtifacts: () => viewerCtrl.openArtifacts(state.selectedId || ''),
-    onOpenGitDiff: () => viewerCtrl.openGit({ cascadeId: state.selectedId || '' }),
+    onOpenArtifacts: () =>
+      isCodex() ? viewerCtrl.openArtifacts(state.codex?.selectedThreadId || '') : viewerCtrl.openArtifacts(state.selectedId || ''),
+    onOpenGitDiff: () =>
+      isCodex()
+        ? viewerCtrl.openGit({ threadId: state.codex?.selectedThreadId || '' })
+        : viewerCtrl.openGit({ cascadeId: state.selectedId || '' }),
     onOpenReceipt: () => viewerCtrl.openReceipt(state.selectedId || ''),
     onRefreshSelectedSnapshot: () => {
+      if (isCodex()) return getCodexCtrl?.()?.refreshSnapshot?.(state.codex?.selectedThreadId);
       if (state.selectedId) {
         getTapSession().fetchAndRenderSnapshot(state.selectedId);
         getTapSession().refreshStudioOverview(state.selectedId);
       }
     },
     onOpenSelectedConvoActions: () => {
+      if (isCodex()) {
+        if (state.codex?.selectedThreadId) convoActionSheet.open(state.codex.selectedThreadId);
+        return;
+      }
       if (state.selectedId) convoActionSheet.open(state.selectedId);
     },
     onDismissActionBanner: () => {
+      if (isCodex() && getCodexCtrl?.()?.hasPendingGuard?.()) return;
       state.actionError = '';
       setActionNotice('');
       syncComposerControls();
@@ -409,21 +468,46 @@ export function buildWorkspaceShellHandlers({
       syncComposerControls();
     },
     onDraftInput: (val, target) => {
+      if (isCodex()) return getCodexCtrl?.()?.handleDraftInput?.(val, target);
+      const prevHas = Boolean(String(state.draftText || '').trim()) || (Array.isArray(state.draftMedia) && state.draftMedia.length > 0);
       state.draftText = val;
       if (state.selectedId) saveConversationDraft(state.selectedId, state.draftText);
+      const nextHas = Boolean(String(state.draftText || '').trim()) || (Array.isArray(state.draftMedia) && state.draftMedia.length > 0);
       state.draftIdempotencyKey = createIdempotencyKey();
       state.actionError = '';
       autoResizeTextarea(target);
       syncComposerControls();
+      if (prevHas !== nextHas) renderSidebarList();
+    },
+    onDraftBlur: (val) => {
+      if (typeof val === 'string') {
+        if (isCodex()) {
+          const tid = String(state.codex?.selectedThreadId || '').trim();
+          if (tid) {
+            if (state.codex) state.codex.draftText = val;
+            saveConversationDraft(`codex:${tid}`, val);
+          }
+        } else if (state.selectedId) {
+          state.draftText = val;
+          saveConversationDraft(state.selectedId, val);
+        }
+      } else {
+        flushActiveDraft(state, getWorkspaceRefs());
+      }
     },
     onSendDraft: () => handleSendDraft(),
     onAttachImageFiles: (files) => attachImageFiles(files),
     onCancelConvo: () => handleCancelConvo(),
     onSwitchMobileTab: (tab) => {
+      flushActiveDraft(state, getWorkspaceRefs());
       state.mobileTab = tab;
       state.mobileView = 'list';
       applyLayoutAttrs();
       renderSidebarList();
+      if (typeof onMobileTabChanged === 'function') {
+        onMobileTabChanged(tab);
+        return;
+      }
       if (tab === 'approvals') {
         refreshDecisionInbox();
       } else if (tab === 'overview') {

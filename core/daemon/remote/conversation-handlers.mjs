@@ -1,6 +1,6 @@
 import { UUID_RE } from '../env.mjs';
 import { evalOnHost, resolvePrimaryHostEntry } from '../host-tap.mjs';
-import { isTurboPreset, SILENT_RESUME_PROMPT, validateMediaItems } from '../../../remote/shared/protocol.mjs';
+import { isTurboPreset, SILENT_RESUME_PROMPT, validQueueImageEdit, validateMediaItems } from '../../../remote/shared/protocol.mjs';
 import { collectResumeState } from '../../../studio/daemon/resume-detector.mjs';
 import { MAX_FIELD_CHARS } from './disk-fallback.mjs';
 import { isCascadeWriteRecent, withCascadeWriteLock } from './cascade-lock.mjs';
@@ -62,9 +62,26 @@ export function createConversationHandlers({ getBridgeState, invokeTapOnHost, re
       throw Object.assign(new Error('invalid_text'), { code: 'invalid_text' });
     }
     const text = params.text;
+    const approvedArtifactUri =
+      typeof params?.approvedArtifactUri === 'string' ? params.approvedArtifactUri.trim() : '';
+    if (
+      approvedArtifactUri &&
+      (!/^file:\/\//i.test(approvedArtifactUri) ||
+        approvedArtifactUri.length > 1024 ||
+        /[\r\n\0]/.test(approvedArtifactUri) ||
+        !approvedArtifactUri.toLowerCase().includes(cascadeId.toLowerCase()))
+    ) {
+      throw Object.assign(new Error('invalid_artifact_uri'), { code: 'invalid_artifact_uri' });
+    }
     const media = validateRemoteMediaList(params?.media);
-    if ((!text.trim() && media.length === 0) || text.length > MAX_FIELD_CHARS) {
+    if ((!text.trim() && media.length === 0 && !approvedArtifactUri) || text.length > MAX_FIELD_CHARS) {
       throw Object.assign(new Error('invalid_text_length'), { code: 'invalid_text_length' });
+    }
+
+    const rawSendMode = typeof params?.sendMode === 'string' ? params.sendMode.trim().toLowerCase() : '';
+    const sendMode = rawSendMode === 'queue' || rawSendMode === 'steer' || rawSendMode === 'auto' ? rawSendMode : '';
+    if (rawSendMode && !sendMode) {
+      throw Object.assign(new Error('invalid_send_mode'), { code: 'invalid_send_mode' });
     }
 
     return withCascadeWriteLock(
@@ -85,12 +102,189 @@ export function createConversationHandlers({ getBridgeState, invokeTapOnHost, re
             cascadeId,
             text,
             ...(media.length ? { media } : {}),
+            ...(approvedArtifactUri ? { approvedArtifactUri } : {}),
+            ...(sendMode ? { sendMode } : {}),
             turboWriteConfirmed: Boolean(params.turboWriteConfirmed),
           },
           media.length ? 18_000 : 10_000
         );
         if (!r.ok || !r.value?.ok) {
           const errCode = r.value?.error || r.error || 'send_failed';
+          throw Object.assign(new Error(errCode), { code: errCode });
+        }
+        return r.value;
+      },
+      { markCooldownOnSuccess: true }
+    );
+  }
+
+  async function handleConvoQueueDelete(params = {}) {
+    const cascadeId = typeof params?.cascadeId === 'string' ? params.cascadeId.trim() : '';
+    if (!UUID_RE.test(cascadeId)) {
+      throw Object.assign(new Error('invalid_cascade_id'), { code: 'invalid_cascade_id' });
+    }
+    const messageId = typeof params?.messageId === 'string' ? params.messageId.trim() : '';
+    if (!messageId || messageId.length > 160) {
+      throw Object.assign(new Error('invalid_message_id'), { code: 'invalid_message_id' });
+    }
+    return withCascadeWriteLock(cascadeId, 'remote:queue_delete', async () => {
+      const host = await resolveHostForCascade(cascadeId);
+      const r = await invokeTapOnHost(host, 'convo.queue.delete', { cascadeId, messageId }, 8000);
+      if (!r.ok || !r.value?.ok) {
+        const errCode = r.value?.error || r.error || 'queue_delete_failed';
+        throw Object.assign(new Error(errCode), { code: errCode });
+      }
+      return r.value;
+    });
+  }
+
+  async function handleConvoQueueUpdate(params = {}) {
+    const cascadeId = typeof params?.cascadeId === 'string' ? params.cascadeId.trim() : '';
+    if (!UUID_RE.test(cascadeId)) {
+      throw Object.assign(new Error('invalid_cascade_id'), { code: 'invalid_cascade_id' });
+    }
+    const messageId = typeof params?.messageId === 'string' ? params.messageId.trim() : '';
+    if (!messageId || messageId.length > 160) {
+      throw Object.assign(new Error('invalid_message_id'), { code: 'invalid_message_id' });
+    }
+    if (typeof params?.text !== 'string') {
+      throw Object.assign(new Error('invalid_text'), { code: 'invalid_text' });
+    }
+    const text = params.text;
+    const edit = params.imageEdit;
+    if (edit !== undefined && !validQueueImageEdit(edit)) {
+      throw Object.assign(new Error('invalid_queue_image_edit'), { code: 'invalid_queue_image_edit' });
+    }
+    const imageEdit = edit && { count: edit.count, remove: edit.remove, add: validateRemoteMediaList(edit.add) };
+    if ((!text.trim() && !imageEdit) || text.length > MAX_FIELD_CHARS) {
+      throw Object.assign(new Error('invalid_text_length'), { code: 'invalid_text_length' });
+    }
+    return withCascadeWriteLock(cascadeId, 'remote:queue_update', async () => {
+      const host = await resolveHostForCascade(cascadeId);
+      const capRes = await evalOnHost(host, 'window.__agRemoteTap ? window.__agRemoteTap.getCapabilities() : null', 2000);
+      const preset = capRes.ok && capRes.value && typeof capRes.value === 'object' ? capRes.value.globalPreset : null;
+      if (isTurboPreset(preset) && params.turboWriteConfirmed !== true) {
+        throw Object.assign(new Error('turbo_write_confirmation_required'), { code: 'turbo_write_confirmation_required' });
+      }
+      const r = await invokeTapOnHost(
+        host,
+        'convo.queue.update',
+        {
+          cascadeId, messageId, text, turboWriteConfirmed: Boolean(params.turboWriteConfirmed),
+          ...(imageEdit ? { imageEdit } : {}),
+          ...(params.replaceFiles === true ? { replaceFiles: true } : {}),
+        },
+        12_000
+      );
+      if (!r.ok || !r.value?.ok) {
+        const errCode = r.value?.error || r.error || 'queue_update_failed';
+        throw Object.assign(new Error(errCode), { code: errCode });
+      }
+      return r.value;
+    });
+  }
+
+  async function handleConvoQueueReorder(params = {}) {
+    const cascadeId = typeof params?.cascadeId === 'string' ? params.cascadeId.trim() : '';
+    if (!UUID_RE.test(cascadeId)) {
+      throw Object.assign(new Error('invalid_cascade_id'), { code: 'invalid_cascade_id' });
+    }
+    const messageIds = Array.isArray(params?.messageIds)
+      ? params.messageIds.map((x) => (typeof x === 'string' ? x.trim() : '')).filter((id) => id && id.length <= 160)
+      : [];
+    if (messageIds.length === 0 || messageIds.length > 50) {
+      throw Object.assign(new Error('invalid_message_ids'), { code: 'invalid_message_ids' });
+    }
+    return withCascadeWriteLock(cascadeId, 'remote:queue_reorder', async () => {
+      const host = await resolveHostForCascade(cascadeId);
+      const r = await invokeTapOnHost(host, 'convo.queue.reorder', { cascadeId, messageIds }, 8000);
+      if (!r.ok || !r.value?.ok) {
+        const errCode = r.value?.error || r.error || 'queue_reorder_failed';
+        throw Object.assign(new Error(errCode), { code: errCode });
+      }
+      return r.value;
+    });
+  }
+
+  async function handleConvoQueueSendNow(params = {}) {
+    const cascadeId = typeof params?.cascadeId === 'string' ? params.cascadeId.trim() : '';
+    if (!UUID_RE.test(cascadeId)) {
+      throw Object.assign(new Error('invalid_cascade_id'), { code: 'invalid_cascade_id' });
+    }
+    const messageId = typeof params?.messageId === 'string' ? params.messageId.trim() : '';
+    if (!messageId || messageId.length > 160) {
+      throw Object.assign(new Error('invalid_message_id'), { code: 'invalid_message_id' });
+    }
+    const text = typeof params?.text === 'string' ? params.text.slice(0, MAX_FIELD_CHARS) : '';
+    return withCascadeWriteLock(
+      cascadeId,
+      'remote:queue_send_now',
+      async () => {
+        const host = await resolveHostForCascade(cascadeId);
+        const capRes = await evalOnHost(host, 'window.__agRemoteTap ? window.__agRemoteTap.getCapabilities() : null', 2000);
+        const preset = capRes.ok && capRes.value && typeof capRes.value === 'object' ? capRes.value.globalPreset : null;
+        if (isTurboPreset(preset) && params.turboWriteConfirmed !== true) {
+          throw Object.assign(new Error('turbo_write_confirmation_required'), { code: 'turbo_write_confirmation_required' });
+        }
+        const r = await invokeTapOnHost(
+          host,
+          'convo.queue.sendNow',
+          {
+            cascadeId,
+            messageId,
+            ...(text ? { text } : {}),
+            turboWriteConfirmed: Boolean(params.turboWriteConfirmed),
+          },
+          12_000
+        );
+        if (!r.ok || !r.value?.ok) {
+          const errCode = r.value?.error || r.error || 'queue_send_now_failed';
+          throw Object.assign(new Error(errCode), { code: errCode });
+        }
+        return r.value;
+      },
+      { markCooldownOnSuccess: true }
+    );
+  }
+
+  async function handleConvoQueueMergeSend(params = {}) {
+    const cascadeId = typeof params?.cascadeId === 'string' ? params.cascadeId.trim() : '';
+    if (!UUID_RE.test(cascadeId)) {
+      throw Object.assign(new Error('invalid_cascade_id'), { code: 'invalid_cascade_id' });
+    }
+    const messageIds = Array.isArray(params?.messageIds)
+      ? params.messageIds.map((x) => (typeof x === 'string' ? x.trim() : '')).filter((id) => id && id.length <= 160)
+      : [];
+    if (messageIds.length === 0 || messageIds.length > 50) {
+      throw Object.assign(new Error('invalid_message_ids'), { code: 'invalid_message_ids' });
+    }
+    const textOverrides =
+      params?.textOverrides && typeof params.textOverrides === 'object' && !Array.isArray(params.textOverrides)
+        ? params.textOverrides
+        : null;
+    return withCascadeWriteLock(
+      cascadeId,
+      'remote:queue_merge_send',
+      async () => {
+        const host = await resolveHostForCascade(cascadeId);
+        const capRes = await evalOnHost(host, 'window.__agRemoteTap ? window.__agRemoteTap.getCapabilities() : null', 2000);
+        const preset = capRes.ok && capRes.value && typeof capRes.value === 'object' ? capRes.value.globalPreset : null;
+        if (isTurboPreset(preset) && params.turboWriteConfirmed !== true) {
+          throw Object.assign(new Error('turbo_write_confirmation_required'), { code: 'turbo_write_confirmation_required' });
+        }
+        const r = await invokeTapOnHost(
+          host,
+          'convo.queue.mergeSend',
+          {
+            cascadeId,
+            messageIds,
+            ...(textOverrides ? { textOverrides } : {}),
+            turboWriteConfirmed: Boolean(params.turboWriteConfirmed),
+          },
+          15_000
+        );
+        if (!r.ok || !r.value?.ok) {
+          const errCode = r.value?.error || r.error || 'queue_merge_send_failed';
           throw Object.assign(new Error(errCode), { code: errCode });
         }
         return r.value;
@@ -320,6 +514,7 @@ export function createConversationHandlers({ getBridgeState, invokeTapOnHost, re
     const patch = {};
     if (typeof rawPatch.pinned === 'boolean') patch.pinned = rawPatch.pinned;
     if (typeof rawPatch.archived === 'boolean') patch.archived = rawPatch.archived;
+    if (typeof rawPatch.unread === 'boolean') patch.unread = rawPatch.unread;
     if (typeof rawPatch.title === 'string') {
       const clean = rawPatch.title.replace(/[\r\n]+/g, ' ').trim().slice(0, 160);
       if (!clean) throw Object.assign(new Error('invalid_title'), { code: 'invalid_title' });
@@ -411,6 +606,11 @@ export function createConversationHandlers({ getBridgeState, invokeTapOnHost, re
   return {
     handleConvoCreate,
     handleConvoSend,
+    handleConvoQueueUpdate,
+    handleConvoQueueDelete,
+    handleConvoQueueReorder,
+    handleConvoQueueSendNow,
+    handleConvoQueueMergeSend,
     handleConvoApprove,
     handleConvoCancel,
     handleConvoResumeState,

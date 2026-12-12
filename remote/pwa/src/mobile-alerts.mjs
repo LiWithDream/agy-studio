@@ -142,12 +142,15 @@ export function formatAlertNotificationContent({
 
 export function createAlertManager({
   baseTitle = 'AGY Studio Remote',
+  engine = 'agy',
+  onOpenNotification = null,
   resolveProjectName = null,
   getSnapshot = null,
   getActiveViewedCid = null,
   completionSettleMs = 4500,
   completionCooldownMs = 20_000,
 } = {}) {
+  const eng = engine === 'codex' ? 'codex' : 'agy';
   let enabled = readAlertsPref();
   let includeProject = readAlertsProjectPref();
   let seeded = false;
@@ -190,10 +193,17 @@ export function createAlertManager({
   };
 
   const fireWebNotification = (title, body, tag, { category = 'completed', cascadeId = '' } = {}) => {
-    if (sendNativeNotification({ title, body, tag, category, cascadeId })) return;
+    if (sendNativeNotification({ title, body, tag, category, cascadeId, engine: eng })) return;
     try {
       if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
-      new Notification(title, { body, tag, silent: false });
+      const n = new Notification(title, { body, tag, silent: false, data: { cid: cascadeId, engine: eng } });
+      if (n && typeof n === 'object') {
+        n.onclick = () => {
+          try { if (typeof window !== 'undefined') window.focus?.(); } catch {}
+          try { n.close?.(); } catch {}
+          onOpenNotification?.({ id: cascadeId, engine: eng });
+        };
+      }
     } catch {}
   };
 
@@ -223,7 +233,7 @@ export function createAlertManager({
     });
     if (isDocHidden() || isNativeAndroidApp()) {
       setDocTitle(`${formatted.title} · ${baseTitle}`);
-      fireWebNotification(formatted.title, formatted.body, `agy-done-${convo.id}`, {
+      fireWebNotification(formatted.title, formatted.body, `${eng}-done-${convo.id}`, {
         category: 'completed',
         cascadeId: convo.id,
       });
@@ -254,7 +264,9 @@ export function createAlertManager({
       if (!c || !c.id) continue;
       seenIds.add(c.id);
       latestConvoById.set(c.id, c);
-      const running = typeof c.turnActive === 'boolean' ? c.turnActive : isRunningStatus(c.status);
+      const fgRunning = typeof c.turnActive === 'boolean' ? c.turnActive : isRunningStatus(c.status);
+      const bgActive = eng !== 'codex' && !fgRunning && hasBackgroundTasks(c, null, conversations);
+      const busy = fgRunning || bgActive;
       const stepCount = Number(c.stepCount || 0);
       const isSubagent = Boolean(c.parentConversationId);
       let waitingCount = Array.isArray(c.waitingSteps) ? c.waitingSteps.length : 0;
@@ -264,15 +276,15 @@ export function createAlertManager({
         }
       }
       const waitingSig = waitingCount > 0 ? buildWaitingSig(c) : '';
-      if (running || waitingCount > 0) {
+      if (busy || waitingCount > 0) {
         cancelPendingCompletion(c.id);
+        unreadIds.delete(c.id);
       }
       const prev = prevStateById.get(c.id);
-      if (!seeded) {
-        if (waitingCount > 0 && c.id !== activeCid && !isSubagent) {
-          unreadIds.add(c.id);
-        }
-      } else if (prev) {
+      if (seeded && prev && prev.unread && c.unread === false) {
+        unreadIds.delete(c.id);
+      }
+      if (seeded && prev) {
         if (waitingCount > 0 && (waitingCount > prev.waitingCount || waitingSig !== prev.waitingSig)) {
           approvals.push({
             id: c.id,
@@ -280,19 +292,18 @@ export function createAlertManager({
             count: waitingCount,
             convo: c,
           });
-          if (c.id !== activeCid && !isSubagent) unreadIds.add(c.id);
-        } else if (!isSubagent && prev.running && !running && waitingCount === 0) {
+        } else if (!isSubagent && !c.queueContinuing && prev.busy && !busy && waitingCount === 0) {
           completed.push({
             id: c.id,
             title: c.title || c.summary || c.id.slice(0, 8),
             convo: c,
           });
           if (c.id !== activeCid) unreadIds.add(c.id);
-        } else if (!isSubagent && !running && stepCount > prev.stepCount && c.id !== activeCid) {
+        } else if (!isSubagent && !c.queueContinuing && !busy && waitingCount === 0 && stepCount > prev.stepCount && c.id !== activeCid) {
           unreadIds.add(c.id);
         }
       }
-      prevStateById.set(c.id, { running, waitingCount, waitingSig, stepCount });
+      prevStateById.set(c.id, { running: fgRunning, busy, waitingCount, waitingSig, stepCount, unread: Boolean(c.unread) });
     }
 
     for (const id of Array.from(prevStateById.keys())) {
@@ -325,7 +336,7 @@ export function createAlertManager({
       setDocTitle(`${formatted.title} (${total}) · ${baseTitle}`);
       vibratePattern([80, 60, 80]);
       if (isDocHidden() || isNativeAndroidApp()) {
-        fireWebNotification(formatted.title, formatted.body, `agy-wait-${first.id}`, {
+        fireWebNotification(formatted.title, formatted.body, `${eng}-wait-${first.id}`, {
           category: 'approval',
           cascadeId: first.id,
         });
@@ -342,7 +353,7 @@ export function createAlertManager({
         const timerId = setTimeout(() => {
           pendingCompletions.delete(cid);
           const curState = prevStateById.get(cid);
-          if (!curState || curState.running || curState.waitingCount > 0) return;
+          if (!curState || curState.busy || curState.running || curState.waitingCount > 0) return;
           const latestConvo = latestConvoById.get(cid) || first.convo;
           emitCompletionAlert(latestConvo);
         }, completionSettleMs);
@@ -387,8 +398,18 @@ export function createAlertManager({
   function markRead(cid) {
     const id = String(cid || '').trim();
     if (!id) return false;
-    markNativeConversationRead(id);
+    cancelPendingCompletion(id);
+    markNativeConversationRead(eng === 'codex' ? `codex:${id}` : id);
     return unreadIds.delete(id);
+  }
+
+  function markUnread(cid, { convo = null, notify = false } = {}) {
+    const id = String(cid || '').trim();
+    if (!id) return false;
+    const added = !unreadIds.has(id);
+    unreadIds.add(id);
+    if (notify && convo) emitCompletionAlert(convo);
+    return added;
   }
 
   function getUnreadIds() {
@@ -417,6 +438,7 @@ export function createAlertManager({
     toggleAlerts,
     toggleIncludeProject,
     markRead,
+    markUnread,
     getUnreadIds,
     getUnreadCount,
     observeConversations,
@@ -470,38 +492,64 @@ function countConvoWaiting(c) {
   return n;
 }
 
-export function buildKeepAliveState(state, { unreadIds = [] } = {}) {
-  const list = Array.isArray(state?.conversations) ? state.conversations.filter((c) => c && c.id && !c.parentConversationId) : [];
+const WS_CONN_HINTS = { offline: '离线', reconnecting: '重连中', auth_expired: '需重登', revoked: '需配对' };
+
+export function buildKeepAliveState(state, { unreadIds = [], codexUnreadIds = null } = {}) {
+  const agyList = Array.isArray(state?.conversations) ? state.conversations.filter((c) => c && c.id && !c.parentConversationId) : [];
+  const codexList = Array.isArray(state?.codex?.threads) ? state.codex.threads.filter((t) => t && t.id && !t.archived) : [];
   const unreadSet = new Set(Array.isArray(unreadIds) ? unreadIds : []);
-  const sortNewest = (a, b) => {
-    const wa = countConvoWaiting(a) > 0 ? 1 : 0;
-    const wb = countConvoWaiting(b) > 0 ? 1 : 0;
-    if (wa !== wb) return wb - wa;
-    return String(b.lastModifiedTime || '').localeCompare(String(a.lastModifiedTime || ''));
+  const agyUnreadSet = state?.activeEngine === 'codex' && codexUnreadIds == null ? new Set() : unreadSet;
+  const codexUnreadSet = new Set(
+    Array.isArray(codexUnreadIds) ? codexUnreadIds : state?.activeEngine === 'codex' ? unreadSet : []
+  );
+  const toMs = (v) => {
+    if (typeof v === 'number' && Number.isFinite(v)) return v;
+    if (v !== '' && v !== null && v !== undefined && Number.isFinite(Number(v))) return Number(v);
+    const p = Date.parse(String(v || ''));
+    return Number.isFinite(p) ? p : 0;
   };
-  const runningList = list
-    .filter((c) => isConversationTurnActive(c) || isRunningStatus(c.status) || hasBackgroundTasks(c))
-    .sort(sortNewest);
-  const unreadList = list.filter((c) => unreadSet.has(c.id) || countConvoWaiting(c) > 0).sort(sortNewest);
-  const defaultList = list.slice().sort(sortNewest);
+  const sortNewest = (a, b) =>
+    (b.wait > 0 ? 1 : 0) - (a.wait > 0 ? 1 : 0) ||
+    (b.ms - a.ms) ||
+    String(b.ts || '').localeCompare(String(a.ts || ''));
+
+  const entries = [];
+  for (const c of agyList) {
+    const busy = isConversationTurnActive(c) || isRunningStatus(c.status) || hasBackgroundTasks(c, null, state?.conversations);
+    const wait = countConvoWaiting(c);
+    entries.push({
+      id: c.id,
+      busy,
+      wait,
+      unread: wait === 0 && !busy && agyUnreadSet.has(c.id),
+      ts: c.lastModifiedTime,
+      ms: toMs(c.lastModifiedTime),
+    });
+  }
+  const pendingCodexByTid = new Map();
+  for (const it of Array.isArray(state?.codex?.inbox?.items) ? state.codex.inbox.items : []) {
+    if (it?.state === 'pending' && it.threadId) pendingCodexByTid.set(it.threadId, (pendingCodexByTid.get(it.threadId) || 0) + 1);
+  }
+  for (const t of codexList) {
+    const busy = Boolean(t.turnActive || t.isRunning || t.activeTurnId || isRunningStatus(t.status));
+    const wait = Math.max(Number(t.waitingCount ?? t.pendingCount ?? 0), pendingCodexByTid.get(t.id) || 0);
+    const unread = wait === 0 && !busy && (Boolean(t.unread) || codexUnreadSet.has(t.id) || unreadSet.has(`codex:${t.id}`));
+    const ts = t.lastModifiedTime || t.updatedAtMs || t.createdAtMs || 0;
+    entries.push({ id: `codex:${t.id}`, busy, wait, unread, ts, ms: toMs(ts) });
+  }
+
+  const runningList = entries.filter((e) => e.busy).sort(sortNewest);
+  const unreadList = entries.filter((e) => e.unread).sort(sortNewest);
+  const defaultList = entries.slice().sort(sortNewest);
 
   const runningCount = runningList.length;
   const unreadCount = unreadList.length;
   let waitingCount = 0;
-  for (const c of list) waitingCount += countConvoWaiting(c);
+  for (const e of entries) waitingCount += e.wait;
 
   const firstDefaultId = unreadList[0]?.id || runningList[0]?.id || defaultList[0]?.id || '';
-  const firstRunningId = runningList[0]?.id || firstDefaultId;
-  const firstUnreadId = unreadList[0]?.id || firstDefaultId;
-
-  let connHint = '';
   const ws = state?.wsStatus || '';
-  if (ws === 'offline') connHint = '离线';
-  else if (ws === 'reconnecting') connHint = '重连中';
-  else if (ws === 'auth_expired') connHint = '需重登';
-  else if (ws === 'revoked') connHint = '需配对';
-  else if (ws && ws !== 'connected') connHint = '连接中';
-
+  const connHint = WS_CONN_HINTS[ws] || (ws && ws !== 'connected' ? '连接中' : '');
   const summary = `进行中 ${runningCount} · 未读 ${unreadCount}`;
   return {
     statusText: connHint ? `${summary} · ${connHint}` : summary,
@@ -509,14 +557,16 @@ export function buildKeepAliveState(state, { unreadIds = [] } = {}) {
     runningCount,
     unreadCount,
     waitingCount,
-    firstRunningId,
-    firstUnreadId,
+    firstRunningId: runningList[0]?.id || firstDefaultId,
+    firstUnreadId: unreadList[0]?.id || firstDefaultId,
     firstDefaultId,
   };
 }
 
 export function resolveKeepAliveFocusTarget(state, target, unreadIds = []) {
-  if (!Array.isArray(state?.conversations) || state.conversations.length === 0) return '';
+  const hasAgy = Array.isArray(state?.conversations) && state.conversations.length > 0;
+  const hasCodex = Array.isArray(state?.codex?.threads) && state.codex.threads.length > 0;
+  if (!hasAgy && !hasCodex) return '';
   const ka = buildKeepAliveState(state, { unreadIds });
   if (target === '__first_running__') return ka.firstRunningId;
   if (target === '__first_unread__') return ka.firstUnreadId;

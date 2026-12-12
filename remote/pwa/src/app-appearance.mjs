@@ -6,14 +6,15 @@ import {
   STORAGE_KEYS,
   applyLiquidGlassPref,
   applyThemePref,
-  createMoreMenuController,
   layoutButtonLabel,
   normalizePaletteId,
+  saveAgyBusySendMode,
   saveComposerFooterVis,
   saveNewChatTurboDefault,
   themeButtonLabel,
   writeStoredPref,
 } from './mobile-enhancements.mjs';
+import { createMoreMenuController } from './more-menu.mjs';
 import { renderMobileMoreMenu } from './studio-panel.mjs';
 import { formatPresetBadge } from './ui-helpers.mjs';
 import {
@@ -31,10 +32,12 @@ import {
   getWallpaperToneLabel,
   normalizeLayoutPref,
   normalizeListStyle,
+  normalizeMaxAttachments,
   saveCustomTheme,
   writeActiveCustomThemeId,
   writeAppearanceTuning,
   writeLiquidGlassLevel,
+  writeMaxAttachments,
   writeProjectGap,
   writeWallpaperPrefs,
 } from './wallpaper.mjs';
@@ -44,6 +47,7 @@ export function createAppAppearanceController({
   alertManager,
   getWorkspaceRefs,
   getTapSession,
+  getCodexCtrl = null,
   getResolvedLayoutMode,
   applyLayoutAttrs,
   renderFilterChips,
@@ -52,7 +56,12 @@ export function createAppAppearanceController({
   syncComposerControls,
   setActionNotice,
   handleUnpairDevice,
+  captureExtraSnapshot = null,
+  onApplyCustomThemeExtras = null,
+  onAfterApplyThemeSpec = null,
 }) {
+  const isCodex = () => state.activeEngine === 'codex';
+
   function captureCurrentThemeSnapshot(extra = {}) {
     return {
       theme: state.themePref,
@@ -69,6 +78,7 @@ export function createAppAppearanceController({
       surfaceAlpha: state.surfaceAlpha,
       projectGap: state.projectGapPx,
       composerFooter: { ...(state.composerFooterVis || { context: true, speed: true, quota: true }) },
+      ...(typeof captureExtraSnapshot === 'function' ? captureExtraSnapshot() : {}),
       ...extra,
     };
   }
@@ -154,7 +164,9 @@ export function createAppAppearanceController({
         state.composerFooterVis = saveComposerFooterVis(pack.composerFooter);
         syncComposerControls();
       }
+      onApplyCustomThemeExtras?.(pack);
     }
+    onAfterApplyThemeSpec?.(pack, isCustom);
     setActionNotice(isCustom ? `已应用自定义主题：${pack.name}` : `已切换主题：${pack.name}（${pack.desc}）`);
   }
 
@@ -163,6 +175,25 @@ export function createAppAppearanceController({
     getMenuEl: () => getWorkspaceRefs()?.moreMenu,
     getWsClient: () => getTapSession().getWsClient(),
     renderMenu: renderMobileMoreMenu,
+    activeEngine: () => state.activeEngine,
+    codexStatus: () => state.codex?.status,
+    onCheckCodex: () => getCodexCtrl?.()?.checkAvailability(),
+    onSelectEngine: (eng) => getCodexCtrl?.()?.switchEngine?.(eng),
+    codexDefaultPermMode: () => getCodexCtrl?.()?.getDefaultPermissionMode?.() ?? 'approval',
+    onSelectCodexDefaultPermMode: (m) => getCodexCtrl?.()?.setDefaultPermissionMode?.(m),
+    codexBusySendMode: () => getCodexCtrl?.()?.getBusySendMode?.() ?? 'queue',
+    onSelectCodexBusySendMode: (m) => getCodexCtrl?.()?.setBusySendMode?.(m),
+    agyBusySendMode: () => (state.agyBusySendMode === 'steer' ? 'steer' : 'queue'),
+    onSelectAgyBusySendMode: (m) => {
+      state.agyBusySendMode = saveAgyBusySendMode(m);
+      setActionNotice(`AGY 默认忙时发送已切为：${state.agyBusySendMode === 'steer' ? '立即发送' : '排队'}`);
+      syncComposerControls();
+    },
+    codexShowThinking: () => Boolean(getCodexCtrl?.()?.getShowThinking?.()),
+    onToggleCodexShowThinking: () => {
+      const c = getCodexCtrl?.();
+      c?.setShowThinking?.(!c.getShowThinking());
+    },
     formatPresetBadge,
     layoutButtonLabel,
     themeButtonLabel,
@@ -297,11 +328,24 @@ export function createAppAppearanceController({
         syncActiveCustomTheme();
       }
     },
+    onSelectMaxAttachments: (nextMax, { commit = true } = {}) => {
+      const norm = normalizeMaxAttachments(nextMax);
+      state.maxAttachments = norm;
+      if (commit) {
+        writeMaxAttachments(norm);
+        syncActiveCustomTheme();
+      }
+      syncComposerControls();
+    },
     getLayoutMode: getResolvedLayoutMode,
     onToggleDesktopOverview: () => {
       state.overviewCollapsed = !state.overviewCollapsed;
       writeStoredPref(STORAGE_KEYS.overviewCollapsed, state.overviewCollapsed ? 'true' : 'false');
       applyLayoutAttrs();
+      if (!state.overviewCollapsed) {
+        if (isCodex()) getCodexCtrl?.()?.refreshOverview?.();
+        else getTapSession().refreshStudioOverview(state.selectedId, { force: true });
+      }
     },
     onToggleSidebarGroupBy: () => {
       const order = ['auto', 'project', 'recent'];
@@ -334,6 +378,7 @@ export function createAppAppearanceController({
     renderStudioPanels,
     syncComposerControls: () => syncComposerControls(),
     refreshAllData: () => getTapSession().refreshAllData(),
+    refreshStudioOverview: (cid, opts) => getTapSession().refreshStudioOverview(cid, opts),
     handleUnpairDevice,
   });
 

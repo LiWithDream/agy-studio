@@ -17,9 +17,11 @@ export function openNewProjectModal({
   canWrite = false,
   onEnterModal = null,
   onLeaveModal = null,
+  engine = 'agy',
   onCreated = null,
   onError = null,
 }) {
+  const isCodex = engine === 'codex';
   if (typeof document === 'undefined' || !document.body) return null;
   if (!wsClient || !canWrite) return null;
 
@@ -113,6 +115,10 @@ export function openNewProjectModal({
     },
   });
 
+  const consentBanner = el('div', {
+    className: 'rc-proj-consent-hint rc-hidden',
+    text: '正在同步至 Codex 桌面… 如电脑端弹出「信任此文件夹吗？」，请点击「信任文件夹」完成创建。',
+  });
   const errorBanner = el('div', { className: 'rc-error-banner rc-hidden' });
   const cancelBtn = el('button', {
     type: 'button',
@@ -133,7 +139,7 @@ export function openNewProjectModal({
     el(
       'div',
       { className: 'rc-proj-modal-head' },
-      el('div', { className: 'rc-proj-modal-title', text: '新建项目（选择电脑目录）' }),
+      el('div', { className: 'rc-proj-modal-title', text: isCodex ? '新建 Codex 项目（选择电脑目录）' : '新建项目（选择电脑目录）' }),
       el('button', {
         type: 'button',
         className: 'rc-icon-btn',
@@ -160,6 +166,7 @@ export function openNewProjectModal({
       el('label', { className: 'rc-field-label', text: '项目名称' }),
       nameInput
     ),
+    consentBanner,
     errorBanner,
     el('div', { className: 'rc-modal-actions' }, cancelBtn, submitBtn)
   );
@@ -170,7 +177,8 @@ export function openNewProjectModal({
     const canTarget = local.canCreateHere || Boolean(local.createSubdir);
     const hasName = Boolean(local.projectName.trim());
     submitBtn.disabled = local.loading || local.creating || !local.currentPath || !canTarget || !hasName;
-    submitBtn.textContent = local.creating ? '创建中…' : '创建项目';
+    submitBtn.textContent = local.creating ? (isCodex ? '等待桌面确认…' : '创建中…') : '创建项目';
+    consentBanner.classList.toggle('rc-hidden', !(isCodex && local.creating));
     if (local.error) {
       errorBanner.textContent = local.error;
       errorBanner.classList.remove('rc-hidden');
@@ -232,7 +240,7 @@ export function openNewProjectModal({
     local.error = '';
     renderBody();
     try {
-      const res = await wsClient.listHostDirs(dirPath);
+      const res = isCodex ? await wsClient.codexListHostDirs(dirPath) : await wsClient.listHostDirs(dirPath);
       local.currentPath = String(res?.currentPath || '');
       local.parentPath = String(res?.parentPath || '');
       local.canCreateHere = Boolean(res?.canCreateHere);
@@ -264,13 +272,14 @@ export function openNewProjectModal({
     local.error = '';
     syncActionState();
     try {
-      const res = await wsClient.createProject({
+      const createFn = isCodex ? wsClient.codexCreateProject : wsClient.createProject;
+      const res = await createFn({
         name,
         folderPath: local.currentPath,
         createSubdir: local.createSubdir,
       });
       close();
-      onCreated?.(res?.project || null);
+      onCreated?.(res?.project || null, res || null);
     } catch (err) {
       const code = String(err?.code || err?.message || 'create_project_failed');
       const errMap = {
@@ -278,6 +287,9 @@ export function openNewProjectModal({
         invalid_subdir_name: '子文件夹名称包含非法字符',
         subdir_conflict: '同名文件已存在，请换一个子文件夹名',
         forbidden_role_observe: '只读模式无法创建项目',
+        project_creation_canceled: '已在电脑端 Codex 取消创建项目',
+        project_consent_timeout: '等待电脑端 Codex「信任文件夹」确认超时，请在电脑端确认后重试',
+        codex_desktop_offline: 'Codex 桌面未连接，暂时无法新建项目',
       };
       local.error = errMap[code] || `创建项目失败 (${code})`;
       onError?.(local.error);

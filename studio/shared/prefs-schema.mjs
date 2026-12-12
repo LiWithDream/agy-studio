@@ -138,7 +138,8 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   autoCompactTriggers: { longTimer: true, modelRequest: true, highWater: false },
   // Compaction Handoff & Deterministic Locks
   anchorsMode: 'semi',
-  // Fleet Verify & Land Signal
+  // Fleet Delegation & Verify/Land Signal
+  fleetDelegationEnabled: true,
   fleetVerifyMode: 'semi',
   // Minimal Maintenance & Evolution
   maintenanceDigestEnabled: true,
@@ -552,6 +553,7 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     autoCompactEosLeakGuard: boolOr('autoCompactEosLeakGuard', def.autoCompactEosLeakGuard !== false),
     autoCompactTriggers,
     anchorsMode,
+    fleetDelegationEnabled: boolOr('fleetDelegationEnabled', def.fleetDelegationEnabled !== false),
     fleetVerifyMode,
     maintenanceDigestEnabled: boolOr('maintenanceDigestEnabled', def.maintenanceDigestEnabled !== false),
     motionLevel: enumOr('motionLevel', def.motionLevel),

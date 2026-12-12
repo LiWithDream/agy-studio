@@ -677,19 +677,43 @@ test('Studio Settings subtraction refactor: L1 top 3-card Profile selector, coll
 
       // 3. Expanding Advanced Overrides exposes fine-grained toggles (and zero retired anchorsProposalsEnabled)
       const tick = () => new Promise((r) => setTimeout(r, 0));
-      root.querySelector('[data-ms-action="toggle-autonomy-advanced"]').click();
-      await tick();
-      assert.equal(root.querySelector('[data-ms-action="toggle-autonomy-advanced"]').getAttribute('aria-expanded'), 'true');
-      const advBody = root.querySelector('[data-ms-adv-body="1"]');
-      assert.ok(advBody);
-      assert.equal(advBody.querySelector('[data-ms-key="anchorsProposalsEnabled"]'), null, 'retired Pillar 2 toggle must not exist');
+      const fleetSyncCalls = [];
+      const prevProjectCall = window.__agProjectCall;
+      window.__agProjectCall = async (action, payload) => {
+        if (action === 'fleet.plugin.sync' || action === 'syncFleetPlugin') fleetSyncCalls.push(payload);
+        return { ok: true };
+      };
+      try {
+        root.querySelector('[data-ms-action="toggle-autonomy-advanced"]').click();
+        await tick();
+        assert.equal(root.querySelector('[data-ms-action="toggle-autonomy-advanced"]').getAttribute('aria-expanded'), 'true');
+        const advBody = root.querySelector('[data-ms-adv-body="1"]');
+        assert.ok(advBody);
+        assert.equal(advBody.querySelector('[data-ms-key="anchorsProposalsEnabled"]'), null, 'retired Pillar 2 toggle must not exist');
 
-      // 4. Tweaking opusGateMode inside Advanced Overrides surfaces Custom badge & Reset button without losing base profile
-      advBody.querySelector('[data-ms-seg-key="opusGateMode"][data-ms-seg-val="semi"]').click();
-      await tick();
-      assert.equal(studioPrefs.get().autonomyProfile, 'solo');
-      assert.equal(studioPrefs.get().opusGateMode, 'semi');
-      assert.ok(root.querySelector('[data-ms-profile-custom="1"]'), 'Custom override badge appears on manual tweak');
+        // 3b. Auto Subagent Delegation (Fleet) toggle defaults ON, syncs remove=true/false, and does not trigger Custom profile badge
+        const fleetSw = advBody.querySelector('[data-ms-kind="studio"][data-ms-key="fleetDelegationEnabled"]');
+        assert.ok(fleetSw, 'fleetDelegationEnabled switch must render in Advanced Overrides');
+        assert.equal(fleetSw.getAttribute('aria-checked'), 'true', 'fleetDelegationEnabled defaults ON');
+        fleetSw.click();
+        await tick();
+        assert.equal(studioPrefs.get().fleetDelegationEnabled, false);
+        assert.deepEqual(fleetSyncCalls.at(-1), { remove: true });
+        assert.equal(root.querySelector('[data-ms-profile-custom="1"]'), null, 'independent fleet toggle must not trigger Custom badge');
+        root.querySelector('[data-ms-kind="studio"][data-ms-key="fleetDelegationEnabled"]').click();
+        await tick();
+        assert.equal(studioPrefs.get().fleetDelegationEnabled, true);
+        assert.deepEqual(fleetSyncCalls.at(-1), { remove: false });
+
+        // 4. Tweaking opusGateMode inside Advanced Overrides surfaces Custom badge & Reset button without losing base profile
+        root.querySelector('[data-ms-adv-body="1"] [data-ms-seg-key="opusGateMode"][data-ms-seg-val="semi"]').click();
+        await tick();
+        assert.equal(studioPrefs.get().autonomyProfile, 'solo');
+        assert.equal(studioPrefs.get().opusGateMode, 'semi');
+        assert.ok(root.querySelector('[data-ms-profile-custom="1"]'), 'Custom override badge appears on manual tweak');
+      } finally {
+        window.__agProjectCall = prevProjectCall;
+      }
 
       // 5. Clicking Reset restores Solo preset cleanly
       root.querySelector('[data-ms-action="reset-autonomy-profile"]').click();
@@ -709,6 +733,7 @@ test('Studio Settings subtraction refactor: L1 top 3-card Profile selector, coll
       );
       assert.match(zhHost.textContent, /自治档位/);
       assert.match(zhHost.textContent, /高级自治覆盖/);
+      assert.match(zhHost.textContent, /子代理: 开/);
       assert.match(zhHost.textContent, /模型与协同/);
 
       // 7. L2 Models & L2 Stream IA layout: drills + 2-way REVIEW_MODELS; FX preview moved to models-theme; zero Carbon/retired toggles

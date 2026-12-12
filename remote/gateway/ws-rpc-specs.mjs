@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { validateMediaItems } from '../shared/protocol.mjs';
+import { validQueueImageEdit, validateMediaItems } from '../shared/protocol.mjs';
 
 const MAX_WRITE_TEXT_CHARS = 16384;
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -138,7 +138,7 @@ function validateGatewayMedia(rawMedia) {
 
 export function validateAndBuildWriteSpec(method, params) {
   const cascadeId = typeof params.cascadeId === 'string' ? params.cascadeId.trim() : '';
-  if (method === 'models.select' || method === 'convo.create' || method === 'project.create') {
+  if (method === 'models.select' || method === 'convo.create' || method === 'project.create' || method === 'convo.project.state') {
     if (cascadeId && !UUID_RE.test(cascadeId)) {
       return { ok: false, error: 'invalid_cascade_id' };
     }
@@ -149,6 +149,11 @@ export function validateAndBuildWriteSpec(method, params) {
   if (
     method === 'convo.create' ||
     method === 'convo.send' ||
+    method === 'convo.queue.update' ||
+    method === 'convo.queue.delete' ||
+    method === 'convo.queue.reorder' ||
+    method === 'convo.queue.sendNow' ||
+    method === 'convo.queue.mergeSend' ||
     method === 'convo.approve' ||
     method === 'convo.resume' ||
     method === 'convo.compact' ||
@@ -178,6 +183,35 @@ export function validateAndBuildWriteSpec(method, params) {
       payloadHash: sha256Hex(JSON.stringify(['project.create', name, folderPath, createSubdir])),
       rpcParams: { name, folderPath, ...(createSubdir ? { createSubdir } : {}) },
       auditMeta: { name, folderPath, createSubdir },
+    };
+  }
+
+  if (method === 'convo.project.state') {
+    const projectKey = typeof params.projectKey === 'string' ? params.projectKey.trim().slice(0, 512) : '';
+    const projectName = typeof params.projectName === 'string' ? params.projectName.replace(/[\r\n\0]+/g, ' ').trim().slice(0, 256) : '';
+    if ((!projectKey && !projectName) || projectKey.includes('\0')) return { ok: false, error: 'invalid_project_key' };
+    const hasCol = typeof params.collapsed === 'boolean';
+    const hasExp = typeof params.expandedMore === 'boolean';
+    if ((params.collapsed !== undefined && !hasCol) || (params.expandedMore !== undefined && !hasExp) || (!hasCol && !hasExp)) {
+      return { ok: false, error: 'invalid_project_state' };
+    }
+    const rpcParams = {
+      ...(projectKey ? { projectKey } : {}),
+      ...(projectName ? { projectName } : {}),
+      ...(hasCol ? { collapsed: params.collapsed } : {}),
+      ...(hasExp ? { expandedMore: params.expandedMore } : {}),
+    };
+    return {
+      ok: true,
+      cascadeId: '',
+      idempotencyKey: rawKey,
+      payloadHash: sha256Hex(JSON.stringify(['convo.project.state', rpcParams])),
+      rpcParams,
+      auditMeta: {
+        projectKey: projectKey || projectName,
+        ...(hasCol ? { collapsed: params.collapsed } : {}),
+        ...(hasExp ? { expandedMore: params.expandedMore } : {}),
+      },
     };
   }
 
@@ -212,20 +246,39 @@ export function validateAndBuildWriteSpec(method, params) {
   if (method === 'convo.send') {
     if (typeof params.text !== 'string') return { ok: false, error: 'invalid_text' };
     const text = params.text;
+    const approvedArtifactUri =
+      typeof params.approvedArtifactUri === 'string' ? params.approvedArtifactUri.trim() : '';
+    if (
+      approvedArtifactUri &&
+      (!/^file:\/\//i.test(approvedArtifactUri) ||
+        approvedArtifactUri.length > 1024 ||
+        /[\r\n\0]/.test(approvedArtifactUri))
+    ) {
+      return { ok: false, error: 'invalid_artifact_uri' };
+    }
     const mediaCheck = validateGatewayMedia(params.media);
     if (!mediaCheck.ok) return { ok: false, error: mediaCheck.error };
-    if ((!text.trim() && mediaCheck.media.length === 0) || text.length > MAX_WRITE_TEXT_CHARS) {
+    if ((!text.trim() && mediaCheck.media.length === 0 && !approvedArtifactUri) || text.length > MAX_WRITE_TEXT_CHARS) {
       return { ok: false, error: 'invalid_text_length' };
     }
+    const rawSendMode = typeof params.sendMode === 'string' ? params.sendMode.trim().toLowerCase() : '';
+    const sendMode = rawSendMode === 'queue' || rawSendMode === 'steer' || rawSendMode === 'auto' ? rawSendMode : '';
+    if (rawSendMode && !sendMode) return { ok: false, error: 'invalid_send_mode' };
+    const explicitMode = sendMode === 'queue' || sendMode === 'steer' ? sendMode : '';
+    const hashParts = ['convo.send', cascadeId, text, mediaCheck.hashes];
+    if (explicitMode) hashParts.push(explicitMode);
+    if (approvedArtifactUri) hashParts.push(approvedArtifactUri);
     return {
       ok: true,
       cascadeId,
       idempotencyKey: rawKey,
-      payloadHash: sha256Hex(JSON.stringify(['convo.send', cascadeId, text, mediaCheck.hashes])),
+      payloadHash: sha256Hex(JSON.stringify(hashParts)),
       rpcParams: {
         cascadeId,
         text,
         ...(mediaCheck.media.length ? { media: mediaCheck.media } : {}),
+        ...(approvedArtifactUri ? { approvedArtifactUri } : {}),
+        ...(sendMode ? { sendMode } : {}),
         turboWriteConfirmed: Boolean(params.turboWriteConfirmed),
       },
       auditMeta: {
@@ -233,7 +286,128 @@ export function validateAndBuildWriteSpec(method, params) {
         textSha256: sha256Hex(text),
         textLen: text.length,
         mediaCount: mediaCheck.media.length,
+        ...(approvedArtifactUri ? { approvedArtifactUri } : {}),
+        ...(sendMode ? { sendMode } : {}),
       },
+    };
+  }
+
+  if (method === 'convo.queue.delete') {
+    const messageId = typeof params.messageId === 'string' ? params.messageId.trim() : '';
+    if (!messageId || messageId.length > 160) return { ok: false, error: 'invalid_message_id' };
+    return {
+      ok: true,
+      cascadeId,
+      idempotencyKey: rawKey,
+      payloadHash: sha256Hex(JSON.stringify(['convo.queue.delete', cascadeId, messageId])),
+      rpcParams: { cascadeId, messageId },
+      auditMeta: { cascadeId, messageId },
+    };
+  }
+
+  if (method === 'convo.queue.update') {
+    const messageId = typeof params.messageId === 'string' ? params.messageId.trim() : '';
+    if (!messageId || messageId.length > 160) return { ok: false, error: 'invalid_message_id' };
+    if (typeof params.text !== 'string') return { ok: false, error: 'invalid_text' };
+    const text = params.text;
+    let imageEdit;
+    if (params.imageEdit !== undefined) {
+      if (!validQueueImageEdit(params.imageEdit)) return { ok: false, error: 'invalid_queue_image_edit' };
+      const { count, remove } = params.imageEdit;
+      const checked = validateGatewayMedia(params.imageEdit.add);
+      if (!checked.ok) return checked;
+      imageEdit = { count, remove, add: checked.media };
+    }
+    if ((!text.trim() && !imageEdit) || text.length > MAX_WRITE_TEXT_CHARS) {
+      return { ok: false, error: 'invalid_text_length' };
+    }
+    const replaceFiles = params.replaceFiles === true;
+    return {
+      ok: true,
+      cascadeId,
+      idempotencyKey: rawKey,
+      payloadHash: sha256Hex(JSON.stringify(['convo.queue.update', cascadeId, messageId, text, imageEdit, replaceFiles])),
+      rpcParams: {
+        cascadeId,
+        messageId,
+        text,
+        ...(imageEdit ? { imageEdit } : {}),
+        ...(replaceFiles ? { replaceFiles } : {}),
+        turboWriteConfirmed: Boolean(params.turboWriteConfirmed),
+      },
+      auditMeta: {
+        cascadeId,
+        messageId,
+        textSha256: sha256Hex(text),
+        textLen: text.length,
+      },
+    };
+  }
+
+  if (method === 'convo.queue.reorder') {
+    const rawIds = Array.isArray(params.messageIds) ? params.messageIds : [];
+    const messageIds = rawIds.map((x) => (typeof x === 'string' ? x.trim() : '')).filter((id) => id && id.length <= 160);
+    if (messageIds.length === 0 || messageIds.length > 50 || messageIds.length !== rawIds.length) {
+      return { ok: false, error: 'invalid_message_ids' };
+    }
+    return {
+      ok: true,
+      cascadeId,
+      idempotencyKey: rawKey,
+      payloadHash: sha256Hex(JSON.stringify(['convo.queue.reorder', cascadeId, messageIds])),
+      rpcParams: { cascadeId, messageIds },
+      auditMeta: { cascadeId, count: messageIds.length },
+    };
+  }
+
+  if (method === 'convo.queue.sendNow') {
+    const messageId = typeof params.messageId === 'string' ? params.messageId.trim() : '';
+    if (!messageId || messageId.length > 160) return { ok: false, error: 'invalid_message_id' };
+    const text = typeof params.text === 'string' ? params.text : '';
+    if (text.length > MAX_WRITE_TEXT_CHARS) return { ok: false, error: 'invalid_text_length' };
+    return {
+      ok: true,
+      cascadeId,
+      idempotencyKey: rawKey,
+      payloadHash: sha256Hex(JSON.stringify(['convo.queue.sendNow', cascadeId, messageId, text])),
+      rpcParams: {
+        cascadeId,
+        messageId,
+        ...(text ? { text } : {}),
+        turboWriteConfirmed: Boolean(params.turboWriteConfirmed),
+      },
+      auditMeta: { cascadeId, messageId },
+    };
+  }
+
+  if (method === 'convo.queue.mergeSend') {
+    const rawIds = Array.isArray(params.messageIds) ? params.messageIds : [];
+    const messageIds = rawIds.map((x) => (typeof x === 'string' ? x.trim() : '')).filter((id) => id && id.length <= 160);
+    if (messageIds.length === 0 || messageIds.length > 50 || messageIds.length !== rawIds.length) {
+      return { ok: false, error: 'invalid_message_ids' };
+    }
+    const textOverrides = {};
+    if (params.textOverrides && typeof params.textOverrides === 'object' && !Array.isArray(params.textOverrides)) {
+      for (const [k, v] of Object.entries(params.textOverrides)) {
+        const cleanK = String(k || '').trim();
+        if (!cleanK || cleanK.length > 160 || typeof v !== 'string' || v.length > MAX_WRITE_TEXT_CHARS) {
+          return { ok: false, error: 'invalid_text_length' };
+        }
+        textOverrides[cleanK] = v;
+      }
+    }
+    return {
+      ok: true,
+      cascadeId,
+      idempotencyKey: rawKey,
+      payloadHash: sha256Hex(JSON.stringify(['convo.queue.mergeSend', cascadeId, messageIds, textOverrides])),
+      rpcParams: {
+        cascadeId,
+        messageIds,
+        ...(Object.keys(textOverrides).length ? { textOverrides } : {}),
+        turboWriteConfirmed: Boolean(params.turboWriteConfirmed),
+      },
+      auditMeta: { cascadeId, count: messageIds.length },
     };
   }
 
@@ -353,6 +527,7 @@ export function validateAndBuildWriteSpec(method, params) {
     const patch = {};
     if (typeof rawPatch.pinned === 'boolean') patch.pinned = rawPatch.pinned;
     if (typeof rawPatch.archived === 'boolean') patch.archived = rawPatch.archived;
+    if (typeof rawPatch.unread === 'boolean') patch.unread = rawPatch.unread;
     if (typeof rawPatch.title === 'string') {
       const clean = rawPatch.title.replace(/[\r\n]+/g, ' ').trim().slice(0, 160);
       if (!clean) return { ok: false, error: 'invalid_title' };

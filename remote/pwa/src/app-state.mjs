@@ -2,10 +2,15 @@
  * AGY Studio Remote PWA — App State Factory & Unpair Reset
  * Strict invariant: NEVER use unsafe HTML injection APIs; build DOM with createElement + textContent only.
  */
+import { createInitialCodexState, loadStoredEngine } from './codex-controller.mjs';
 import { defaultDeviceName } from './crypto-store.mjs';
+import { agyInboxFilter, codexInboxFilter } from './inbox-filters.mjs';
+import { loadPinnedProjects } from './project-pins.mjs';
 import {
   STORAGE_KEYS,
   defaultOverviewCollapsed,
+  loadAgyBusySendByCid,
+  loadAgyBusySendMode,
   loadComposerFooterVis,
   readInitialAppearancePrefs,
   readStoredJsonSet,
@@ -18,8 +23,10 @@ import {
   readActiveCustomThemeId,
   readCustomThemes,
   readInitialAppearanceTuning,
+  readInitialBrightnessPrefs,
   readInitialWallpaperPrefs,
   readLiquidGlassLevel,
+  readMaxAttachments,
 } from './wallpaper.mjs';
 import { createIdempotencyKey } from './ws-client.mjs';
 
@@ -86,6 +93,7 @@ export function createInitialAppState() {
     cardRadiusPx: initialCardRadiusPx,
     surfaceAlpha: initialSurfaceAlpha,
     projectGapPx: initialProjectGapPx,
+    ...readInitialBrightnessPrefs(),
     customThemes: initialCustomThemes,
     activeCustomThemeId: initialActiveCustomThemeId,
     sidebarCollapsed: readStoredPref(STORAGE_KEYS.sidebarCollapsed, 'false') === 'true',
@@ -95,9 +103,17 @@ export function createInitialAppState() {
         : defaultOverviewCollapsed(),
     sidebarGroupBy: storedGroupBy === 'project' || storedGroupBy === 'recent' ? storedGroupBy : 'auto',
     composerFooterVis: loadComposerFooterVis(),
+    maxAttachments: readMaxAttachments(),
     pinnedCollapsed: false,
+    pinnedProjectIds: loadPinnedProjects('agy'),
     collapsedProjects: readStoredJsonSet(STORAGE_KEYS.collapsedProjects),
     expandedProjectGroups: new Set(),
+    tapSidebarCap: null,
+    sidebarCap: null,
+    lastDesktopCollapsed: new Map(),
+    lastDesktopExpanded: new Map(),
+    pendingDesktopCollapsed: new Map(),
+    pendingDesktopExpanded: new Map(),
     loadingOlderCid: '',
     draftText: '',
     draftMedia: [],
@@ -106,12 +122,15 @@ export function createInitialAppState() {
     turboWriteConfirmed: false,
     turboConfirmedCids: new Set(),
     newChatTurboDefault: false,
+    agyBusySendMode: loadAgyBusySendMode(),
+    agyBusySendByCid: loadAgyBusySendByCid(),
+    queuedMessagesByCid: new Map(),
     pendingApproveKeys: new Map(),
     pendingResumeKeys: new Map(),
     cancelConfirmArmedCid: '',
     studioOverview: null,
     inboxOpen: false,
-    inboxFilter: 'all',
+    inboxFilter: agyInboxFilter.load(),
     inboxData: null,
     inboxLoading: false,
     inboxError: '',
@@ -144,14 +163,21 @@ export function createInitialAppState() {
     newChatPrompt: '',
     newChatTurboConfirmed: false,
     newChatError: '',
+    // Don't paint the cached Codex workspace until this gateway confirms CDP.
+    activeEngine: 'agy',
+    restoreCodex: loadStoredEngine() === 'codex',
+    codex: createInitialCodexState(),
   };
 }
 
-export function resetAppStateForUnpair(state, { alertManager, resetCancelConfirm, setActionNotice }) {
+export function resetAppStateForUnpair(state, { alertManager, resetCancelConfirm, setActionNotice, onResetCodex = null }) {
   state.identity = null;
+  state.activeEngine = 'agy';
+  state.restoreCodex = false;
   state.conversations = [];
   state.snapshots.clear();
   state.streams.clear();
+  state.queuedMessagesByCid?.clear?.();
   state.selectedId = null;
   state.mobileView = 'list';
   state.mobileTab = 'chats';
@@ -170,8 +196,15 @@ export function resetAppStateForUnpair(state, { alertManager, resetCancelConfirm
   state.approvingByCid.clear();
   state.approvingHash = '';
   state.studioOverview = null;
+  state.tapSidebarCap = null;
+  state.sidebarCap = null;
+  state.lastDesktopCollapsed.clear();
+  state.lastDesktopExpanded.clear();
+  state.pendingDesktopCollapsed.clear();
+  state.pendingDesktopExpanded.clear();
   state.inboxOpen = false;
-  state.inboxFilter = 'all';
+  state.inboxFilter = agyInboxFilter.save('all');
+  codexInboxFilter.save('all');
   state.inboxData = null;
   state.inboxLoading = false;
   state.inboxError = '';
@@ -192,4 +225,5 @@ export function resetAppStateForUnpair(state, { alertManager, resetCancelConfirm
   state.streamStartedAt = 0;
   setActionNotice('');
   resetCancelConfirm();
+  onResetCodex?.();
 }

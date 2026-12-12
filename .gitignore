@@ -12,6 +12,7 @@ dist/
 remote/pwa/dist/
 # Native Android build artifacts & local signing keys
 remote/android/.gradle/
+remote/android/.kotlin/
 remote/android/local.properties
 remote/android/build/
 remote/android/app/build/

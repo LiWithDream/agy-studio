@@ -25,6 +25,7 @@ export const GATE_DEFAULT_PREFS = Object.freeze({
   opusGateMinQuotaWeeklyPct: 15,
   opusGateMaxAutoPerSession: 2,
   opusGateCheckpoints: Object.freeze({ plan: true, risk: true, debug: true, stop: true }),
+  fleetDelegationEnabled: true,
 });
 const DEFAULT_PREFS = GATE_DEFAULT_PREFS;
 
@@ -116,6 +117,10 @@ export function loadPrefs(prefsPath) {
       debug: typeof cpRaw.debug === 'boolean' ? cpRaw.debug : true,
       stop: typeof cpRaw.stop === 'boolean' ? cpRaw.stop : true,
     },
+    fleetDelegationEnabled:
+      typeof raw.fleetDelegationEnabled === 'boolean'
+        ? raw.fleetDelegationEnabled
+        : DEFAULT_PREFS.fleetDelegationEnabled !== false,
   };
 }
 

@@ -50,7 +50,7 @@ export function renderAutonomyProfileSection(p, { state, L, doc } = {}) {
     Number(p.autoCompactHighWaterTokens) > 0
       ? ` · ≤${Math.round(Number(p.autoCompactHighWaterTokens) / 1000)}k`
       : '';
-  const advSummary = `${L('审查', 'Review')}: ${modeLbl(p.opusGateMode)} · ${L('压缩', 'Compact')}: ${modeLbl(p.autoCompactMode)} · ${L('锁与换窗', 'Locks')}: ${p.anchorsMode === 'off' ? L('关', 'Off') : L('开', 'On')}`;
+  const advSummary = `${L('审查', 'Review')}: ${modeLbl(p.opusGateMode)} · ${L('压缩', 'Compact')}: ${modeLbl(p.autoCompactMode)} · ${L('锁与换窗', 'Locks')}: ${p.anchorsMode === 'off' ? L('关', 'Off') : L('开', 'On')} · ${L('子代理', 'Fleet')}: ${p.fleetDelegationEnabled === false ? L('关', 'Off') : L('开', 'On')}`;
 
   const advBodyEl = advOpen
     ? h(
@@ -93,6 +93,15 @@ export function renderAutonomyProfileSection(p, { state, L, doc } = {}) {
           '追踪 G 压缩代数、提供 G≥3 一键无损换窗，并守护仓库内 .agents/locks.json 与动作死循环升级',
           'Tracks compaction G, 1-click milestone handoff at G>=3, .agents/locks.json guards & loop escalation',
           [OPT_OFF, OPT_SEMI_AUTO], p.anchorsMode || 'semi', 'studio', false, doc
+        ),
+        renderSwitchRow(
+          'fleetDelegationEnabled', 'studio',
+          L('自动派发子 Agent (Fleet)', 'Auto Subagent Delegation (Fleet)'),
+          L(
+            '默认开启；启用 maga-fleet 规则/角色与探索、排障自动派发提醒。关闭后立即停用派发提醒并卸载插件（重启后清空静态规则）',
+            'Enabled by default; manages maga-fleet rules/roles & runtime delegation nudges. Turning off stops nudges immediately and removes the plugin (restart clears static rules)'
+          ),
+          p.fleetDelegationEnabled !== false, doc
         ),
         renderSegRowL(
           L, 'fleetVerifyMode', '工作树验收与合入提醒 (Verify & Land)', 'Worktree Verify & Land Signal',

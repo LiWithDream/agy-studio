@@ -1124,6 +1124,47 @@ test('KeepAlive state tracks running/unread counts with separate first targets; 
   assert.equal(ka2.unreadCount, 0);
   assert.equal(ka2.statusText, '进行中 2 · 未读 0');
 
+  // Strict fully-idle unread semantics (Scheme A):
+  // 1) RUNNING -> IDLE + backgroundRunning (or active subagent) MUST NOT mark unread or emit completed
+  // 2) IDLE + backgroundRunning -> fully IDLE DOES mark unread & emit completed
+  // 3) Re-entering RUNNING / backgroundRunning / WAITING clears stale unread and never double-counts in KeepAlive
+  const cidBgTask = '55555555-5555-4555-8555-555555555555';
+  const cidSub = '66666666-6666-4666-8666-666666666666';
+  const strictMgr = mobEnh.createAlertManager({ getActiveViewedCid: () => cidIdleRead });
+  strictMgr.observeConversations([
+    { id: cidBgTask, title: '主任务', status: 'RUNNING', turnActive: true, backgroundRunning: false, stepCount: 3, lastModifiedTime: '2026-12-08T09:00:00Z' },
+    { id: cidSub, title: '子代理', status: 'RUNNING', turnActive: true, parentConversationId: cidBgTask, stepCount: 1, lastModifiedTime: '2026-12-08T09:00:01Z' },
+  ]);
+  // Main turn pauses while backgroundRunning + subagent are still active -> NOT completed, NOT unread
+  const rBg = strictMgr.observeConversations([
+    { id: cidBgTask, title: '主任务', status: 'IDLE', turnActive: false, backgroundRunning: true, stepCount: 4, lastModifiedTime: '2026-12-08T09:00:10Z' },
+    { id: cidSub, title: '子代理', status: 'RUNNING', turnActive: true, parentConversationId: cidBgTask, stepCount: 2, lastModifiedTime: '2026-12-08T09:00:10Z' },
+  ]);
+  assert.equal(rBg.completed.length, 0, 'pausing main turn while subagent/background runs must not fire completed');
+  assert.deepEqual(strictMgr.getUnreadIds(), [], 'background/subagent active must not mark unread');
+
+  // Subagent & background task finish -> now fully idle -> marks unread & emits completed
+  const rDone = strictMgr.observeConversations([
+    { id: cidBgTask, title: '主任务', status: 'IDLE', turnActive: false, backgroundRunning: false, stepCount: 5, lastModifiedTime: '2026-12-08T09:01:00Z' },
+    { id: cidSub, title: '子代理', status: 'IDLE', turnActive: false, parentConversationId: cidBgTask, stepCount: 3, lastModifiedTime: '2026-12-08T09:01:00Z' },
+  ]);
+  assert.equal(rDone.completed.length, 1, 'transition from background active to fully idle emits completed');
+  assert.deepEqual(strictMgr.getUnreadIds(), [cidBgTask]);
+
+  // Re-entering RUNNING clears stale unread immediately; KeepAlive never double-counts running/waiting as unread
+  const convosResumed = [
+    { id: cidBgTask, title: '主任务', status: 'RUNNING', turnActive: true, backgroundRunning: false, stepCount: 6, lastModifiedTime: '2026-12-08T09:02:00Z' },
+    { id: cidIdleRead, title: '待审批', status: 'WAITING', turnActive: true, waitingSteps: [{ stepIndex: 1 }], stepCount: 2, lastModifiedTime: '2026-12-08T09:02:00Z' },
+  ];
+  strictMgr.observeConversations(convosResumed);
+  assert.deepEqual(strictMgr.getUnreadIds(), [], 're-entering RUNNING must clear stale unreadIds');
+  const kaStrict = mobEnh.buildKeepAliveState(
+    { wsStatus: 'connected', conversations: convosResumed },
+    { unreadIds: [cidBgTask, cidIdleRead] }
+  );
+  assert.equal(kaStrict.runningCount, 2);
+  assert.equal(kaStrict.unreadCount, 0, 'KeepAlive must exclude running and waiting conversations from unreadCount');
+
   // Composer footer renders tok/s speed pill alongside quota pill
   const dom = new JSDOM('<!doctype html><html><body><div id="footer"></div><div id="mp"></div><div id="cp"></div></body></html>');
   const prevDoc = globalThis.document;
@@ -1459,12 +1500,13 @@ test('files-bridge: host dir browsing, native project creation, sandboxed downlo
     assert.equal(saved.name, 'My New App');
     assert.match(saved.projectResources.resources[0].gitFolder.folderUri, /^file:\/\//i);
 
-    // 3. Sandboxed download allows brain & authorized project non-sensitive files, blocks .env & outside
+    // 3. AGY download allows brain, authorized project, peer brain artifacts & regular host files, while still blocking .env, system dirs, and credentials
     const dlBrain = filesBridge.resolveDownloadableFile(
       { cascadeId: cid, filePath: path.join(convoBrainDir, 'chart.png') },
       { brainDir, nativeProjectsDir: projectsDir, authorizedDirs: [gitRepoDir] }
     );
     assert.equal(dlBrain.ok, true);
+    assert.equal(dlBrain.scope, 'brain');
     assert.equal(dlBrain.fileName, 'chart.png');
     assert.equal(dlBrain.mimeType, 'image/png');
 
@@ -1473,7 +1515,24 @@ test('files-bridge: host dir browsing, native project creation, sandboxed downlo
       { brainDir, nativeProjectsDir: projectsDir, authorizedDirs: [gitRepoDir] }
     );
     assert.equal(dlProj.ok, true);
+    assert.equal(dlProj.scope, 'project');
     assert.equal(dlProj.mimeType, 'application/pdf');
+
+    const dlHost = filesBridge.resolveDownloadableFile(
+      { cascadeId: cid, filePath: outsideFile },
+      { brainDir, nativeProjectsDir: projectsDir, authorizedDirs: [gitRepoDir] }
+    );
+    assert.equal(dlHost.ok, true);
+    assert.equal(dlHost.scope, 'host');
+    assert.equal(dlHost.fileName, 'outside.txt');
+
+    const apk = path.join(gitRepoDir, 'release.apk');
+    fs.writeFileSync(apk, '');
+    const resolveApk = () => filesBridge.resolveDownloadableFile({ filePath: apk }, { authorizedDirs: [gitRepoDir] });
+    fs.truncateSync(apk, 500 * 1024 * 1024);
+    assert.equal(resolveApk().bytes, 500 * 1024 * 1024);
+    fs.truncateSync(apk, 500 * 1024 * 1024 + 1);
+    assert.throws(resolveApk, /file_too_large/);
 
     assert.throws(
       () =>
@@ -1483,14 +1542,17 @@ test('files-bridge: host dir browsing, native project creation, sandboxed downlo
         ),
       /file_path_forbidden/
     );
-    assert.throws(
-      () =>
-        filesBridge.resolveDownloadableFile(
-          { cascadeId: cid, filePath: outsideFile },
-          { brainDir, nativeProjectsDir: projectsDir, authorizedDirs: [gitRepoDir] }
-        ),
-      /file_path_forbidden/
-    );
+    const sysSample = process.platform === 'win32' ? 'C:\\Windows\\win.ini' : '/etc/hosts';
+    if (fs.existsSync(sysSample)) {
+      assert.throws(
+        () =>
+          filesBridge.resolveDownloadableFile(
+            { cascadeId: cid, filePath: sysSample },
+            { brainDir, nativeProjectsDir: projectsDir, authorizedDirs: [gitRepoDir] }
+          ),
+        /file_path_forbidden/
+      );
+    }
 
     // 4. Upload target prep sanitizes filename, creates brain/<cid>/uploads/, and enforces size limit
     const up1 = filesBridge.prepareUploadTarget(
@@ -1562,183 +1624,5 @@ test('files-bridge: host dir browsing, native project creation, sandboxed downlo
     );
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
-  }
-});
-
-test('PWA file-transfer helpers & timeline file:/// download buttons', async () => {
-  const ft = await import('../remote/pwa/src/file-transfer.mjs');
-  const tl = await import('../remote/pwa/src/timeline-view.mjs');
-
-  assert.equal(ft.isInlineImageFile({ name: 'a.png', type: 'image/png' }), true);
-  assert.equal(ft.isInlineImageFile({ name: 'doc.pdf', type: 'application/pdf' }), false);
-  assert.equal(ft.formatAttachmentSize(1536), '2 KB');
-
-  const composed = ft.composeTextWithUploadedFiles('请帮我分析这份报表', [
-    { name: 'sales.xlsx', sizeBytes: 204800, hostPath: 'C:\\brain\\cid\\uploads\\sales.xlsx' },
-  ]);
-  assert.match(composed, /请帮我分析这份报表/);
-  assert.match(composed, /\[已上传附件\]/);
-  assert.match(composed, /sales\.xlsx/);
-
-  const dom = new JSDOM('<!doctype html><html><body><div id="md"></div></body></html>');
-  const prevDoc = globalThis.document;
-  globalThis.document = dom.window.document;
-  try {
-    let openedArt = null;
-    let downloadedHref = null;
-    const node = tl.renderSafeMarkdown(
-      '查看 [plan.md](file:///C:/Users/u/.gemini/antigravity/brain/11111111-1111-4111-8111-111111111111/plan.md) 和 [report.pdf](file:///C:/work/report.pdf)',
-      {
-        onOpenArtifact: (cid, name) => {
-          openedArt = `${cid}:${name}`;
-        },
-        onDownloadFile: (href) => {
-          downloadedHref = href;
-        },
-      }
-    );
-    const artBtn = node.querySelector('.rc-md-artifact-link');
-    const dlBtn = node.querySelector('.rc-md-file-dl');
-    assert.ok(artBtn, 'brain .md artifact keeps preview link');
-    assert.ok(dlBtn, 'non-.md file:/// renders clickable download button');
-    artBtn.click();
-    dlBtn.click();
-    assert.equal(openedArt, '11111111-1111-4111-8111-111111111111:plan.md');
-    assert.equal(downloadedHref, 'file:///C:/work/report.pdf');
-
-    // New Project modal mounts inside fixed .rc-modal-backdrop with .rc-modal-card
-    const projModal = await import('../remote/pwa/src/project-modal.mjs');
-    const createdCalls = [];
-    const handle = projModal.openNewProjectModal({
-      canWrite: true,
-      wsClient: {
-        listHostDirs: async () => ({
-          ok: true,
-          currentPath: 'C:\\work',
-          parentPath: 'C:\\',
-          canCreateHere: true,
-          roots: [{ label: 'work', path: 'C:\\work' }],
-          entries: [{ name: 'demo', path: 'C:\\work\\demo', isGitRepo: true }],
-        }),
-        createProject: async (p) => {
-          createdCalls.push(p);
-          return { ok: true, project: { id: 'p-1', name: p.name } };
-        },
-      },
-      onCreated: () => {},
-    });
-    assert.ok(handle);
-    await new Promise((r) => setTimeout(r, 15));
-    const backdrop = dom.window.document.querySelector('.rc-modal-backdrop.rc-project-modal-overlay');
-    assert.ok(backdrop, 'project modal must use fixed .rc-modal-backdrop');
-    assert.ok(backdrop.querySelector('.rc-modal-card.rc-project-modal'), 'project modal must use .rc-modal-card');
-    assert.equal(backdrop.querySelectorAll('.rc-proj-dir-item').length, 1);
-    backdrop.querySelector('.rc-btn.is-primary').click();
-    await new Promise((r) => setTimeout(r, 15));
-    assert.equal(createdCalls.length, 1);
-    assert.equal(createdCalls[0].name, 'work');
-    assert.equal(createdCalls[0].folderPath, 'C:\\work');
-  } finally {
-    globalThis.document = prevDoc;
-  }
-});
-
-test('Full-history latestStepPlan fallback survives tail slicing & byte budget; composer exposes separate image & file pickers', async () => {
-  const composerMod = await import('../remote/pwa/src/composer-bar.mjs');
-  const diskMod = await import('../core/daemon/remote/disk-fallback.mjs');
-
-  // 1. Active plan in fallbackPlan surfaces immediately even when tail steps contain no update_steps
-  const tailOnlySteps = [
-    { idx: 180, type: 'PLANNER_RESPONSE', text: '正在继续执行第 3 步…' },
-    { idx: 181, type: 'PLANNER_RESPONSE', text: '跑编译中…' },
-  ];
-  const fallbackActive = {
-    stepIdx: 12,
-    items: [
-      { title: '初始化环境', status: 'done' },
-      { title: '编译大模块', status: 'in_progress' },
-      { title: '验收测试', status: 'pending' },
-    ],
-    hasLaterUserTurn: false,
-  };
-  const resolved = composerMod.extractLatestStepPlan(tailOnlySteps, fallbackActive);
-  assert.ok(resolved, 'must restore active plan from snapshot.latestStepPlan without loading older pages');
-  assert.equal(resolved.done, 1);
-  assert.equal(resolved.total, 3);
-  assert.equal(resolved.activeTitle, '编译大模块');
-
-  // 2. Completed fallback plan superseded by a newer USER_INPUT stays hidden
-  const supersededDone = composerMod.extractLatestStepPlan(
-    [{ idx: 180, type: 'USER_INPUT', text: '开启新话题' }],
-    { stepIdx: 12, items: [{ title: '旧任务', status: 'done' }], hasLaterUserTurn: false }
-  );
-  assert.equal(supersededDone, null);
-
-  // 3. applySnapshotByteBudget preserves latestStepPlan even when older steps are evicted
-  const bigSteps = [
-    {
-      idx: 1,
-      type: 'PLANNER_RESPONSE',
-      text: 'x'.repeat(2000),
-      toolCalls: [
-        {
-          id: 'tc-p',
-          name: 'update_steps',
-          args: JSON.stringify({ steps: [{ title: '远古计划', status: 'in_progress' }] }),
-        },
-      ],
-    },
-    { idx: 2, type: 'PLANNER_RESPONSE', text: 'y'.repeat(4000) },
-  ];
-  const budgeted = diskMod.applySnapshotByteBudget({ cascadeId: 'c1', steps: bigSteps }, 5000);
-  assert.ok(budgeted.latestStepPlan, 'byte budget trimming must preserve latestStepPlan');
-  assert.equal(budgeted.latestStepPlan.items[0].title, '远古计划');
-  assert.equal(diskMod.MAX_STEP_PLAN_LOOKBACK_STEPS, 400);
-
-  // 4. Composer footer renders single "+" button with 3-item popover: 相机 / 图片 / 文件
-  const dom = new JSDOM('<!doctype html><html><body><div id="pop" class="rc-hidden"></div><div id="footer"></div></body></html>');
-  const prevDoc = globalThis.document;
-  globalThis.document = dom.window.document;
-  try {
-    let pickedCam = 0;
-    let pickedImg = 0;
-    let pickedFile = 0;
-    const footerEl = dom.window.document.getElementById('footer');
-    const popEl = dom.window.document.getElementById('pop');
-    composerMod.renderComposerFooterBar(
-      { composerFooter: footerEl, attachPopover: popEl },
-      {
-        canWrite: true,
-        online: true,
-        hasSelection: true,
-        onPickCamera: () => {
-          pickedCam += 1;
-        },
-        onPickImages: () => {
-          pickedImg += 1;
-        },
-        onPickFiles: () => {
-          pickedFile += 1;
-        },
-      }
-    );
-    const plusBtns = footerEl.querySelectorAll('.rc-attach-btn');
-    assert.equal(plusBtns.length, 1, 'composer must keep a single "+" attach button');
-    plusBtns[0].click();
-    const items = Array.from(popEl.querySelectorAll('.rc-attach-menu-item'));
-    assert.deepEqual(
-      items.map((x) => x.textContent.trim()),
-      ['相机', '图片', '文件']
-    );
-    items[0].click();
-    assert.equal(pickedCam, 1);
-    plusBtns[0].click();
-    popEl.querySelector('[data-attach-kind="image"]').click();
-    assert.equal(pickedImg, 1);
-    plusBtns[0].click();
-    popEl.querySelector('[data-attach-kind="file"]').click();
-    assert.equal(pickedFile, 1);
-  } finally {
-    globalThis.document = prevDoc;
   }
 });

@@ -69,9 +69,9 @@ const ICON_SHAPES = {
     ['polyline', { points: '13.4 2.4 13.4 5.6 10.2 5.6' }],
   ],
   more: [
-    ['circle', { cx: '3.5', cy: '8', r: '1.15', fill: 'currentColor', stroke: 'none' }],
-    ['circle', { cx: '8', cy: '8', r: '1.15', fill: 'currentColor', stroke: 'none' }],
-    ['circle', { cx: '12.5', cy: '8', r: '1.15', fill: 'currentColor', stroke: 'none' }],
+    ['circle', { cx: '3.2', cy: '8', r: '1.3', fill: 'currentColor', stroke: 'none' }],
+    ['circle', { cx: '8', cy: '8', r: '1.3', fill: 'currentColor', stroke: 'none' }],
+    ['circle', { cx: '12.8', cy: '8', r: '1.3', fill: 'currentColor', stroke: 'none' }],
   ],
   doc: [
     ['path', { d: 'M4.25 2.25h5l3 3v8.5a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-10.5a1 1 0 0 1 1-1z' }],
@@ -95,6 +95,10 @@ const ICON_SHAPES = {
   ],
   pin: [
     ['path', { d: 'M9.8 2.4l3.8 3.8-1.3 1.3-1-.3-2.5 2.5.4 1.8-1.1 1.1-2.5-2.5-2.8 2.8-.7-.7 2.8-2.8-2.5-2.5 1.1-1.1 1.8.4 2.5-2.5-.3-1 1.3-1.3z' }],
+  ],
+  compose: [
+    ['path', { d: 'M8 2.75H3.5A1.5 1.5 0 0 0 2 4.25v8.25A1.5 1.5 0 0 0 3.5 14h8.25a1.5 1.5 0 0 0 1.5-1.5V8' }],
+    ['path', { d: 'm6 10 2.4-.5 5.35-5.35a1.55 1.55 0 0 0-2.2-2.2L6.2 7.3 6 10Z' }],
   ],
   terminal: [
     ['polyline', { points: '3.25 4.75 6.75 8 3.25 11.25' }],
@@ -120,6 +124,20 @@ const ICON_SHAPES = {
   back: [
     ['polyline', { points: '10.25 3.25 5.25 8 10.25 12.75', 'stroke-width': '2.1' }],
   ],
+  swap: [
+    ['polyline', { points: '10.5 3 13.5 5.75 10.5 8.5' }],
+    ['line', { x1: '3', y1: '5.75', x2: '13.25', y2: '5.75' }],
+    ['polyline', { points: '5.5 7.5 2.5 10.25 5.5 13' }],
+    ['line', { x1: '13', y1: '10.25', x2: '2.75', y2: '10.25' }],
+  ],
+  clock: [
+    ['circle', { cx: '8', cy: '8', r: '5.75' }],
+    ['polyline', { points: '8 4.8 8 8.2 10.4 9.6' }],
+  ],
+  copy: [
+    ['rect', { x: '5.25', y: '5.25', width: '8.25', height: '8.25', rx: '1.6' }],
+    ['path', { d: 'M3.5 10.75H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6.25a1.5 1.5 0 0 1 1.5 1.5v.5' }],
+  ],
   orchPrism: [
     ['polygon', { points: '8,1.5 14,8 8,14.5 2,8', 'stroke-width': '1.4', fill: 'currentColor', 'fill-opacity': '0.16' }],
     ['circle', { cx: '8', cy: '8', r: '2.1', fill: 'currentColor', stroke: 'none' }],
@@ -143,6 +161,23 @@ const SETTINGS_ICONS_24 = {
   back: ['M15 18l-6-6 6-6'],
   next: ['M9 18l6-6-6-6'],
 };
+
+export function syncEngineBadgeEl(node, engine = 'agy', available = true) {
+  if (!node) return;
+  setHidden(node, !available);
+  const eng = engine === 'codex' ? 'codex' : 'agy';
+  const label = eng === 'codex' ? 'Codex' : 'AGY';
+  node.setAttribute('data-engine', eng);
+  const textEl = node.querySelector?.('.rc-engine-badge-text');
+  if (textEl) {
+    textEl.textContent = label;
+    const tip = eng === 'codex' ? '当前 Codex，点击切换至 AGY Studio' : '当前 AGY，点击切换至 Codex';
+    node.setAttribute('title', tip);
+    node.setAttribute('aria-label', tip);
+  } else {
+    node.textContent = label;
+  }
+}
 
 export function createSvgIcon(kind, { size = 15, className = 'rc-svg-icon', variant = '' } = {}) {
   const isSettings = variant === 'settings';
@@ -207,19 +242,26 @@ export function formatResetCountdown(sec, nowMs = Date.now()) {
   return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
 }
 
-export function copyTextWithFeedback(btn, text, { idleText = '复制', doneText = '已复制' } = {}) {
+const copyFlashTimers = new WeakMap();
+
+export function copyTextWithFeedback(btn, text, { idleText = '复制', doneText = '已复制', textTarget = null } = {}) {
   const val = String(text ?? '');
-  if (!val || typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return;
-  navigator.clipboard
-    .writeText(val)
-    .then(() => {
-      if (!btn) return;
-      btn.textContent = doneText;
+  if (!val) return;
+  copyPlainText(val)
+    .then((ok) => {
+      if (!ok || !btn) return;
+      const prev = copyFlashTimers.get(btn);
+      if (prev) clearTimeout(prev);
+      const labelNode = textTarget || btn;
+      labelNode.textContent = doneText;
       btn.setAttribute('data-copied', 'true');
-      setTimeout(() => {
-        btn.textContent = idleText;
+      const timer = setTimeout(() => {
+        copyFlashTimers.delete(btn);
+        labelNode.textContent = idleText;
         btn.removeAttribute('data-copied');
       }, 1400);
+      timer?.unref?.();
+      copyFlashTimers.set(btn, timer);
     })
     .catch(() => {});
 }
@@ -281,12 +323,12 @@ export function el(spec, propsOrChild, ...children) {
   return appendNodes(node, propsOrChild, ...children);
 }
 
-export function btn(className, content, onClick, attrs) {
+export function btn(className, content, onClick, attrs, ...kids) {
   const hasFn = typeof onClick === 'function';
   const extra = hasFn ? attrs : onClick && typeof onClick === 'object' ? onClick : attrs;
   const props = { type: 'button', ...(className ? { className } : {}), ...(extra || {}) };
   if (hasFn) props.onClick = onClick;
-  return el('button', props, content);
+  return el('button', props, content, ...kids);
 }
 
 export function readFileAsDataUrl(
@@ -330,78 +372,151 @@ export function appendNodes(parent, ...items) {
   return parent;
 }
 
+export function toRunningSubagent(c, fallbackTitle = '') {
+  return {
+    id: c.id,
+    title: c.title || c.summary || fallbackTitle || c.id,
+    status: c.status,
+    stepCount: Number(c.stepCount || 0),
+  };
+}
+
 export function mergeSummariesDelta(prevList, data) {
-  if (Array.isArray(data?.conversations)) {
-    return data.conversations;
-  }
-  const next = new Map((Array.isArray(prevList) ? prevList : []).map((c) => [c.id, c]));
+  if (Array.isArray(data?.conversations)) return data.conversations;
+  const next = new Map((Array.isArray(prevList) ? prevList : []).filter((c) => c?.id).map((c) => [c.id, { ...c }]));
+  const prevBgById = new Map();
+  for (const [cid, c] of next) prevBgById.set(cid, Boolean(c.backgroundRunning));
+  const explicitWaitIds = new Set();
+  const explicitRunIds = new Set();
+
   if (Array.isArray(data?.changed)) {
     for (const item of data.changed) {
-      if (item && item.id) {
-        const prevItem = next.get(item.id) || {};
-        const merged = { ...prevItem, ...item };
-        if ('waitingSteps' in item && !('waitingSubagents' in item)) {
-          merged.waitingSubagents = Array.isArray(prevItem.waitingSubagents) ? prevItem.waitingSubagents : [];
-        }
-        next.set(item.id, merged);
+      if (!item?.id) continue;
+      if ('waitingSubagents' in item) explicitWaitIds.add(item.id);
+      if ('runningSubagents' in item) explicitRunIds.add(item.id);
+      const prevItem = next.get(item.id) || {};
+      const merged = { ...prevItem, ...item };
+      if ('waitingSteps' in item && !('waitingSubagents' in item)) {
+        merged.waitingSubagents = Array.isArray(prevItem.waitingSubagents) ? prevItem.waitingSubagents : [];
+      }
+      next.set(item.id, merged);
+    }
+  }
+  const removedIds = new Set(Array.isArray(data?.removed) ? data.removed : []);
+  for (const rmId of removedIds) next.delete(rmId);
+  if (data?.summaries && typeof data.summaries === 'object') {
+    for (const [cid, patch] of Object.entries(data.summaries)) {
+      if (patch === null) {
+        next.delete(cid);
+        removedIds.add(cid);
+      } else {
+        if ('waitingSubagents' in patch) explicitWaitIds.add(cid);
+        if ('runningSubagents' in patch) explicitRunIds.add(cid);
+        next.set(cid, { ...(next.get(cid) || { id: cid }), ...patch, id: cid });
       }
     }
   }
-  if (Array.isArray(data?.removed)) {
-    for (const rmId of data.removed) {
-      next.delete(rmId);
+
+  const toWaitSub = (c, fb = '') => ({
+    id: c.id,
+    title: c.title || c.summary || fb || c.id,
+    waitingSteps: c.waitingSteps,
+  });
+  const toIdMap = (arr) =>
+    new Map((Array.isArray(arr) ? arr : []).filter((s) => s?.id && !removedIds.has(s.id)).map((s) => [s.id, s]));
+  const reconcileRunList = (list, dropMissing = false) => {
+    const out = [];
+    const seen = new Set();
+    for (const s of list) {
+      if (!s?.id || removedIds.has(s.id) || seen.has(s.id)) continue;
+      const live = next.get(s.id);
+      if (live ? !isSubagentActive(live) : dropMissing) continue;
+      seen.add(s.id);
+      out.push(live ? toRunningSubagent(live, s.title) : s);
     }
-  }
-  if (data?.summaries && typeof data.summaries === 'object') {
-    for (const [cid, patch] of Object.entries(data.summaries)) {
-      if (patch === null) next.delete(cid);
-      else next.set(cid, { ...(next.get(cid) || { id: cid }), ...patch, id: cid });
-    }
-  }
+    return { out, seen };
+  };
+  const isBgStopped = (pid, conv) =>
+    !explicitRunIds.has(pid) &&
+    prevBgById.get(pid) === true &&
+    conv.backgroundRunning === false &&
+    !isRunningStatus(conv.status);
+
   if (data?.byParent && typeof data.byParent === 'object') {
-    const changedIds = new Set(Array.isArray(data.changed) ? data.changed.map((x) => x?.id).filter(Boolean) : []);
-    const removedIds = new Set(Array.isArray(data.removed) ? data.removed : []);
-    for (const [pid, conv] of next.entries()) {
+    for (const [pid, conv] of next) {
       if (!conv) continue;
-      const prevSubMap = new Map(
-        (Array.isArray(conv.waitingSubagents) ? conv.waitingSubagents : [])
-          .filter((s) => s && s.id && !removedIds.has(s.id))
-          .map((s) => [s.id, s])
-      );
+      const prevSubMap = toIdMap(conv.waitingSubagents);
+      const prevRunMap = toIdMap(conv.runningSubagents);
       const queue = Array.isArray(data.byParent[pid]) ? [...data.byParent[pid]] : [];
       if (queue.length === 0) {
-        if (!changedIds.has(pid) || !Array.isArray(conv.waitingSubagents)) {
-          conv.waitingSubagents = [];
-        }
+        if (!explicitWaitIds.has(pid) || !Array.isArray(conv.waitingSubagents)) conv.waitingSubagents = [];
+        conv.runningSubagents =
+          explicitRunIds.has(pid) && Array.isArray(conv.runningSubagents)
+            ? reconcileRunList(conv.runningSubagents).out
+            : [];
         continue;
       }
       const seen = new Set([pid]);
       const wSubs = [];
+      const rSubs = [];
+      const bgStopped = isBgStopped(pid, conv);
       while (queue.length > 0) {
         const childId = queue.shift();
         if (!childId || seen.has(childId)) continue;
         seen.add(childId);
         const child = next.get(childId);
         if (child) {
-          if (Array.isArray(child.waitingSteps) && child.waitingSteps.length > 0) {
-            wSubs.push({
-              id: child.id,
-              title: child.title || child.summary || child.id,
-              waitingSteps: child.waitingSteps,
-            });
+          if (!child.archived && Array.isArray(child.waitingSteps) && child.waitingSteps.length > 0) {
+            wSubs.push(toWaitSub(child));
           }
-        } else if (prevSubMap.has(childId)) {
+          if (isSubagentActive(child)) rSubs.push(toRunningSubagent(child));
+        } else {
           const prevSub = prevSubMap.get(childId);
-          if (Array.isArray(prevSub.waitingSteps) && prevSub.waitingSteps.length > 0) {
-            wSubs.push(prevSub);
-          }
+          if (prevSub && Array.isArray(prevSub.waitingSteps) && prevSub.waitingSteps.length > 0) wSubs.push(prevSub);
+          if (prevRunMap.has(childId) && !bgStopped) rSubs.push(prevRunMap.get(childId));
         }
         const grand = data.byParent[childId];
-        if (Array.isArray(grand)) {
-          for (const g of grand) queue.push(g);
-        }
+        if (Array.isArray(grand)) for (const g of grand) queue.push(g);
       }
       conv.waitingSubagents = wSubs;
+      conv.runningSubagents =
+        explicitRunIds.has(pid) && Array.isArray(conv.runningSubagents)
+          ? reconcileRunList(conv.runningSubagents).out
+          : rSubs;
+    }
+  } else {
+    const activeChildrenByParent = new Map();
+    for (const c of next.values()) {
+      if (c?.parentConversationId && isSubagentActive(c)) {
+        const arr = activeChildrenByParent.get(c.parentConversationId) || [];
+        arr.push(toRunningSubagent(c));
+        activeChildrenByParent.set(c.parentConversationId, arr);
+      }
+    }
+    for (const [pid, conv] of next) {
+      if (!conv) continue;
+      if (Array.isArray(conv.runningSubagents)) {
+        const { out, seen } = reconcileRunList(conv.runningSubagents, isBgStopped(pid, conv));
+        if (!explicitRunIds.has(pid)) {
+          for (const ch of activeChildrenByParent.get(pid) || []) {
+            if (!seen.has(ch.id)) out.push(ch);
+          }
+        }
+        conv.runningSubagents = out;
+      } else if (activeChildrenByParent.has(pid)) {
+        conv.runningSubagents = activeChildrenByParent.get(pid);
+      }
+      if (Array.isArray(conv.waitingSubagents) && conv.waitingSubagents.length > 0 && !explicitWaitIds.has(pid)) {
+        conv.waitingSubagents = conv.waitingSubagents.reduce((acc, s) => {
+          if (!s?.id || removedIds.has(s.id)) return acc;
+          const live = next.get(s.id);
+          if (!live) acc.push(s);
+          else if (!live.archived && Array.isArray(live.waitingSteps) && live.waitingSteps.length > 0) {
+            acc.push(toWaitSub(live, s.title));
+          }
+          return acc;
+        }, []);
+      }
     }
   }
   return Array.from(next.values());
@@ -412,6 +527,24 @@ export function clearNode(node) {
     node.removeChild(node.firstChild);
   }
 }
+
+export const div = (className, ...kids) => el('div', className ? { className } : {}, ...kids);
+export const span = (className, text, extra, ...kids) =>
+  el('span', { ...(className ? { className } : {}), ...(text != null ? { text } : {}), ...extra }, ...kids);
+export const checklistIcon = (st) =>
+  st === 'done' ? '✓' : st === 'in_progress' ? '●' : st === 'failed' ? '✕' : st === 'skipped' ? '–' : '○';
+export const pill = (text, tone, cls = '') =>
+  el('span', { className: cls ? `rc-pill ${cls}` : 'rc-pill', ...(tone ? { 'data-tone': tone } : {}), text });
+export const btnSm = (cls, text, onClick, extra, ...kids) =>
+  btn(cls ? `rc-btn is-sm ${cls}` : 'rc-btn is-sm', text, onClick, extra, ...kids);
+export const attrs = (node, obj) => {
+  if (node) for (const [k, v] of Object.entries(obj)) if (v != null) node.setAttribute(k, String(v));
+};
+export const kvRow = (label, valNode, cls = 'rc-ov-kv', labelCls = 'rc-ov-muted') =>
+  el('div', { className: cls }, el('span', { className: labelCls, text: label }), valNode);
+export const setHidden = (node, hidden) => {
+  node?.classList.toggle('rc-hidden', Boolean(hidden));
+};
 
 export function formatTime(ts) {
   if (!ts) return '';
@@ -468,9 +601,28 @@ export function isConversationTurnActive(convo, snap = null, streamEntry = null)
   return true;
 }
 
-export function hasBackgroundTasks(convo, snap = null) {
+export function isSubagentActive(c) {
+  return Boolean(
+    c &&
+      !c.archived &&
+      String(c.status || '').toUpperCase() !== 'KILLED' &&
+      (isRunningStatus(c.status) || Boolean(c.backgroundRunning))
+  );
+}
+
+export function filterActiveRunningSubagents(convo, conversations = null) {
+  const subs = Array.isArray(convo?.runningSubagents) ? convo.runningSubagents : [];
+  if (!subs.length) return [];
+  const liveMap =
+    Array.isArray(conversations) && conversations.length
+      ? new Map(conversations.filter((c) => c?.id).map((c) => [c.id, c]))
+      : null;
+  return subs.filter((s) => s?.id && (!liveMap?.has(s.id) || isSubagentActive(liveMap.get(s.id))));
+}
+
+export function hasBackgroundTasks(convo, snap = null, conversations = null) {
   if (snap?.backgroundRunning || convo?.backgroundRunning) return true;
-  return Array.isArray(convo?.runningSubagents) && convo.runningSubagents.length > 0;
+  return filterActiveRunningSubagents(convo, conversations).length > 0;
 }
 
 export function normalizeRunStatus(status) {
@@ -604,46 +756,21 @@ export function requiresTurboAck(preset) {
   return isTurboPreset(preset);
 }
 
-export function collectPendingApprovals(state) {
-  const out = [];
-  const seenKeys = new Set();
-  const byId = new Map(state.conversations.map((c) => [c.id, c]));
+const convoLabel = (c) => c.title || c.summary || c.id.slice(0, 8);
 
+export function collectPendingApprovals(state) {
+  const out = [], seenKeys = new Set(), byId = new Map(state.conversations.map((c) => [c.id, c]));
   const pushWaiting = (cascadeId, title, parentTitle, isSubagent, w) => {
     if (!w || typeof w !== 'object') return;
     const key = `${cascadeId}:${w.stepIndex ?? ''}:${w.waitingStepHash || w.toolName || ''}`;
-    if (seenKeys.has(key)) return;
-    seenKeys.add(key);
-    out.push({
-      cascadeId,
-      title,
-      parentTitle,
-      isSubagent,
-      ...w,
-    });
+    if (!seenKeys.has(key)) { seenKeys.add(key); out.push({ cascadeId, title, parentTitle, isSubagent, ...w }); }
   };
-
   for (const convo of state.conversations) {
-    const parentTitle = convo.parentConversationId ? byId.get(convo.parentConversationId)?.title || null : null;
-    const list = Array.isArray(convo.waitingSteps) ? convo.waitingSteps : [];
-    for (const w of list) {
-      pushWaiting(
-        convo.id,
-        convo.title || convo.summary || convo.id.slice(0, 8),
-        parentTitle,
-        Boolean(convo.parentConversationId),
-        w
-      );
-    }
-
-    const subList = Array.isArray(convo.waitingSubagents) ? convo.waitingSubagents : [];
-    for (const sub of subList) {
-      if (!sub || !sub.id) continue;
-      const subTitle = sub.title || sub.summary || sub.id.slice(0, 8);
-      const subWaiting = Array.isArray(sub.waitingSteps) ? sub.waitingSteps : [];
-      for (const w of subWaiting) {
-        pushWaiting(sub.id, subTitle, convo.title || convo.summary || convo.id.slice(0, 8), true, w);
-      }
+    const label = convoLabel(convo), parentTitle = convo.parentConversationId ? byId.get(convo.parentConversationId)?.title || null : null;
+    for (const w of Array.isArray(convo.waitingSteps) ? convo.waitingSteps : []) pushWaiting(convo.id, label, parentTitle, Boolean(convo.parentConversationId), w);
+    for (const sub of Array.isArray(convo.waitingSubagents) ? convo.waitingSubagents : []) {
+      if (!sub?.id) continue;
+      for (const w of Array.isArray(sub.waitingSteps) ? sub.waitingSteps : []) pushWaiting(sub.id, convoLabel(sub), label, true, w);
     }
   }
   return out;
@@ -651,17 +778,12 @@ export function collectPendingApprovals(state) {
 
 export function getEffectiveWaitingCount(state, convo) {
   let count = Array.isArray(convo.waitingSteps) ? convo.waitingSteps.length : 0;
-  const countedSubIds = new Set();
-  const subList = Array.isArray(convo.waitingSubagents) ? convo.waitingSubagents : [];
-  for (const sub of subList) {
-    if (!sub || !sub.id) continue;
-    countedSubIds.add(sub.id);
-    count += Array.isArray(sub.waitingSteps) ? sub.waitingSteps.length : 0;
+  const counted = new Set();
+  for (const sub of Array.isArray(convo.waitingSubagents) ? convo.waitingSubagents : []) {
+    if (sub?.id) { counted.add(sub.id); count += Array.isArray(sub.waitingSteps) ? sub.waitingSteps.length : 0; }
   }
   for (const c of state.conversations) {
-    if (c.parentConversationId === convo.id && !countedSubIds.has(c.id) && Array.isArray(c.waitingSteps)) {
-      count += c.waitingSteps.length;
-    }
+    if (c.parentConversationId === convo.id && !counted.has(c.id) && Array.isArray(c.waitingSteps)) count += c.waitingSteps.length;
   }
   return count;
 }
@@ -671,24 +793,27 @@ export function findConversationMeta(state, cascadeId) {
   const direct = state.conversations.find((c) => c.id === cascadeId);
   if (direct) return direct;
   for (const parent of state.conversations) {
-    const subList = Array.isArray(parent.waitingSubagents) ? parent.waitingSubagents : [];
-    const hit = subList.find((sub) => sub && sub.id === cascadeId);
-    if (hit) {
-      return {
-        id: hit.id,
-        title: hit.title || hit.summary || hit.id,
-        summary: hit.summary || '',
-        status: 'WAITING',
-        parentConversationId: parent.id,
-        waitingSteps: Array.isArray(hit.waitingSteps) ? hit.waitingSteps : [],
-      };
-    }
+    const hit = (Array.isArray(parent.waitingSubagents) ? parent.waitingSubagents : []).find((s) => s?.id === cascadeId);
+    if (hit) return { id: hit.id, title: hit.title || hit.summary || hit.id, summary: hit.summary || '', status: 'WAITING', parentConversationId: parent.id, waitingSteps: Array.isArray(hit.waitingSteps) ? hit.waitingSteps : [] };
   }
   return null;
 }
 
-export function filterConversations(state) {
+export function isConversationBusy(state, c) {
+  if (!c || !c.id) return false;
+  // A Codex terminal may outlive its reply indefinitely.
+  return Boolean(c.turnActive || isRunningStatus(c.status) || (state?.activeEngine !== 'codex' && hasBackgroundTasks(c, null, state?.conversations)));
+}
+
+export function isConversationUnread(state, c, unreadSet = null) {
+  if (!c?.id || !(unreadSet?.has?.(c.id) || c.unread)) return false;
+  return !isConversationBusy(state, c) && getEffectiveWaitingCount(state, c) === 0;
+}
+
+export function filterConversations(state, unreadIds = null) {
   const q = state.searchQuery.trim().toLowerCase();
+  const rawU = unreadIds ?? state?.unreadIds;
+  const uSet = state.filter === 'unread' ? (rawU instanceof Set ? rawU : new Set(Array.isArray(rawU) ? rawU : [])) : null;
   return state.conversations
     .filter((c) => {
       if (!state.includeSubagents && c.parentConversationId) return false;
@@ -697,8 +822,9 @@ export function filterConversations(state) {
         const cidPid = String(c.projectId || wtMeta?.projectId || '');
         if (cidPid !== state.selectedProjectId) return false;
       }
-      if (state.filter === 'running' && !isRunningStatus(c.status) && !hasBackgroundTasks(c)) return false;
+      if (state.filter === 'running' && !isRunningStatus(c.status) && !hasBackgroundTasks(c, null, state.conversations)) return false;
       if (state.filter === 'waiting' && getEffectiveWaitingCount(state, c) === 0) return false;
+      if (state.filter === 'unread' && !isConversationUnread(state, c, uSet)) return false;
       if (q) {
         const wtMeta = state.studioOverview?.worktreeByCid?.[c.id];
         const projects = Array.isArray(state.studioOverview?.projects) ? state.studioOverview.projects : [];
@@ -795,4 +921,40 @@ export function releaseFocusTrap(host, restoreFocus = true) {
   if (!restoreFocus || !trig?.isConnected) return;
   const br = entry.doc?.body?.getBoundingClientRect?.();
   if (isVisCtrl(trig, Boolean(br && (br.width > 0 || br.height > 0)))) focusSafe(trig);
+}
+
+export const DEFAULT_MAX_ATTACHMENTS = 6;
+export const MIN_MAX_ATTACHMENTS = 1;
+export const MAX_MAX_ATTACHMENTS = 12;
+
+export function normalizeMaxAttachments(val) {
+  if (val === undefined || val === null || val === '') return DEFAULT_MAX_ATTACHMENTS;
+  const n = Math.round(Number(val));
+  if (!Number.isFinite(n)) return DEFAULT_MAX_ATTACHMENTS;
+  return Math.min(MAX_MAX_ATTACHMENTS, Math.max(MIN_MAX_ATTACHMENTS, n));
+}
+
+export async function copyPlainText(text) {
+  const str = String(text || '');
+  if (!str) return false;
+  try {
+    if (typeof navigator !== 'undefined' && navigator?.clipboard?.writeText) {
+      await navigator.clipboard.writeText(str);
+      return true;
+    }
+  } catch {}
+  try {
+    if (typeof document !== 'undefined' && document.body && typeof document.execCommand === 'function') {
+      const ta = document.createElement('textarea');
+      ta.value = str;
+      ta.setAttribute('readonly', '');
+      Object.assign(ta.style, { position: 'fixed', left: '-9999px', top: '-9999px', opacity: '0' });
+      document.body.appendChild(ta);
+      try {
+        ta.select();
+        return Boolean(document.execCommand('copy'));
+      } finally { ta.remove(); }
+    }
+  } catch {}
+  return false;
 }

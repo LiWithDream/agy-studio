@@ -1367,7 +1367,7 @@ test('Phase 2 Composer Footer V2: models.list/select, convo.send image attachmen
     assert.equal(refs.composerFooter.textContent.includes('null'), false);
     assert.equal(refs.modelPopover.textContent.includes('null'), false);
     assert.equal(refs.composerFooter.textContent.includes('/compact'), false, '/compact must be tucked inside context popover to prevent mobile misclicks');
-    assert.match(refs.composerFooter.textContent, /\+\s*1\/4/);
+    assert.match(refs.composerFooter.textContent, /\+\s*1\/6/);
     assert.match(refs.composerFooter.textContent, /Gemini 4 Carbon/);
     assert.match(refs.composerFooter.textContent, /78%/);
     assert.match(refs.composerFooter.textContent, /88 tok\/s · TTFT 1\.2s/);
@@ -2043,7 +2043,8 @@ test('Remote Desktop Parity: synced studioPrefs, elemental model capsule/picker 
       { idx: 12, type: 'USER_INPUT', status: 'DONE', text: '无时间戳' },
       { compact: true }
     );
-    assert.equal(compactUserNoTime.querySelector('.rc-step-foot'), null, 'compact DONE bubble without timestamp should omit footer');
+    assert.equal(compactUserNoTime.querySelector('.rc-step-foot .rc-step-time'), null, 'compact DONE bubble without timestamp should omit timestamp');
+    assert.ok(compactUserNoTime.querySelector('.rc-step-foot .rc-step-copy'), 'compact user bubble with text renders copy button in footer');
 
     const chatCss = readAllPwaCss();
     assert.ok(chatCss.includes('--rc-chat-bg:') && chatCss.includes('--rc-assistant-bubble:') && chatCss.includes('--rc-user-bubble:'));
@@ -2732,6 +2733,7 @@ test('Android OTA Gateway Endpoints & Native Keep-Alive / Update Bridge', async 
 
     const nativeBridgeMod = await import(pathToFileURL(path.join(PWA_DIR, 'src', 'native-bridge.mjs')).href);
     const mobileEnhMod = await import(pathToFileURL(path.join(PWA_DIR, 'src', 'mobile-enhancements.mjs')).href);
+    const moreMenuMod = await import(pathToFileURL(path.join(PWA_DIR, 'src', 'more-menu.mjs')).href);
     const studioPanelMod = await import(pathToFileURL(path.join(PWA_DIR, 'src', 'studio-panel.mjs')).href);
 
     assert.equal(nativeBridgeMod.getNativeAppVersion(), '1.4.0');
@@ -2758,15 +2760,19 @@ test('Android OTA Gateway Endpoints & Native Keep-Alive / Update Bridge', async 
         wsStatus: 'connected',
         wsRttMs: 28,
         hostAttached: true,
-        conversations: [{ id: 'c1', waitingSteps: [{ stepIndex: 1 }, { stepIndex: 2 }] }],
+        conversations: [
+          { id: 'c1', status: 'IDLE' },
+          { id: 'c2', waitingSteps: [{ stepIndex: 1 }, { stepIndex: 2 }] },
+        ],
       },
+      alertManager: { getUnreadIds: () => ['c1', 'c2'] },
     });
     assert.equal(statusUpdates.length, 2);
     assert.match(statusUpdates[1], /进行中 0 · 未读 1/);
 
     const menuEl = dom.window.document.createElement('div');
     const notices = [];
-    const menuCtrl = mobileEnhMod.createMoreMenuController({
+    const menuCtrl = moreMenuMod.createMoreMenuController({
       state: {
         moreMenuOpen: true,
         wsStatus: 'connected',

@@ -1,4 +1,4 @@
-import { readdirSync } from 'node:fs';
+import { closeSync, openSync, readdirSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileStamp } from './sqlite_cache.mjs';
 
@@ -69,6 +69,23 @@ export function summarizeUsage(requests) {
   };
 }
 
+function readWalIndexStamp(shmPath) {
+  let fd = -1;
+  try {
+    fd = openSync(shmPath, 'r');
+    const buf = Buffer.allocUnsafe(48);
+    if (readSync(fd, buf, 0, 48, 0) < 48) return '';
+    // SQLite WAL-index header: iChange (8), mxFrame (16), aCksum (40, 44) update on every WAL commit
+    return `${buf.readUInt32LE(8)}:${buf.readUInt32LE(16)}:${buf.readUInt32LE(40)}:${buf.readUInt32LE(44)}`;
+  } catch {
+    return '';
+  } finally {
+    if (fd >= 0) {
+      try { closeSync(fd); } catch {}
+    }
+  }
+}
+
 function pairStamp(path) {
   const db = fileStamp(path);
   if (!db || db.size === 0n) return null;
@@ -76,8 +93,9 @@ function pairStamp(path) {
   // Opening a recently closed WAL DB plain read-only can leave an empty 0-byte -wal;
   // only a non-empty -wal holds frames that affect reads or the snapshot fingerprint.
   const activeWal = wal && wal.size > 0n ? wal : null;
+  const shmTag = activeWal ? readWalIndexStamp(path + '-shm') : '';
   return {
-    key: db.key + '|' + (activeWal?.key || 'no-wal'),
+    key: db.key + '|' + (activeWal ? `${activeWal.key}${shmTag ? `|shm:${shmTag}` : ''}` : 'no-wal'),
     hasWal: Boolean(activeWal),
     mtimeMs: Math.max(db.mtimeMs, activeWal?.mtimeMs || 0),
   };
@@ -150,7 +168,16 @@ export function createUsageHistory({
               });
               changed = true;
             } else {
-              // Changed mid-read: discard this round's rows, keep any prior cache, and report unread.
+              // Changed mid-read: SQLite WAL MVCC still yields a consistent snapshot at read start;
+              // keep the fresher rows with an empty key so the next scan still re-reads newer frames.
+              files.set(path, {
+                key: '',
+                cid: conversationId,
+                parentId,
+                rootId,
+                requests: requests.map(req => (req.source ? req : { ...req, source: path })),
+              });
+              changed = true;
               unread++;
             }
           } catch {

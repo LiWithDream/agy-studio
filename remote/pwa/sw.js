@@ -123,3 +123,40 @@ self.addEventListener('fetch', (event) => {
     })()
   );
 });
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification?.close?.();
+  const data = event.notification?.data && typeof event.notification.data === 'object' ? event.notification.data : {};
+  let cid = String(data.cid || data.cascadeId || '').trim();
+  let engine = String(data.engine || '').trim().toLowerCase();
+  const cidPref = /^(codex|agy):(.+)$/i.exec(cid);
+  if (cidPref) {
+    if (!engine) engine = cidPref[1].toLowerCase();
+    cid = cidPref[2].trim();
+  }
+  const tagMatch = /^(codex|agy)-(?:done|wait)-(.+)$/i.exec(String(event.notification?.tag || '').trim());
+  if (tagMatch) {
+    if (engine !== 'codex' && engine !== 'agy') engine = tagMatch[1].toLowerCase();
+    if (!cid) cid = tagMatch[2].trim();
+  }
+  if (engine !== 'codex' && engine !== 'agy') engine = '';
+
+  event.waitUntil(
+    (async () => {
+      const clients = (await self.clients?.matchAll?.({ type: 'window', includeUncontrolled: true })) || [];
+      const target = clients.find((c) => c && c.visibilityState === 'visible') || clients.find((c) => c && typeof c.focus === 'function') || clients[0] || null;
+      if (target) {
+        try {
+          if (typeof target.focus === 'function') await target.focus();
+        } catch {}
+        target.postMessage?.({ type: 'agy_focus_conversation', cid, engine });
+        return;
+      }
+      if (self.clients?.openWindow) {
+        const focusVal = cid ? (engine ? `${engine}:${cid}` : cid) : (engine ? `${engine}:` : '');
+        const url = focusVal ? `/?focus=${encodeURIComponent(focusVal)}` : '/';
+        await self.clients.openWindow(url);
+      }
+    })()
+  );
+});

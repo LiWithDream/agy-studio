@@ -199,7 +199,7 @@ test('resolveDownloadPath allows thread-referenced Temp/external images, linked 
   const tmpDir = fs.realpathSync.native(rawTmp);
   const codexHome = path.join(tmpDir, '.codex');
   const projRoot = path.join(tmpDir, 'proj');
-  const auditDir = path.join(tmpDir, 'shenmo-image-audit-dec08');
+  const auditDir = path.join(tmpDir, '外部报告 (x64)');
   const extUnicodeDir = path.join(tmpDir, '外部同步', '运维');
   const wtDir = path.join(codexHome, 'worktrees', 'wt-1', 'src');
   const unrefDir = path.join(tmpDir, 'unreferenced');

@@ -480,12 +480,12 @@ export function normalizeThreadItem(item = {}, turn = null, threadId = '') {
       if (c.type === 'text' && typeof c.text === 'string') texts.push(c.text);
       else if (c.type === 'localImage' && c.path) {
         const cleanPath = stripWinExtendedPrefix(c.path);
-        images.push({ type: 'localImage', kind: 'localImage', path: cleanPath, url: '', name: path.basename(cleanPath) || 'image' });
+        images.push({ type: 'localImage', kind: 'localImage', path: cleanPath, url: '', name: path.win32.basename(cleanPath) || 'image' });
       } else if (c.type === 'image') {
         const url = String(c.url || '').trim();
         const imgPath = c.path ? stripWinExtendedPrefix(c.path) : '';
         const name = String(c.name || '').trim()
-          || (imgPath ? path.basename(imgPath) : '')
+          || (imgPath ? path.win32.basename(imgPath) : '')
           || (url && !url.startsWith('data:') ? path.basename(url.split('?')[0]) : '')
           || String(c.fileId || '')
           || 'image';
@@ -584,7 +584,7 @@ export function normalizeThreadItem(item = {}, turn = null, threadId = '') {
   }
   if (type === 'imageView') {
     const viewPath = stripWinExtendedPrefix(item.path);
-    const images = viewPath ? [{ path: viewPath, url: '', name: path.basename(viewPath) || 'image', kind: 'imageView' }] : [];
+    const images = viewPath ? [{ path: viewPath, url: '', name: path.win32.basename(viewPath) || 'image', kind: 'imageView' }] : [];
     return { ...base, role: 'tool', path: viewPath, images };
   }
   if (type === 'imageGeneration') {
@@ -600,7 +600,7 @@ export function normalizeThreadItem(item = {}, turn = null, threadId = '') {
       images.push({
         path: savedPath,
         url: '',
-        name: path.basename(savedPath) || 'generated-image.png',
+        name: path.win32.basename(savedPath) || 'generated-image.png',
         kind: 'imageGeneration',
         ...(revisedPrompt ? { revisedPrompt } : {}),
       });
@@ -1216,8 +1216,8 @@ export function formatAsyncQuestionReply(entry, { answers, selectedOptions, free
 }
 
 const MAX_REF_TEXT_SCAN_CHARS = 65_536;
-const TEXT_PATH_CANDIDATE_RE = /file:\/\/\/[^\s"'<>`)\]]+|[A-Za-z]:[\\/][^\r\n"'<>`*?|]+|(?<![A-Za-z0-9_.:])\/(?:tmp|var|Users|home|opt|srv|mnt|data|Volumes)\/[^\s"'<>`)\]]+/gi;
-const DELIM_PATH_RE = /(?:\[[^\]]*\]\(([^)\r\n]+)\)|`([^`\r\n]+)`|"([^"\r\n]+)"|'([^'\r\n]+)')/g;
+const TEXT_PATH_CANDIDATE_RE = /file:\/\/\/(?:[^\s"'<>`()\]]|\([^\s"'<>`()\]]*\))+|[A-Za-z]:[\\/][^\r\n"'<>`*?|]+|(?<![A-Za-z0-9_.:])\/(?:tmp|var|Users|home|opt|srv|mnt|data|Volumes)\/[^\s"'<>`)\]]+/gi;
+const DELIM_PATH_RE = /(?:\[[^\]]*\]\(((?:[^()\r\n]|\([^()\r\n]*\))+)\)|`([^`\r\n]+)`|"([^"\r\n]+)"|'([^'\r\n]+)')/g;
 
 function normalizeRefPathCandidate(raw, baseCwd = '') {
   let s = String(raw || '').trim();

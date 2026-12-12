@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { isInternalCodexThread } from './codex-thread-visibility.mjs';
 import {
   BLOCKED_BROWSE_NAMES, CODEX_PINNED_SECTION_ID, SENSITIVE_GIT_FILE_RE, buildProjectPathIndex,
   extractCodexReferencedFilePaths, formatShortPath, isBlockedSystemDir, isPathInsideDir, isPinnedSection,
@@ -550,7 +551,7 @@ export function createCodexDiskFallback({
     const all = [];
     for (const row of rows) {
       if (!row?.id) continue;
-      if (Number(row.ephemeral) === 1 || row.thread_source === 'ambient_suggestions') continue;
+      if (isInternalCodexThread(row)) continue;
       if (Boolean(row.archived) !== wantArchived) continue;
       const tid = String(row.id);
       const receipt = receipts.get(tid);
@@ -626,6 +627,22 @@ export function createCodexDiskFallback({
       return hasWrite ? { type: 'workspaceWrite' } : { type: 'readOnly' };
     }
     return null;
+  }
+
+  function getThreadOrigin(threadId) {
+    let db;
+    try {
+      db = openReadOnlySqlite(getStateDbPath());
+      if (!db) return null;
+      const cols = getTableColumns(db, 'threads');
+      const fields = ['thread_source', 'source', 'ephemeral'].filter((col) => cols.has(col));
+      if (!fields.length) return null;
+      return db.prepare(`SELECT ${fields.join(', ')} FROM threads WHERE id = ? LIMIT 1`).get(threadId) ?? null;
+    } catch {
+      return null;
+    } finally {
+      try { db?.close(); } catch {}
+    }
   }
 
   function getThreadPolicyById(threadId) {
@@ -1450,6 +1467,7 @@ export function createCodexDiskFallback({
     readGlobalState,
     invalidateGlobalStateCache,
     getThreadHistoryCounts,
+    getThreadOrigin,
     getThreadPolicyById,
     queryHistoryTurnsPage,
     loadHistoryCounts,

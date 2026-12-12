@@ -12,6 +12,7 @@ import { getRemotePaths, readJsonSafe, writeJsonAtomic } from '../shared/fs-path
 import { createCodexCdpClient } from './codex-cdp-client.mjs';
 import { createCodexDiskFallback, createCodexPrefsStore } from './codex-disk-fallback.mjs';
 import { createCodexInbox } from './codex-inbox.mjs';
+import { createThreadVisibility } from './codex-thread-visibility.mjs';
 import { createBackgroundTasks } from './codex-background-tasks.mjs';
 import {
   CODEX_PINNED_SECTION_ID, buildAnsweredQaStepFromInbox, buildCollaborationModePayload, buildInboxRpcResponse,
@@ -74,8 +75,16 @@ export function createCodexAdapter({
 
   const diskFallback = injectedDiskFallback || createCodexDiskFallback({ codexHome: codexHome || cfg.codexHome || '', env, now });
   const prefsStore = createCodexPrefsStore(prefsFile, readJsonSafe, writeJsonAtomic);
+  const visibility = createThreadVisibility(diskFallback);
 
   const emitDelta = (kind, data) => {
+    // Both channels can independently trigger a completion alert, including on Android.
+    if (kind === 'codex_turn' && visibility.isInternal(data.threadId)) return;
+    if (kind === 'codex_summaries' && Array.isArray(data.changed)) {
+      const changed = data.changed.filter((row) => !visibility.isInternal(row.id));
+      if (!changed.length && !data.removed?.length) return;
+      if (changed.length !== data.changed.length) data = { ...data, changed };
+    }
     const payload = { kind, ts: now(), data };
     for (const fn of deltaListeners) { try { fn(payload); } catch {} }
   };
@@ -503,6 +512,7 @@ export function createCodexAdapter({
   }
 
   function toNormalizedThread(rawT, { hints = diskFallback.readGlobalState(projectsById), histCounts = null, pinnedSet = null, unreadOverride = undefined, minStepCount = 0, minTurnCount = 0, extra = {} } = {}) {
+    visibility.observe(rawT);
     const tid = String(rawT?.id || '');
     const cached = threadsById.get(tid) || null;
     const hasLocalPid = localProjectOverrides.has(tid);
@@ -861,7 +871,7 @@ export function createCodexAdapter({
       const activeSecId = pinnedSectionId || CODEX_PINNED_SECTION_ID;
       const pinReadStates = pinnedSecRes?.readStates && typeof pinnedSecRes.readStates === 'object' ? pinnedSecRes.readStates : null;
       for (const rawP of pinnedSecRes.data) {
-        if (!rawP?.id || rawP.ephemeral === true || rawP.threadSource === 'ambient_suggestions' || rawP.archived === true) continue;
+        if (!isListableThread(rawP) || rawP.archived === true) continue;
         const hasSec = Object.prototype.hasOwnProperty.call(rawP, 'section');
         if (hasSec && !isPinnedSection(rawP.section, activeSecId)) continue;
         pinnedSet.add(rawP.id);
@@ -1357,6 +1367,7 @@ export function createCodexAdapter({
     autoStartQueueDelayMs, requireDesktop, buildUserInput, clearActiveTurn, completedTurnIds, startTurn,
   });
   const { registerAsyncQuestionFromStep, registerPlanImplementation, pickLatestTurn, hydratePendingPlanFromSteps, recordThreadStepPaths, isListableThread, handleNotification } = createCodexEvents({
+    visibility,
     resolveThreadCounts, seenCompletedItemsByThread, MAX_SEEN_COMPLETED_ITEMS, liveCountsByThread,
     threadsById, toCount, inbox, getThreadContext, referencedFilesByThread, toNormalizedThread, emitDelta,
     STREAM_CHANNEL_MAP, queueStreamDelta, streamsByThread, activeTurnByThread, activeTurnAtByThread, now,
@@ -1377,6 +1388,7 @@ export function createCodexAdapter({
 
   return {
     onDelta: (fn) => { deltaListeners.add(fn); return () => deltaListeners.delete(fn); },
+    isInternalThread: visibility.isInternal,
     ensureStarted, getStatus, reconnect, restart: reconnect, close,
     refreshBackgroundTasks: backgroundTasks.refresh,
     listProjects, createProject, setProjectSidebarState, listHostDirs: (dirPath = '') => diskFallback.listHostDirs(dirPath, Array.from(projectsById.values())),

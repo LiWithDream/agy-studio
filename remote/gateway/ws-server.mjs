@@ -9,6 +9,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { CODEX_READ_METHODS, CODEX_WRITE_METHODS } from './codex-rpc-handler.mjs';
+import { filterCodexWatcherFrame } from './codex-thread-visibility.mjs';
 import { ensureRemoteDir, getRemotePaths, readDevices } from './config.mjs';
 import {
   WS_DEFLATE_MIN_BYTES,
@@ -111,6 +112,7 @@ export function createWsServer({
     let outFrame = frame;
     if (client.watcherOnly && outFrame && typeof outFrame === 'object') {
       if (skipWatcherEvent(outFrame.kind)) return;
+      outFrame = filterCodexWatcherFrame(outFrame, codexAdapter?.isInternalThread);
       if (outFrame.kind === 'summaries' && client.watcherConvoSigs) {
         const filtered = filterSummariesDeltaForWatcher(outFrame.data, client.watcherConvoSigs);
         if (!filtered) return;
@@ -357,7 +359,7 @@ export function createWsServer({
           items.push({ ...it, data: filtered });
           continue;
         }
-        items.push(it);
+        items.push(client.watcherOnly ? filterCodexWatcherFrame(it, codexAdapter?.isInternalThread) : it);
       }
       let health = null;
       if (udsClient) {
@@ -462,7 +464,9 @@ export function createWsServer({
     }
     const [cxThreadsRes, cxInboxRes] = codexRes.status === 'fulfilled' && Array.isArray(codexRes.value) ? codexRes.value : [];
     const pendingCxByTid = new Map();
-    const codexInbox = (Array.isArray(cxInboxRes?.items) ? cxInboxRes.items : []).filter((it) => it && (!it.state || it.state === 'pending')).map((it) => {
+    const codexInbox = (Array.isArray(cxInboxRes?.items) ? cxInboxRes.items : []).filter((it) =>
+      it && (!it.state || it.state === 'pending') && !codexAdapter?.isInternalThread?.(it.threadId)
+    ).map((it) => {
       if (it.threadId) pendingCxByTid.set(it.threadId, (pendingCxByTid.get(it.threadId) || 0) + 1);
       return { id: it.id || it.requestId || '', threadId: it.threadId || '', kind: it.kind || '', state: it.state || 'pending', title: it.title || it.threadTitle || '', summary: it.summary || '' };
     });

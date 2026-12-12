@@ -3,6 +3,7 @@ import {
 } from './codex-normalizer.mjs';
 
 export function createCodexEvents({
+  visibility,
   resolveThreadCounts, seenCompletedItemsByThread, MAX_SEEN_COMPLETED_ITEMS, liveCountsByThread, threadsById,
   toCount, inbox, getThreadContext, referencedFilesByThread, toNormalizedThread, emitDelta,
   STREAM_CHANNEL_MAP, queueStreamDelta, streamsByThread, activeTurnByThread, activeTurnAtByThread, now,
@@ -103,13 +104,16 @@ export function createCodexEvents({
     }
   };
 
-  const isListableThread = t => Boolean(t?.id && t.ephemeral !== true && t.threadSource !== 'ambient_suggestions');
+  const isListableThread = t => Boolean(t?.id && !visibility.observe(t));
 
   function handleNotification({ method, params = {} }) {
     const threadId = String(params.threadId || params.thread?.id || '');
     const turnId = String(params.turnId || params.turn?.id || '');
     const itemId = String(params.itemId || params.item?.id || '');
 
+    if (threadId && (params.threadSource || params.thread_source || params.source)) {
+      visibility.observe({ id: threadId, threadSource: params.threadSource ?? params.thread_source, source: params.source });
+    }
     if (method === 'thread/started') {
       const raw = params.thread;
       if (!isListableThread(raw) || raw.archived) return;
@@ -119,6 +123,7 @@ export function createCodexEvents({
       const row = complete ? toNormalizedThread(raw) : { id: raw.id };
       return emitDelta('codex_summaries', { changed: [row] });
     }
+    if (params.thread) visibility.observe(params.thread);
     if (STREAM_CHANNEL_MAP[method]) return queueStreamDelta({ threadId, turnId, itemId, channel: STREAM_CHANNEL_MAP[method], delta: params.delta, index: params.summaryIndex ?? params.contentIndex });
     if (method === 'item/reasoning/summaryPartAdded') {
       const prevText = streamsByThread.get(threadId)?.itemsById.get(itemId)?.text || '';
@@ -203,7 +208,7 @@ export function createCodexEvents({
       const turnAgentItems = Array.isArray(t.items) ? t.items.map((it) => normalizeThreadItem(it, t, threadId)).filter((s) => s?.type === 'agentMessage') : [];
       const lastTurnAgent = turnAgentItems.length ? turnAgentItems[turnAgentItems.length - 1] : null;
       const isSilentHeartbeat = Boolean(lastTurnAgent?.heartbeat?.decision === 'DONT_NOTIFY' || (silentHbTurn && (!t.id || silentHbTurn === String(t.id) || silentHbTurn === '1')));
-      const markUnreadNow = Boolean(threadId && !willAutoStartQueue && !hasPendingInbox && !isSilentHeartbeat);
+      const markUnreadNow = Boolean(threadId && !willAutoStartQueue && !hasPendingInbox && !isSilentHeartbeat && !visibility.isInternal(threadId));
       if (threadId) {
         liveCountsByThread.set(threadId, counts);
         if (markUnreadNow) {

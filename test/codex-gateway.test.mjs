@@ -8,6 +8,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { createAuditLogger } from '../remote/gateway/audit.mjs';
 import { createCodexAdapter } from '../remote/gateway/codex-adapter.mjs';
+import { filterCodexWatcherFrame } from '../remote/gateway/codex-thread-visibility.mjs';
 import { createBackgroundTasks, terminalTitle } from '../remote/gateway/codex-background-tasks.mjs';
 import { discoverCodexCdpPort } from '../remote/gateway/codex-cdp-client.mjs';
 import { createCodexDiskFallback } from '../remote/gateway/codex-disk-fallback.mjs';
@@ -1223,4 +1224,52 @@ test('normalizeTurnItemsToSteps extracts standard images[] for userMessage, imag
   assert.equal(steps[3].images[0].hasInlineData, true);
   assert.equal(steps[3].images[0].url, '');
   assert.deepEqual(steps[4].images, [{ path: 'C:\\repo\\assets\\arch.jpg', url: '', name: 'arch.jpg', kind: 'imageView' }]);
+});
+
+test('Codex subagents stay silent across starts, ID-only turns, disk fallback and watcher replay', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-alerts-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const { statePath } = seedCodexHomeSqlite(tmp);
+  const db = new DatabaseSync(statePath);
+  try {
+    const add = db.prepare('INSERT INTO threads (id,thread_source,source,archived) VALUES (?,?,?,0)');
+    add.run('existing-child', 'subagent', 'desktop');
+    add.run('json-child', null, JSON.stringify({ subagent: { thread_spawn: { parent_thread_id: 'parent' } } }));
+    add.run('parent', 'agent_created_thread', 'vscode');
+  } finally { db.close(); }
+
+  const mock = await createMockCdpServer();
+  t.after(() => mock.close());
+  const adapter = createCodexAdapter({ remoteDir: tmp, codexHome: tmp, config: { cdpPort: mock.port, autoReconnect: false } });
+  t.after(() => adapter.close());
+  const diskIds = adapter._diskFallback.listThreads().threads.map((row) => row.id);
+  assert.ok(diskIds.includes('parent'));
+  assert.ok(!diskIds.includes('existing-child') && !diskIds.includes('json-child'));
+  const alerts = [];
+  adapter.onDelta(({ kind, data }) => {
+    if (kind === 'codex_turn') alerts.push([data.threadId, data.phase]);
+    if (kind === 'codex_summaries') for (const row of data.changed) alerts.push([row.id, 'summary']);
+  });
+  await adapter.ensureStarted();
+  for (const thread of [
+    { id: 'live-child', threadSource: 'subagent' },
+    { id: 'object-child', source: { subAgent: { thread_spawn: {} } } },
+    { id: 'ephemeral', ephemeral: true },
+    { id: 'suggestion', threadSource: 'ambient_suggestions' },
+  ]) mock.pushNotification('thread/started', { thread });
+  const hidden = ['existing-child', 'json-child', 'live-child', 'object-child', 'ephemeral', 'suggestion'];
+  for (const threadId of [...hidden, 'parent', 'standalone']) {
+    const id = 'turn-' + threadId;
+    mock.pushNotification('turn/started', { threadId, turn: { id, status: 'inProgress' } });
+    mock.pushNotification('thread/status/changed', { threadId, status: { type: 'idle' } });
+    mock.pushNotification('turn/completed', { threadId, turn: { id, status: 'completed' } });
+  }
+  await pollUntil(() => alerts.some(([id, phase]) => id === 'standalone' && phase === 'completed'));
+  assert.deepEqual(alerts.filter(([id]) => hidden.includes(id)), []);
+  assert.ok(alerts.some(([id, phase]) => id === 'parent' && phase === 'completed'));
+  const prefs = JSON.parse(fs.readFileSync(path.join(tmp, 'codex-prefs.json'), 'utf8'));
+  assert.deepEqual(prefs.unreadThreadIds.sort(), ['parent', 'standalone']);
+  const frame = { kind: 'codex_inbox', data: { items: [{ threadId: 'existing-child' }, { threadId: 'parent' }] } };
+  assert.deepEqual(filterCodexWatcherFrame(frame, adapter.isInternalThread).data.items, [{ threadId: 'parent' }]);
+  assert.equal(frame.data.items.length, 2, 'manual inbox is unchanged');
 });

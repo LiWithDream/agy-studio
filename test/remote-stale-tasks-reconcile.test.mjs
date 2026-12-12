@@ -654,7 +654,7 @@ test('Mobile handoff behind a trusted proxy requires a fresh challenge on the ne
     assert.equal(auth.verifyHello(await signHello(retry.nonce), { clientKey: retryKey }).ok, true);
 
     const chDirect = auth.issueChallenge('direct:127.0.0.1');
-    const badDirect = auth.verifyHello(await signHello(chDirect.nonce), { clientKey: 'direct:10.0.0.2' });
+    const badDirect = auth.verifyHello(await signHello(chDirect.nonce), { clientKey: 'direct:203.0.113.2' });
     assert.equal(badDirect.ok, false);
     assert.equal(badDirect.error, 'invalid_or_expired_nonce');
   } finally {

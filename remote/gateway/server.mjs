@@ -743,7 +743,8 @@ export async function createGatewayServer(options = {}) {
           return;
         }
         if (rangeReq) {
-          if ((claimed.rangeCount || 0) >= 64) {
+          const maxRanges = Math.min(2048, Math.max(64, Math.ceil((Number(st.size) || 0) / (256 * 1024)) + 16));
+          if ((claimed.rangeCount || 0) >= maxRanges) {
             fileTickets.release(ticket, { shared: isPartialRange });
             fileTickets.consume(ticket, 'download');
             sendJson(res, 403, { ok: false, error: 'invalid_or_expired_ticket' });

@@ -404,8 +404,10 @@ export function createCodexCdpClient({
     ? cfg.reconnectBackoffsMs.map((n) => Math.max(20, Number(n) || 2000))
     : DEFAULT_RECONNECT_BACKOFFS_MS;
   const autoReconnect = cfg.autoReconnect !== false;
+  const reconnectOnColdMiss = cfg.reconnectOnColdMiss === true || cfg.autoStart === true;
 
   let state = 'offline';
+  let hasEverConnected = false;
   let closed = false;
   let ws = null;
   let wsCleanup = null;
@@ -490,6 +492,7 @@ export function createCodexCdpClient({
 
   function scheduleReconnect() {
     if (closed || !autoReconnect || reconnectTimer) return;
+    if (!hasEverConnected && !reconnectOnColdMiss) return;
     const idx = Math.min(reconnectAttempt, backoffs.length - 1);
     const delay = backoffs[idx];
     reconnectAttempt += 1;
@@ -759,6 +762,7 @@ export function createCodexCdpClient({
     activeDesktopThreadId = extractActiveDesktopThreadId(initVal?.ui);
     lastError = null;
     reconnectAttempt = 0;
+    hasEverConnected = true;
     connectedAtMs = now();
     state = 'ready';
     startHeartbeat();

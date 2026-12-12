@@ -249,6 +249,9 @@ function syncAutonomyPluginsIfActivated(prev, after) {
   if (prev?.anchorsMode === 'off' && after?.anchorsMode !== 'off') {
     desktopRpc.anchors.plugin.sync();
   }
+  if (prev?.autonomyProfile === 'solo' && after?.autonomyProfile !== 'solo' && after?.fleetDelegationEnabled !== false) {
+    desktopRpc.fleet.plugin.sync();
+  }
 }
 
 export function bindSettingsRootEvents(root, {

@@ -116,9 +116,13 @@ internal object AppDownloads {
                     Toast.makeText(app, "已下载 ${saved.name}，可在设置的下载管理中查看", Toast.LENGTH_SHORT).show()
                     runCatching { notifyComplete(app, saved) }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 if (!task.cancelled) {
-                    task.error = "下载失败，请回到会话重新下载"
+                    task.error = if (e is IOException && e.message == "登录已过期，请重新验证后下载") {
+                        e.message
+                    } else {
+                        "下载失败，请回到会话重新下载"
+                    }
                     tasks.filter { it.error != null }.drop(20).forEach { tasks.remove(it) }
                     main.post { Toast.makeText(app, task.error, Toast.LENGTH_LONG).show() }
                 }

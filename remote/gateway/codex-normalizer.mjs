@@ -55,11 +55,33 @@ export function toMs(ts) {
   return 0;
 }
 
+export function isUncOrDevicePath(rawPath, { platform = process.platform } = {}) {
+  const s = String(rawPath || '').trim();
+  if (!s) return false;
+  if (/^[\\/]{2}\?[\\/]UNC[\\/]/i.test(s)) return true;
+  if (/^[\\/]{2}\?[\\/][A-Za-z]:/.test(s)) return false;
+  if (/^[\\/]{2}/.test(s)) return true;
+  if (/^file:\/\//i.test(s)) {
+    if (/^file:\/\/\/[\\/]*\\|^file:\/\/localhost[\\/]{2}/i.test(s)) return true;
+    try {
+      const u = new URL(s);
+      const host = String(u.hostname || '').trim().toLowerCase();
+      if (host && host !== 'localhost') return true;
+      const decodedPath = decodeURIComponent(u.pathname || '');
+      if (/^\/\\|^\\/.test(decodedPath)) return true;
+      if (/^[\\/]{2}/.test(decodedPath) && platform === 'win32') return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function stripWinExtendedPrefix(p) {
   const s = String(p || '').trim();
   if (!s) return '';
-  if (/^(?:\\\\\?\\|\/\/\?\/)UNC[\\/]/i.test(s)) return `\\\\${s.slice(8)}`;
-  if (/^(?:\\\\\?\\|\/\/\?\/)[A-Za-z]:/.test(s)) return s.slice(4);
+  if (/^[\\/]{2}\?[\\/]UNC[\\/]/i.test(s)) return `\\\\${s.slice(8)}`;
+  if (/^[\\/]{2}\?[\\/][A-Za-z]:/.test(s)) return s.slice(4);
   return s;
 }
 
@@ -974,6 +996,7 @@ export function isRasterImagePath(absPath) {
 }
 
 export function isSensitiveDownloadPath(absPath) {
+  if (isUncOrDevicePath(absPath)) return true;
   const norm = stripWinExtendedPrefix(absPath).replace(/\\/g, '/').trim();
   if (!norm) return true;
   const base = path.posix.basename(norm);
@@ -994,6 +1017,7 @@ export function isSubpathBlockedInsideRoot(rootDir, filePath) {
 }
 
 export function isBlockedSystemDir(absDir) {
+  if (isUncOrDevicePath(absDir)) return true;
   const norm = normalizePathKey(absDir);
   if (!norm || OS_SYSTEM_DIR_RE.test(norm)) return true;
   const home = normalizePathKey(os.homedir());
@@ -1019,7 +1043,7 @@ function keyMatchesOrInside(baseKey, targetKey) {
 }
 
 export function isBlockedHostDownloadPath(realPath, { codexHome = '', toRealDir = null, realpathFn = null } = {}) {
-  if (isSensitiveDownloadPath(realPath)) return true;
+  if (isUncOrDevicePath(realPath) || isSensitiveDownloadPath(realPath)) return true;
   const rawKey = normalizePathKey(realPath);
   const canonKey = resolveCanonicalKey(realPath, realpathFn);
   const targetKeys = canonKey && canonKey !== rawKey ? [rawKey, canonKey] : [rawKey];
@@ -1221,17 +1245,18 @@ const DELIM_PATH_RE = /(?:\[[^\]]*\]\(((?:[^()\r\n]|\([^()\r\n]*\))+)\)|`([^`\r\
 
 function normalizeRefPathCandidate(raw, baseCwd = '') {
   let s = String(raw || '').trim();
-  if (!s || s.length > 1024 || s.includes('\0')) return '';
+  if (!s || s.length > 1024 || s.includes('\0') || isUncOrDevicePath(s)) return '';
   if (/^file:\/\//i.test(s)) {
     try {
       const u = new URL(s);
       let p = decodeURIComponent(u.pathname);
+      if (process.platform === 'win32' && isUncOrDevicePath(p)) return '';
       if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1);
       s = p;
     } catch { return ''; }
   }
   s = stripWinExtendedPrefix(s).replace(/#L\d+(?:-L?\d+)?$/i, '').replace(/:\d+(?::\d+)?$/, '').replace(/[.,;:!?)]+$/, '').trim();
-  if (!s || /^(?:https?|data|blob|mailto|codex):/i.test(s)) return '';
+  if (!s || (process.platform === 'win32' && isUncOrDevicePath(s)) || /^(?:https?|data|blob|mailto|codex):/i.test(s)) return '';
   if (!path.isAbsolute(s)) {
     const cleanBase = stripWinExtendedPrefix(baseCwd).trim();
     if (!cleanBase || !path.isAbsolute(cleanBase)) return '';
@@ -1336,18 +1361,20 @@ export function matchReferencedFilePath(refEntries, realPath, realpathFn = null)
 
 export function decodeDownloadFilePath(filePath = '') {
   const raw = typeof filePath === 'string' ? filePath.trim() : '';
-  if (!raw || raw.length > 1024 || raw.includes('\0')) return '';
+  if (!raw || raw.length > 1024 || raw.includes('\0') || isUncOrDevicePath(raw)) return '';
   let decoded = raw;
   if (/^file:\/\//i.test(decoded)) {
     try {
       const u = new URL(decoded);
       let p = decodeURIComponent(u.pathname);
+      if (process.platform === 'win32' && isUncOrDevicePath(p)) return '';
       if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1);
       decoded = p;
     } catch { return ''; }
   } else {
     decoded = decoded.replace(/#L\d+(?:-L?\d+)?$/i, '').trim();
   }
+  if (process.platform === 'win32' && isUncOrDevicePath(decoded)) return '';
   return stripWinExtendedPrefix(decoded);
 }
 
@@ -1414,7 +1441,8 @@ export function resolveCodexDownloadScope({
     const rootReal = resolveDir(root);
     if (rootReal && !isTooBroadRoot(rootReal) && isPathInsideDir(rootReal, realPath) && !isSubpathBlockedInsideRoot(rootReal, realPath)) return 'project';
   }
-  if (threadId) {
+  const hostBlocked = isBlockedHostDownloadPath(realPath, { codexHome, toRealDir, realpathFn });
+  if (threadId && !hostBlocked) {
     const memHit = matchReferencedFilePath(memoryRefMap, realPath, realpathFn);
     if (memHit) return memHit;
     if (typeof diskRefResolver === 'function') {
@@ -1422,7 +1450,7 @@ export function resolveCodexDownloadScope({
       if (diskHit) return diskHit;
     }
   }
-  if (!isBlockedHostDownloadPath(realPath, { codexHome, toRealDir, realpathFn })) {
+  if (!hostBlocked) {
     return 'host';
   }
   return '';

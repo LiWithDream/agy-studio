@@ -365,9 +365,13 @@ export function createTapQueueManager({
     for (const cid of cids) observeConversation(cid);
   }
 
+  function clearAutoTimers() {
+    for (const cid of Array.from(autoTimers.keys())) clearTimer(cid);
+  }
+
   function dispose() {
     disposed = true;
-    for (const cid of Array.from(autoTimers.keys())) clearTimer(cid);
+    clearAutoTimers();
   }
 
   return {
@@ -387,6 +391,7 @@ export function createTapQueueManager({
     observeConversation,
     observeAll,
     scheduleIdleDispatch,
+    clearAutoTimers,
     dispose,
   };
 }

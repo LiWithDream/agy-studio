@@ -12,7 +12,7 @@ import { isInternalCodexThread } from './codex-thread-visibility.mjs';
 import {
   BLOCKED_BROWSE_NAMES, CODEX_PINNED_SECTION_ID, SENSITIVE_GIT_FILE_RE, buildProjectPathIndex,
   extractCodexReferencedFilePaths, formatShortPath, isBlockedSystemDir, isPathInsideDir, isPinnedSection,
-  matchProjectByCwd, matchReferencedFilePath, mergeAnsweredQuestionsIntoSteps, normalizePathKey,
+  isUncOrDevicePath, matchProjectByCwd, matchReferencedFilePath, mergeAnsweredQuestionsIntoSteps, normalizePathKey,
   normalizeSandboxPolicy, normalizeSqlProjectRow, normalizeSqlThreadRow, normalizeSqlTurnRow, normalizeThread,
   normalizeTurnItemsToSteps, parseGitStatusAndLog,
 } from './codex-normalizer.mjs';
@@ -975,7 +975,7 @@ export function createCodexDiskFallback({
 
   function listHostDirs(dirPath = '', knownProjects = []) {
     const raw = typeof dirPath === 'string' ? dirPath.trim() : '';
-    if (raw.includes('\0') || raw.length > 512 || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(raw)) {
+    if (raw.includes('\0') || raw.length > 512 || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(raw) || isUncOrDevicePath(raw)) {
       throw Object.assign(new Error('invalid_dir_path'), { code: 'invalid_dir_path' });
     }
     const roots = [];
@@ -1009,6 +1009,9 @@ export function createCodexDiskFallback({
       throw Object.assign(new Error('dir_not_found'), { code: 'dir_not_found' });
     }
     const realDir = fs.realpathSync(absDir);
+    if (path.dirname(realDir) !== realDir && isBlockedSystemDir(realDir)) {
+      throw Object.assign(new Error('dir_path_forbidden'), { code: 'dir_path_forbidden' });
+    }
     const entries = [];
     for (const ent of fs.readdirSync(realDir, { withFileTypes: true })) {
       if (entries.length >= 120) break;

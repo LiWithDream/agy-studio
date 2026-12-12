@@ -1132,7 +1132,9 @@ object NativeWsWatcher {
             }
             val prev = prevStateById[rec.id]
             if (!isInitialSeed && prev != null) {
-                if (rec.waitingCount > 0 && (rec.waitingCount > prev.waitingCount || rec.waitingSig != prev.waitingSig)) {
+                val parentCoversSubWait = isSubagent &&
+                    conversations[rec.parentConversationId]?.waitingSig?.contains("s:${rec.id}:") == true
+                if (!parentCoversSubWait && rec.waitingCount > 0 && (rec.waitingCount > prev.waitingCount || rec.waitingSig != prev.waitingSig)) {
                     approvalsToNotify.add(rec)
                 } else if (!isSubagent && prev.running && !isBusy && rec.waitingCount == 0) {
                     unreadIds.add(rec.id)

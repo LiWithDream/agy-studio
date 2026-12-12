@@ -411,7 +411,7 @@ export function createWsServer({
     const codexSeedP = client.watcherOnly && codexAdapter
       ? Promise.race([
           Promise.all([
-            Promise.resolve().then(() => codexAdapter.listThreads?.({ limit: 50 })).catch(() => null),
+            Promise.resolve().then(() => codexAdapter.listThreads?.({ limit: 50, passive: true })).catch(() => null),
             Promise.resolve().then(() => codexAdapter.listInbox?.()).catch(() => null),
           ]),
           new Promise((r) => { codexTimer = setTimeout(() => r(null), 600); codexTimer.unref?.(); }),

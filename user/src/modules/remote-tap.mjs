@@ -557,6 +557,7 @@ export function createRemoteTapModule(rt, modelApi = null) {
   function disable() {
     active = false;
     rpcToken = '';
+    queueManager.clearAutoTimers?.();
     if (summaryTimer) {
       clearTimeout(summaryTimer);
       summaryTimer = 0;

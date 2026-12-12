@@ -123,24 +123,53 @@ export function sanitizeUploadFileName(rawName) {
   return cleaned;
 }
 
+function stripWinExtendedDrivePrefix(rawPath) {
+  const s = String(rawPath || '').trim();
+  if (/^[\\/]{2}\?[\\/][A-Za-z]:/.test(s)) return s.slice(4);
+  return s;
+}
+
+export function isUncOrDevicePath(rawPath, { platform = process.platform } = {}) {
+  const s = String(rawPath || '').trim();
+  if (!s) return false;
+  if (/^[\\/]{2}\?[\\/]UNC[\\/]/i.test(s)) return true;
+  if (/^[\\/]{2}\?[\\/][A-Za-z]:/.test(s)) return false;
+  if (/^[\\/]{2}/.test(s)) return true;
+  if (/^file:\/\//i.test(s)) {
+    if (/^file:\/\/\/[\\/]*\\|^file:\/\/localhost[\\/]{2}/i.test(s)) return true;
+    try {
+      const u = new URL(s);
+      const host = String(u.hostname || '').trim().toLowerCase();
+      if (host && host !== 'localhost') return true;
+      const decodedPath = decodeURIComponent(u.pathname || '');
+      if (/^\/\\|^\\/.test(decodedPath)) return true;
+      if (/^[\\/]{2}/.test(decodedPath) && platform === 'win32') return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function decodeFileUriOrPath(rawPath) {
   let s = String(rawPath || '').trim();
-  if (!s || s.includes('\0') || s.length > 1024) return '';
+  if (!s || s.includes('\0') || s.length > 1024 || isUncOrDevicePath(s)) return '';
   if (/^file:\/\//i.test(s)) {
     try {
       const u = new URL(s);
       let p = decodeURIComponent(u.pathname);
+      if (process.platform === 'win32' && isUncOrDevicePath(p)) return '';
       if (process.platform === 'win32' && /^\/[A-Za-z]:/.test(p)) {
         p = p.slice(1);
       }
-      return path.resolve(p);
+      return path.resolve(stripWinExtendedDrivePrefix(p));
     } catch {
       return '';
     }
   }
   // Strip optional markdown line range suffix like #L10-L20
-  s = s.replace(/#L\d+(?:-L?\d+)?$/i, '').trim();
-  if (!s) return '';
+  s = stripWinExtendedDrivePrefix(s.replace(/#L\d+(?:-L?\d+)?$/i, '').trim());
+  if (!s || isUncOrDevicePath(s)) return '';
   return path.isAbsolute(s) ? path.resolve(s) : s;
 }
 
@@ -169,12 +198,41 @@ const BLOCKED_SYSTEM_TOP_DIRS = new Set([
   '$recycle.bin',
   'system volume information',
   'recovery',
+  'windows',
+  'program files',
+  'program files (x86)',
+  'programdata',
 ]);
 
-function isBlockedSystemTopDir(absPath) {
-  const norm = path.resolve(String(absPath || '')).replace(/^[A-Za-z]:[\\/]+/, '').replace(/^\/+/, '');
+export function isBlockedSystemTopDir(absPath) {
+  const raw = String(absPath || '').trim();
+  if (isUncOrDevicePath(raw)) return true;
+  const clean = stripWinExtendedDrivePrefix(raw);
+  const norm = /^[A-Za-z]:[\\/]/.test(clean)
+    ? clean.replace(/^[A-Za-z]:[\\/]+/, '')
+    : path.resolve(clean).replace(/^[A-Za-z]:[\\/]+/, '').replace(/^\/+/, '');
   const firstSeg = norm.split(/[\\/]/)[0]?.toLowerCase() || '';
   return BLOCKED_SYSTEM_TOP_DIRS.has(firstSeg);
+}
+
+function isBlockedHomeDotPath(absPath, opts = {}) {
+  const homeDir = path.resolve(stripWinExtendedDrivePrefix(opts.homeDir || HOME || os.homedir()));
+  const realHome = bestEffortRealPath(homeDir);
+  const homeCandidates = homeDir === realHome ? [homeDir] : [homeDir, realHome];
+  const resolved = path.resolve(stripWinExtendedDrivePrefix(absPath));
+  const realResolved = bestEffortRealPath(resolved);
+  for (const cand of [resolved, realResolved]) {
+    for (const h of homeCandidates) {
+      if (isPathInsideDir(h, cand)) {
+        const rel = path.relative(h, cand);
+        const segs = rel.split(/[\\/]/).filter(Boolean);
+        if (segs[0]?.startsWith('.') || segs.slice(0, -1).some((seg) => seg.startsWith('.'))) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 const EXTRA_BLOCKED_SYSTEM_PREFIXES = [
@@ -220,8 +278,9 @@ function bestEffortRealPath(absPath) {
 }
 
 export function isBlockedRemoteDir(absDir, opts = {}) {
-  if (!absDir || !path.isAbsolute(absDir)) return true;
-  const resolved = path.resolve(absDir);
+  const cleanDir = stripWinExtendedDrivePrefix(absDir);
+  if (!cleanDir || isUncOrDevicePath(absDir) || !path.isAbsolute(cleanDir)) return true;
+  const resolved = path.resolve(cleanDir);
   const realResolved = bestEffortRealPath(resolved);
   if (isSensitiveSourcePath(resolved) || isSensitiveSourcePath(realResolved)) {
     return true;
@@ -351,7 +410,7 @@ export function listHostDirectories(params = {}, opts = {}) {
   const homeDir = opts.homeDir || HOME || os.homedir();
   const targetRaw = rawDir || (roots[0]?.path || homeDir);
 
-  if (!targetRaw || targetRaw.includes('\0') || targetRaw.length > 512) {
+  if (!targetRaw || targetRaw.includes('\0') || targetRaw.length > 512 || isUncOrDevicePath(targetRaw)) {
     throw Object.assign(new Error('invalid_dir_path'), { code: 'invalid_dir_path' });
   }
   const absDir = path.resolve(targetRaw);
@@ -434,7 +493,7 @@ export function createHostProject(params = {}, opts = {}) {
   if (!rawName || rawName.length > 80) {
     throw Object.assign(new Error('invalid_project_name'), { code: 'invalid_project_name' });
   }
-  if (!rawFolder || rawFolder.includes('\0') || rawFolder.length > 512) {
+  if (!rawFolder || rawFolder.includes('\0') || rawFolder.length > 512 || isUncOrDevicePath(rawFolder)) {
     throw Object.assign(new Error('invalid_folder_path'), { code: 'invalid_folder_path' });
   }
 
@@ -623,6 +682,9 @@ export function resolveDownloadableFile(params = {}, opts = {}) {
   if (!rawPath) {
     throw Object.assign(new Error('invalid_file_path'), { code: 'invalid_file_path' });
   }
+  if (isUncOrDevicePath(rawPath)) {
+    throw Object.assign(new Error('file_path_forbidden'), { code: 'file_path_forbidden' });
+  }
 
   let candidateAbs = decodeFileUriOrPath(rawPath);
   if (!candidateAbs) {
@@ -665,7 +727,9 @@ export function resolveDownloadableFile(params = {}, opts = {}) {
   if (
     isSensitiveRepoPath(checkRelPath, realTarget) ||
     isSensitiveSourcePath(realTarget) ||
-    (authRoot.scope !== 'brain' && authRoot.scope !== 'brain-peer' && isBlockedRemoteDir(path.dirname(realTarget), opts))
+    (authRoot.scope !== 'brain' &&
+      authRoot.scope !== 'brain-peer' &&
+      (isBlockedRemoteDir(path.dirname(realTarget), opts) || isBlockedHomeDotPath(realTarget, opts)))
   ) {
     throw Object.assign(new Error('file_path_forbidden'), { code: 'file_path_forbidden' });
   }

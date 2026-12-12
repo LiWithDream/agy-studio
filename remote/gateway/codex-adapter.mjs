@@ -17,7 +17,7 @@ import { createBackgroundTasks } from './codex-background-tasks.mjs';
 import {
   CODEX_PINNED_SECTION_ID, buildAnsweredQaStepFromInbox, buildCollaborationModePayload, buildInboxRpcResponse,
   buildProjectPathIndex, extractPlanAnswerText, findCreatedCodexProject, formatAsyncQuestionReply,
-  inferPermissionMode, isBlockedSystemDir, isPathInsideDir, isPinnedSection, normalizeModels,
+  inferPermissionMode, isBlockedSystemDir, isPathInsideDir, isPinnedSection, isUncOrDevicePath, normalizeModels,
   normalizeProject, normalizeSandboxMode, normalizeSandboxPolicy, normalizeThread, normalizeThreadStatus,
   resolvePermissionSpec, toMs, validateCreateProjectInput,
 } from './codex-normalizer.mjs';
@@ -611,12 +611,35 @@ export function createCodexAdapter({
     await requireDesktop();
     const v = validateCreateProjectInput(args);
     if (!v.ok) throw fail(v.error);
+    if (isUncOrDevicePath(v.rawFolder)) throw fail('folder_path_forbidden');
     const baseAbs = path.resolve(v.rawFolder);
     if (isBlockedSystemDir(baseAbs)) throw fail('folder_path_forbidden');
-    const targetPath = v.rawSub ? path.join(baseAbs, v.rawSub) : baseAbs;
-    if (v.rawSub && !isPathInsideDir(baseAbs, targetPath)) throw fail('folder_path_forbidden');
+    const resolveAncestorReal = (absPath) => {
+      const suffix = [];
+      let cur = path.resolve(absPath);
+      while (cur && cur !== path.dirname(cur)) {
+        try {
+          const st = fs.lstatSync(cur);
+          if (st.isSymbolicLink()) return null;
+          const realCur = fs.realpathSync(cur);
+          return suffix.length ? path.join(realCur, ...suffix.reverse()) : realCur;
+        } catch (err) {
+          if (err?.code !== 'ENOENT') return null;
+          suffix.push(path.basename(cur));
+          cur = path.dirname(cur);
+        }
+      }
+      return path.resolve(absPath);
+    };
+    const baseReal = resolveAncestorReal(baseAbs);
+    if (!baseReal || isBlockedSystemDir(baseReal)) throw fail('folder_path_forbidden');
+    const targetPath = v.rawSub ? path.join(baseReal, v.rawSub) : baseReal;
+    if (v.rawSub && !isPathInsideDir(baseReal, targetPath)) throw fail('folder_path_forbidden');
+    const targetResolved = resolveAncestorReal(targetPath);
+    if (!targetResolved || isBlockedSystemDir(targetResolved)) throw fail('folder_path_forbidden');
     fs.mkdirSync(targetPath, { recursive: true });
     const realTarget = fs.realpathSync(targetPath);
+    if (isBlockedSystemDir(realTarget)) throw fail('folder_path_forbidden');
 
     let project = null;
     if (typeof cdpClient.createLocalProject === 'function') {
@@ -840,8 +863,8 @@ export function createCodexAdapter({
     }
   }
 
-  async function listThreads({ projectId = '', archived, searchTerm = '', cursor = '', limit = 50 } = {}) {
-    if (!(await ensureOnline())) {
+  async function listThreads({ projectId = '', archived, searchTerm = '', cursor = '', limit = 50, passive = false } = {}) {
+    if (passive ? !isHostAttached() : !(await ensureOnline())) {
       const res = diskFallback.listThreads({ projectId, archived, searchTerm, cursor, limit });
       syncProjectIndex(res.projects || []);
       for (const t of res.threads || []) threadsById.set(t.id, t);

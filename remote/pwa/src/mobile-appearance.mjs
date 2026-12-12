@@ -22,6 +22,8 @@ export const STORAGE_KEYS = {
   composerFooterVis: 'agy_remote_composer_footer_vis_v1',
   turboConfirmedCids: 'agy_remote_turbo_ack_cids_v1',
   newChatTurboDefault: 'agy_remote_new_chat_turbo_default_v1',
+  agyBusySendMode: 'agy_remote_busy_send_mode_v1',
+  agyBusySendByCid: 'agy_remote_busy_send_by_cid_v1',
 };
 
 function matchesIdentityScope(obj, identity) {
@@ -138,6 +140,70 @@ export function saveNewChatTurboDefault(identity, enabled) {
       })
     );
   } catch {}
+}
+
+export function normalizeAgyBusySendMode(mode) {
+  return mode === 'steer' ? 'steer' : 'queue';
+}
+
+export function loadAgyBusySendMode() {
+  return normalizeAgyBusySendMode(readStoredPref(STORAGE_KEYS.agyBusySendMode, 'queue'));
+}
+
+export function saveAgyBusySendMode(mode) {
+  const norm = normalizeAgyBusySendMode(mode);
+  writeStoredPref(STORAGE_KEYS.agyBusySendMode, norm);
+  return norm;
+}
+
+export function loadAgyBusySendByCid() {
+  const out = Object.create(null);
+  try {
+    const raw = readStoredPref(STORAGE_KEYS.agyBusySendByCid, '');
+    if (!raw) return out;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      for (const [k, v] of Object.entries(parsed)) {
+        const cid = String(k || '').trim();
+        if (cid && (v === 'queue' || v === 'steer')) out[cid] = v;
+      }
+    }
+  } catch {}
+  return out;
+}
+
+export function saveAgyBusySendForCid(mapObj, cid, mode) {
+  const next = Object.create(null);
+  if (mapObj && typeof mapObj === 'object') {
+    for (const [k, v] of Object.entries(mapObj)) {
+      if (k && (v === 'queue' || v === 'steer')) next[k] = v;
+    }
+  }
+  const cleanCid = String(cid || '').trim();
+  if (cleanCid) {
+    if (mode === 'queue' || mode === 'steer') {
+      delete next[cleanCid];
+      next[cleanCid] = mode;
+    } else {
+      delete next[cleanCid];
+    }
+  }
+  const entries = Object.entries(next).slice(-120);
+  const trimmed = Object.create(null);
+  for (const [k, v] of entries) trimmed[k] = v;
+  try {
+    writeStoredPref(STORAGE_KEYS.agyBusySendByCid, JSON.stringify(trimmed));
+  } catch {}
+  return trimmed;
+}
+
+export function resolveAgyBusySendMode(state, cid = '') {
+  const cleanCid = String(cid || state?.selectedId || '').trim();
+  const perCid = cleanCid ? state?.agyBusySendByCid?.[cleanCid] : '';
+  if (perCid === 'queue' || perCid === 'steer') {
+    return { mode: perCid, isSessionOverride: true };
+  }
+  return { mode: normalizeAgyBusySendMode(state?.agyBusySendMode), isSessionOverride: false };
 }
 
 export function loadComposerFooterVis() {

@@ -155,10 +155,13 @@ test('Android Kotlin reliability invariants: Throwable finally reset, WAIT exclu
 
   // 4. MainActivity onDownloadFile handles 302 Cloudflare Access expiry & API<29 filename dedupe
   const dlBlock = extractBraceBlock(mainKt, /override\s+fun\s+onDownloadFile\([^)]*\):\s*Boolean\s*\{/);
-  assert.match(dlBlock, /\b302\b/, 'onDownloadFile must detect HTTP 302 redirects');
+  const downloads = readSrc('remote/android/app/src/main/java/com/agystudio/remote/AppDownloads.kt');
+  assert.match(dlBlock, /AppDownloads\.enqueue/);
+  assert.match(downloads, /main\.post.*onAuthExpired/);
+  assert.match(downloads, /\b302\b/, 'onDownloadFile must detect HTTP 302 redirects');
   assert.match(dlBlock, /\?reauth=/, 'onDownloadFile must trigger reauth navigation on Cloudflare Access expiry');
-  assert.match(dlBlock, /resolveUniqueDownloadFile\(/, 'API < 29 download branch must deduplicate filenames');
-  const dedupeBlock = extractBraceBlock(mainKt, /private\s+fun\s+resolveUniqueDownloadFile\([^)]*\):\s*File\s*\{/);
+  assert.match(downloads, /val target = MainActivity\.resolveUniqueDownloadFile\(/, 'API < 29 download branch must deduplicate filenames');
+  const dedupeBlock = extractBraceBlock(mainKt, /fun\s+resolveUniqueDownloadFile\([^)]*\):\s*File\s*\{/);
   assert.match(dedupeBlock, /"\$base \(\$idx\)\$ext"/, 'dedupe must format file (1).ext');
 
   // 5. MainActivity Back gesture differentiates SPA root vs non-SPA pages

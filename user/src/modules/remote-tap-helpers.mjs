@@ -109,6 +109,73 @@ export function toIsoTime(ts) {
   return '';
 }
 
+export function toEpochSeconds(ts) {
+  if (!ts) return 0;
+  if (typeof ts === 'number' || typeof ts === 'bigint') {
+    const n = Number(ts);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return n > 1e12 ? n / 1000 : n;
+  }
+  if (typeof ts === 'string') {
+    const ms = Date.parse(ts);
+    return Number.isFinite(ms) && ms > 0 ? ms / 1000 : 0;
+  }
+  if (ts.seconds !== undefined && ts.seconds !== null) {
+    const sec = Number(ts.seconds);
+    const ns = Number(ts.nanos || 0);
+    if (!Number.isFinite(sec) || sec <= 0) return 0;
+    return sec + (Number.isFinite(ns) && ns > 0 ? ns / 1e9 : 0);
+  }
+  return 0;
+}
+
+export function isSummaryDesktopUnread(
+  cid,
+  sum,
+  {
+    turnActive = false,
+    backgroundRunning = false,
+    waitingSteps = [],
+    localLastViewedTimes = null,
+    activeDesktopCid = '',
+    windowFocused = false,
+  } = {}
+) {
+  if (!sum || typeof sum !== 'object') return false;
+  if (turnActive || backgroundRunning || sum.notFullyIdle) return false;
+  if (Array.isArray(waitingSteps) && waitingSteps.length > 0) return false;
+  if (String(sum.trajectoryMetadata?.parentConversationId || '')) return false;
+  const annotations = sum.annotations || {};
+  if (annotations.markedAsUnread) return true;
+  if (activeDesktopCid && activeDesktopCid === cid && windowFocused) return false;
+  const lastModSec = toEpochSeconds(sum.lastModifiedTime);
+  if (lastModSec <= 0) return false;
+  const remoteViewSec = toEpochSeconds(annotations.lastUserViewTime);
+  const localViewSec = Number((localLastViewedTimes && cid ? localLastViewedTimes[cid] : 0) || 0);
+  return lastModSec > Math.max(remoteViewSec, Number.isFinite(localViewSec) ? localViewSec : 0);
+}
+
+export function buildMarkReadAnnotationPatch(rawSum = null, nowMs = Date.now()) {
+  const marked = Boolean(rawSum?.annotations?.markedAsUnread);
+  const lastModSec = toEpochSeconds(rawSum?.lastModifiedTime);
+  const remoteViewSec = toEpochSeconds(rawSum?.annotations?.lastUserViewTime);
+  if (rawSum && !marked && (lastModSec <= 0 || remoteViewSec >= lastModSec)) {
+    return null;
+  }
+  const safeNowMs = Number.isFinite(Number(nowMs)) && Number(nowMs) > 0 ? Number(nowMs) : Date.now();
+  const nowSec = Math.floor(safeNowMs / 1000);
+  const minSec = lastModSec > 0 ? Math.floor(lastModSec) + 1 : 0;
+  const targetSec = Math.max(nowSec, minSec);
+  const targetNanos = targetSec === nowSec ? Math.max(0, Math.floor((safeNowMs - nowSec * 1000) * 1e6)) : 0;
+  return {
+    markedAsUnread: false,
+    lastUserViewTime: {
+      seconds: typeof BigInt === 'function' ? BigInt(targetSec) : targetSec,
+      nanos: targetNanos,
+    },
+  };
+}
+
 export function isSummaryTurnActive(sum) {
   if (!sum || sum.killed) return false;
   if (Array.isArray(sum.waitingSteps) && sum.waitingSteps.length > 0) return true;
@@ -167,7 +234,7 @@ export function normalizeAskQuestionList(rawQuestions) {
         if (text) options.push({ id: String(opt.id || opt.Id || idx + 1), text });
       }
     }
-    list.push({ question, isMultiSelect, options });
+    list.push({ question, isMultiSelect, options, ...(q.isSecret || q.is_secret || q.IsSecret ? { isSecret: true } : {}) });
     if (list.length >= 12) break;
   }
   return list;
@@ -261,6 +328,19 @@ export function normalizeWaitingSteps(cid, rawList) {
   return out;
 }
 
+function decodeFolderUriToPath(uri) {
+  const s = String(uri || '').trim();
+  if (!s) return '';
+  if (!/^file:\/\//i.test(s)) return s;
+  try {
+    let p = decodeURIComponent(new URL(s).pathname);
+    if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1).replace(/\//g, '\\');
+    return p;
+  } catch {
+    return '';
+  }
+}
+
 export function buildProjectLookupFromState(st, orderOverride = null) {
   const projByCid = new Map();
   const projectNameById = new Map();
@@ -273,14 +353,16 @@ export function buildProjectLookupFromState(st, orderOverride = null) {
     const id = String(p.id);
     const name = id === 'default-cli-project' ? 'CLI 项目' : String(p.name || '').trim() || id;
     projectNameById.set(id, name);
-    projects.push({ id, name });
     const uris = Array.isArray(p.folderUris) ? p.folderUris : [];
+    let firstPath = '';
     for (const u of uris) {
       if (typeof u === 'string' && u.trim()) {
+        if (!firstPath) firstPath = decodeFolderUriToPath(u);
         const key = u.trim().replace(/\/+$/, '').toLowerCase();
         uriToProj.set(key, { id, name });
       }
     }
+    projects.push({ id, name, ...(firstPath ? { rootPath: firstPath, shortPath: firstPath } : {}) });
   }
 
   let orderedProjects = projects;
@@ -365,7 +447,7 @@ export function resolveSummaryProjectMeta(cid, sum, projectCtx = null) {
   return { projectId: pid, projectName: String(projectName || '').trim() };
 }
 
-export function normalizeSummaryItem(cid, sum, pinnedRankMap = null, projectCtx = null) {
+export function normalizeSummaryItem(cid, sum, pinnedRankMap = null, projectCtx = null, readCtx = null) {
   const meta = sum.trajectoryMetadata || {};
   const annotations = sum.annotations || {};
   const title = String(annotations.title || sum.summary || cid).trim();
@@ -376,6 +458,12 @@ export function normalizeSummaryItem(cid, sum, pinnedRankMap = null, projectCtx 
   const archived = Boolean(annotations.archived);
   const turnActive = isSummaryTurnActive(sum);
   const backgroundRunning = isSummaryBackgroundRunning(sum);
+  const unread = isSummaryDesktopUnread(cid, sum, {
+    turnActive,
+    backgroundRunning,
+    waitingSteps,
+    ...(readCtx && typeof readCtx === 'object' ? readCtx : {}),
+  });
   const projMeta = resolveSummaryProjectMeta(cid, sum, projectCtx);
   return {
     id: cid,
@@ -384,6 +472,7 @@ export function normalizeSummaryItem(cid, sum, pinnedRankMap = null, projectCtx 
     status: normalizeSummaryStatus(sum),
     turnActive,
     backgroundRunning,
+    unread,
     stepCount: Number(sum.stepCount || 0),
     lastModifiedTime: toIsoTime(sum.lastModifiedTime),
     projectId: projMeta.projectId,
@@ -418,10 +507,16 @@ export function normalizeByParent(byParent) {
 }
 
 export function computeSummarySig(item) {
-  const wSig = item.waitingSteps
+  const wSig = (Array.isArray(item.waitingSteps) ? item.waitingSteps : [])
     .map((w) => `${w.trajectoryId}:${w.stepIndex}:${w.interactionCase}:${w.toolName}:${w.commandLine}`)
     .join(',');
-  return `${item.status}|${item.turnActive ? 1 : 0}|${item.backgroundRunning ? 1 : 0}|${item.stepCount}|${item.lastModifiedTime}|${item.title}|${item.parentConversationId}|${item.projectId}|${item.projectName || ''}|${item.pinned ? 1 : 0}|${item.pinnedOrder ?? ''}|${item.archived ? 1 : 0}|${wSig}`;
+  const rSubSig = (Array.isArray(item.runningSubagents) ? item.runningSubagents : [])
+    .map((s) => `${s.id}:${s.status}`)
+    .join(',');
+  const wSubSig = (Array.isArray(item.waitingSubagents) ? item.waitingSubagents : [])
+    .map((s) => `${s.id}:${Array.isArray(s.waitingSteps) ? s.waitingSteps.length : 0}`)
+    .join(',');
+  return `${item.status}|${item.turnActive ? 1 : 0}|${item.backgroundRunning ? 1 : 0}|${item.unread ? 1 : 0}|${item.stepCount}|${item.lastModifiedTime}|${item.title}|${item.parentConversationId}|${item.projectId}|${item.projectName || ''}|${item.pinned ? 1 : 0}|${item.pinnedOrder ?? ''}|${item.archived ? 1 : 0}|${wSig}|${rSubSig}|${wSubSig}`;
 }
 
 export function extractStepRecord(s, idx) {
@@ -436,6 +531,8 @@ export function extractStepRecord(s, idx) {
   let mediaCount = 0;
   let mediaNames = null;
   let eosLeak = null;
+  let mediaImages = [];
+  let artifactFeedback = [];
 
   if (stepCase === 'userInput' || type === 'USER_INPUT') {
     if (typeof val.userResponse === 'string' && val.userResponse) {
@@ -446,11 +543,54 @@ export function extractStepRecord(s, idx) {
         .map((it) => it.chunk.value || '')
         .join('');
     }
+    const rawComments = Array.isArray(val.artifactComments) ? val.artifactComments : [];
+    const seenFb = new Set();
+    for (const c of rawComments) {
+      const uri = String(c?.artifactUri || '').trim();
+      if (!uri) continue;
+      let localPath = uri;
+      if (/^file:\/\//i.test(uri)) {
+        try {
+          let p = decodeURIComponent(new URL(uri).pathname);
+          if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1);
+          localPath = p;
+        } catch {}
+      }
+      const fileName = localPath.split(/[\\/]/).filter(Boolean).pop() || 'artifact.md';
+      const title =
+        fileName
+          .replace(/\.(?:md|markdown|txt)$/i, '')
+          .replace(/[_-]+/g, ' ')
+          .replace(/\b[a-z]/g, (ch) => ch.toUpperCase())
+          .trim() || fileName;
+      const stRaw = c?.approvalStatus;
+      const approved = stRaw === 1 || /APPROVED/i.test(String(stRaw || ''));
+      const comment = String(c?.comment || '').trim();
+      const key = `${uri.toLowerCase()}|${approved ? 1 : 0}|${comment}`;
+      if (seenFb.has(key)) continue;
+      seenFb.add(key);
+      artifactFeedback.push({
+        uri,
+        path: localPath,
+        fileName,
+        title,
+        approved,
+        ...(comment ? { comment: truncateStr(comment, 512) } : {}),
+      });
+      if (artifactFeedback.length >= 8) break;
+    }
     if (Array.isArray(val.media) && val.media.length > 0) {
       mediaCount = val.media.length;
       mediaNames = val.media
-        .slice(0, 4)
+        .slice(0, 6)
         .map((m) => String(m?.description || m?.displayName || 'image').slice(0, 80));
+      mediaImages = val.media
+        .slice(0, 6)
+        .map((m, idx) => {
+          const uri = String(m?.uri || m?.path || m?.fileUri || '').trim();
+          return uri ? { path: uri, name: mediaNames[idx] || 'image' } : null;
+        })
+        .filter(Boolean);
     }
   } else if (stepCase === 'plannerResponse' || type === 'PLANNER_RESPONSE') {
     const rawResponseText = String(val.modifiedResponse || val.response || '');
@@ -568,7 +708,8 @@ export function extractStepRecord(s, idx) {
     text: truncateStr(text),
     thinking: truncateStr(thinking),
     toolCalls,
-    ...(mediaCount > 0 ? { mediaCount, mediaNames } : {}),
+    ...(artifactFeedback.length > 0 ? { artifactFeedback } : {}),
+    ...(mediaCount > 0 ? { mediaCount, mediaNames, ...(mediaImages.length > 0 ? { images: mediaImages } : {}) } : {}),
     ...(eosLeak ? { eosLeak } : {}),
     error,
   };
@@ -687,4 +828,240 @@ export function buildMessageItemsWithSlashCommands(text, slashList = []) {
     matchedSlash: '',
     items: [{ chunk: { case: 'text', value: text } }],
   };
+}
+
+export const DELIVERY_STRATEGY_UNSPECIFIED = 0;
+export const DELIVERY_STRATEGY_NEXT_INVOCATION = 1;
+export const DELIVERY_STRATEGY_WHEN_IDLE = 2;
+
+export const MAX_QUEUED_MESSAGES = 32;
+let sharedUtf8Decoder = null;
+
+function decodeUtf8Safe(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length === 0) return '';
+  try {
+    if (typeof TextDecoder === 'function') {
+      if (!sharedUtf8Decoder) sharedUtf8Decoder = new TextDecoder('utf-8', { fatal: false });
+      return sharedUtf8Decoder.decode(bytes);
+    }
+    if (typeof Buffer !== 'undefined') {
+      return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8');
+    }
+  } catch {}
+  return '';
+}
+
+function parsePbWireFields(raw) {
+  const out = new Map();
+  if (!(raw instanceof Uint8Array) || raw.length === 0) return out;
+  const len = raw.length;
+  let pos = 0;
+  const readVarint = () => {
+    let val = 0;
+    let mul = 1;
+    let count = 0;
+    while (pos < len && count < 10) {
+      const b = raw[pos++];
+      val += (b & 0x7f) * mul;
+      if ((b & 0x80) === 0) return val;
+      mul *= 128;
+      count += 1;
+    }
+    return null;
+  };
+  while (pos < len) {
+    const tag = readVarint();
+    if (tag === null || tag <= 0) break;
+    const fieldNo = Math.floor(tag / 8);
+    const wireType = tag & 7;
+    if (fieldNo <= 0) break;
+    let list = out.get(fieldNo);
+    if (!list) {
+      list = [];
+      out.set(fieldNo, list);
+    }
+    if (wireType === 0) {
+      const v = readVarint();
+      if (v === null) break;
+      list.push(v);
+    } else if (wireType === 2) {
+      const n = readVarint();
+      if (n === null || n < 0 || pos + n > len) break;
+      list.push(raw.subarray(pos, pos + n));
+      pos += n;
+    } else if (wireType === 5) {
+      if (pos + 4 > len) break;
+      pos += 4;
+    } else if (wireType === 1) {
+      if (pos + 8 > len) break;
+      pos += 8;
+    } else {
+      break;
+    }
+  }
+  return out;
+}
+
+function decodeProtoMediaBytes(mediaBytes) {
+  const m = parsePbWireFields(mediaBytes);
+  const mimeType = decodeUtf8Safe((m.get(1) || [])[0]).trim();
+  const inlineData = (m.get(2) || [])[0] instanceof Uint8Array ? (m.get(2) || [])[0] : null;
+  const description = decodeUtf8Safe((m.get(4) || [])[0]).trim();
+  const uri = decodeUtf8Safe((m.get(5) || [])[0]).trim();
+  const thumbnail = (m.get(6) || [])[0] instanceof Uint8Array ? (m.get(6) || [])[0] : null;
+  const displayName = decodeUtf8Safe((m.get(9) || [])[0]).trim();
+  if (!mimeType && !inlineData && !uri) return null;
+  const zeroTs = typeof BigInt === 'function' ? BigInt(0) : 0;
+  return {
+    $typeName: 'exa.codeium_common_pb.Media',
+    mimeType: mimeType || 'image/png',
+    description,
+    payload: inlineData ? { case: 'inlineData', value: new Uint8Array(inlineData) } : { case: undefined, value: undefined },
+    uri,
+    thumbnail: thumbnail ? new Uint8Array(thumbnail) : inlineData ? new Uint8Array(inlineData) : new Uint8Array(0),
+    durationSeconds: 0,
+    mediaId: '',
+    displayName,
+    startTimeMs: zeroTs,
+    endTimeMs: zeroTs,
+    fps: 0,
+    mediaResolution: 0,
+    contentLayers: [],
+    documentContentLayers: [],
+    visibleCells: '',
+    spreadsheetContentLayers: [],
+  };
+}
+
+function extractScopeItemFallbackText(scopeBytes) {
+  const sm = parsePbWireFields(scopeBytes);
+  for (const vals of sm.values()) {
+    for (const v of vals) {
+      if (!(v instanceof Uint8Array) || v.length === 0) continue;
+      const inner = parsePbWireFields(v);
+      // SlashCommandScopeItem -> field 1 or nested SlashCommandInfo -> field 1 name
+      for (const ivs of inner.values()) {
+        for (const iv of ivs) {
+          if (!(iv instanceof Uint8Array) || iv.length === 0) continue;
+          const info = parsePbWireFields(iv);
+          const nameBytes = (info.get(1) || [])[0];
+          const nameStr = decodeUtf8Safe(nameBytes).trim();
+          if (nameStr && /^[a-zA-Z0-9_-]{1,64}$/.test(nameStr)) {
+            return `/${nameStr}`;
+          }
+        }
+      }
+    }
+  }
+  return '';
+}
+
+export function decodePendingAgentStepDetail(stepBytes) {
+  if (!(stepBytes instanceof Uint8Array) || stepBytes.length === 0) {
+    return { text: '', media: [], tags: [], createdAt: '' };
+  }
+  const stepMap = parsePbWireFields(stepBytes);
+  let createdAt = '';
+  const metaBytes = (stepMap.get(5) || [])[0];
+  if (metaBytes instanceof Uint8Array) {
+    const metaMap = parsePbWireFields(metaBytes);
+    const tsBytes = (metaMap.get(1) || [])[0];
+    if (tsBytes instanceof Uint8Array) {
+      const tsMap = parsePbWireFields(tsBytes);
+      const sec = (tsMap.get(1) || [])[0];
+      const nanos = (tsMap.get(2) || [])[0] || 0;
+      if (Number.isFinite(sec) && sec > 0) createdAt = toIsoTime({ seconds: sec, nanos });
+    }
+  }
+  const userInputBytes = (stepMap.get(19) || [])[0];
+  if (!(userInputBytes instanceof Uint8Array)) {
+    return { text: '', media: [], tags: [], createdAt };
+  }
+  const uiMap = parsePbWireFields(userInputBytes);
+  const parts = [];
+  for (const itemBytes of uiMap.get(3) || []) {
+    if (!(itemBytes instanceof Uint8Array)) continue;
+    const im = parsePbWireFields(itemBytes);
+    const txtBytes = (im.get(1) || [])[0];
+    if (txtBytes instanceof Uint8Array) {
+      parts.push(decodeUtf8Safe(txtBytes));
+    } else {
+      const scopeBytes = (im.get(2) || [])[0];
+      if (scopeBytes instanceof Uint8Array) {
+        const fb = extractScopeItemFallbackText(scopeBytes);
+        if (fb) parts.push(fb);
+      }
+    }
+  }
+  let text = parts.join('');
+  if (!text.trim()) {
+    text = decodeUtf8Safe((uiMap.get(2) || [])[0]) || decodeUtf8Safe((uiMap.get(1) || [])[0]) || '';
+  }
+  const media = [];
+  for (const mb of uiMap.get(9) || []) {
+    if (!(mb instanceof Uint8Array)) continue;
+    const dec = decodeProtoMediaBytes(mb);
+    if (dec) media.push(dec);
+  }
+  const tags = (uiMap.get(16) || [])
+    .filter((b) => b instanceof Uint8Array)
+    .map((b) => decodeUtf8Safe(b).trim())
+    .filter(Boolean);
+  return { text: truncateStr(text, MAX_FIELD_CHARS), media, tags, createdAt };
+}
+
+export function extractPendingAgentMessageDetails(agentState) {
+  const rawList = Array.isArray(agentState?.pendingAgentMessages) ? agentState.pendingAgentMessages : [];
+  if (rawList.length === 0) return [];
+  const out = [];
+  for (const msg of rawList) {
+    if (!msg || typeof msg !== 'object') continue;
+    if (msg.hideFromUser === true) continue;
+    const id = typeof msg.id === 'string' ? msg.id.trim() : '';
+    if (!id || id.startsWith('opt-')) continue;
+    const strategy = Number(msg.deliveryStrategy ?? DELIVERY_STRATEGY_UNSPECIFIED);
+    if (strategy !== DELIVERY_STRATEGY_WHEN_IDLE) continue;
+
+    let text = '';
+    let media = [];
+    let createdAt = toIsoTime(msg.timestamp);
+    if (msg.payload?.case === 'stepPayload' && msg.payload.value instanceof Uint8Array) {
+      const dec = decodePendingAgentStepDetail(msg.payload.value);
+      if (dec.tags.includes('voice_turn')) continue;
+      text = dec.text;
+      media = dec.media;
+      if (!createdAt && dec.createdAt) createdAt = dec.createdAt;
+    } else if (msg.payload?.case === 'content' && typeof msg.payload.value === 'string') {
+      text = truncateStr(msg.payload.value, MAX_FIELD_CHARS);
+    } else if (typeof msg.content === 'string' && msg.content.trim()) {
+      text = truncateStr(msg.content, MAX_FIELD_CHARS);
+    }
+    if (!text.trim() && media.length === 0) continue;
+    out.push({
+      id,
+      text,
+      deliveryStrategy: strategy,
+      mediaCount: media.length,
+      media,
+      createdAt,
+    });
+    if (out.length >= MAX_QUEUED_MESSAGES) break;
+  }
+  return out;
+}
+
+export function extractPendingAgentMessages(agentState) {
+  return extractPendingAgentMessageDetails(agentState).map(({ id, text, deliveryStrategy, mediaCount, media, createdAt }) => ({
+    id,
+    text,
+    deliveryStrategy,
+    mediaCount,
+    ...(mediaCount ? { mediaNames: media.map((m) => m.displayName || m.description || '图片') } : {}),
+    createdAt,
+  }));
+}
+
+export function computeQueuedMessagesSig(list) {
+  if (!Array.isArray(list) || list.length === 0) return '';
+  return list.map((m) => `${m.id}:${m.deliveryStrategy}:${m.mediaCount}:${m.text.length}:${m.text.slice(0, 64)}`).join('|');
 }

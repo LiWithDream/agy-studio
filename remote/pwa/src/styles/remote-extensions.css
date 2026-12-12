@@ -15,7 +15,13 @@
   .rc-attach-btn{padding:0 8px;min-width:32px;min-height:32px}
 }
 @media (hover:hover){[data-layout-mode=mobile] .rc-convo-item:hover{background:var(--rc-hover)}}
-.rc-detail-conn-pill{cursor:pointer;border:none}
+.rc-detail-conn{display:grid;place-items:center;flex:none;width:24px;height:20px;margin:0 -4px;padding:0;cursor:pointer;border:0;background:transparent}
+.rc-detail-conn .rc-brand-dot[data-state=error]{box-shadow:0 0 0 3px var(--rc-red-soft)}
+.rc-detail-project{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:inherit;font-weight:600;color:var(--rc-fg);padding:0;border:0;background:transparent;cursor:pointer}
+[data-layout-mode=mobile] .rc-branch-pill span{overflow:hidden;text-overflow:ellipsis}
+@media(max-width:420px){[data-layout-mode=mobile] .rc-detail-sub{gap:4px;& .rc-pill{padding-inline:5px}& .rc-branch-pill.is-clickable{flex:none;padding:3px 5px;& span{display:none}}}}
+@media(max-width:359px){[data-layout-mode=mobile] .rc-detail-head{padding-inline:5px;gap:4px;& .rc-mobile-pill-btn{width:36px;padding:0;& span{display:none}}}}
+.rc-action-banner{overflow-wrap:anywhere}
 
 /* Load Older History Pagination */
 .rc-load-older-wrap{display:flex;justify-content:center;padding:2px 0 6px}
@@ -101,4 +107,6 @@
 .rc-skel-chip{width:112px;height:20px;border-radius:8px;margin-bottom:2px}
 .rc-skel-bar{height:11px;&.is-w92{width:92%}&.is-w84{width:84%}&.is-w78{width:78%}&.is-w64{width:64%}&.is-w60{width:60%}&.is-w54{width:54%}&.is-w46{width:46%}}
 .rc-mini-spinner{width:12px;height:12px;border-radius:50%;border:1.8px solid var(--rc-accent-soft);border-top-color:var(--rc-accent);animation:rc-spin .75s linear infinite;flex-shrink:0}
-@media (prefers-reduced-motion:reduce){:is(.rc-loading-shell,.rc-skel-row,.rc-loading-orbit,.rc-loading-dot,.rc-skel-chip,.rc-skel-bar,.rc-mini-spinner,.rc-convo-dot,.rc-proj-run-dot){animation:none}}
+.rc-ov-refresh-btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:28px;padding:0 7px;transition:transform 120ms ease,color 140ms ease,border-color 140ms ease;&:active{transform:scale(.92)}&[data-spinning="true"]{color:var(--rc-accent);border-color:color-mix(in srgb,var(--rc-accent) 42%,var(--rc-border));& .rc-ov-refresh-ico{animation:rc-spin 550ms cubic-bezier(.4,0,.2,1) infinite}}}
+.rc-ov-refresh-ico{display:inline-flex;align-items:center;justify-content:center;line-height:1;transform-origin:center}
+@media (prefers-reduced-motion:reduce){:is(.rc-loading-shell,.rc-skel-row,.rc-loading-orbit,.rc-loading-dot,.rc-skel-chip,.rc-skel-bar,.rc-mini-spinner,.rc-convo-dot,.rc-proj-run-dot,.rc-ov-refresh-ico){animation:none}}

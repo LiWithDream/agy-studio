@@ -64,6 +64,74 @@ export const DEFAULT_REMOTE_CONFIG = Object.freeze({
 
 export const ANDROID_UA_TAG_RE = /^[A-Za-z0-9._/-]{8,96}$/;
 
+export const DEFAULT_CODEX_CONFIG = Object.freeze({
+  enabled: true,
+  autoStart: false,
+  mode: 'cdp',
+  cdpHost: '127.0.0.1',
+  cdpPort: 0,
+  cdpPollMs: 3000,
+  cdpUrl: '',
+  uploadSubdir: '.agy-codex-uploads',
+  defaultApprovalPolicy: 'on-request',
+  defaultSandboxPolicy: 'workspace-write',
+  autoStartQueueDelayMs: 350,
+  loveappUrl: '',
+  loveappFallbackUrl: '',
+  loveappUserAgent: 'LT-APP',
+});
+
+const ALLOWED_CDP_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+export function isLoopbackCdpHost(host) {
+  const clean = String(host || '').trim().toLowerCase();
+  return ALLOWED_CDP_HOSTS.has(clean);
+}
+
+export function normalizeCodexConfig(input = {}) {
+  const src = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  const delayMs = Number(src.autoStartQueueDelayMs);
+  const pollMs = Number(src.cdpPollMs);
+  const portNum = Number(src.cdpPort);
+  const rawHost = String(src.cdpHost ?? DEFAULT_CODEX_CONFIG.cdpHost).trim();
+  if (rawHost && !isLoopbackCdpHost(rawHost)) {
+    throw new Error(`refusing_non_loopback_cdp:${rawHost}`);
+  }
+  const cdpHost = rawHost ? rawHost.toLowerCase().replace(/^\[|\]$/g, '') : DEFAULT_CODEX_CONFIG.cdpHost;
+  const rawCdpUrl = String(src.cdpUrl ?? '').trim().slice(0, 256);
+  if (rawCdpUrl) {
+    let parsed;
+    try {
+      parsed = new URL(rawCdpUrl);
+    } catch {
+      throw new Error('invalid_codex_cdp_url');
+    }
+    if (!['http:', 'https:', 'ws:', 'wss:'].includes(parsed.protocol) || !isLoopbackCdpHost(parsed.hostname)) {
+      throw new Error(`refusing_non_loopback_cdp:${parsed.hostname}`);
+    }
+  }
+  const uploadSubdir = String(src.uploadSubdir ?? DEFAULT_CODEX_CONFIG.uploadSubdir)
+    .trim()
+    .replace(/[\\/]+/g, '')
+    .slice(0, 64) || DEFAULT_CODEX_CONFIG.uploadSubdir;
+  return {
+    enabled: src.enabled !== false,
+    autoStart: Boolean(src.autoStart),
+    mode: String(src.mode || DEFAULT_CODEX_CONFIG.mode).trim() || DEFAULT_CODEX_CONFIG.mode,
+    cdpHost,
+    cdpPort: Number.isInteger(portNum) && portNum >= 0 && portNum <= 65535 ? portNum : DEFAULT_CODEX_CONFIG.cdpPort,
+    cdpPollMs: Number.isFinite(pollMs) && pollMs >= 500 && pollMs <= 60_000 ? Math.round(pollMs) : DEFAULT_CODEX_CONFIG.cdpPollMs,
+    cdpUrl: rawCdpUrl,
+    uploadSubdir,
+    defaultApprovalPolicy: String(src.defaultApprovalPolicy || DEFAULT_CODEX_CONFIG.defaultApprovalPolicy).trim(),
+    defaultSandboxPolicy: String(src.defaultSandboxPolicy || DEFAULT_CODEX_CONFIG.defaultSandboxPolicy).trim(),
+    autoStartQueueDelayMs: Number.isFinite(delayMs) && delayMs >= 0 && delayMs <= 10_000 ? Math.round(delayMs) : DEFAULT_CODEX_CONFIG.autoStartQueueDelayMs,
+    loveappUrl: String(src.loveappUrl ?? '').trim().replace(/\/+$/, '').slice(0, 256),
+    loveappFallbackUrl: String(src.loveappFallbackUrl ?? '').trim().replace(/\/+$/, '').slice(0, 256),
+    loveappUserAgent: String(src.loveappUserAgent || DEFAULT_CODEX_CONFIG.loveappUserAgent).trim().slice(0, 64),
+  };
+}
+
 export function normalizeAndroidBuildConfig(input = {}) {
   const src = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
   const includeUaTag = Boolean(src.includeUaTag);
@@ -197,6 +265,7 @@ export function validateAndNormalizeConfig(raw = {}, overrides = {}) {
     : transport === 'loopback';
 
   const androidBuild = normalizeAndroidBuildConfig(merged.androidBuild);
+  const codex = normalizeCodexConfig(merged.codex);
 
   return {
     enabled: Boolean(merged.enabled),
@@ -211,6 +280,7 @@ export function validateAndNormalizeConfig(raw = {}, overrides = {}) {
     tailscaleAllowedUsers,
     allowLocalPairingWithoutEdge,
     androidBuild,
+    codex,
   };
 }
 
@@ -240,6 +310,7 @@ export function saveRemoteConfig(config, { remoteDir = null } = {}) {
     ...(normalized.androidBuild?.includeUaTag || normalized.androidBuild?.uaTag
       ? { androidBuild: normalized.androidBuild }
       : {}),
+    ...(config && typeof config === 'object' && config.codex ? { codex: normalized.codex } : {}),
   };
   writeJsonAtomic(configFile, persisted, { mode: 0o600, dirMode: 0o700 });
   return persisted;

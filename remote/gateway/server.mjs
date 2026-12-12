@@ -9,7 +9,9 @@ import http from 'node:http';
 import path from 'node:path';
 import { pipeline } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import { getDownloadLimitBytes } from '../shared/protocol.mjs';
 
+import { createCodexAdapter } from './codex-adapter.mjs';
 import { createCompanionRpcBridge } from './companion-rpc.mjs';
 import { createAuditLogger } from './audit.mjs';
 import { createAuthManager } from './auth.mjs';
@@ -38,6 +40,7 @@ const MAX_FILE_TICKETS = 128;
 const DEFAULT_FILE_TICKET_TTL_MS = 60 * 1000;
 const ACTIVE_DOWNLOAD_MIME_RE = /^(?:text\/html|image\/svg\+xml|(?:text|application)\/(?:javascript|ecmascript|xml)|application\/xhtml\+xml)/i;
 const ACTIVE_DOWNLOAD_EXT_RE = /\.(?:html?|svg|m?js|xml|xhtml)$/i;
+const SAFE_INLINE_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
 function createFileTicketStore(now = Date.now) {
   const map = new Map();
@@ -142,11 +145,12 @@ function parseByteRange(rangeHeader, totalSize) {
   return { start, end, unsatisfiable: false };
 }
 
-function formatContentDisposition(fileName) {
+function formatContentDisposition(fileName, disposition = 'attachment') {
   const raw = String(fileName || 'download.bin').replace(/[\r\n"]/g, '_');
   const ascii = raw.replace(/[^\x20-\x7e]/g, '_') || 'download.bin';
   const encoded = encodeURIComponent(raw).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
-  return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
+  const disp = disposition === 'inline' ? 'inline' : 'attachment';
+  return `${disp}; filename="${ascii}"; filename*=UTF-8''${encoded}`;
 }
 
 function publishUniqueUploadFile(tmpPath, destPath) {
@@ -405,6 +409,7 @@ export async function createGatewayServer(options = {}) {
     port: portOverride = undefined,
     host: hostOverride = undefined,
     udsClient: injectedUdsClient = null,
+    codexAdapter: injectedCodexAdapter = null,
     udsWriteToken = undefined,
     jwks = null,
     jwksFetcher = null,
@@ -480,11 +485,20 @@ export async function createGatewayServer(options = {}) {
       })
     : null;
 
+  const ownsCodexAdapter = !injectedCodexAdapter && config.codex?.enabled !== false;
+  const codexAdapter = injectedCodexAdapter || (config.codex?.enabled !== false
+    ? createCodexAdapter({ remoteDir: paths.remoteDir, config: config.codex, audit, now })
+    : null);
+  if (ownsCodexAdapter && config.codex?.autoStart) {
+    codexAdapter.ensureStarted().catch(() => {});
+  }
+
   wsServer = createWsServer({
     remoteDir: paths.remoteDir,
     transportGuard,
     auth,
     udsClient,
+    codexAdapter,
     audit,
     fileTickets,
     companionBridge,
@@ -533,6 +547,7 @@ export async function createGatewayServer(options = {}) {
           capabilities: health?.capabilities || {},
           globalPreset: health?.globalPreset ?? null,
           gatewayFingerprint: auth.gatewayFingerprint,
+          codex: codexAdapter ? codexAdapter.getStatus() : { state: 'disabled' },
         });
         return;
       }
@@ -686,7 +701,8 @@ export async function createGatewayServer(options = {}) {
           sendJson(res, 403, { ok: false, error: 'file_path_forbidden' });
           return;
         }
-        const maxDownloadBytes = Number.isInteger(entry.maxBytes) && entry.maxBytes > 0 ? entry.maxBytes : 30 * 1024 * 1024;
+        const limit = getDownloadLimitBytes(entry.provider, entry.inline);
+        const maxDownloadBytes = Number.isInteger(entry.maxBytes) && entry.maxBytes > 0 ? Math.min(entry.maxBytes, limit) : limit;
         if (st.size > maxDownloadBytes) {
           if (method === 'GET') fileTickets.consume(ticket, 'download');
           sendJson(res, 413, { ok: false, error: 'file_too_large' });
@@ -697,12 +713,14 @@ export async function createGatewayServer(options = {}) {
           ACTIVE_DOWNLOAD_MIME_RE.test(rawMime) || ACTIVE_DOWNLOAD_EXT_RE.test(String(entry.fileName || ''))
             ? 'application/octet-stream'
             : (entry.mimeType || 'application/octet-stream');
+        const safeMimeBase = String(safeMime).split(';')[0].trim().toLowerCase();
+        const allowInline = url.searchParams.get('inline') === '1' && entry.inline === true && SAFE_INLINE_IMAGE_MIMES.has(safeMimeBase);
         if (method === 'HEAD') {
           applySecurityHeaders(res);
           res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
           res.statusCode = 200;
           res.setHeader('Content-Type', safeMime);
-          res.setHeader('Content-Disposition', formatContentDisposition(entry.fileName));
+          res.setHeader('Content-Disposition', formatContentDisposition(entry.fileName, allowInline ? 'inline' : 'attachment'));
           res.setHeader('Accept-Ranges', 'bytes');
           res.setHeader('Content-Length', st.size);
           res.setHeader('Cache-Control', 'no-store');
@@ -752,7 +770,7 @@ export async function createGatewayServer(options = {}) {
           applySecurityHeaders(res);
           res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
           res.setHeader('Content-Type', safeMime);
-          res.setHeader('Content-Disposition', formatContentDisposition(entry.fileName));
+          res.setHeader('Content-Disposition', formatContentDisposition(entry.fileName, allowInline ? 'inline' : 'attachment'));
           res.setHeader('Accept-Ranges', 'bytes');
           res.setHeader('Cache-Control', 'no-store');
           if (rangeReq) {
@@ -952,6 +970,9 @@ export async function createGatewayServer(options = {}) {
       await companionBridge.close();
     }
     wsServer.close();
+    if (ownsCodexAdapter && codexAdapter) {
+      await codexAdapter.close().catch(() => {});
+    }
     if (ownsUdsClient) {
       udsClient.close();
     }
@@ -976,6 +997,7 @@ export async function createGatewayServer(options = {}) {
     auth,
     audit,
     udsClient,
+    codexAdapter,
     wsServer,
     companionBridge,
     companionSockPath: companionBridge ? paths.companionSockPath : null,

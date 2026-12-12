@@ -2,8 +2,6 @@ package com.agystudio.remote
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.app.PendingIntent
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -18,7 +16,6 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
@@ -48,8 +45,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
-import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.FileProvider
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
@@ -59,7 +54,6 @@ import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
@@ -69,14 +63,14 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
         @Volatile
         var isInForeground: Boolean = false
 
-        private fun resolveUniqueDownloadFile(dir: File, fileName: String): File {
+        fun resolveUniqueDownloadFile(dir: File, fileName: String): File {
             val dot = fileName.lastIndexOf('.')
             val hasExt = dot > 0 && dot < fileName.length - 1
             val base = if (hasExt) fileName.substring(0, dot) else fileName
             val ext = if (hasExt) fileName.substring(dot) else ""
             var candidate = File(dir, fileName)
             var idx = 1
-            while (candidate.exists() && idx <= 999) {
+            while (candidate.exists()) {
                 candidate = File(dir, "$base ($idx)$ext")
                 idx += 1
             }
@@ -106,6 +100,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
     private var pendingLauncherIconSync: Boolean = false
     private var pendingSharedMediaJson: String? = null
     private var pendingFocusCascadeId: String? = null
+    private var pendingFocusEngine: String? = null
     private var pendingLaunchUrl: String? = null
     private var autoRetryCountdown = 0
     private var autoRetryAttempts = 0
@@ -128,6 +123,13 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val brightnessController by lazy {
+        BrightnessController(this, rootContainer) {
+            if (webReady && isTrustedServerOrigin(extractOrigin(webView.url))) {
+                webView.evaluateJavascript("window.dispatchEvent(new Event('agy:brightnesschange'));", null)
+            }
+        }
+    }
     private var pendingNetworkDispatch: Runnable? = null
 
     private val connectivityManager: ConnectivityManager?
@@ -215,6 +217,10 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
 
     private fun isNightMode(): Boolean =
         AppTheme.isNight(this, ServerPrefs.getThemeMode(this))
+
+    private fun resolveEffectiveDarkForBrightness(): Boolean =
+        if (ServerPrefs.hasExplicitTheme(this)) isNightMode()
+        else ServerPrefs.getBrightnessLastDark(this, isNightMode())
 
     private fun currentSurfaceColors(): AppTheme.SurfaceColors =
         AppTheme.resolveColors(this, ServerPrefs.getThemeMode(this), ServerPrefs.getThemePalette(this))
@@ -315,6 +321,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
         AppCompatDelegate.setDefaultNightMode(AppTheme.nightModeFor(normMode))
         syncSystemBarIconAppearance()
         applyThemeSurfaceColors()
+        brightnessController.updateThemeDark(isNightMode())
         if (pushToWeb) {
             pushThemeToWeb()
         }
@@ -963,9 +970,12 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
                 }
             }
         }
-        val focusCid = intent.getStringExtra(NotificationHelper.EXTRA_CASCADE_ID)?.trim()
-        if (!focusCid.isNullOrEmpty()) {
-            pendingFocusCascadeId = focusCid
+        val rawCid = intent.getStringExtra(NotificationHelper.EXTRA_CASCADE_ID)?.trim().orEmpty()
+        val rawEngine = intent.getStringExtra(NotificationHelper.EXTRA_ENGINE)?.trim().orEmpty()
+        val (cleanCid, resolvedEngine) = NotificationHelper.parseTarget(rawCid, rawEngine)
+        if (cleanCid.isNotEmpty() || resolvedEngine.isNotEmpty()) {
+            pendingFocusCascadeId = cleanCid.ifBlank { null }
+            pendingFocusEngine = resolvedEngine.ifBlank { null }
         }
 
         val action = intent.action
@@ -1004,13 +1014,16 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
     private fun flushPendingDispatches() {
         if (!webReady || !isTrustedServerOrigin(extractOrigin(webView.url))) return
         val cid = pendingFocusCascadeId
-        if (!cid.isNullOrEmpty()) {
+        val eng = pendingFocusEngine
+        if (!cid.isNullOrEmpty() || !eng.isNullOrEmpty()) {
             pendingFocusCascadeId = null
-            val quoted = JSONObject.quote(cid)
+            pendingFocusEngine = null
+            val quotedCid = JSONObject.quote(cid.orEmpty())
+            val quotedEngine = JSONObject.quote(eng.orEmpty())
             webView.post {
                 if (!isTrustedServerOrigin(extractOrigin(webView.url))) return@post
                 webView.evaluateJavascript(
-                    "window.__agyFocusConversation && window.__agyFocusConversation($quoted);",
+                    "window.__agyFocusConversation && window.__agyFocusConversation($quotedCid, $quotedEngine);",
                     null
                 )
             }
@@ -1166,6 +1179,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
         applyThemeSurfaceColors()
         if (ServerPrefs.hasExplicitTheme(this) && ServerPrefs.getThemeMode(this) == AppTheme.MODE_SYSTEM) {
             pushThemeToWeb()
+            brightnessController.updateThemeDark(isNightMode())
         }
         pendingLauncherIconSync = true
         ViewCompat.requestApplyInsets(rootContainer)
@@ -1174,6 +1188,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
     override fun onResume() {
         super.onResume()
         isInForeground = true
+        brightnessController.onResume(resolveEffectiveDarkForBrightness())
         webView.onResume()
         NativeWsWatcher.setAppForeground(true)
         syncSystemBarIconAppearance()
@@ -1193,8 +1208,14 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        brightnessController.onWindowFocusChanged(hasFocus)
+    }
+
     override fun onPause() {
         isInForeground = false
+        brightnessController.onPause()
         webView.onPause()
         NativeWsWatcher.setAppForeground(false)
         super.onPause()
@@ -1210,6 +1231,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
     }
 
     override fun onDestroy() {
+        brightnessController.onDestroy()
         cancelAutoRetry()
         KeepAliveService.onStoppedListener = null
         AppUpdater.onActivityDestroyed(this)
@@ -1239,7 +1261,14 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
         }
     }
 
-    override fun onNotify(title: String, body: String, tag: String, category: String, cascadeId: String) {
+    override fun onNotify(
+        title: String,
+        body: String,
+        tag: String,
+        category: String,
+        cascadeId: String,
+        engine: String
+    ) {
         if (!isTrustedServerOrigin()) return
         runOnUiThread {
             if (!isTrustedServerOrigin(extractOrigin(webView.url))) return@runOnUiThread
@@ -1247,7 +1276,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
                 requestPostNotificationPermission()
                 return@runOnUiThread
             }
-            NotificationHelper.showNotification(this, title, body, tag, category, cascadeId)
+            NotificationHelper.showNotification(this, title, body, tag, category, cascadeId, engine)
         }
     }
 
@@ -1293,6 +1322,19 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
             .put("palette", ServerPrefs.getThemePalette(this))
             .put("explicit", ServerPrefs.hasExplicitTheme(this))
             .toString()
+    }
+
+    override fun onSetAppBrightness(mode: String, delta: Int, fixed: Int, darkOnly: Boolean, isDark: Boolean) {
+        if (!isTrustedServerOrigin()) return
+        runOnUiThread {
+            if (!isTrustedServerOrigin(extractOrigin(webView.url))) return@runOnUiThread
+            brightnessController.updateConfig(mode, delta, fixed, darkOnly, isDark)
+        }
+    }
+
+    override fun onGetAppBrightness(): String {
+        if (!isTrustedServerOrigin()) return ""
+        return brightnessController.snapshotJson()
     }
 
     override fun onWebReady() {
@@ -1403,6 +1445,15 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
         }
     }
 
+    override fun onOpenDownloads() {
+        if (!isTrustedServerOrigin()) return
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed && isTrustedServerOrigin(extractOrigin(webView.url))) {
+                DownloadsDialog.show(this)
+            }
+        }
+    }
+
     override fun onDownloadFile(url: String, fileName: String, mimeType: String): Boolean {
         if (!isTrustedServerOrigin()) return false
         val trimmedUrl = url.trim()
@@ -1424,115 +1475,17 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
                 .joinToString(" ")
         }
 
-        ioExecutor.execute {
-            var conn: HttpURLConnection? = null
-            try {
-                conn = (URL(trimmedUrl).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 15_000
-                    readTimeout = 45_000
-                    instanceFollowRedirects = false
-                    setRequestProperty("User-Agent", ua)
-                    if (cookies.isNotBlank()) setRequestProperty("Cookie", cookies)
-                }
-                val code = conn.responseCode
-                val ct = conn.contentType.orEmpty().lowercase()
-                val isAuthExpired =
-                    code in setOf(301, 302, 303, 307, 308) ||
-                        ((code == 401 || code == 403) && ct.contains("text/html"))
-                if (isAuthExpired) {
-                    runOnUiThread {
-                        if (isFinishing || isDestroyed) return@runOnUiThread
-                        Toast.makeText(this, "登录态已过期，正在跳转重新验证…", Toast.LENGTH_LONG).show()
-                        val base = ServerPrefs.getServerUrl(this).trim().removeSuffix("/")
-                        if (base.isNotEmpty()) {
-                            authRedirectActive = true
-                            webReady = false
-                            webView.loadUrl("$base/?reauth=${System.currentTimeMillis()}")
-                        } else {
-                            loadCurrentServer(clearCache = false)
-                        }
-                    }
-                    return@execute
-                }
-                if (code !in 200..299) {
-                    throw IllegalStateException("HTTP $code")
-                }
-                val resolvedMime = conn.contentType?.substringBefore(';')?.trim()?.takeIf { it.isNotBlank() } ?: effectiveMime
-                var savedName = safeName
-                val savedUri: Uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val values = ContentValues().apply {
-                        put(MediaStore.Downloads.DISPLAY_NAME, safeName)
-                        put(MediaStore.Downloads.MIME_TYPE, resolvedMime)
-                        put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/AGYRemote")
-                        put(MediaStore.Downloads.IS_PENDING, 1)
-                    }
-                    val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                        ?: throw IllegalStateException("mediastore_insert_failed")
-                    try {
-                        contentResolver.openOutputStream(uri)?.use { out ->
-                            conn.inputStream.use { inp -> inp.copyTo(out, 16 * 1024) }
-                        } ?: throw IllegalStateException("output_stream_null")
-                        val doneValues = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
-                        contentResolver.update(uri, doneValues, null, null)
-                        uri
-                    } catch (e: Exception) {
-                        runCatching { contentResolver.delete(uri, null, null) }
-                        throw e
-                    }
-                } else {
-                    val dlDir = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: cacheDir, "AGYRemote").apply { mkdirs() }
-                    val outFile = resolveUniqueDownloadFile(dlDir, safeName)
-                    savedName = outFile.name
-                    try {
-                        FileOutputStream(outFile).use { out ->
-                            conn.inputStream.use { inp -> inp.copyTo(out, 16 * 1024) }
-                        }
-                    } catch (e: Exception) {
-                        runCatching { outFile.delete() }
-                        throw e
-                    }
-                    FileProvider.getUriForFile(this, "${packageName}.fileprovider", outFile)
-                }
-
-                runOnUiThread {
-                    Toast.makeText(this, "已下载至 Download/AGYRemote/$savedName", Toast.LENGTH_LONG).show()
-                }
-                postDownloadCompleteNotification(savedName, savedUri, resolvedMime)
-            } catch (e: Exception) {
-                runOnUiThread {
-                    Toast.makeText(this, "下载失败: ${e.message ?: "网络异常"}", Toast.LENGTH_LONG).show()
-                }
-            } finally {
-                conn?.disconnect()
+        val activity = java.lang.ref.WeakReference(this)
+        AppDownloads.enqueue(applicationContext, trimmedUrl, safeName, effectiveMime, ua, cookies) {
+            val host = activity.get() ?: return@enqueue
+            if (host.isFinishing || host.isDestroyed || !host.isTrustedServerOrigin(host.extractOrigin(trimmedUrl))) return@enqueue
+            val base = ServerPrefs.getServerUrl(host).trim().removeSuffix("/")
+            if (base.isNotEmpty()) {
+                host.authRedirectActive = true
+                host.webReady = false
+                host.webView.loadUrl("$base/?reauth=${System.currentTimeMillis()}")
             }
         }
         return true
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun postDownloadCompleteNotification(fileName: String, fileUri: Uri, mimeType: String) {
-        if (!NotificationHelper.hasNotificationPermission(this)) return
-        NotificationHelper.ensureChannels(this)
-        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(fileUri, mimeType)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        val pi = PendingIntent.getActivity(
-            this,
-            fileName.hashCode() and 0x7fffffff,
-            Intent.createChooser(viewIntent, "打开 $fileName"),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val notif = NotificationCompat.Builder(this, NotificationHelper.CHANNEL_COMPLETED)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("文件下载完成")
-            .setContentText("已保存至 Download/AGYRemote/$fileName")
-            .setAutoCancel(true)
-            .setContentIntent(pi)
-            .build()
-        runCatching {
-            NotificationManagerCompat.from(this).notify(39000 + (fileName.hashCode() and 0x3fff), notif)
-        }
     }
 }

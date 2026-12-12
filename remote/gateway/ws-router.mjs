@@ -1,14 +1,20 @@
 import path from 'node:path';
-import { isTurboPreset, REMOTE_WRITE_ACTIONS } from '../shared/protocol.mjs';
+import { getDownloadLimitBytes, isTurboPreset, REMOTE_WRITE_ACTIONS } from '../shared/protocol.mjs';
+import { CODEX_ID_RE, createCodexRpcHandler, isCodexMethod } from './codex-rpc-handler.mjs';
 import { MAX_TICKETS_PER_DEVICE, readJsonSafe, writeJsonAtomic } from './config.mjs';
 import { READ_METHODS, READ_PASSTHROUGH_SPECS, UUID_RE, validateAndBuildWriteSpec } from './ws-rpc-specs.mjs';
 
 const MAX_IDEMPOTENCY_ENTRIES = 2048;
 export const ROLE_RANK = Object.freeze({ observe: 0, steer: 1, admin: 2 });
+export const UI_STATE_WRITE_METHODS = new Set(['convo.project.state', 'codex.project.state']);
+export const WRITE_METHODS = new Set([
+  ...Array.from(REMOTE_WRITE_ACTIONS).filter((m) => m !== 'file.prepareUpload'),
+  'convo.project.state',
+]);
 
 // Upload preparation is internal. Clients obtain upload access through file.uploadTicket.
 export function isWsWriteMethod(method) {
-  return method !== 'file.prepareUpload' && REMOTE_WRITE_ACTIONS.has(method);
+  return WRITE_METHODS.has(method);
 }
 
 function isAmbiguousWriteError(errCode) {
@@ -27,8 +33,8 @@ function isAmbiguousWriteError(errCode) {
 }
 
 export function createWsRpcRouter({
-  remoteDir, auth, udsClient, audit, fileTickets, companionBridge, watchRefCounts,
-  verifyClientDeviceLive, maxWritesPerMinute, maxConcurrentWrites, idempotencyTtlMs, now,
+  remoteDir, auth, udsClient, inboxHistory = null, codexAdapter = null, audit, fileTickets, companionBridge, watchRefCounts,
+  verifyClientDeviceLive, broadcastDelta = null, maxWritesPerMinute, maxConcurrentWrites, idempotencyTtlMs, now,
 }) {
   const writeIdempotencyFile = path.join(remoteDir, 'write-idempotency.json');
   const inFlightWritesByDevice = new Map();
@@ -73,7 +79,8 @@ export function createWsRpcRouter({
 
   loadIdempotencyCache();
 
-  function checkAndRecordWriteRate(deviceId) {
+  function checkAndRecordWriteRate(deviceId, method = '') {
+    if (UI_STATE_WRITE_METHODS.has(method)) return true;
     const ts = now();
     const cutoff = ts - 60_000;
     const prev = (writeTimestampsByDevice.get(deviceId) || []).filter((t) => t > cutoff);
@@ -95,11 +102,25 @@ export function createWsRpcRouter({
     }
   }
 
+  const codexRpcHandler = codexAdapter
+    ? createCodexRpcHandler({
+        codexAdapter,
+        roleRank: ROLE_RANK,
+        checkWriteGuard: (client, method, _params, dev) => {
+          if (checkAndRecordWriteRate(dev?.deviceId, method)) return { ok: true };
+          auditRateLimitedWrite(dev?.deviceId, method, client?.clientKey);
+          return { ok: false, error: 'write_rate_limited' };
+        },
+        recordAudit: (ev, meta) => audit?.append(ev, meta),
+        broadcastDelta,
+      })
+    : null;
+
   async function handleWriteRpc(client, reqId, method, params, liveDevice) {
     const deviceId = liveDevice.deviceId;
     const role = String(liveDevice.role || 'observe');
     if ((ROLE_RANK[role] ?? 0) < ROLE_RANK.steer) {
-      if (!checkAndRecordWriteRate(deviceId)) {
+      if (!checkAndRecordWriteRate(deviceId, method)) {
         auditRateLimitedWrite(deviceId, method, client.clientKey);
         if (!client.closed) {
           client.sendJson({ type: 'res', reqId, ok: false, error: 'write_rate_limited' });
@@ -120,7 +141,7 @@ export function createWsRpcRouter({
 
     const spec = validateAndBuildWriteSpec(method, params);
     if (!spec.ok) {
-      if (!checkAndRecordWriteRate(deviceId)) {
+      if (!checkAndRecordWriteRate(deviceId, method)) {
         auditRateLimitedWrite(deviceId, method, client.clientKey);
         if (!client.closed) {
           client.sendJson({ type: 'res', reqId, ok: false, error: 'write_rate_limited' });
@@ -177,27 +198,37 @@ export function createWsRpcRouter({
       }
     }
 
-    const currentInFlight = inFlightWritesByDevice.get(deviceId) || 0;
-    if (currentInFlight >= maxConcurrentWrites) {
-      if (!client.closed) {
-        client.sendJson({ type: 'res', reqId, ok: false, error: 'too_many_concurrent_writes' });
+    const isUi = UI_STATE_WRITE_METHODS.has(method);
+    if (!isUi) {
+      const currentInFlight = inFlightWritesByDevice.get(deviceId) || 0;
+      if (currentInFlight >= maxConcurrentWrites) {
+        if (!client.closed) {
+          client.sendJson({ type: 'res', reqId, ok: false, error: 'too_many_concurrent_writes' });
+        }
+        return;
       }
-      return;
-    }
 
-    if (!checkAndRecordWriteRate(deviceId)) {
-      auditRateLimitedWrite(deviceId, method, client.clientKey);
-      if (!client.closed) {
-        client.sendJson({ type: 'res', reqId, ok: false, error: 'write_rate_limited' });
+      if (!checkAndRecordWriteRate(deviceId, method)) {
+        auditRateLimitedWrite(deviceId, method, client.clientKey);
+        if (!client.closed) {
+          client.sendJson({ type: 'res', reqId, ok: false, error: 'write_rate_limited' });
+        }
+        return;
       }
-      return;
-    }
 
-    // Synchronously reserve concurrency slot and in-flight key BEFORE any await
-    inFlightWritesByDevice.set(deviceId, currentInFlight + 1);
+      // Synchronously reserve concurrency slot and in-flight key BEFORE any await
+      inFlightWritesByDevice.set(deviceId, currentInFlight + 1);
+    }
     const execPromise = (async () => {
       try {
-        if (method === 'convo.create' || method === 'convo.send' || method === 'convo.resume') {
+        if (
+          method === 'convo.create' ||
+          method === 'convo.send' ||
+          method === 'convo.resume' ||
+          method === 'convo.queue.update' ||
+          method === 'convo.queue.sendNow' ||
+          method === 'convo.queue.mergeSend'
+        ) {
           const health = await udsClient.request('bridge.health', {}, { timeoutMs: 2000 }).catch(() => null);
           const stillLive = verifyClientDeviceLive(client);
           if (!stillLive) {
@@ -230,6 +261,7 @@ export function createWsRpcRouter({
                   ? 10_000
                   : 15_000;
         const result = await udsClient.request(method, spec.rpcParams, { timeoutMs, write: true });
+        if (method === 'convo.approve' && result?.ok === true) inboxHistory?.agyAnswer(spec.rpcParams);
         audit?.append('remote_write', {
           deviceId,
           role,
@@ -298,9 +330,11 @@ export function createWsRpcRouter({
         return outcome;
       }
     })().finally(() => {
-      const cur = inFlightWritesByDevice.get(deviceId) || 1;
-      if (cur <= 1) inFlightWritesByDevice.delete(deviceId);
-      else inFlightWritesByDevice.set(deviceId, cur - 1);
+      if (!isUi) {
+        const cur = inFlightWritesByDevice.get(deviceId) || 1;
+        if (cur <= 1) inFlightWritesByDevice.delete(deviceId);
+        else inFlightWritesByDevice.set(deviceId, cur - 1);
+      }
       if (cacheKey) idempotencyInFlight.delete(cacheKey);
     });
 
@@ -366,6 +400,30 @@ export function createWsRpcRouter({
       return;
     }
 
+    if (method === 'inbox.history.list' || method === 'inbox.history.clear') {
+      const { engine, projectId = '', before = null } = params;
+      const reject = (error) => client.sendJson({ type: 'res', reqId, ok: false, error });
+      if (!inboxHistory) return reject('inbox_history_unavailable');
+      if (!['agy', 'codex'].includes(engine) || typeof projectId !== 'string' || projectId.length > 128 ||
+          (engine === 'codex' && projectId) || (before !== null && (!Number.isSafeInteger(before?.handledAt) ||
+            typeof before.id !== 'string' || !/^[a-f0-9]{64}$/.test(before.id)))) return reject('invalid_history_scope');
+      const writable = (ROLE_RANK[liveDevice.role] ?? 0) >= ROLE_RANK.steer;
+      try {
+        if (method === 'inbox.history.clear') {
+          if (!writable) return reject('forbidden_role_observe');
+          if (params.confirm !== true || before) return reject('confirmation_required');
+          if (!checkAndRecordWriteRate(liveDevice.deviceId, method)) return reject('write_rate_limited');
+          inboxHistory.clear(engine, projectId);
+          audit?.append('inbox_history_cleared', { deviceId: liveDevice.deviceId, engine, projectScoped: Boolean(projectId) });
+        }
+        const result = inboxHistory.page(engine, { projectId, before });
+        (client.historyEngines ??= new Set()).add(engine);
+        if (!writable) for (const item of result.items) item.outcome = '';
+        client.sendJson({ type: 'res', reqId, ok: true, result });
+      } catch { return reject('inbox_history_unavailable'); }
+      return;
+    }
+
     if (method === 'watcher.bind') {
       if (typeof auth.bindWatcherKey !== 'function') {
         client.sendJson({ type: 'res', reqId, ok: false, error: 'watcher_bind_unsupported' });
@@ -378,6 +436,26 @@ export function createWsRpcRouter({
         ok: Boolean(bindRes?.ok),
         ...(bindRes?.ok ? { result: { bound: true } } : { error: bindRes?.error || 'watcher_bind_failed' }),
       });
+      return;
+    }
+
+    if (isCodexMethod(method)) {
+      if (!codexRpcHandler) {
+        client.sendJson({ type: 'res', reqId, ok: false, error: 'codex_disabled' });
+        return;
+      }
+      const out = await codexRpcHandler.handle(method, params, { client, device: liveDevice });
+      if (out?.ok && method === 'codex.inbox.list') inboxHistory?.codex(out.result?.items);
+      if (!client.closed) {
+        client.sendJson({
+          type: 'res',
+          reqId,
+          ok: Boolean(out?.ok),
+          ...(out?.ok
+            ? { result: out.result }
+            : { error: out?.error || 'codex_error', ...(out?.detail !== undefined ? { detail: out.detail } : {}) }),
+        });
+      }
       return;
     }
 
@@ -414,6 +492,7 @@ export function createWsRpcRouter({
       }
       try {
         const result = await udsClient.request(method, built.params, { timeoutMs: readSpec.timeoutMs });
+        if (method === 'studio.inbox') inboxHistory?.agySnapshot(result, built.params?.projectId);
         if (!client.closed) client.sendJson({ type: 'res', reqId, ok: true, result });
       } catch (err) {
         if (!client.closed) {
@@ -434,7 +513,7 @@ export function createWsRpcRouter({
           client.sendJson({ type: 'res', reqId, ok: false, error: 'forbidden_role_observe' });
           return;
         }
-        if (!checkAndRecordWriteRate(liveDevice.deviceId)) {
+        if (!checkAndRecordWriteRate(liveDevice.deviceId, method)) {
           auditRateLimitedWrite(liveDevice.deviceId, method, client.clientKey);
           client.sendJson({ type: 'res', reqId, ok: false, error: 'write_rate_limited' });
           return;
@@ -444,8 +523,20 @@ export function createWsRpcRouter({
         client.sendJson({ type: 'res', reqId, ok: false, error: 'too_many_file_tickets' });
         return;
       }
-      const cid = typeof params.cascadeId === 'string' ? params.cascadeId.trim() : '';
-      if ((isUpload && !UUID_RE.test(cid)) || (cid && !UUID_RE.test(cid))) {
+      const isCodexFile = params.provider === 'codex';
+      const cid = typeof params.cascadeId === 'string'
+        ? params.cascadeId.trim()
+        : (typeof params.threadId === 'string' ? params.threadId.trim() : '');
+      if (isCodexFile) {
+        if (!codexAdapter) {
+          client.sendJson({ type: 'res', reqId, ok: false, error: 'codex_disabled' });
+          return;
+        }
+        if ((isUpload && !CODEX_ID_RE.test(cid)) || (cid && !CODEX_ID_RE.test(cid))) {
+          client.sendJson({ type: 'res', reqId, ok: false, error: 'invalid_thread_id' });
+          return;
+        }
+      } else if ((isUpload && !UUID_RE.test(cid)) || (cid && !UUID_RE.test(cid))) {
         client.sendJson({ type: 'res', reqId, ok: false, error: 'invalid_cascade_id' });
         return;
       }
@@ -454,11 +545,13 @@ export function createWsRpcRouter({
           const fileName = typeof params.fileName === 'string' ? params.fileName.trim().slice(0, 180) : '';
           const mimeType = typeof params.mimeType === 'string' ? params.mimeType.trim().slice(0, 128) : '';
           const sizeBytes = Number(params.sizeBytes);
-          const prep = await udsClient.request(
-            'file.prepareUpload',
-            { cascadeId: cid, fileName, mimeType, sizeBytes },
-            { timeoutMs: 6500, write: true }
-          );
+          const prep = isCodexFile
+            ? await codexAdapter.prepareUploadPath({ threadId: cid, fileName, mimeType, sizeBytes })
+            : await udsClient.request(
+                'file.prepareUpload',
+                { cascadeId: cid, fileName, mimeType, sizeBytes },
+                { timeoutMs: 6500, write: true }
+              );
           const ticket = fileTickets.issue('upload', { ...prep, deviceId: liveDevice.deviceId }, 120_000);
           if (!ticket) {
             if (!client.closed) client.sendJson({ type: 'res', reqId, ok: false, error: 'too_many_file_tickets' });
@@ -478,12 +571,21 @@ export function createWsRpcRouter({
             client.sendJson({ type: 'res', reqId, ok: false, error: 'invalid_file_path' });
             return;
           }
-          const resolved = await udsClient.request('file.resolveDownload', { ...(cid ? { cascadeId: cid } : {}), filePath }, { timeoutMs: 6500 });
-          if ((ROLE_RANK[liveDevice.role] ?? 0) < ROLE_RANK.steer && resolved?.scope !== 'brain') {
+          const inline = Boolean(params.inline);
+          const resolved = isCodexFile
+            ? await codexAdapter.resolveDownloadPath({ threadId: cid, filePath, role: liveDevice.role, inline })
+            : await udsClient.request('file.resolveDownload', { ...(cid ? { cascadeId: cid } : {}), filePath }, { timeoutMs: 6500 });
+          if ((ROLE_RANK[liveDevice.role] ?? 0) < ROLE_RANK.steer && resolved?.scope !== 'brain' && resolved?.scope !== 'media') {
             if (!client.closed) client.sendJson({ type: 'res', reqId, ok: false, error: 'forbidden_role_observe' });
             return;
           }
-          const ticket = fileTickets.issue('download', { ...resolved, maxBytes: 30 * 1024 * 1024, deviceId: liveDevice.deviceId }, 60_000);
+          const provider = isCodexFile ? 'codex' : 'agy';
+          const maxBytes = getDownloadLimitBytes(provider, inline);
+          if (resolved.bytes > maxBytes) {
+            if (!client.closed) client.sendJson({ type: 'res', reqId, ok: false, error: 'file_too_large' });
+            return;
+          }
+          const ticket = fileTickets.issue('download', { ...resolved, provider, inline, maxBytes, deviceId: liveDevice.deviceId }, 60_000);
           if (!ticket) {
             if (!client.closed) client.sendJson({ type: 'res', reqId, ok: false, error: 'too_many_file_tickets' });
             return;
@@ -493,7 +595,7 @@ export function createWsRpcRouter({
               type: 'res',
               reqId,
               ok: true,
-              result: { ok: true, ticket, url: `/api/files/download?ticket=${encodeURIComponent(ticket)}`, fileName: resolved.fileName, mimeType: resolved.mimeType, bytes: resolved.bytes },
+              result: { ok: true, ticket, url: `/api/files/download?ticket=${encodeURIComponent(ticket)}${inline ? '&inline=1' : ''}`, fileName: resolved.fileName, mimeType: resolved.mimeType, bytes: resolved.bytes },
             });
           }
         }
@@ -510,6 +612,7 @@ export function createWsRpcRouter({
         const result = await udsClient.request('convo.list', {
           includeSubagents: Boolean(params.includeSubagents),
         });
+        if (result?.source === 'cdp') inboxHistory?.agyConversations(result.conversations);
         if (!client.closed) client.sendJson({ type: 'res', reqId, ok: true, result });
       } catch (err) {
         if (!client.closed) {
@@ -534,6 +637,7 @@ export function createWsRpcRouter({
       }
       try {
         const result = await udsClient.request('convo.snapshot', reqParams);
+        if (result?.source === 'cdp') inboxHistory?.agyConversations([{ id: cascadeId, waitingSteps: result.waitingSteps }]);
         if (!client.closed) client.sendJson({ type: 'res', reqId, ok: true, result });
       } catch (err) {
         if (!client.closed) {
@@ -569,7 +673,7 @@ export function createWsRpcRouter({
       try {
         const result = await udsClient.request(
           'studio.overview',
-          rawCid ? { cascadeId: rawCid } : {},
+          { ...(rawCid ? { cascadeId: rawCid } : {}), ...(params.force ? { force: true } : {}) },
           { timeoutMs: 8500 }
         );
         if (!client.closed) client.sendJson({ type: 'res', reqId, ok: true, result });
@@ -665,6 +769,10 @@ export function createWsRpcRouter({
       }
     }
   }
+
+  handleAuthenticatedMessage.close = () => {
+    codexRpcHandler?.close?.();
+  };
 
   return handleAuthenticatedMessage;
 }

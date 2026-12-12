@@ -2,13 +2,50 @@
  * AGY Studio Remote PWA — Safe Markdown + Math Renderer
  * Strict invariant: NEVER use unsafe HTML injection APIs; build DOM with createElement + textContent only.
  */
+import { extractPreviewablePath } from './file-transfer.mjs';
 import { renderLatexToMathDom } from './math-render.mjs';
-import { btn, copyTextWithFeedback, el } from './ui-helpers.mjs';
+import { appendNodes, btn, copyTextWithFeedback, createSvgIcon, el, setHidden, span } from './ui-helpers.mjs';
 
+const BARE_TOKEN_RE = /https?:\/\/[^\s<>"'`\u3000-\u303f\uff00-\uffef]+|[A-Za-z]:[\\/][^<>:"|?*\s\u3000-\u303f\uff00-\uffef]+|\/[A-Za-z0-9._-]+\/[^\s<>:"|?*\u3000-\u303f\uff00-\uffef]+/gi;
 const DISPLAY_ENV_RE =
   /^\s*\\begin\{(equation\*?|align\*?|aligned|gather\*?|cases|dcases|rcases|array|matrix|pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|smallmatrix)\}/;
 const ASCII_WORD_RE = /[A-Za-z0-9]/;
 const BARE_URL_START_RE = /^https?:\/\/[^\s<>"'`\u3000-\u303f\uff00-\uffef]+/i;
+
+const IMG_EXT_RE = /\.(?:png|jpe?g|webp|gif|bmp|svg|ico)(?:[#?].*)?$/i;
+const mkImgIcoBadge = (size = 13) => span('rc-img-ico-wrap', null, { 'aria-hidden': 'true' }, createSvgIcon('image', { size }));
+const mkMdFileBtn = (cls, text, title, onClick, extra, ...kids) =>
+  btn(`rc-md-file-dl${cls ? ` ${cls}` : ''}`, text, onClick, { title, ...extra }, ...kids);
+
+function shortenDisplayPath(rawPath) {
+  let line = String(rawPath || '').trim().split('\n')[0];
+  if (line.length >= 2 && line.startsWith('"') && line.endsWith('"')) {
+    try { const unq = JSON.parse(line); if (typeof unq === 'string') line = unq.trim(); } catch {}
+  }
+  if (!line) return '';
+  const norm = line.replace(/\\/g, '/');
+  if (norm.startsWith('/') || /^[A-Za-z]:\//.test(norm)) {
+    const parts = norm.split('/').filter(Boolean);
+    return parts.length > 2 ? `…/${parts.slice(-2).join('/')}` : norm;
+  }
+  return line;
+}
+
+function appendFileActionButtons(parent, filePath, mdOpts, label = '') {
+  if (!filePath || (!mdOpts?.onPreviewFile && !mdOpts?.onDownloadFile)) return;
+  const disp = label || shortenDisplayPath(filePath) || filePath;
+  const isImg = IMG_EXT_RE.test(filePath);
+  if (mdOpts.onPreviewFile) {
+    parent.appendChild(
+      isImg
+        ? mkMdFileBtn('is-preview rc-img-icon-btn', null, `点击预览图片 ${disp}`, () => mdOpts.onPreviewFile(filePath, disp), null, mkImgIcoBadge(12), span('', '查看图片'), span('rc-img-chev', '›'))
+        : mkMdFileBtn('is-preview', '预览', `预览 ${disp}`, () => mdOpts.onPreviewFile(filePath, disp))
+    );
+  }
+  if (mdOpts.onDownloadFile) {
+    parent.appendChild(mkMdFileBtn('is-dl-icon', '下载', `下载 ${disp}`, () => mdOpts.onDownloadFile(filePath), { 'aria-label': `下载 ${disp}` }));
+  }
+}
 
 function trimTrailingUrlPunct(rawUrl) {
   let url = String(rawUrl || '');
@@ -31,6 +68,45 @@ function countRun(str, start, ch) {
   let end = start;
   while (end < str.length && str[end] === ch) end += 1;
   return end - start;
+}
+
+function appendPlainTextWithLinks(parent, text, mdOpts = null) {
+  if (!text) return;
+  BARE_TOKEN_RE.lastIndex = 0;
+  let lastIdx = 0;
+  let m;
+  const addText = (s) => s && appendNodes(parent, s);
+  while ((m = BARE_TOKEN_RE.exec(text)) !== null) {
+    const raw = m[0];
+    if (/^https?:\/\//i.test(raw)) {
+      const cleanUrl = trimTrailingUrlPunct(raw);
+      if (!cleanUrl || cleanUrl.length < 10) continue;
+      addText(text.slice(lastIdx, m.index));
+      parent.appendChild(
+        el('a', {
+          className: 'rc-md-link',
+          href: cleanUrl,
+          target: '_blank',
+          rel: 'noopener noreferrer',
+          text: cleanUrl,
+        })
+      );
+      addText(raw.slice(cleanUrl.length));
+    } else {
+      if (!mdOpts?.onPreviewFile && !mdOpts?.onDownloadFile) continue;
+      const prev = m.index > 0 ? text[m.index - 1] : '';
+      if (raw.startsWith('/') ? (prev && !/[\s(\["'：:，,;；「『【（]/.test(prev)) : /[A-Za-z0-9_]/.test(prev)) continue;
+      const trimmed = trimTrailingUrlPunct(raw);
+      const cleanPath = extractPreviewablePath(trimmed);
+      if (!cleanPath) continue;
+      addText(text.slice(lastIdx, m.index));
+      parent.appendChild(el('code', { className: 'rc-md-code', text: trimmed }));
+      appendFileActionButtons(parent, cleanPath, mdOpts);
+      addText(raw.slice(trimmed.length));
+    }
+    lastIdx = m.index + raw.length;
+  }
+  addText(text.slice(lastIdx));
 }
 
 function extractBrainArtifactFromFileUrl(href) {
@@ -215,19 +291,233 @@ function isClosingFence(line, fenceChar, fenceLen) {
   return trimmed.length >= fenceLen && countRun(trimmed, 0, fenceChar) === trimmed.length;
 }
 
+const SAFE_INLINE_IMG_EXT_RE = /\.(?:png|jpe?g|webp|gif)(?:[#?].*)?$/i;
+const SAFE_DATA_IMG_RE = /^data:image\/(?:png|jpe?g|webp|gif);base64,/i;
+const REL_INLINE_IMG_RE = /^(?!https?:|file:|data:|javascript:|vbscript:|\/\/)(?!.*(?:^|[\\/])\.\.(?:[\\/]|$))[^\s<>:"|?*]+\.(?:png|jpe?g|webp|gif)(?:[#?].*)?$/i;
+
+function resolveMdImagePath(rawSrc, baseDir = '') {
+  const s = String(rawSrc || '').trim();
+  if (!s || !baseDir) return s;
+  if (/^(?:https?:|file:|data:|\/|[A-Za-z]:[\\/])/i.test(s)) return s;
+  const sep = baseDir.includes('\\') ? '\\' : '/';
+  const cleanBase = baseDir.replace(/[\\/]+$/, '');
+  const rel = s.replace(/^\.[\\/]/, '').replace(/[\\/]+/g, sep);
+  return `${cleanBase}${sep}${rel}`;
+}
+
+function buildInlineImageFigure({ resolvedSrc, label, isDataImg, mdOpts }) {
+  const fig = span('rc-md-img-figure', null, { 'data-state': 'loading' });
+  const skel = span('rc-md-img-skel', '正在加载图片…');
+  const imgEl = el('img', { className: 'rc-md-img rc-hidden', alt: label, draggable: 'false' });
+  const errEl = span('rc-md-img-err rc-hidden', '图片加载失败');
+  const retryBtn = btn('rc-md-img-act rc-hidden', '重试', (ev) => {
+    ev?.stopPropagation?.();
+    loadImage(true);
+  }, { 'data-act': 'retry', 'aria-label': `重试加载 ${label}` });
+  const openPreview = (ev) => {
+    ev?.stopPropagation?.();
+    mdOpts?.onPreviewFile?.(resolvedSrc, label);
+  };
+  const stage = mdOpts?.onPreviewFile
+    ? el('button', { type: 'button', className: 'rc-md-img-stage', title: `点击放大查看 ${label}`, 'aria-label': `放大查看 ${label}`, onClick: openPreview }, skel, imgEl, errEl)
+    : el('span', { className: 'rc-md-img-stage' }, skel, imgEl, errEl);
+
+  const actKids = [retryBtn];
+  if (mdOpts?.onPreviewFile) {
+    actKids.push(btn('rc-md-img-act', '放大', openPreview, { 'data-act': 'preview', title: `放大查看 ${label}`, 'aria-label': `放大查看 ${label}` }));
+  }
+  if (!isDataImg && mdOpts?.onDownloadFile) {
+    actKids.push(btn('rc-md-img-act', '⬇', (ev) => { ev?.stopPropagation?.(); mdOpts.onDownloadFile(resolvedSrc); }, { 'data-act': 'download', title: `下载 ${label}`, 'aria-label': `下载 ${label}` }));
+  }
+  const cap = span('rc-md-img-cap', null, null, span('rc-md-img-cap-text', label, { title: label }), span('rc-md-img-cap-acts', null, null, ...actKids));
+  appendNodes(fig, stage, cap);
+
+  const showLoaded = () => {
+    fig.setAttribute('data-state', 'loaded');
+    setHidden(skel, true);
+    setHidden(errEl, true);
+    setHidden(retryBtn, true);
+    setHidden(imgEl, false);
+  };
+  const showError = (msg) => {
+    fig.setAttribute('data-state', 'error');
+    setHidden(skel, true);
+    setHidden(imgEl, true);
+    errEl.textContent = msg || '图片加载失败';
+    setHidden(errEl, false);
+    setHidden(retryBtn, false);
+  };
+
+  imgEl.addEventListener('load', showLoaded);
+  imgEl.addEventListener('error', () => showError('图片加载失败（可能已清理或无权限）'));
+
+  let started = false;
+  let loadSeq = 0;
+  function loadImage(force = false) {
+    if (started && !force) return;
+    started = true;
+    const seq = ++loadSeq;
+    if (isDataImg) {
+      imgEl.src = resolvedSrc;
+      showLoaded();
+      return;
+    }
+    const cached = !force ? mdOpts?.getCachedImageUrl?.(resolvedSrc) : '';
+    if (cached) {
+      imgEl.src = cached;
+      showLoaded();
+      return;
+    }
+    fig.setAttribute('data-state', 'loading');
+    setHidden(skel, false);
+    setHidden(errEl, true);
+    setHidden(retryBtn, true);
+    setHidden(imgEl, true);
+    Promise.resolve(mdOpts.resolveImageUrl(resolvedSrc))
+      .then((url) => {
+        if (seq !== loadSeq) return;
+        const u = String(url || '').trim();
+        if (!u) return showError('图片地址无效');
+        imgEl.src = u;
+        if (SAFE_DATA_IMG_RE.test(u) || (imgEl.complete && imgEl.naturalWidth > 0)) showLoaded();
+      })
+      .catch((err) => {
+        if (seq !== loadSeq) return;
+        showError(String(err?.message || '图片加载失败'));
+      });
+  }
+
+  fig._rcLoadImg = () => loadImage(false);
+  const syncCached = isDataImg ? resolvedSrc : mdOpts?.getCachedImageUrl?.(resolvedSrc) || '';
+  if (syncCached) {
+    imgEl.src = syncCached;
+    started = true;
+    showLoaded();
+  } else if (typeof IntersectionObserver === 'function' && mdOpts?.eagerImages !== true) {
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          io.disconnect();
+          loadImage(false);
+        }
+      },
+      { rootMargin: '260px' }
+    );
+    io.observe(fig);
+  } else {
+    loadImage(false);
+  }
+  return fig;
+}
+
+function appendImageToken(parent, rawAlt, rawSrc, rawMatch, mdOpts) {
+  const alt = String(rawAlt || '').trim();
+  const src = String(rawSrc || '').trim();
+  const isDataImg = SAFE_DATA_IMG_RE.test(src);
+  const isRemoteHttp = /^https?:\/\//i.test(src);
+  const isFileUri = /^file:\/\//i.test(src);
+  const absPath = extractPreviewablePath(src);
+  const isRelImg = Boolean(!isDataImg && !isRemoteHttp && !isFileUri && !absPath && (mdOpts?.resolveImageUrl || mdOpts?.onPreviewFile || mdOpts?.onDownloadFile) && REL_INLINE_IMG_RE.test(src));
+  const safe = isDataImg || isRemoteHttp || isFileUri || Boolean(absPath) || isRelImg;
+  if (!safe) {
+    appendNodes(parent, rawMatch);
+    return;
+  }
+  const cleanSrc = absPath || src;
+  const resolvedSrc = isRelImg ? resolveMdImagePath(cleanSrc, mdOpts?.baseDir || '') : cleanSrc;
+  const label = alt || shortenDisplayPath(cleanSrc) || '图片';
+  const canInline = isDataImg || Boolean(!isRemoteHttp && mdOpts?.resolveImageUrl && SAFE_INLINE_IMG_EXT_RE.test(cleanSrc));
+  if (canInline) {
+    parent.appendChild(buildInlineImageFigure({ resolvedSrc, label, isDataImg, mdOpts }));
+    return;
+  }
+  if (mdOpts?.onPreviewFile || mdOpts?.onDownloadFile) {
+    const pillWrap = span('rc-md-img-pill');
+    if (mdOpts.onPreviewFile) {
+      pillWrap.appendChild(
+        mkMdFileBtn(
+          'is-preview rc-img-icon-btn',
+          null,
+          `点击预览图片 ${label}`,
+          () => mdOpts.onPreviewFile(resolvedSrc, label),
+          { 'aria-label': `预览图片 ${label}` },
+          mkImgIcoBadge(13),
+          span('rc-md-img-label', label),
+          span('rc-img-cta', '查看 ›')
+        )
+      );
+    } else {
+      pillWrap.appendChild(span('rc-md-img-label', null, null, mkImgIcoBadge(13), span('', label)));
+    }
+    if (!isRemoteHttp && !isDataImg && mdOpts.onDownloadFile) {
+      pillWrap.appendChild(mkMdFileBtn('is-dl-icon', '⬇', `下载 ${label}`, () => mdOpts.onDownloadFile(resolvedSrc), { 'aria-label': `下载 ${label}` }));
+    }
+    parent.appendChild(pillWrap);
+  } else {
+    parent.appendChild(el('code', { className: 'rc-md-file', text: `🖼 ${label}` }));
+  }
+}
+
 function appendLinkToken(parent, label, href, rawMatch, mdOpts) {
+  const threadMatch = /^codex:\/\/threads\/([A-Za-z0-9._:-]{2,160})(?:[/?#].*)?$/i.exec(href);
+  if (threadMatch) {
+    const targetTid = threadMatch[1];
+    const displayLabel = label.trim() || targetTid.slice(0, 12);
+    if (mdOpts?.onSelectConversation) {
+      parent.appendChild(
+        btn(
+          'rc-md-thread-link',
+          null,
+          () => mdOpts.onSelectConversation(targetTid),
+          { title: `切换到会话「${displayLabel}」` },
+          span('rc-md-thread-ico', '↗', { 'aria-hidden': 'true' }),
+          span('', displayLabel)
+        )
+      );
+    } else {
+      parent.appendChild(span('rc-md-thread-link is-static', displayLabel));
+    }
+    return;
+  }
   if (/^https?:\/\//i.test(href)) {
-    parent.appendChild(el('a.rc-md-link', { href, target: '_blank', rel: 'noopener noreferrer' }, label));
-  } else if (/^file:\/\//i.test(href)) {
-    const artifactRef = mdOpts?.onOpenArtifact ? extractBrainArtifactFromFileUrl(href) : null;
+    parent.appendChild(
+      el('a', {
+        className: 'rc-md-link',
+        href,
+        target: '_blank',
+        rel: 'noopener noreferrer',
+        text: label,
+      })
+    );
+  } else if (/^file:\/\//i.test(href) || Boolean(extractPreviewablePath(href))) {
+    const targetHref = /^file:\/\//i.test(href) ? href : extractPreviewablePath(href);
+    const artifactRef = mdOpts?.onOpenArtifact && /^file:\/\//i.test(targetHref) ? extractBrainArtifactFromFileUrl(targetHref) : null;
     if (artifactRef) {
       parent.appendChild(
         btn('rc-md-artifact-link', `📄 ${label}`, () => mdOpts.onOpenArtifact(artifactRef.cascadeId, artifactRef.fileName), {
           title: `查看文档 ${artifactRef.fileName}`,
         })
       );
+    } else if (mdOpts?.onPreviewFile) {
+      const isImg = IMG_EXT_RE.test(targetHref);
+      parent.appendChild(
+        isImg
+          ? mkMdFileBtn('is-preview rc-img-icon-btn', null, `点击预览图片 ${label}`, () => mdOpts.onPreviewFile(targetHref, label), { 'aria-label': `预览图片 ${label}` }, mkImgIcoBadge(13), span('', label), span('rc-img-cta', '查看 ›'))
+          : mkMdFileBtn('is-preview', `📄 ${label}`, `预览 ${label}`, () => mdOpts.onPreviewFile(targetHref, label))
+      );
+      if (mdOpts.onDownloadFile) {
+        parent.appendChild(mkMdFileBtn('is-dl-icon', '⬇', `下载 ${label}`, () => mdOpts.onDownloadFile(targetHref), { 'aria-label': `下载 ${label}` }));
+      }
     } else if (mdOpts?.onDownloadFile) {
-      parent.appendChild(btn('rc-md-file-dl', `⬇ ${label}`, () => mdOpts.onDownloadFile(href), { title: `下载 ${label}` }));
+      parent.appendChild(
+        el('button', {
+          type: 'button',
+          className: 'rc-md-file-dl',
+          title: `下载 ${label}`,
+          text: `⬇ ${label}`,
+          onClick: () => mdOpts.onDownloadFile(targetHref),
+        })
+      );
     } else {
       parent.appendChild(el('code.rc-md-file', label));
     }
@@ -256,7 +546,9 @@ function appendInlineMarkdown(parent, line, depth = 0, mdOpts = null) {
   };
 
   const flushPlain = (endIdx) => {
-    if (endIdx > plainStart) parent.appendChild(document.createTextNode(src.slice(plainStart, endIdx)));
+    if (endIdx > plainStart) {
+      appendPlainTextWithLinks(parent, src.slice(plainStart, endIdx), mdOpts);
+    }
   };
 
   const tryLatex = (openLen, closeIdx, closeLen, display) => {
@@ -295,6 +587,8 @@ function appendInlineMarkdown(parent, line, depth = 0, mdOpts = null) {
       if (codeSpan.matched) {
         flushPlain(pos);
         parent.appendChild(el('code.rc-md-code', codeSpan.text));
+        const path = mdOpts?.onPreviewFile || mdOpts?.onDownloadFile ? extractPreviewablePath(codeSpan.text) : '';
+        if (path) appendFileActionButtons(parent, path, mdOpts);
         pos = codeSpan.end;
         plainStart = pos;
         continue;
@@ -321,6 +615,17 @@ function appendInlineMarkdown(parent, line, depth = 0, mdOpts = null) {
           ? tryLatex(2, findClosingLatexDelim(src, pos + 2, '$$'), 2, true)
           : tryLatex(1, findInlineDollarClose(src, pos), 1, false);
       if (ok) continue;
+    }
+
+    if (ch === '!' && src[pos + 1] === '[') {
+      const image = getLinkAt(pos + 1);
+      if (image) {
+        flushPlain(pos);
+        appendImageToken(parent, image.label, image.href, '!' + image.raw, mdOpts);
+        pos = image.end;
+        plainStart = pos;
+        continue;
+      }
     }
 
     if (ch === '[') {
@@ -470,6 +775,84 @@ function tryConsumeBlockMath(lines, startIdx) {
   return null;
 }
 
+function buildMarkdownCarousel(slides, mdOpts) {
+  const total = slides.length;
+  let activeIdx = 0;
+  const slideEls = slides.map((sText, idx) =>
+    el('div', { className: 'rc-md-carousel-slide', 'data-slide-idx': String(idx) }, renderSafeMarkdown(sText, mdOpts))
+  );
+  const track = el('div', { className: 'rc-md-carousel-track', tabindex: '0', 'aria-label': `轮播图（共 ${total} 页）` }, ...slideEls);
+  const wrap = el('div', { className: 'rc-md-carousel', 'data-total': String(total) });
+  if (total <= 1) {
+    wrap.appendChild(track);
+    return wrap;
+  }
+  const countEl = span('rc-md-carousel-count', `1 / ${total}`);
+  const dotEls =
+    total <= 12
+      ? slides.map((_, idx) =>
+          btn('rc-md-carousel-dot', null, () => goTo(idx), {
+            'aria-label': `切换到第 ${idx + 1} 张`,
+            'aria-pressed': idx === 0 ? 'true' : 'false',
+          })
+        )
+      : [];
+  const prevBtn = btn('rc-md-carousel-nav', '‹', () => goTo(activeIdx - 1), { 'aria-label': '上一张', title: '上一张', disabled: true });
+  const nextBtn = btn('rc-md-carousel-nav', '›', () => goTo(activeIdx + 1), { 'aria-label': '下一张', title: '下一张' });
+  const triggerSlideImages = (idx) => {
+    for (const j of [idx, idx + 1, idx - 1]) {
+      const s = slideEls[j];
+      if (!s) continue;
+      s.querySelectorAll('.rc-md-img-figure').forEach((f) => f._rcLoadImg?.());
+    }
+  };
+  const syncUi = (idx) => {
+    activeIdx = Math.max(0, Math.min(total - 1, idx));
+    countEl.textContent = `${activeIdx + 1} / ${total}`;
+    prevBtn.disabled = activeIdx <= 0;
+    nextBtn.disabled = activeIdx >= total - 1;
+    dotEls.forEach((d, j) => d.setAttribute('aria-pressed', j === activeIdx ? 'true' : 'false'));
+    triggerSlideImages(activeIdx);
+  };
+  const goTo = (idx) => {
+    const next = Math.max(0, Math.min(total - 1, idx));
+    syncUi(next);
+    const w = track.clientWidth || 0;
+    if (w > 0 && typeof track.scrollTo === 'function') {
+      track.scrollTo({ left: next * w, behavior: 'smooth' });
+    } else {
+      track.scrollLeft = next * w;
+    }
+  };
+  let scrollRaf = 0;
+  track.addEventListener(
+    'scroll',
+    () => {
+      if (scrollRaf) return;
+      const run = () => {
+        scrollRaf = 0;
+        const w = track.clientWidth || 0;
+        if (w <= 0) return;
+        const idx = Math.round((track.scrollLeft || 0) / w);
+        if (idx !== activeIdx) syncUi(idx);
+      };
+      if (typeof requestAnimationFrame === 'function') scrollRaf = requestAnimationFrame(run);
+      else run();
+    },
+    { passive: true }
+  );
+  const bar = el(
+    'div',
+    { className: 'rc-md-carousel-bar' },
+    countEl,
+    dotEls.length > 0 ? el('div', { className: 'rc-md-carousel-dots' }, ...dotEls) : null,
+    el('div', { className: 'rc-md-carousel-btns' }, prevBtn, nextBtn)
+  );
+  appendNodes(wrap, bar, track);
+  triggerSlideImages(0);
+  return wrap;
+}
+
 export function renderSafeMarkdown(text, mdOpts = null) {
   const root = el('div.rc-md');
   const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n');
@@ -503,6 +886,23 @@ export function renderSafeMarkdown(text, mdOpts = null) {
         i += 1;
       }
       if (i < lines.length) i += 1;
+      if (lang.toLowerCase() === 'carousel') {
+        const slides = [];
+        let cur = [];
+        for (const ln of codeLines) {
+          if (/^\s*<!--\s*slide\s*-->\s*$/i.test(ln)) {
+            if (cur.some((x) => x.trim())) slides.push(cur.join('\n'));
+            cur = [];
+          } else {
+            cur.push(ln);
+          }
+        }
+        if (cur.some((x) => x.trim())) slides.push(cur.join('\n'));
+        if (slides.length > 0) {
+          root.appendChild(buildMarkdownCarousel(slides, mdOpts));
+          continue;
+        }
+      }
       const codeText = codeLines.join('\n');
       const copyBtn = btn('rc-code-copy', '复制', () => copyTextWithFeedback(copyBtn, codeText));
       root.appendChild(el('div.rc-code-block', el('div.rc-code-head', el('span.rc-code-lang', lang || 'code'), copyBtn), el('pre.rc-pre', codeText)));
@@ -543,10 +943,58 @@ export function renderSafeMarkdown(text, mdOpts = null) {
     const quoteMatch = /^\s*>\s?(.*)$/.exec(line);
     if (quoteMatch) {
       flushParagraph();
-      const q = el('div.rc-md-quote');
-      appendInlineMarkdown(q, quoteMatch[1], 0, mdOpts);
+      const quoteLines = [];
+      while (i < lines.length) {
+        const m = /^\s*>\s?(.*)$/.exec(lines[i]);
+        if (!m) break;
+        quoteLines.push(m[1]);
+        i += 1;
+      }
+      while (quoteLines.length > 0 && !quoteLines[0].trim()) quoteLines.shift();
+      while (quoteLines.length > 0 && !quoteLines[quoteLines.length - 1].trim()) quoteLines.pop();
+      const body = el('div', { className: 'rc-md-quote-body' });
+      let qPara = [];
+      const flushQPara = () => {
+        if (qPara.length === 0) return;
+        const p = el('p', { className: 'rc-md-p' });
+        qPara.forEach((ln, idx) => {
+          if (idx > 0) p.appendChild(document.createElement('br'));
+          appendInlineMarkdown(p, ln, 0, mdOpts);
+        });
+        body.appendChild(p);
+        qPara = [];
+      };
+      for (const qLn of quoteLines) {
+        if (!qLn.trim()) flushQPara();
+        else qPara.push(qLn);
+      }
+      flushQPara();
+      const copyText = quoteLines.join('\n').trim();
+      const q = el('div', { className: 'rc-md-quote' }, body);
+      if (copyText) {
+        const copyLabel = span('rc-md-quote-copy-label', '复制');
+        const copyBtn = el(
+          'button',
+          {
+            type: 'button',
+            className: 'rc-md-quote-copy',
+            title: '复制引用内容',
+            'aria-label': '复制引用内容',
+            onClick: (ev) => {
+              ev?.stopPropagation?.();
+              copyTextWithFeedback(copyBtn, copyText, {
+                idleText: '复制',
+                doneText: '已复制',
+                textTarget: copyLabel,
+              });
+            },
+          },
+          createSvgIcon('copy', { size: 12, className: 'rc-svg-icon rc-md-quote-copy-ico' }),
+          copyLabel
+        );
+        q.appendChild(copyBtn);
+      }
       root.appendChild(q);
-      i += 1;
       continue;
     }
 

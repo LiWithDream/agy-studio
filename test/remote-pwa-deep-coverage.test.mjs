@@ -507,7 +507,7 @@ test('file-transfer: helpers, upload validation, auth redirects, abort signal & 
     for (const [code, rx] of [
       ['file_not_found', /找不到该文件/],
       ['file_path_forbidden', /安全限制/],
-      ['file_too_large', /30 MB/],
+      ['file_too_large', /500 MB/],
       ['invalid_file_path', /无效的文件路径/],
       ['mystery_err', /下载失败 \(mystery_err\)/],
     ]) {
@@ -561,7 +561,7 @@ test('file-transfer: helpers, upload validation, auth redirects, abort signal & 
     assert.deepEqual(nativeCalls, [{ url: 'https://agy.example.test/api/files/dl?t=abc', name: 'report.pdf', mime: 'application/pdf' }]);
     assert.match(notices.at(-1), /正在下载 report\.pdf/);
 
-    // Fallback to web anchor when native downloadFile returns false (and verify cleanup even if click throws)
+    // A rejected native request must stay inside the app. Browser downloads use a temporary anchor.
     globalThis.window.__agyNative.downloadFile = () => false;
     let clickedAnchor = null;
     const origCreate = doc.createElement.bind(doc);
@@ -574,6 +574,13 @@ test('file-transfer: helpers, upload validation, auth redirects, abort signal & 
       }
       return el;
     };
+    const rejected = await downloadRemoteFile({
+      wsClient: { requestDownloadTicket: async () => ({ url: '/api/files/dl?t=denied' }) },
+      filePath: '/work/data.json', setActionError,
+    });
+    assert.equal(rejected, false);
+    assert.equal(clickedAnchor, null);
+    delete globalThis.window.__agyNative;
     const webOk = await downloadRemoteFile({
       wsClient: {
         requestDownloadTicket: async () => ({ url: '/api/files/dl?t=xyz', fileName: 'data.json', mimeType: 'application/json' }),

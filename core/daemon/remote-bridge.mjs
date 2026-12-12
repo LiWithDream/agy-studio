@@ -25,6 +25,8 @@ import {
   ensureRemoteDir,
   extractLatestStepPlanFromDisk,
   extractLatestStepPlanFromStepsList,
+  extractPendingArtifactsFromDisk,
+  extractPendingArtifactsFromStepsList,
   normalizeWaitingStepsWithSha,
   readConversationListFromDisk,
   readConversationSnapshotFromDisk,
@@ -68,12 +70,12 @@ export {
 };
 
 const MAX_ACTIVE_STREAMS = 3;
-const MAX_UDS_LINE_BYTES = 4 * 1024 * 1024;
+const MAX_UDS_LINE_BYTES = 8 * 1024 * 1024;
 export const DEFAULT_TAP_HEALTHY_LEASE_MS = 60_000;
 const TAP_RETRY_BACKOFF_STEPS_MS = Object.freeze([2000, 4000, 8000, 10000]);
 const TAP_RETRY_JITTER_RATIO = 0.2;
 const TAP_RETRY_MAX_JITTER_MS = 1000;
-const TAP_INVOKE_METHODS = new Set(['convo.owns', 'convo.create', 'convo.send', 'convo.approve', 'convo.cancel', 'convo.compact', 'convo.annotate', 'models.list', 'models.select']);
+const TAP_INVOKE_METHODS = new Set(['convo.owns', 'convo.create', 'convo.send', 'convo.queue.update', 'convo.queue.delete', 'convo.queue.reorder', 'convo.queue.sendNow', 'convo.queue.mergeSend', 'convo.approve', 'convo.cancel', 'convo.compact', 'convo.annotate', 'convo.project.state', 'models.list', 'models.select']);
 
 let bridgeState = null;
 let bridgeSequence = 0;
@@ -89,6 +91,11 @@ async function resolveHostForCascade(cascadeId) {
 const {
   handleConvoCreate,
   handleConvoSend,
+  handleConvoQueueUpdate,
+  handleConvoQueueDelete,
+  handleConvoQueueReorder,
+  handleConvoQueueSendNow,
+  handleConvoQueueMergeSend,
   handleConvoApprove,
   handleConvoCancel,
   handleConvoResumeState,
@@ -672,6 +679,7 @@ async function handleConvoList(params = {}) {
         globalPreset: r.value.globalPreset ?? readDiskGlobalPreset(),
         conversations,
         ...(mergedProjects.length > 0 ? { projects: mergedProjects } : {}),
+        ...(r.value.sidebarCap && typeof r.value.sidebarCap === 'object' ? { sidebarCap: r.value.sidebarCap } : {}),
         ...(r.value.projectSortMode ? { projectSortMode: String(r.value.projectSortMode) } : {}),
         ...(r.value.byParent ? { byParent: r.value.byParent } : {})
       };
@@ -683,13 +691,23 @@ async function handleConvoList(params = {}) {
 }
 
 function mergeDiskProjects(liveProjects) {
-  const out = Array.isArray(liveProjects) ? liveProjects.slice() : [];
-  const seen = new Set(out.map((p) => String(p?.id || '')).filter(Boolean));
   const diskList = readNativeProjectsList(bridgeState?.studioOpts || {});
+  const diskById = new Map(diskList.filter((p) => p?.id).map((p) => [p.id, p]));
+  const out = [];
+  const seen = new Set();
+  for (const raw of Array.isArray(liveProjects) ? liveProjects : []) {
+    if (!raw || typeof raw !== 'object') continue;
+    const id = String(raw.id || '').trim();
+    if (id) seen.add(id);
+    const diskHit = id ? diskById.get(id) : null;
+    const dir = String(raw.rootPath || raw.shortPath || diskHit?.folderPath || '').trim();
+    out.push(dir ? { ...raw, rootPath: raw.rootPath || dir, shortPath: raw.shortPath || dir } : raw);
+  }
   for (const p of diskList) {
     if (!p?.id || seen.has(p.id)) continue;
     seen.add(p.id);
-    out.push({ id: p.id, name: p.name });
+    const dir = String(p.folderPath || '').trim();
+    out.push({ id: p.id, name: p.name, ...(dir ? { rootPath: dir, shortPath: dir } : {}) });
   }
   return out;
 }
@@ -767,6 +785,7 @@ async function handleConvoSnapshot(params = {}) {
           diskSnap.turnActive = Boolean(meta.turnActive);
           diskSnap.backgroundRunning = Boolean(meta.backgroundRunning || diskSnap.backgroundRunning);
           diskSnap.waitingSteps = [];
+          if (Array.isArray(meta.queuedMessages)) diskSnap.queuedMessages = meta.queuedMessages;
           return attachSnapshotResumeState(diskSnap, cascadeId, mergedStatus, false);
         }
       }
@@ -799,6 +818,10 @@ async function handleConvoSnapshot(params = {}) {
       if (beforeIdx === null && !latestStepPlan && (Boolean(r.value.hasMore) || enrichedSteps.length > 0)) {
         latestStepPlan = extractLatestStepPlanFromDisk(cascadeId);
       }
+      let pendingArtifacts = beforeIdx === null ? extractPendingArtifactsFromStepsList(enrichedSteps, cascadeId) : [];
+      if (beforeIdx === null && pendingArtifacts.length === 0) {
+        pendingArtifacts = extractPendingArtifactsFromDisk(cascadeId);
+      }
       const snap = applySnapshotByteBudget({
         cascadeId,
         source: 'cdp',
@@ -811,10 +834,12 @@ async function handleConvoSnapshot(params = {}) {
         ...(Array.isArray(rawActiveIndices) ? { activeStepIndices: rawActiveIndices } : {}),
         ...(enrichedOlderActive.length > 0 ? { activeOlderTasks: enrichedOlderActive } : {}),
         ...(latestStepPlan ? { latestStepPlan } : {}),
+        ...(pendingArtifacts.length > 0 ? { pendingArtifacts } : {}),
         hasMore: Boolean(r.value.hasMore),
         nextBeforeIdx: Number.isInteger(r.value.nextBeforeIdx) ? r.value.nextBeforeIdx : null,
         waitingSteps,
-        streamingText: String(r.value.streamingText || '')
+        streamingText: String(r.value.streamingText || ''),
+        ...(Array.isArray(r.value.queuedMessages) ? { queuedMessages: r.value.queuedMessages } : {}),
       });
       return attachSnapshotResumeState(snap, cascadeId, snapStatus, waitingSteps.length > 0);
     }
@@ -936,6 +961,45 @@ async function releaseClientWatches(client) {
   }
 }
 
+let projectStateChain = Promise.resolve();
+async function handleConvoProjectState(params = {}) {
+  const projectKey = typeof params?.projectKey === 'string' ? params.projectKey.trim().slice(0, 512) : '';
+  const projectName = typeof params?.projectName === 'string' ? params.projectName.replace(/[\r\n\0]+/g, ' ').trim().slice(0, 256) : '';
+  if ((!projectKey && !projectName) || projectKey.includes('\0')) {
+    throw Object.assign(new Error('invalid_project_key'), { code: 'invalid_project_key' });
+  }
+  const hasCollapsed = typeof params?.collapsed === 'boolean';
+  const hasExpandedMore = typeof params?.expandedMore === 'boolean';
+  if ((params?.collapsed !== undefined && !hasCollapsed) || (params?.expandedMore !== undefined && !hasExpandedMore) || (!hasCollapsed && !hasExpandedMore)) {
+    throw Object.assign(new Error('invalid_project_state'), { code: 'invalid_project_state' });
+  }
+  const payload = {
+    ...(projectKey ? { projectKey } : {}),
+    ...(projectName ? { projectName } : {}),
+    ...(hasCollapsed ? { collapsed: params.collapsed } : {}),
+    ...(hasExpandedMore ? { expandedMore: params.expandedMore } : {}),
+  };
+  const run = async () => {
+    const host =
+      (bridgeState?.activeTapTargetId && getConfirmedHostEntries().find((e) => e.id === bridgeState.activeTapTargetId)) ||
+      (await resolvePrimaryHostEntry()) ||
+      getConfirmedHostEntries()[0] ||
+      null;
+    if (!host) {
+      throw Object.assign(new Error('host_not_attached'), { code: 'host_not_attached' });
+    }
+    const r = await invokeTapOnHost(host, 'convo.project.state', payload, 8000);
+    if (!r.ok || !r.value?.ok) {
+      const errCode = r.value?.error || r.error || 'project_state_failed';
+      throw Object.assign(new Error(errCode), { code: errCode });
+    }
+    return r.value;
+  };
+  const p = projectStateChain.then(run, run);
+  projectStateChain = p.catch(() => {});
+  return p;
+}
+
 function getBridgeStudioOpts() {
   return {
     ...(bridgeState?.studioOpts || {}),
@@ -960,6 +1024,12 @@ const UDS_RPC_HANDLERS = Object.assign(Object.create(null), {
   'convo.watch': (params, client) => handleConvoWatch(client, params),
   'convo.create': handleConvoCreate,
   'convo.send': handleConvoSend,
+  'convo.queue.update': handleConvoQueueUpdate,
+  'convo.queue.delete': handleConvoQueueDelete,
+  'convo.queue.reorder': handleConvoQueueReorder,
+  'convo.queue.sendNow': handleConvoQueueSendNow,
+  'convo.queue.mergeSend': handleConvoQueueMergeSend,
+  'convo.project.state': handleConvoProjectState,
   'convo.approve': handleConvoApprove,
   'convo.cancel': handleConvoCancel,
   'convo.resumeState': handleConvoResumeState,
@@ -1004,11 +1074,12 @@ async function dispatchUdsRpc(client, req) {
     reply(false, null, 'invalid_request');
     return;
   }
-  if (REMOTE_WRITE_ACTIONS.has(method) && !verifyUdsWriteToken(req?.udsToken, bridgeState?.udsWriteToken)) {
+  const isWriteMethod = REMOTE_WRITE_ACTIONS.has(method);
+  if (isWriteMethod && !verifyUdsWriteToken(req?.udsToken, bridgeState?.udsWriteToken)) {
     reply(false, null, 'uds_unauthorized');
     return;
   }
-  if (REMOTE_WRITE_ACTIONS.has(method) && getActiveConfig()?.safeModeActive === true) {
+  if (isWriteMethod && getActiveConfig()?.safeModeActive === true) {
     reply(false, null, 'safe_mode_active');
     return;
   }
@@ -1115,7 +1186,7 @@ function createUdsServer(sockPath, remoteDir) {
 function handleTapBindingEvent(parsed, entry = null) {
   if (!bridgeState || !parsed || typeof parsed !== 'object') return;
   const kind = parsed.kind;
-  if (kind !== 'summaries' && kind !== 'stream' && kind !== 'host_status') return;
+  if (kind !== 'summaries' && kind !== 'stream' && kind !== 'host_status' && kind !== 'agy_queue') return;
   if (entry) {
     bridgeState.tapController?.noteTapActivity(entry);
   }

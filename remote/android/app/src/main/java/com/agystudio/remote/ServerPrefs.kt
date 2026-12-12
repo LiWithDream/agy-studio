@@ -10,6 +10,12 @@ object ServerPrefs {
     private const val KEY_THEME_MODE = "theme_mode"
     private const val KEY_THEME_PALETTE = "theme_palette"
     private const val KEY_THEME_EXPLICIT = "theme_explicit"
+    private const val KEY_BRIGHTNESS_MODE = "app_brightness_mode"
+    private const val KEY_BRIGHTNESS_DELTA = "app_brightness_delta"
+    private const val KEY_BRIGHTNESS_FIXED = "app_brightness_fixed"
+    private const val KEY_BRIGHTNESS_DARK_ONLY = "app_brightness_dark_only"
+    private const val KEY_BRIGHTNESS_LAST_DARK = "app_brightness_last_dark"
+    private const val KEY_BRIGHTNESS_HAS_LAST_DARK = "app_brightness_has_last_dark"
     private const val KEY_DEVICE_ID = "watcher_device_id"
     private const val KEY_ALERTS_ENABLED = "watcher_alerts_enabled"
     private const val KEY_ALERT_INCLUDE_PROJECT = "watcher_alert_include_project"
@@ -90,6 +96,59 @@ object ServerPrefs {
     fun hasExplicitTheme(context: Context): Boolean {
         val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         return prefs.getBoolean(KEY_THEME_EXPLICIT, false)
+    }
+
+    fun getBrightnessMode(context: Context): String {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        return BrightnessController.normalizeMode(
+            prefs.getString(KEY_BRIGHTNESS_MODE, BrightnessController.MODE_SYSTEM)
+        )
+    }
+
+    fun getBrightnessDelta(context: Context): Int {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        return BrightnessController.normalizeDelta(
+            prefs.getInt(KEY_BRIGHTNESS_DELTA, BrightnessController.DEFAULT_DELTA)
+        )
+    }
+
+    fun getBrightnessFixed(context: Context): Int {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        return BrightnessController.normalizeFixed(
+            prefs.getInt(KEY_BRIGHTNESS_FIXED, BrightnessController.DEFAULT_FIXED)
+        )
+    }
+
+    fun isBrightnessDarkOnly(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_BRIGHTNESS_DARK_ONLY, true)
+    }
+
+    fun setBrightnessConfig(context: Context, mode: String, delta: Int, fixed: Int, darkOnly: Boolean) {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString(KEY_BRIGHTNESS_MODE, BrightnessController.normalizeMode(mode))
+            .putInt(KEY_BRIGHTNESS_DELTA, BrightnessController.normalizeDelta(delta))
+            .putInt(KEY_BRIGHTNESS_FIXED, BrightnessController.normalizeFixed(fixed))
+            .putBoolean(KEY_BRIGHTNESS_DARK_ONLY, darkOnly)
+            .apply()
+    }
+
+    fun getBrightnessLastDark(context: Context, fallback: Boolean): Boolean {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        return if (prefs.getBoolean(KEY_BRIGHTNESS_HAS_LAST_DARK, false)) {
+            prefs.getBoolean(KEY_BRIGHTNESS_LAST_DARK, fallback)
+        } else {
+            fallback
+        }
+    }
+
+    fun setBrightnessLastDark(context: Context, isDark: Boolean) {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putBoolean(KEY_BRIGHTNESS_LAST_DARK, isDark)
+            .putBoolean(KEY_BRIGHTNESS_HAS_LAST_DARK, true)
+            .apply()
     }
 
     fun getDeviceId(context: Context): String {

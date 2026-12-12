@@ -8,7 +8,15 @@ class NativeBridge(
 ) {
     interface HostActions {
         fun onOpenSettings()
-        fun onNotify(title: String, body: String, tag: String, category: String, cascadeId: String)
+        fun onOpenDownloads()
+        fun onNotify(
+            title: String,
+            body: String,
+            tag: String,
+            category: String,
+            cascadeId: String,
+            engine: String = ""
+        )
         fun onVibrate(timings: LongArray)
         fun onRequestNotificationPermission()
         fun onReloadPage(clearCache: Boolean)
@@ -25,6 +33,8 @@ class NativeBridge(
         fun onDownloadFile(url: String, fileName: String, mimeType: String): Boolean
         fun onSetAppTheme(mode: String, palette: String)
         fun onGetAppTheme(): String
+        fun onSetAppBrightness(mode: String, delta: Int, fixed: Int, darkOnly: Boolean, isDark: Boolean)
+        fun onGetAppBrightness(): String
     }
 
     @JavascriptInterface
@@ -81,18 +91,45 @@ class NativeBridge(
     }
 
     @JavascriptInterface
+    fun openDownloads() {
+        host.onOpenDownloads()
+    }
+
+    @JavascriptInterface
     fun openNativeSettings() {
         host.onOpenSettings()
     }
 
     @JavascriptInterface
     fun notify(title: String?, body: String?, tag: String?, category: String?, cascadeId: String?) {
+        val (cid, eng) = NotificationHelper.parseTarget(cascadeId, "")
         host.onNotify(
             title.orEmpty(),
             body.orEmpty(),
             tag.orEmpty(),
             category.orEmpty(),
-            cascadeId.orEmpty()
+            cid,
+            eng
+        )
+    }
+
+    @JavascriptInterface
+    fun notifyWithEngine(
+        title: String?,
+        body: String?,
+        tag: String?,
+        category: String?,
+        cascadeId: String?,
+        engine: String?
+    ) {
+        val (cid, eng) = NotificationHelper.parseTarget(cascadeId, engine)
+        host.onNotify(
+            title.orEmpty(),
+            body.orEmpty(),
+            tag.orEmpty(),
+            category.orEmpty(),
+            cid,
+            eng
         )
     }
 
@@ -125,4 +162,12 @@ class NativeBridge(
 
     @JavascriptInterface
     fun getAppTheme(): String = host.onGetAppTheme()
+
+    @JavascriptInterface
+    fun setAppBrightness(mode: String?, delta: Int, fixed: Int, darkOnly: Boolean, isDark: Boolean) {
+        host.onSetAppBrightness(mode.orEmpty(), delta, fixed, darkOnly, isDark)
+    }
+
+    @JavascriptInterface
+    fun getAppBrightness(): String = host.onGetAppBrightness()
 }

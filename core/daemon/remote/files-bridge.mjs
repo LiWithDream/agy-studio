@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { getDownloadLimitBytes } from '../../../remote/shared/protocol.mjs';
 import {
   ANTIGRAVITY_BRAIN_DIR,
   HOME,
@@ -20,7 +21,7 @@ import { isPathInsideDir, isSafeProjectDir, isSensitiveSourcePath } from '../pro
 import { extractNativeProjectFolderUris, getAuthorizedProjectDirs } from '../worktrees.mjs';
 import { isSensitiveRepoPath } from './git-bridge.mjs';
 
-export const MAX_DOWNLOAD_BYTES = 30 * 1024 * 1024;
+export const MAX_DOWNLOAD_BYTES = getDownloadLimitBytes('agy');
 export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 export const MAX_DIR_ENTRIES = 120;
 
@@ -164,6 +165,18 @@ function detectGitDefaultBranch(absDir) {
   return 'main';
 }
 
+const BLOCKED_SYSTEM_TOP_DIRS = new Set([
+  '$recycle.bin',
+  'system volume information',
+  'recovery',
+]);
+
+function isBlockedSystemTopDir(absPath) {
+  const norm = path.resolve(String(absPath || '')).replace(/^[A-Za-z]:[\\/]+/, '').replace(/^\/+/, '');
+  const firstSeg = norm.split(/[\\/]/)[0]?.toLowerCase() || '';
+  return BLOCKED_SYSTEM_TOP_DIRS.has(firstSeg);
+}
+
 const EXTRA_BLOCKED_SYSTEM_PREFIXES = [
   '/proc',
   '/sys',
@@ -232,6 +245,7 @@ export function isBlockedRemoteDir(absDir, opts = {}) {
   }
 
   for (const cand of [resolved, realResolved]) {
+    if (isBlockedSystemTopDir(cand)) return true;
     const normCand = normCmpPath(cand);
     for (const blocked of blockedExactOrSubtree) {
       if (!blocked) continue;
@@ -546,23 +560,41 @@ function resolveAuthorizedRootForFile(realTarget, cascadeId, opts = {}) {
   const brainDir = opts.brainDir || ANTIGRAVITY_BRAIN_DIR;
   const nativeProjectsDir = opts.nativeProjectsDir || NATIVE_PROJECTS_DIR;
 
-  // 1. Check conversation brain directory first (if cascadeId is provided)
-  if (cascadeId && UUID_RE.test(cascadeId)) {
-    try {
-      const brainLst = fs.lstatSync(brainDir);
-      if (!brainLst.isSymbolicLink() && brainLst.isDirectory()) {
-        const brainReal = fs.realpathSync(brainDir);
-        const convoDir = path.join(brainReal, cascadeId);
-        const convoLst = fs.lstatSync(convoDir);
-        if (!convoLst.isSymbolicLink() && convoLst.isDirectory()) {
-          const convoReal = fs.realpathSync(convoDir);
-          if (isPathInsideDir(brainReal, convoReal) && isPathInsideDir(convoReal, realTarget)) {
-            return { root: convoReal, scope: 'brain' };
+  // 1. Check conversation brain directory first (current conversation -> 'brain', other valid UUID brain -> 'brain-peer')
+  try {
+    const brainLst = fs.lstatSync(brainDir);
+    if (!brainLst.isSymbolicLink() && brainLst.isDirectory()) {
+      const brainReal = fs.realpathSync(brainDir);
+      if (cascadeId && UUID_RE.test(cascadeId)) {
+        try {
+          const convoDir = path.join(brainReal, cascadeId);
+          const convoLst = fs.lstatSync(convoDir);
+          if (!convoLst.isSymbolicLink() && convoLst.isDirectory()) {
+            const convoReal = fs.realpathSync(convoDir);
+            if (isPathInsideDir(brainReal, convoReal) && isPathInsideDir(convoReal, realTarget)) {
+              return { root: convoReal, scope: 'brain' };
+            }
+          }
+        } catch {}
+      }
+      if (isPathInsideDir(brainReal, realTarget)) {
+        const relFromBrain = path.relative(brainReal, realTarget);
+        const segs = relFromBrain.split(/[\\/]/).filter(Boolean);
+        const peerId = segs[0] || '';
+        const underSystemGen = segs.slice(1).some((seg) => seg.startsWith('.'));
+        if (UUID_RE.test(peerId) && !underSystemGen) {
+          const peerDir = path.join(brainReal, peerId);
+          const peerLst = fs.lstatSync(peerDir);
+          if (!peerLst.isSymbolicLink() && peerLst.isDirectory()) {
+            const peerReal = fs.realpathSync(peerDir);
+            if (isPathInsideDir(brainReal, peerReal) && isPathInsideDir(peerReal, realTarget)) {
+              return { root: peerReal, scope: 'brain-peer' };
+            }
           }
         }
       }
-    } catch {}
-  }
+    }
+  } catch {}
 
   // 2. Check authorized project directories
   const projectDirs = Array.isArray(opts.authorizedDirs)
@@ -578,7 +610,8 @@ function resolveAuthorizedRootForFile(realTarget, cascadeId, opts = {}) {
     } catch {}
   }
 
-  return null;
+  // 3. Fallback: allow any readable non-system host path (enforced against OS system dirs & credentials below)
+  return { root: path.dirname(realTarget), scope: 'host' };
 }
 
 export function resolveDownloadableFile(params = {}, opts = {}) {
@@ -619,16 +652,20 @@ export function resolveDownloadableFile(params = {}, opts = {}) {
   }
 
   const realTarget = fs.realpathSync(candidateAbs);
-  const authRoot = resolveAuthorizedRootForFile(realTarget, cascadeId, opts);
-  if (!authRoot) {
-    throw Object.assign(new Error('file_path_forbidden'), { code: 'file_path_forbidden' });
+  try {
+    fs.accessSync(realTarget, fs.constants.R_OK);
+  } catch {
+    throw Object.assign(new Error('file_access_denied'), { code: 'file_access_denied' });
   }
-
-  const relPath = path.relative(authRoot.root, realTarget);
+  const authRoot = resolveAuthorizedRootForFile(realTarget, cascadeId, opts);
+  const checkRelPath =
+    authRoot.scope === 'host'
+      ? realTarget.replace(/^[A-Za-z]:[\\/]+/, '')
+      : path.relative(authRoot.root, realTarget);
   if (
-    isSensitiveRepoPath(relPath, realTarget) ||
+    isSensitiveRepoPath(checkRelPath, realTarget) ||
     isSensitiveSourcePath(realTarget) ||
-    (authRoot.scope !== 'brain' && isBlockedRemoteDir(path.dirname(realTarget), opts))
+    (authRoot.scope !== 'brain' && authRoot.scope !== 'brain-peer' && isBlockedRemoteDir(path.dirname(realTarget), opts))
   ) {
     throw Object.assign(new Error('file_path_forbidden'), { code: 'file_path_forbidden' });
   }

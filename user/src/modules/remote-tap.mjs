@@ -6,7 +6,9 @@
 import { REMOTE_WRITE_ACTIONS } from '../../../remote/shared/protocol.mjs';
 import {
   buildProjectLookupFromState,
+  computeQueuedMessagesSig,
   computeSummarySig,
+  extractPendingAgentMessages,
   extractStepRecord,
   isSummaryBackgroundRunning,
   isSummaryTurnActive,
@@ -24,6 +26,7 @@ import {
 } from './remote-tap-helpers.mjs';
 import { createTapModelController } from './remote-tap-models.mjs';
 import { createTapWriteActions } from './remote-tap-actions.mjs';
+import { createTapQueueManager } from './remote-tap-queue.mjs';
 
 export function createRemoteTapModule(rt, modelApi = null) {
   const { state: rtState } = rt;
@@ -33,10 +36,16 @@ export function createRemoteTapModule(rt, modelApi = null) {
   const MAX_STEPS_SNAPSHOT = 200;
   const INVOKE_METHODS = new Set([
     'convo.owns',
+    'convo.project.state',
     'models.list',
     ...[
       'convo.create',
       'convo.send',
+      'convo.queue.update',
+      'convo.queue.delete',
+      'convo.queue.reorder',
+      'convo.queue.sendNow',
+      'convo.queue.mergeSend',
       'convo.approve',
       'convo.cancel',
       'convo.compact',
@@ -60,6 +69,68 @@ export function createRemoteTapModule(rt, modelApi = null) {
     if (typeof window === 'undefined') return null;
     const ord = window.__agySidebarProjectOrder;
     return ord && typeof ord === 'object' ? ord : null;
+  }
+
+  function readDesktopSidebarState() {
+    const rawState =
+      typeof window !== 'undefined' && window.__agySidebarProjectState && typeof window.__agySidebarProjectState === 'object'
+        ? window.__agySidebarProjectState
+        : null;
+    const collapsedSet = new Set();
+    const expandedSet = new Set();
+    if (rawState) {
+      for (const k of Array.isArray(rawState.collapsedKeys) ? rawState.collapsedKeys : []) {
+        if (k) collapsedSet.add(String(k));
+      }
+      for (const k of Array.isArray(rawState.expandedGroupKeys) ? rawState.expandedGroupKeys : []) {
+        if (k) expandedSet.add(String(k));
+      }
+    } else {
+      try {
+        const raw = typeof localStorage === 'object' && localStorage ? localStorage.getItem('agy_sbp_collapsed_v1') : null;
+        const arr = raw ? JSON.parse(raw) : [];
+        if (Array.isArray(arr)) {
+          for (const k of arr) if (typeof k === 'string' && k) collapsedSet.add(k);
+        }
+      } catch {}
+    }
+    const rootEl = typeof document !== 'undefined' ? document.documentElement : null;
+    const rawCap = rawState?.cap && typeof rawState.cap === 'object' ? rawState.cap : null;
+    const attrOn = rootEl?.getAttribute?.('data-agy-sb-cap');
+    const rawPer = rootEl?.getAttribute?.('data-agy-sb-cap-per');
+    const rawTot = rootEl?.getAttribute?.('data-agy-sb-cap-total');
+    const parseNonNeg = (v, def) => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) ? Math.max(0, Math.round(Number(v))) : def);
+    const cap = rawCap
+      ? {
+          enabled: rawCap.enabled !== false,
+          maxPerProject: parseNonNeg(rawCap.maxPerProject, 4),
+          maxTotal: parseNonNeg(rawCap.maxTotal, 8),
+        }
+      : {
+          enabled: attrOn !== '0',
+          maxPerProject: parseNonNeg(rawPer, 4),
+          maxTotal: parseNonNeg(rawTot, 8),
+        };
+    const allocByKey = rawState?.allocByKey && typeof rawState.allocByKey === 'object' ? rawState.allocByKey : {};
+    return { collapsedSet, expandedSet, cap, allocByKey };
+  }
+
+  function enrichDesktopProjects(projects, sbState) {
+    return (Array.isArray(projects) ? projects : []).map((p) => {
+      if (!p || typeof p !== 'object') return p;
+      const id = String(p.id || '');
+      const name = String(p.name || '');
+      const collapsed = Boolean((id && sbState.collapsedSet.has(id)) || (name && sbState.collapsedSet.has(name)));
+      const expandedMore = Boolean((id && sbState.expandedSet.has(id)) || (name && sbState.expandedSet.has(name)));
+      const rawLim = id && sbState.allocByKey[id] !== undefined ? sbState.allocByKey[id] : name ? sbState.allocByKey[name] : undefined;
+      const numLim = Number(rawLim);
+      return {
+        ...p,
+        collapsed,
+        expandedMore,
+        ...(Number.isFinite(numLim) && numLim > 0 ? { visibleLimit: Math.floor(numLim) } : {}),
+      };
+    });
   }
   const streams = new Map(); // cascadeId -> { refCount, ap, sub, timer, lastEmitTs, sentStepIdx, sentLen, lastText, lastThinkingLen, lastStatus, lastStepCount }
 
@@ -208,6 +279,43 @@ export function createRemoteTapModule(rt, modelApi = null) {
     }
   }
 
+  function collectSubagentStates(parentId, rawSummaries, byParent) {
+    const waitingOut = [];
+    const runningOut = [];
+    const visited = new Set([parentId]);
+    const queue = Array.isArray(byParent?.[parentId]) ? [...byParent[parentId]] : [];
+    while (queue.length > 0) {
+      const childId = queue.shift();
+      if (!childId || visited.has(childId)) continue;
+      visited.add(childId);
+      const childSum = rawSummaries?.[childId];
+      if (childSum && !childSum.annotations?.archived) {
+        const childTitle = String(childSum.annotations?.title || childSum.summary || childId).trim();
+        const childStatus = normalizeSummaryStatus(childSum);
+        if (Array.isArray(childSum.waitingSteps) && childSum.waitingSteps.length > 0) {
+          waitingOut.push({
+            id: childId,
+            title: childTitle,
+            waitingSteps: normalizeWaitingSteps(childId, childSum.waitingSteps),
+          });
+        }
+        if (childStatus === 'RUNNING' || childStatus === 'WAITING' || isSummaryBackgroundRunning(childSum)) {
+          runningOut.push({
+            id: childId,
+            title: childTitle,
+            status: childStatus,
+            stepCount: Number(childSum.stepCount || 0),
+          });
+        }
+      }
+      const grand = byParent?.[childId];
+      if (Array.isArray(grand)) {
+        for (const g of grand) queue.push(g);
+      }
+    }
+    return { waitingSubagents: waitingOut, runningSubagents: runningOut };
+  }
+
   function flushSummaries(forceAll = false) {
     if (summaryTimer) {
       clearTimeout(summaryTimer);
@@ -226,11 +334,20 @@ export function createRemoteTapModule(rt, modelApi = null) {
     const pinnedKeys = normalizeIndexKeys(ts.indexes?.pinned);
     const pinnedRankMap = new Map(pinnedKeys.map((id, idx) => [id, idx]));
     const projectCtx = buildProjectLookupFromState(st, readDesktopProjectOrder());
+    const readCtx = {
+      localLastViewedTimes: st.conversation?.localLastViewedTimes || null,
+      activeDesktopCid: st.conversation?.convoState?.type === 'active' ? String(st.conversation.convoState.cascadeId || '') : '',
+      windowFocused: typeof document !== 'undefined' && typeof document.hasFocus === 'function' ? Boolean(document.hasFocus()) : false,
+    };
+    const sbState = readDesktopSidebarState();
+    const enrichedProjects = enrichDesktopProjects(projectCtx.projects, sbState);
     const byParent = normalizeByParent(ts.indexes?.byParent);
 
     const presetSig = `${globalPreset ?? ''}|${JSON.stringify(adminControls)}`;
     const indexesSig = `${hasWaitingSteps.join(',')}|${pinnedKeys.join(',')}|${JSON.stringify(byParent)}`;
-    const projectsSig = `${projectCtx.projectSortMode || ''}|${projectCtx.projects.map((p) => `${p.id}:${p.name}`).join(',')}`;
+    const projectsSig = `${projectCtx.projectSortMode || ''}|${JSON.stringify(sbState.cap)}|${enrichedProjects
+      .map((p) => `${p.id}:${p.name}:${p.collapsed ? 1 : 0}:${p.expandedMore ? 1 : 0}:${p.visibleLimit || 0}`)
+      .join(',')}`;
     const changed = [];
     const removed = [];
     const seen = new Set();
@@ -239,7 +356,11 @@ export function createRemoteTapModule(rt, modelApi = null) {
       const raw = rawSummaries[cid];
       if (!raw || raw.annotations?.archived) continue;
       seen.add(cid);
-      const norm = normalizeSummaryItem(cid, raw, pinnedRankMap, projectCtx);
+      const norm = normalizeSummaryItem(cid, raw, pinnedRankMap, projectCtx, readCtx);
+      const { waitingSubagents, runningSubagents } = collectSubagentStates(cid, rawSummaries, byParent);
+      const hasChildren = Array.isArray(byParent[cid]) && byParent[cid].length > 0;
+      if (waitingSubagents.length > 0 || hasChildren) norm.waitingSubagents = waitingSubagents;
+      if (runningSubagents.length > 0 || hasChildren) norm.runningSubagents = runningSubagents;
       const sig = computeSummarySig(norm);
       if (forceAll || lastSummarySigs.get(cid) !== sig) {
         lastSummarySigs.set(cid, sig);
@@ -270,12 +391,14 @@ export function createRemoteTapModule(rt, modelApi = null) {
         byParent,
         ...(forceAll || projectsChanged
           ? {
-              projects: projectCtx.projects,
+              projects: enrichedProjects,
+              sidebarCap: sbState.cap,
               ...(projectCtx.projectSortMode ? { projectSortMode: projectCtx.projectSortMode } : {}),
             }
           : {}),
       });
     }
+    queueManager.observeAll();
   }
 
   function scheduleSummaryFlush() {
@@ -299,12 +422,15 @@ export function createRemoteTapModule(rt, modelApi = null) {
     const val = last?.step?.value || {};
     const fullText = stepCase === 'plannerResponse' ? String(val.modifiedResponse || val.response || '') : '';
     const thinking = stepCase === 'plannerResponse' ? String(val.thinking || val.rawThinking || '') : '';
+    const queuedMessages = extractPendingAgentMessages(as);
     return {
       stepIdx,
       fullText,
       thinkingLen: thinking.length,
       status: normalizeStepStatus(as?.status),
       stepCount: steps.length,
+      queuedMessages,
+      queueSig: computeQueuedMessagesSig(queuedMessages),
     };
   }
 
@@ -317,7 +443,9 @@ export function createRemoteTapModule(rt, modelApi = null) {
     const as = safeCall(() => entry.ap.getState());
     if (!as) return;
     const next = extractStreamState(as);
+    const queueChanged = next.queueSig !== entry.lastQueueSig;
     const changed =
+      queueChanged ||
       next.stepIdx !== entry.sentStepIdx ||
       next.fullText.length !== entry.sentLen ||
       next.status !== entry.lastStatus ||
@@ -335,7 +463,11 @@ export function createRemoteTapModule(rt, modelApi = null) {
     entry.lastStatus = next.status;
     entry.lastThinkingLen = next.thinkingLen;
     entry.lastStepCount = next.stepCount;
+    entry.lastQueueSig = next.queueSig;
+    entry.lastQueuedMessages = next.queuedMessages;
     entry.lastEmitTs = Date.now();
+    const combinedQueue = queueChanged ? queueManager.getCombinedQueue(cid) : null;
+    queueManager.observeConversation(cid);
 
     if (deltaText.length <= STREAM_CHUNK_LIMIT) {
       emitEvent('stream', {
@@ -347,6 +479,7 @@ export function createRemoteTapModule(rt, modelApi = null) {
         status: next.status,
         thinkingLen: next.thinkingLen,
         stepCount: next.stepCount,
+        ...(queueChanged ? { queuedMessages: combinedQueue } : {}),
         updatedAt: entry.lastEmitTs,
       });
       return;
@@ -363,6 +496,7 @@ export function createRemoteTapModule(rt, modelApi = null) {
         status: next.status,
         thinkingLen: next.thinkingLen,
         stepCount: next.stepCount,
+        ...(queueChanged && pos === 0 ? { queuedMessages: combinedQueue } : {}),
         updatedAt: entry.lastEmitTs,
       });
     }
@@ -481,6 +615,8 @@ export function createRemoteTapModule(rt, modelApi = null) {
         lastThinkingLen: 0,
         lastStatus: 'IDLE',
         lastStepCount: 0,
+        lastQueueSig: '',
+        lastQueuedMessages: [],
       };
       sub = ap.onDidChange(() => {
         if (!active || rtState.disposed || !streams.has(cid)) return;
@@ -574,52 +710,22 @@ export function createRemoteTapModule(rt, modelApi = null) {
     const pinnedKeys = normalizeIndexKeys(st.trajectorySummaries?.indexes?.pinned);
     const pinnedRankMap = new Map(pinnedKeys.map((id, idx) => [id, idx]));
     const projectCtx = buildProjectLookupFromState(st, readDesktopProjectOrder());
+    const readCtx = {
+      localLastViewedTimes: st.conversation?.localLastViewedTimes || null,
+      activeDesktopCid: st.conversation?.convoState?.type === 'active' ? String(st.conversation.convoState.cascadeId || '') : '',
+      windowFocused: typeof document !== 'undefined' && typeof document.hasFocus === 'function' ? Boolean(document.hasFocus()) : false,
+    };
+    const sbState = readDesktopSidebarState();
+    const enrichedProjects = enrichDesktopProjects(projectCtx.projects, sbState);
     const byParent = normalizeByParent(st.trajectorySummaries?.indexes?.byParent);
     const conversations = [];
-
-    const collectSubagentStates = (parentId) => {
-      const waitingOut = [];
-      const runningOut = [];
-      const visited = new Set([parentId]);
-      const queue = Array.isArray(byParent[parentId]) ? [...byParent[parentId]] : [];
-      while (queue.length > 0) {
-        const childId = queue.shift();
-        if (!childId || visited.has(childId)) continue;
-        visited.add(childId);
-        const childSum = rawSummaries[childId];
-        if (childSum && !childSum.annotations?.archived) {
-          const childTitle = String(childSum.annotations?.title || childSum.summary || childId).trim();
-          const childStatus = normalizeSummaryStatus(childSum);
-          if (Array.isArray(childSum.waitingSteps) && childSum.waitingSteps.length > 0) {
-            waitingOut.push({
-              id: childId,
-              title: childTitle,
-              waitingSteps: normalizeWaitingSteps(childId, childSum.waitingSteps),
-            });
-          }
-          if (childStatus === 'RUNNING' || childStatus === 'WAITING' || isSummaryBackgroundRunning(childSum)) {
-            runningOut.push({
-              id: childId,
-              title: childTitle,
-              status: childStatus,
-              stepCount: Number(childSum.stepCount || 0),
-            });
-          }
-        }
-        const grand = byParent[childId];
-        if (Array.isArray(grand)) {
-          for (const g of grand) queue.push(g);
-        }
-      }
-      return { waitingSubagents: waitingOut, runningSubagents: runningOut };
-    };
 
     for (const cid of Object.keys(rawSummaries)) {
       const sum = rawSummaries[cid];
       if (!sum || sum.annotations?.archived) continue;
       if (!includeSubagents && sum.trajectoryMetadata?.parentConversationId) continue;
-      const item = normalizeSummaryItem(cid, sum, pinnedRankMap, projectCtx);
-      const { waitingSubagents, runningSubagents } = collectSubagentStates(cid);
+      const item = normalizeSummaryItem(cid, sum, pinnedRankMap, projectCtx, readCtx);
+      const { waitingSubagents, runningSubagents } = collectSubagentStates(cid, rawSummaries, byParent);
       if (waitingSubagents.length > 0) item.waitingSubagents = waitingSubagents;
       if (runningSubagents.length > 0) item.runningSubagents = runningSubagents;
       conversations.push(item);
@@ -646,7 +752,8 @@ export function createRemoteTapModule(rt, modelApi = null) {
       globalPreset,
       adminControls,
       conversations,
-      projects: projectCtx.projects,
+      projects: enrichedProjects,
+      sidebarCap: sbState.cap,
       ...(projectCtx.projectSortMode ? { projectSortMode: projectCtx.projectSortMode } : {}),
       hasWaitingSteps: normalizeIndexKeys(st.trajectorySummaries?.indexes?.hasWaitingSteps),
       byParent,
@@ -666,6 +773,8 @@ export function createRemoteTapModule(rt, modelApi = null) {
     const waitingSteps = normalizeWaitingSteps(cid, sum.waitingSteps);
     const streamEntry = streams.get(cid);
     const hasStreaming = Boolean(status === 'RUNNING' && streamEntry?.lastText);
+    const hasQueueInfo = Boolean(streamEntry || queueManager.hasManagedQueue(cid));
+    const queuedMessages = hasQueueInfo ? queueManager.getCombinedQueue(cid) : undefined;
     return {
       ok: true,
       status,
@@ -674,6 +783,7 @@ export function createRemoteTapModule(rt, modelApi = null) {
       stepCount: Number(sum.stepCount || 0),
       waitingSteps,
       hasStreaming,
+      ...(hasQueueInfo ? { queuedMessages } : {}),
     };
   }
 
@@ -841,6 +951,8 @@ export function createRemoteTapModule(rt, modelApi = null) {
     }
 
     const lastStepIdx = total > 0 ? total - 1 : null;
+    const hasQueueInfo = Boolean(streamEntry || queueManager.hasManagedQueue(cid));
+    const queuedMessages = hasQueueInfo ? queueManager.getCombinedQueue(cid) : undefined;
 
     return {
       ok: true,
@@ -859,6 +971,7 @@ export function createRemoteTapModule(rt, modelApi = null) {
       nextBeforeIdx: startIdx > 0 ? startIdx : null,
       waitingSteps,
       streamingText,
+      ...(hasQueueInfo ? { queuedMessages } : {}),
     };
   }
 
@@ -893,9 +1006,24 @@ export function createRemoteTapModule(rt, modelApi = null) {
     uuidRe: UUID_RE,
   });
 
+  const queueManager = createTapQueueManager({
+    streams,
+    locateHandles,
+    safeCall,
+    readPresetInfo,
+    discoverSlashCommandItems,
+    emitEvent,
+    flushSummaries,
+  });
+
   const {
     checkOwnsConversation,
     sendMessage,
+    updateQueuedMessage,
+    deleteQueuedMessage,
+    reorderQueuedMessages,
+    sendQueuedMessageNow,
+    mergeSendQueuedMessages,
     approveInteraction,
     cancelConversation,
     compactConversation,
@@ -911,7 +1039,78 @@ export function createRemoteTapModule(rt, modelApi = null) {
     isConversationActiveInDom,
     discoverSlashCommandItems,
     flushSummaries,
+    queueManager,
   });
+
+  async function setProjectSidebarState(payload) {
+    const projectKey = typeof payload?.projectKey === 'string' ? payload.projectKey.trim() : '';
+    const projectName = typeof payload?.projectName === 'string' ? payload.projectName.trim() : '';
+    if (!projectKey && !projectName) return { ok: false, error: 'invalid_project_key' };
+    const hasCollapsed = typeof payload?.collapsed === 'boolean';
+    const hasExpandedMore = typeof payload?.expandedMore === 'boolean';
+    if (!hasCollapsed && !hasExpandedMore) return { ok: false, error: 'invalid_project_state' };
+
+    const ctl = typeof window !== 'undefined' ? window.__agySidebarProjectControl : null;
+    if (ctl && typeof ctl.setProjectState === 'function') {
+      const res = await ctl.setProjectState({
+        projectKey,
+        projectName,
+        ...(hasCollapsed ? { collapsed: payload.collapsed } : {}),
+        ...(hasExpandedMore ? { expandedMore: payload.expandedMore } : {}),
+      });
+      if (res && res.ok === false) return res;
+      flushSummaries(true);
+      return { ok: true, ...(res && typeof res === 'object' ? res : {}) };
+    }
+
+    let resolvedPid = projectKey || projectName;
+    const { store } = locateHandles();
+    const st = store ? safeCall(() => store.getState()) : null;
+    if (st) {
+      const projs = buildProjectLookupFromState(st, readDesktopProjectOrder()).projects || [];
+      const hit =
+        (projectKey && projs.find((p) => p && p.id === projectKey)) ||
+        (projectName && projs.find((p) => p && p.name === projectName)) ||
+        (projectKey && projs.find((p) => p && p.name === projectKey));
+      if (hit?.id) resolvedPid = String(hit.id);
+    }
+
+    if (hasCollapsed && typeof localStorage === 'object' && localStorage) {
+      try {
+        const raw = localStorage.getItem('agy_sbp_collapsed_v1');
+        const arr = raw ? JSON.parse(raw) : [];
+        const set = new Set(Array.isArray(arr) ? arr.filter((x) => typeof x === 'string') : []);
+        if (payload.collapsed) set.add(resolvedPid);
+        else set.delete(resolvedPid);
+        localStorage.setItem('agy_sbp_collapsed_v1', JSON.stringify(Array.from(set)));
+      } catch {}
+    }
+    const rawState =
+      typeof window !== 'undefined' && window.__agySidebarProjectState && typeof window.__agySidebarProjectState === 'object'
+        ? window.__agySidebarProjectState
+        : null;
+    if (rawState) {
+      if (hasCollapsed) {
+        const cSet = new Set(Array.isArray(rawState.collapsedKeys) ? rawState.collapsedKeys : []);
+        if (payload.collapsed) cSet.add(resolvedPid);
+        else cSet.delete(resolvedPid);
+        rawState.collapsedKeys = Array.from(cSet);
+      }
+      if (hasExpandedMore) {
+        const eSet = new Set(Array.isArray(rawState.expandedGroupKeys) ? rawState.expandedGroupKeys : []);
+        if (payload.expandedMore) eSet.add(resolvedPid);
+        else eSet.delete(resolvedPid);
+        rawState.expandedGroupKeys = Array.from(eSet);
+      }
+    }
+    flushSummaries(true);
+    return {
+      ok: true,
+      projectKey: resolvedPid,
+      ...(hasCollapsed ? { collapsed: payload.collapsed } : {}),
+      ...(hasExpandedMore ? { expandedMore: payload.expandedMore } : {}),
+    };
+  }
 
   async function invoke(method, payload) {
     if (rtState.disposed) return { ok: false, error: 'disposed' };
@@ -924,10 +1123,16 @@ export function createRemoteTapModule(rt, modelApi = null) {
     if (method === 'convo.owns') return checkOwnsConversation(payload);
     if (method === 'convo.create') return createConversation(payload);
     if (method === 'convo.send') return sendMessage(payload);
+    if (method === 'convo.queue.update') return updateQueuedMessage(payload);
+    if (method === 'convo.queue.delete') return deleteQueuedMessage(payload);
+    if (method === 'convo.queue.reorder') return reorderQueuedMessages(payload);
+    if (method === 'convo.queue.sendNow') return sendQueuedMessageNow(payload);
+    if (method === 'convo.queue.mergeSend') return mergeSendQueuedMessages(payload);
     if (method === 'convo.approve') return approveInteraction(payload);
     if (method === 'convo.cancel') return cancelConversation(payload);
     if (method === 'convo.compact') return compactConversation(payload);
     if (method === 'convo.annotate') return annotateConversation(payload);
+    if (method === 'convo.project.state') return setProjectSidebarState(payload);
     if (method === 'models.list') return listModels(payload);
     if (method === 'models.select') return selectModel(payload);
     return { ok: false, error: 'disallowed_invoke_method' };
@@ -951,6 +1156,7 @@ export function createRemoteTapModule(rt, modelApi = null) {
   }
 
   function dispose() {
+    queueManager.dispose();
     disable();
     cachedStore = null;
     cachedLsClient = null;

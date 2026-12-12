@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">AGY Remote</string>
+    <string name="download_details">%1$s · %2$s</string>
     <string name="channel_approvals_name">审批与提问提醒</string>
     <string name="channel_approvals_desc">桌面端等待命令审批或问答选择时的即时提醒</string>
     <string name="channel_completed_name">任务完成提醒</string>

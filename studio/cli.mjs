@@ -98,6 +98,11 @@ function readJsonSafe(filePath) {
   }
 }
 
+function readFleetDelegationEnabled() {
+  const prefs = readJsonSafe(path.join(STATE_DIR, 'studio-prefs.json'));
+  return prefs?.fleetDelegationEnabled !== false;
+}
+
 function getArgValue(args, flag) {
   const idx = args.indexOf(flag);
   if (idx !== -1 && idx + 1 < args.length) return args[idx + 1];
@@ -396,6 +401,7 @@ export async function runDoctor() {
     anchorsHookNode: verifyAnchorsHookNodeRuntime(),
     pluginPulses,
     acceptanceConfig,
+    fleetDelegationEnabled: readFleetDelegationEnabled(),
     fleetPluginInstalled: isFleetPluginInstalled(),
     codexPluginInstalled,
     codexPlugin: {
@@ -529,7 +535,7 @@ if (isMainModule) {
       const compactPluginRes = syncAutoCompactPlugin();
       const gitWorkflowPluginRes = syncGitWorkflowPlugin();
       const anchorsPluginRes = syncAnchorsPlugin();
-      const fleetPluginRes = syncFleetPlugin();
+      const fleetPluginRes = syncFleetPlugin({ remove: !readFleetDelegationEnabled() });
       const studioPrefs = loadStudioPrefs({ migrate: false });
       const codexPluginRes = reconcileCodexPlugin(studioPrefs);
       console.log(JSON.stringify({ ok: true, command: 'install', deploy: deployRes, rules: rulesRes, fastIoPlugin: rulesRes, autoRelaunchEnabled: readAutoRelaunchEnabled(), opusGatePlugin: pluginRes, autoCompactPlugin: compactPluginRes, gitWorkflowPlugin: gitWorkflowPluginRes, anchorsPlugin: anchorsPluginRes, fleetPlugin: fleetPluginRes, codexPlugin: codexPluginRes }, null, 2));
@@ -553,7 +559,7 @@ if (isMainModule) {
         ? syncAnchorsPlugin()
         : { ok: true, skipped: true, reason: 'preview_deploy' };
       const fleetPluginRes = shouldSyncPlugins
-        ? syncFleetPlugin()
+        ? syncFleetPlugin({ remove: !readFleetDelegationEnabled() })
         : { ok: true, skipped: true, reason: 'preview_deploy' };
       const codexPluginRes = shouldSyncPlugins
         ? reconcileCodexPlugin(studioPrefs)

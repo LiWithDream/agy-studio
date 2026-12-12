@@ -34,11 +34,15 @@ export function syncTranscriptEscalation(ctx) {
 }
 
 export function evaluate(event, ctx) {
-  const { payload, toolName, fleetActive, opusReviewEnabled, prefs, basePrefs, conv, hadLog, convFile, touchLogFile, pluginDataDir, proposalsDir, cid, now, repoPolicy } = ctx;
+  const { payload, toolName, fleetActive, fleetPrefEnabled, opusReviewEnabled, prefs, basePrefs, conv, hadLog, convFile, touchLogFile, pluginDataDir, proposalsDir, cid, now, repoPolicy } = ctx;
   if (event === 'PreInvocation') {
     if (!fleetActive && basePrefs.opusGateCheckpoints.debug === false) return null;
     const sync = syncTranscriptEscalation(ctx);
-    const hint = !opusReviewEnabled || prefs.opusGateCheckpoints.debug !== false ? consumePreInvocationEscalationHint(conv) : null;
+    const allowDebugHint = !opusReviewEnabled || prefs.opusGateCheckpoints.debug !== false;
+    const hint =
+      allowDebugHint && fleetPrefEnabled !== false && (fleetActive || opusReviewEnabled)
+        ? consumePreInvocationEscalationHint(conv)
+        : null;
     ctx.escalationHint = hint;
     ctx.persistAfterInvocation = Boolean(sync.processed || sync.cursorAdvanced || hint || hadLog);
     return hint;

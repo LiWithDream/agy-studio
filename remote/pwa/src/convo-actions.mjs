@@ -5,12 +5,13 @@
 import { compressImageFile } from './composer-bar.mjs';
 import {
   composeTextWithUploadedFiles,
+  rememberQueueImages,
   isInlineImageFile,
   uploadNonImageAttachment,
 } from './file-transfer.mjs';
-import { formatWriteError, saveConversationDraft } from './mobile-enhancements.mjs';
+import { formatWriteError, resolveAgyBusySendMode, saveConversationDraft } from './mobile-enhancements.mjs';
 import { renderConvoActionSheet } from './studio-panel.mjs';
-import { requiresTurboAck } from './ui-helpers.mjs';
+import { copyPlainText, isConversationTurnActive, normalizeMaxAttachments, requiresTurboAck } from './ui-helpers.mjs';
 
 export function createConvoActionHandlers({
   state,
@@ -24,8 +25,11 @@ export function createConvoActionHandlers({
   refreshAllData,
   renderSidebar = null,
   onArchivedSelected = null,
+  getActiveEngine = null,
+  getCodexCtrl = null,
 }) {
   let cancelConfirmTimer = null;
+  const codexTarget = () => (getActiveEngine?.() === 'codex' ? getCodexCtrl?.() || null : null);
 
   function resetCancelConfirm() {
     state.cancelConfirmArmedCid = '';
@@ -36,13 +40,17 @@ export function createConvoActionHandlers({
   }
 
   async function attachImageFiles(files) {
+    const codex = codexTarget();
+    if (codex) return codex.attachFiles(files);
     if (!canSteer()) return;
     const list = Array.isArray(files) ? files : [];
     const wsClient = getWsClient();
     const targetCid = state.selectedId || '';
+    const prevHadDraft = Boolean(String(state.draftText || '').trim()) || state.draftMedia.length > 0;
+    const maxAtt = normalizeMaxAttachments(state.maxAttachments);
     for (const file of list) {
-      if (state.draftMedia.length >= 4) {
-        state.actionError = '单次最多附带 4 个附件';
+      if (state.draftMedia.length >= maxAtt) {
+        state.actionError = `单次最多附带 ${maxAtt} 个附件`;
         break;
       }
       if (isInlineImageFile(file)) {
@@ -89,9 +97,13 @@ export function createConvoActionHandlers({
       syncComposerControls();
     }
     syncComposerControls();
+    const nextHasDraft = Boolean(String(state.draftText || '').trim()) || state.draftMedia.length > 0;
+    if (prevHadDraft !== nextHasDraft) renderSidebar?.();
   }
 
   async function handleSelectModelOption(opt) {
+    const codex = codexTarget();
+    if (codex) return codex.selectModelOption(opt);
     const wsClient = getWsClient();
     if (!wsClient || !canSteer() || state.modelSelectBusy || !opt) return;
     state.modelSelectBusy = true;
@@ -122,6 +134,8 @@ export function createConvoActionHandlers({
   }
 
   async function handleSendDraft() {
+    const codex = codexTarget();
+    if (codex) return codex.sendDraft();
     const wsClient = getWsClient();
     if (!wsClient || !state.selectedId || !canSteer() || state.sendBusy) return;
     if (!state.draftText.trim() && state.draftMedia.length === 0) return;
@@ -145,16 +159,24 @@ export function createConvoActionHandlers({
     const uploadedFiles = mediaSnapshot.filter((m) => m && m.kind === 'file' && m.hostPath);
     const finalText = composeTextWithUploadedFiles(textSnapshot, uploadedFiles);
     const keySnapshot = state.draftIdempotencyKey;
+    const activeConvo = state.conversations?.find?.((c) => c && c.id === targetCid) || null;
+    const activeSnap = state.snapshots?.get?.(targetCid) || null;
+    const activeStream = state.streams?.get?.(targetCid) || null;
+    const isBusy = isConversationTurnActive(activeConvo, activeSnap, activeStream);
+    const busyMode = resolveAgyBusySendMode(state, targetCid).mode;
+    const sendMode = busyMode;
     state.sendBusy = true;
     state.actionError = '';
     state.actionNotice = '';
     syncComposerControls();
     try {
-      await wsClient.sendMessage(targetCid, finalText, {
+      const sendRes = await wsClient.sendMessage(targetCid, finalText, {
         idempotencyKey: keySnapshot,
         turboWriteConfirmed: confirmed,
         media: inlineImages,
+        sendMode,
       });
+      if (sendRes?.queuedMessage?.id) rememberQueueImages(targetCid, sendRes.queuedMessage.id, inlineImages);
       if (state.selectedId === targetCid) {
         if (state.draftText === textSnapshot) {
           state.draftText = '';
@@ -168,13 +190,23 @@ export function createConvoActionHandlers({
         }
         state.draftIdempotencyKey = createIdempotencyKey();
         state.resumeState = null;
-        setActionNotice(mediaSnapshot.length > 0 ? '指令与图片已发送至桌面端' : '指令已发送至桌面端');
+        if (Array.isArray(sendRes?.queuedMessages)) {
+          ensureQueueMap().set(targetCid, sendRes.queuedMessages);
+        }
+        if (sendRes?.queued === true || Number(sendRes?.deliveryStrategy) === 2) {
+          setActionNotice('已加入待发队列');
+        } else if (isBusy && sendMode === 'steer') {
+          setActionNotice(mediaSnapshot.length > 0 ? '指令与图片已立即发送' : '已立即发送至桌面端');
+        } else {
+          setActionNotice(mediaSnapshot.length > 0 ? '指令与图片已发送至桌面端' : '指令已发送至桌面端');
+        }
       } else {
         saveConversationDraft(targetCid, '');
         state.draftMediaByCid?.delete?.(targetCid);
       }
       const sentSnap = state.snapshots?.get?.(targetCid);
       if (sentSnap) sentSnap.resumeState = null;
+      renderSidebar?.();
       fetchAndRenderSnapshot(targetCid);
     } catch (err) {
       if (err?.code === 'idempotency_key_conflict' || err?.code === 'outcome_unknown') {
@@ -261,6 +293,8 @@ export function createConvoActionHandlers({
   }
 
   async function handleCancelConvo() {
+    const codex = codexTarget();
+    if (codex) return codex.interruptTurn();
     const wsClient = getWsClient();
     if (!wsClient || !state.selectedId || !canSteer() || state.cancelBusy) return;
     const targetCid = state.selectedId;
@@ -366,6 +400,8 @@ export function createConvoActionHandlers({
   }
 
   async function handleCompactConvo() {
+    const codex = codexTarget();
+    if (codex) return codex.compactThread();
     const wsClient = getWsClient();
     if (!wsClient || !state.selectedId || !canSteer() || state.compactBusy) return;
     const targetCid = state.selectedId;
@@ -391,33 +427,6 @@ export function createConvoActionHandlers({
     }
   }
 
-  async function copyPlainText(text) {
-    const str = String(text || '');
-    if (!str) return false;
-    try {
-      if (typeof navigator !== 'undefined' && navigator?.clipboard?.writeText) {
-        await navigator.clipboard.writeText(str);
-        return true;
-      }
-    } catch {}
-    try {
-      if (typeof document !== 'undefined' && document.body && typeof document.execCommand === 'function') {
-        const ta = document.createElement('textarea');
-        ta.value = str;
-        ta.setAttribute('readonly', '');
-        ta.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0;';
-        document.body.appendChild(ta);
-        try {
-          ta.select();
-          return Boolean(document.execCommand('copy'));
-        } finally {
-          ta.remove();
-        }
-      }
-    } catch {}
-    return false;
-  }
-
   function formatConversationMarkdown(convo, snap) {
     const title = convo?.title || convo?.summary || convo?.id || '对话记录';
     const lines = [`# ${title}`, ''];
@@ -438,12 +447,16 @@ export function createConvoActionHandlers({
 
   async function handleCopyConvoId(convo) {
     if (!convo?.id) return false;
-    const ok = await copyPlainText(convo.id);
-    setActionNotice(ok ? '已复制对话 ID' : '复制失败，请检查剪贴板权限');
+    const isCodex = getActiveEngine?.() === 'codex';
+    const ok = await copyPlainText(isCodex ? `codex://threads/${convo.id}` : convo.id);
+    setActionNotice(ok ? (isCodex ? '已复制深度链接' : '已复制对话 ID') : '复制失败，请检查剪贴板权限');
+    syncComposerControls();
     return ok;
   }
 
   async function handleCopyConvoTranscript(convo) {
+    const codex = codexTarget();
+    if (codex) return codex.copyTranscript(convo);
     if (!convo?.id) return false;
     const wsClient = getWsClient();
     let snap = state.snapshots?.get?.(convo.id) || null;
@@ -464,6 +477,8 @@ export function createConvoActionHandlers({
   }
 
   async function handleAnnotateConvo(targetCid, patch) {
+    const codex = codexTarget();
+    if (codex) return codex.annotateThread(targetCid, patch);
     const wsClient = getWsClient();
     if (!wsClient || !targetCid || !canSteer() || !patch || typeof patch !== 'object') return false;
     state.actionError = '';
@@ -473,6 +488,9 @@ export function createConvoActionHandlers({
       });
       if (Array.isArray(state.conversations)) {
         if (patch.archived === true) {
+          saveConversationDraft(targetCid, '');
+          state.draftMediaByCid?.delete?.(targetCid);
+          if (state.selectedId === targetCid) { state.draftText = ''; state.draftMedia = []; }
           state.conversations = state.conversations.filter((c) => c && c.id !== targetCid);
         } else {
           state.conversations = state.conversations.map((c) => {
@@ -507,11 +525,180 @@ export function createConvoActionHandlers({
     }
   }
 
+  function ensureQueueMap() {
+    if (!(state.queuedMessagesByCid instanceof Map)) state.queuedMessagesByCid = new Map();
+    return state.queuedMessagesByCid;
+  }
+
+  async function handleUpdateQueuedMessage(cascadeId, item, nextText, edit) {
+    const wsClient = getWsClient();
+    const cid = String(cascadeId || state.selectedId || '').trim();
+    const messageId = String(item?.id || '').trim();
+    if (!wsClient || !cid || !messageId || !canSteer()) throw new Error('连接已断开或没有写入权限');
+    const turboAckShown = requiresTurboAck(state.globalPreset);
+    const confirmed = Boolean(turboAckShown && state.turboWriteConfirmed);
+    if (turboAckShown && !confirmed) {
+      throw new Error('请先勾选 TURBO / 未知权限高危确认框');
+    }
+    const res = await wsClient.updateQueuedMessage(cid, messageId, nextText, { ...edit, turboWriteConfirmed: confirmed });
+    const qMap = ensureQueueMap();
+    if (Array.isArray(res?.queuedMessages)) {
+      qMap.set(cid, res.queuedMessages);
+    } else {
+      const cur = qMap.get(cid) || [];
+      qMap.set(
+        cid,
+        cur.map((q) => (q && q.id === messageId ? { ...q, text: nextText } : q))
+      );
+    }
+    setActionNotice(res?.cleanupPending ? '已更新，但旧消息未移除，请检查队列' : res?.orderChanged ? '已更新，请核对队列顺序' : '队列消息已更新');
+    syncComposerControls();
+    if (res?.refreshQueue) fetchAndRenderSnapshot(cid);
+    return res;
+  }
+
+  async function handleDeleteQueuedMessage(cascadeId, item) {
+    const wsClient = getWsClient();
+    const cid = String(cascadeId || state.selectedId || '').trim();
+    const messageId = String(item?.id || '').trim();
+    if (!wsClient || !cid || !messageId || !canSteer()) throw new Error('连接已断开或没有写入权限');
+    const res = await wsClient.deleteQueuedMessage(cid, messageId);
+    const qMap = ensureQueueMap();
+    if (Array.isArray(res?.queuedMessages)) {
+      qMap.set(cid, res.queuedMessages);
+    } else {
+      const cur = qMap.get(cid) || [];
+      qMap.set(
+        cid,
+        cur.filter((q) => q && q.id !== messageId)
+      );
+    }
+    setActionNotice('已移除队列消息');
+    syncComposerControls();
+  }
+
+  async function handleReorderQueuedMessages(cascadeId, messageIds, orderedList = null) {
+    const wsClient = getWsClient();
+    const cid = String(cascadeId || state.selectedId || '').trim();
+    const ids = Array.isArray(messageIds) ? messageIds.map((x) => String(x || '').trim()).filter(Boolean) : [];
+    if (!wsClient || !cid || !ids.length || !canSteer()) return;
+    const res = await wsClient.reorderQueuedMessages(cid, ids);
+    const qMap = ensureQueueMap();
+    if (Array.isArray(res?.queuedMessages)) qMap.set(cid, res.queuedMessages);
+    else if (Array.isArray(orderedList)) qMap.set(cid, orderedList);
+    setActionNotice('队列顺序已更新');
+    syncComposerControls();
+  }
+
+  async function handleSendQueuedMessageNow(cascadeId, item, editedText) {
+    const wsClient = getWsClient();
+    const cid = String(cascadeId || state.selectedId || '').trim();
+    const messageId = String(item?.id || '').trim();
+    if (!wsClient || !cid || !messageId || !canSteer()) throw new Error('连接已断开或没有写入权限');
+    const turboAckShown = requiresTurboAck(state.globalPreset);
+    const confirmed = Boolean(turboAckShown && state.turboWriteConfirmed);
+    if (turboAckShown && !confirmed) {
+      throw new Error('请先勾选 TURBO / 未知权限高危确认框');
+    }
+    const res = await wsClient.sendQueuedMessageNow(cid, messageId, {
+      text: editedText,
+      turboWriteConfirmed: confirmed,
+    });
+    const qMap = ensureQueueMap();
+    if (Array.isArray(res?.queuedMessages)) {
+      qMap.set(cid, res.queuedMessages);
+    } else if (!res?.cleanupPending) {
+      const cur = qMap.get(cid) || [];
+      qMap.set(
+        cid,
+        cur.filter((q) => q && q.id !== messageId)
+      );
+    }
+    setActionNotice(res?.cleanupPending ? '已发送，请检查队列并移除残留消息' : '已立即发送队列消息');
+    syncComposerControls();
+    fetchAndRenderSnapshot(cid);
+    return res;
+  }
+
+  async function handleMergeSendQueuedMessages(cascadeId, pickedItems, _mergedText = '', textOverrides = null) {
+    const wsClient = getWsClient();
+    const cid = String(cascadeId || state.selectedId || '').trim();
+    const ids = Array.isArray(pickedItems) ? pickedItems.map((it) => String(it?.id || '').trim()).filter(Boolean) : [];
+    if (!wsClient || !cid || !ids.length || !canSteer()) throw new Error('连接已断开或没有写入权限');
+    const turboAckShown = requiresTurboAck(state.globalPreset);
+    const confirmed = Boolean(turboAckShown && state.turboWriteConfirmed);
+    if (turboAckShown && !confirmed) {
+      throw new Error('请先勾选 TURBO / 未知权限高危确认框');
+    }
+    const res = await wsClient.mergeSendQueuedMessages(cid, ids, {
+      textOverrides,
+      turboWriteConfirmed: confirmed,
+    });
+    const qMap = ensureQueueMap();
+    if (Array.isArray(res?.queuedMessages)) {
+      qMap.set(cid, res.queuedMessages);
+    } else if (!res?.cleanupPending) {
+      const idSet = new Set(ids);
+      qMap.set(cid, (qMap.get(cid) || []).filter((q) => q && !idSet.has(q.id)));
+    }
+    setActionNotice(res?.cleanupPending ? '已发送，请检查队列并移除残留消息' : `已合并发送 ${ids.length} 条队列消息`);
+    syncComposerControls();
+    fetchAndRenderSnapshot(cid);
+    return res;
+  }
+
+  async function handleProceedArtifact(cascadeId, artifact) {
+    const wsClient = getWsClient();
+    const targetCid = String(cascadeId || state.selectedId || '').trim();
+    const uri = String(artifact?.uri || '').trim();
+    if (!wsClient || !targetCid || !uri || !canSteer() || state.proceedingArtifactUri) return;
+    const turboAckShown = requiresTurboAck(state.globalPreset);
+    const confirmed = Boolean(turboAckShown && state.turboWriteConfirmed);
+    if (turboAckShown && !confirmed) {
+      state.actionError = '请先勾选 TURBO / 未知权限高危确认框';
+      state.actionNotice = '';
+      syncComposerControls();
+      return;
+    }
+    state.proceedingArtifactUri = uri;
+    state.actionError = '';
+    state.actionNotice = '';
+    renderDetailTimeline();
+    try {
+      await wsClient.sendMessage(targetCid, '', {
+        idempotencyKey: createIdempotencyKey('proc'),
+        turboWriteConfirmed: confirmed,
+        approvedArtifactUri: uri,
+      });
+      const cachedSnap = state.snapshots?.get?.(targetCid);
+      if (cachedSnap && Array.isArray(cachedSnap.pendingArtifacts)) {
+        state.snapshots.set(targetCid, {
+          ...cachedSnap,
+          pendingArtifacts: cachedSnap.pendingArtifacts.filter((a) => a && a.uri !== uri),
+        });
+      }
+      setActionNotice(`已确认执行「${artifact?.title || artifact?.fileName || '文档'}」`);
+      fetchAndRenderSnapshot(targetCid);
+    } catch (err) {
+      state.actionError = formatWriteError(err);
+    } finally {
+      state.proceedingArtifactUri = '';
+      renderDetailTimeline();
+      syncComposerControls();
+    }
+  }
+
   return {
     resetCancelConfirm,
     attachImageFiles,
     handleSelectModelOption,
     handleSendDraft,
+    handleProceedArtifact,
+    handleUpdateQueuedMessage,
+    handleDeleteQueuedMessage,
+    handleReorderQueuedMessages,
+    handleSendQueuedMessageNow,
+    handleMergeSendQueuedMessages,
     handleApproveStep,
     handleCancelConvo,
     handleResumeConvo,
@@ -531,29 +718,53 @@ export function createConvoActionSheetController({
   handleCopyConvoTranscript,
   onEnterModal = null,
   onLeaveModal = null,
+  getActiveEngine = null,
+  getCodexThreads = null,
+  getCodexProjects = null,
+  isCodexOnline = null,
+  handleForkConvo = null,
+  handleDeleteConvo = null,
+  handleCopyCwd = null,
+  isConvoUnread = null,
+  handleToggleUnread = null,
+  handleMoveProject = null,
 }) {
   const sheet = {
     open: false,
     cid: '',
     renameMode: false,
     renameValue: '',
+    moveProjectMode: false,
     confirmArchive: false,
+    confirmDelete: false,
     busy: false,
   };
 
+  function resetModes() {
+    sheet.renameMode = false;
+    sheet.renameValue = '';
+    sheet.moveProjectMode = false;
+    sheet.confirmArchive = false;
+    sheet.confirmDelete = false;
+    sheet.busy = false;
+  }
+
   function getConvo() {
     if (!sheet.cid) return null;
-    return (Array.isArray(state.conversations) ? state.conversations : []).find((c) => c && c.id === sheet.cid) || null;
+    const list =
+      getActiveEngine?.() === 'codex'
+        ? (typeof getCodexThreads === 'function' ? getCodexThreads() : state.codex?.threads) || []
+        : Array.isArray(state.conversations)
+          ? state.conversations
+          : [];
+    return list.find((c) => c && c.id === sheet.cid) || null;
   }
 
   function close({ fromHistory = false } = {}) {
     if (!sheet.open) return;
     sheet.open = false;
     sheet.cid = '';
-    sheet.renameMode = false;
-    sheet.renameValue = '';
-    sheet.confirmArchive = false;
-    sheet.busy = false;
+    resetModes();
     render();
     if (!fromHistory && typeof onLeaveModal === 'function') {
       onLeaveModal();
@@ -565,20 +776,17 @@ export function createConvoActionSheetController({
     if (!cid) return;
     sheet.open = true;
     sheet.cid = cid;
-    sheet.renameMode = false;
-    sheet.renameValue = '';
-    sheet.confirmArchive = false;
-    sheet.busy = false;
+    resetModes();
     onEnterModal?.();
     render();
   }
 
-  async function runMutate(patch) {
-    if (sheet.busy || !sheet.cid) return;
+  async function runSheetAction(fn) {
+    if (sheet.busy || !sheet.cid || typeof fn !== 'function') return;
     sheet.busy = true;
     render();
     try {
-      const ok = await handleAnnotateConvo(sheet.cid, patch);
+      const ok = await fn(sheet.cid);
       if (ok) close();
     } finally {
       sheet.busy = false;
@@ -586,69 +794,44 @@ export function createConvoActionSheetController({
     }
   }
 
+  function runMutate(patch) {
+    return runSheetAction((cid) => handleAnnotateConvo(cid, patch));
+  }
+
   function render() {
     const refs = getRefs();
     if (!refs?.convoActionModal) return;
     const convo = getConvo();
-    if (sheet.open && !convo) {
-      sheet.open = false;
-      sheet.cid = '';
-    }
+    if (sheet.open && !convo) { sheet.open = false; sheet.cid = ''; resetModes(); }
+    const engine = getActiveEngine?.() === 'codex' ? 'codex' : 'agy', isCx = engine === 'codex';
+    const copyAndClose = (fn) => () => { const cur = getConvo(); close(); if (cur) fn?.(cur); };
+    const armOrRun = (key, other, fn) => () => {
+      if (!sheet[key]) { sheet[key] = true; sheet[other] = false; render(); return; }
+      fn();
+    };
     renderConvoActionSheet(refs.convoActionModal, {
-      open: sheet.open,
-      convo,
+      open: sheet.open, convo, engine,
+      projects: isCx ? (typeof getCodexProjects === 'function' ? getCodexProjects() : state.codex?.projects) || [] : [],
       canWrite: canSteer(),
-      online: Boolean(state.hostAttached && state.wsStatus === 'connected'),
-      busy: sheet.busy,
-      confirmArchive: sheet.confirmArchive,
-      renameMode: sheet.renameMode,
-      renameValue: sheet.renameValue,
-      onTogglePin: () => {
-        const cur = getConvo();
-        if (cur) runMutate({ pinned: !cur.pinned });
-      },
-      onStartRename: () => {
-        const cur = getConvo();
-        if (!cur) return;
-        sheet.renameMode = true;
-        sheet.renameValue = cur.title || cur.summary || '';
-        sheet.confirmArchive = false;
-        render();
-      },
-      onRenameInput: (val) => {
-        sheet.renameValue = val;
-        const btn = refs.convoActionModal.querySelector('.rc-rename-save');
-        if (btn) btn.disabled = sheet.busy || !String(val || '').trim();
-      },
-      onCommitRename: (overrideVal) => {
-        const raw = typeof overrideVal === 'string' ? overrideVal : sheet.renameValue;
-        const clean = String(raw || '').replace(/[\r\n]+/g, ' ').trim();
-        if (!clean) return;
-        sheet.renameValue = clean;
-        runMutate({ title: clean });
-      },
-      onCancelRename: () => {
-        sheet.renameMode = false;
-        render();
-      },
-      onCopyId: () => {
-        const cur = getConvo();
-        close();
-        if (cur) handleCopyConvoId(cur);
-      },
-      onCopyTranscript: () => {
-        const cur = getConvo();
-        close();
-        if (cur) handleCopyConvoTranscript(cur);
-      },
-      onArchive: () => {
-        if (!sheet.confirmArchive) {
-          sheet.confirmArchive = true;
-          render();
-          return;
-        }
-        runMutate({ archived: true });
-      },
+      online: isCx ? Boolean(typeof isCodexOnline === 'function' ? isCodexOnline() : state.wsStatus === 'connected') : Boolean(state.hostAttached && state.wsStatus === 'connected'),
+      busy: sheet.busy, confirmArchive: sheet.confirmArchive, confirmDelete: sheet.confirmDelete,
+      isUnread: isCx && convo ? Boolean(typeof isConvoUnread === 'function' ? isConvoUnread(convo) : convo.unread) : false,
+      renameMode: sheet.renameMode, renameValue: sheet.renameValue, moveProjectMode: isCx && sheet.moveProjectMode,
+      onTogglePin: () => { const cur = getConvo(); if (cur) runMutate({ pinned: !cur.pinned }); },
+      onToggleUnread: (next) => { const cur = getConvo(); if (!cur) return; const t = typeof next === 'boolean' ? next : !cur.unread; return typeof handleToggleUnread === 'function' ? runSheetAction((cid) => handleToggleUnread(cid, t)) : runMutate({ unread: t }); },
+      onStartRename: () => { const cur = getConvo(); if (!cur) return; resetModes(); sheet.renameMode = true; sheet.renameValue = cur.title || cur.summary || ''; render(); },
+      onRenameInput: (val) => { sheet.renameValue = val; const btn = refs.convoActionModal.querySelector('.rc-rename-save'); if (btn) btn.disabled = sheet.busy || !String(val || '').trim(); },
+      onCommitRename: (ov) => { const clean = String(typeof ov === 'string' ? ov : sheet.renameValue || '').replace(/[\r\n]+/g, ' ').trim(); if (!clean) return; sheet.renameValue = clean; runMutate({ title: clean }); },
+      onCancelRename: () => { sheet.renameMode = false; render(); },
+      onStartMoveProject: () => { if (!getConvo()) return; resetModes(); sheet.moveProjectMode = true; render(); },
+      onCommitMoveProject: (pid) => { const clean = String(pid || '').trim(); return typeof handleMoveProject === 'function' ? runSheetAction((cid) => handleMoveProject(cid, clean)) : runMutate({ projectId: clean }); },
+      onCancelMoveProject: () => { sheet.moveProjectMode = false; render(); },
+      onFork: () => (typeof handleForkConvo === 'function' ? runSheetAction((cid) => handleForkConvo(cid)) : undefined),
+      onCopyId: copyAndClose(handleCopyConvoId),
+      onCopyCwd: copyAndClose(handleCopyCwd),
+      onCopyTranscript: copyAndClose(handleCopyConvoTranscript),
+      onArchive: armOrRun('confirmArchive', 'confirmDelete', () => runMutate({ archived: true })),
+      onDelete: armOrRun('confirmDelete', 'confirmArchive', () => (typeof handleDeleteConvo === 'function' ? runSheetAction((cid) => handleDeleteConvo(cid)) : undefined)),
       onClose: () => close(),
     });
   }

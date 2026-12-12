@@ -2,16 +2,22 @@
  * Write & interaction action handlers for Remote Tap.
  * Zero MutationObserver, zero DOM mutations.
  */
-import { isTurboPreset, validateMediaItems } from '../../../remote/shared/protocol.mjs';
+import { editQueueText, groupQueueText, isTurboPreset, validQueueImageEdit, validateMediaItems, MAX_MEDIA_ITEMS } from '../../../remote/shared/protocol.mjs';
 import {
   CANONICAL_COMPACT_SLASH_INFO,
+  DELIVERY_STRATEGY_NEXT_INVOCATION,
+  DELIVERY_STRATEGY_WHEN_IDLE,
   MAX_FIELD_CHARS,
+  buildMarkReadAnnotationPatch,
   buildMessageItemsWithSlashCommands,
   buildSlashCommandItems,
   computeWaitingStepHashAsync,
   isValidActionsCtx,
+  extractPendingAgentMessageDetails,
+  isSummaryTurnActive,
   normalizeSummaryStatus,
   normalizeWaitingSteps,
+  toJsonSafe,
 } from './remote-tap-helpers.mjs';
 
 const PERMISSION_SCOPE_ONCE = 1;
@@ -73,6 +79,7 @@ export function createTapWriteActions({
   isConversationActiveInDom,
   discoverSlashCommandItems,
   flushSummaries,
+  queueManager = null,
 }) {
   function checkOwnsConversation(payload) {
     const cid = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
@@ -94,10 +101,17 @@ export function createTapWriteActions({
     if (!uuidRe.test(cid)) return { ok: false, error: 'invalid_cascade_id' };
     if (typeof payload?.text !== 'string') return { ok: false, error: 'invalid_text' };
     const text = payload.text;
+    const rawApprovedUri = typeof payload?.approvedArtifactUri === 'string' ? payload.approvedArtifactUri.trim() : '';
+    if (
+      rawApprovedUri &&
+      (!/^file:\/\//i.test(rawApprovedUri) || rawApprovedUri.length > 1024 || /[\r\n\0]/.test(rawApprovedUri))
+    ) {
+      return { ok: false, error: 'invalid_artifact_uri' };
+    }
     const mediaRes = buildTapMediaObjects(payload?.media);
     if (!mediaRes.ok) return { ok: false, error: mediaRes.error };
     const mediaObjs = mediaRes.media;
-    if ((!text.trim() && mediaObjs.length === 0) || text.length > MAX_FIELD_CHARS) {
+    if ((!text.trim() && mediaObjs.length === 0 && !rawApprovedUri) || text.length > MAX_FIELD_CHARS) {
       return { ok: false, error: 'invalid_text_length' };
     }
 
@@ -117,11 +131,63 @@ export function createTapWriteActions({
 
     try {
       const built = buildMessageItemsWithSlashCommands(text, discoverSlashCommandItems());
+      const rawSendMode = typeof payload?.sendMode === 'string' ? payload.sendMode.trim().toLowerCase() : '';
+      const sum = st?.trajectorySummaries?.summaries?.[cid] || null;
+      const streamEntry = streams.get(cid) || null;
+      const sumStatus = sum ? normalizeSummaryStatus(sum) : '';
+      const isBusy = queueManager
+        ? queueManager.isBusyForQueue(cid)
+        : Boolean(
+            (sum && (isSummaryTurnActive(sum) || sum.notFullyIdle || sumStatus === 'RUNNING' || sumStatus === 'WAITING')) ||
+              streamEntry?.lastStatus === 'RUNNING' ||
+              (Array.isArray(streamEntry?.lastQueuedMessages) && streamEntry.lastQueuedMessages.length > 0)
+          );
+      if (rawSendMode === 'queue' && isBusy && queueManager) {
+        const enq = queueManager.enqueue(cid, {
+          text,
+          media: mediaObjs,
+          turboWriteConfirmed: Boolean(payload?.turboWriteConfirmed),
+        });
+        if (!enq.ok) return enq;
+        return {
+          ok: true,
+          cascadeId: cid,
+          globalPreset: globalPreset ?? null,
+          mediaCount: mediaObjs.length,
+          deliveryStrategy: DELIVERY_STRATEGY_WHEN_IDLE,
+          queued: true,
+          queuedMessage: enq.item,
+          queuedMessages: enq.queuedMessages,
+          ...(built.matchedSlash ? { slashCommand: built.matchedSlash } : {}),
+        };
+      }
+      let deliveryStrategy = 0;
+      if (rawSendMode === 'queue') {
+        deliveryStrategy = isBusy ? DELIVERY_STRATEGY_WHEN_IDLE : DELIVERY_STRATEGY_NEXT_INVOCATION;
+      } else if (rawSendMode === 'steer') {
+        deliveryStrategy = DELIVERY_STRATEGY_NEXT_INVOCATION;
+      }
       await lsClient.sendUserCascadeMessage({
         cascadeId: cid,
         items: built.items,
         ...(mediaObjs.length ? { media: mediaObjs } : {}),
+        ...(rawApprovedUri
+          ? {
+              artifactComments: [
+                {
+                  artifactUri: rawApprovedUri,
+                  scope: { case: 'fullFile', value: {} },
+                  approvalStatus: 1,
+                  comment: '',
+                },
+              ],
+            }
+          : {}),
+        ...(deliveryStrategy ? { deliveryStrategy } : {}),
       });
+      if (deliveryStrategy !== DELIVERY_STRATEGY_WHEN_IDLE) {
+        queueManager?.markDispatched?.(cid);
+      }
       if (built.matchedSlash === 'compact' && isConversationActiveInDom(cid)) {
         safeCall(() => window.__agClaudeUxBridge?.syncCompactVisualState?.(true));
       }
@@ -130,10 +196,270 @@ export function createTapWriteActions({
         cascadeId: cid,
         globalPreset: globalPreset ?? null,
         mediaCount: mediaObjs.length,
+        ...(rawApprovedUri ? { approvedArtifactUri: rawApprovedUri } : {}),
+        ...(deliveryStrategy ? { deliveryStrategy, queued: deliveryStrategy === DELIVERY_STRATEGY_WHEN_IDLE } : {}),
         ...(built.matchedSlash ? { slashCommand: built.matchedSlash } : {}),
       };
     } catch (err) {
       return { ok: false, error: String(err?.message || err || 'send_failed') };
+    }
+  }
+
+  function readQueuedDetailsForConvo(cid) {
+    const entry = streams.get(cid);
+    const as = entry?.ap ? safeCall(() => entry.ap.getState()) : null;
+    return as ? extractPendingAgentMessageDetails(as) : [];
+  }
+
+  async function deleteQueuedMessage(payload) {
+    const cid = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
+    if (!uuidRe.test(cid)) return { ok: false, error: 'invalid_cascade_id' };
+    const messageId = typeof payload?.messageId === 'string' ? payload.messageId.trim() : '';
+    if (!messageId || messageId.length > 160) return { ok: false, error: 'invalid_message_id' };
+
+    const managedDel = queueManager?.deleteManaged?.(cid, messageId);
+    if (managedDel) return managedDel;
+
+    let { lsClient } = locateHandles();
+    if (!lsClient) ({ lsClient } = locateHandles(true));
+    if (!lsClient || typeof lsClient.deleteAgentMessage !== 'function') {
+      return { ok: false, error: 'queue_delete_not_supported' };
+    }
+    try {
+      await lsClient.deleteAgentMessage({ messageId, recipient: cid });
+      return { ok: true, cascadeId: cid, messageId };
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err || 'queue_delete_failed') };
+    }
+  }
+
+  async function updateQueuedMessage(payload) {
+    const cid = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
+    if (!uuidRe.test(cid)) return { ok: false, error: 'invalid_cascade_id' };
+    const messageId = typeof payload?.messageId === 'string' ? payload.messageId.trim() : '';
+    if (!messageId || messageId.length > 160) return { ok: false, error: 'invalid_message_id' };
+    if (typeof payload?.text !== 'string') return { ok: false, error: 'invalid_text' };
+    let { store, lsClient, prefStore } = locateHandles();
+    if (!lsClient) ({ store, lsClient, prefStore } = locateHandles(true));
+    const st = store ? safeCall(() => store.getState()) : null;
+    const { globalPreset } = readPresetInfo(st, prefStore);
+    if (isTurboPreset(globalPreset) && payload?.turboWriteConfirmed !== true) {
+      return { ok: false, error: 'turbo_write_confirmation_required', globalPreset: globalPreset ?? null };
+    }
+    const managed = queueManager?.peekManaged?.(cid, messageId);
+    const native = managed ? [] : readQueuedDetailsForConvo(cid);
+    const idx = native.findIndex((m) => m.id === messageId);
+    const original = managed || native[idx];
+    if (!original) return { ok: false, error: 'queued_message_not_found' };
+    const nextText = editQueueText(original.text, payload.text, payload.replaceFiles === true);
+    let media = original.media || [];
+    const edit = payload.imageEdit;
+    if (edit !== undefined) {
+      if (!validQueueImageEdit(edit) || edit.count !== media.length) return { ok: false, error: 'queue_attachments_changed' };
+      const added = buildTapMediaObjects(edit.add);
+      if (!added.ok) return added;
+      media = media.filter((_, i) => !edit.remove.includes(i)).concat(added.media);
+      if (media.length > MAX_MEDIA_ITEMS && added.media.length) return { ok: false, error: 'too_many_media_items' };
+    }
+    if ((!nextText && !media.length) || nextText.length > MAX_FIELD_CHARS) return { ok: false, error: 'invalid_text_length' };
+    if (managed) return queueManager.updateManaged(cid, messageId, nextText, media);
+    if (!lsClient?.deleteAgentMessage || !lsClient?.sendUserCascadeMessage) return { ok: false, error: 'queue_update_not_supported' };
+
+    // Native AGY can only append, then delete. Rotate each trailing item
+    // individually, keeping its original until its replacement is accepted.
+    const slashItems = discoverSlashCommandItems();
+    const result = { ok: true, cascadeId: cid, messageId, text: nextText, refreshQueue: true };
+    for (const item of [{ id: messageId, text: nextText, media }, ...native.slice(idx + 1)]) {
+      try {
+        const built = buildMessageItemsWithSlashCommands(item.text, slashItems);
+        await lsClient.sendUserCascadeMessage({
+          cascadeId: cid, items: built.items,
+          ...(item.media?.length ? { media: item.media } : {}),
+          deliveryStrategy: DELIVERY_STRATEGY_WHEN_IDLE,
+        });
+      } catch (err) {
+        if (item.id !== messageId) return { ...result, orderChanged: true };
+        return { ok: false, error: String(err?.message || err || 'queue_update_failed') };
+      }
+      try { await lsClient.deleteAgentMessage({ messageId: item.id, recipient: cid }); }
+      catch { return { ...result, cleanupPending: true }; }
+    }
+    return result;
+  }
+
+  async function reorderQueuedMessages(payload) {
+    const cid = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
+    if (!uuidRe.test(cid)) return { ok: false, error: 'invalid_cascade_id' };
+    const messageIds = Array.isArray(payload?.messageIds)
+      ? payload.messageIds.map((x) => String(x || '').trim()).filter(Boolean)
+      : [];
+    if (messageIds.length === 0 || messageIds.length > 50) {
+      return { ok: false, error: 'invalid_message_ids' };
+    }
+    if (!queueManager) return { ok: false, error: 'queue_reorder_not_supported' };
+    return queueManager.reorderManaged(cid, messageIds);
+  }
+
+  async function sendQueuedMessageNow(payload) {
+    const cid = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
+    if (!uuidRe.test(cid)) return { ok: false, error: 'invalid_cascade_id' };
+    const messageId = typeof payload?.messageId === 'string' ? payload.messageId.trim() : '';
+    if (!messageId || messageId.length > 160) return { ok: false, error: 'invalid_message_id' };
+
+    let { store, lsClient, prefStore } = locateHandles();
+    if (!lsClient) ({ store, lsClient, prefStore } = locateHandles(true));
+    if (!lsClient || typeof lsClient.sendUserCascadeMessage !== 'function') {
+      return { ok: false, error: 'queue_send_now_not_supported' };
+    }
+
+    const st = store ? safeCall(() => store.getState()) : null;
+    const { globalPreset } = readPresetInfo(st, prefStore);
+    if (isTurboPreset(globalPreset) && payload?.turboWriteConfirmed !== true) {
+      return { ok: false, error: 'turbo_write_confirmation_required', globalPreset: globalPreset ?? null };
+    }
+
+    const managedItem = queueManager?.peekManaged?.(cid, messageId) || null;
+    if (managedItem) {
+      const text = editQueueText(managedItem.text, payload.text);
+      if (text.length > MAX_FIELD_CHARS) return { ok: false, error: 'invalid_text_length' };
+      const media = Array.isArray(managedItem.media) ? managedItem.media : [];
+      if (!text.trim() && media.length === 0) return { ok: false, error: 'queued_message_not_found' };
+      try {
+        const built = buildMessageItemsWithSlashCommands(text, discoverSlashCommandItems());
+        await lsClient.sendUserCascadeMessage({
+          cascadeId: cid,
+          items: built.items,
+          ...(media.length ? { media } : {}),
+          deliveryStrategy: DELIVERY_STRATEGY_NEXT_INVOCATION,
+        });
+        queueManager.removeManagedMany(cid, new Set([messageId]));
+        queueManager.markDispatched(cid);
+        const queuedMessages = queueManager.emitQueueDelta(cid);
+        flushSummaries?.(false);
+        return { ok: true, cascadeId: cid, messageId, deliveryStrategy: DELIVERY_STRATEGY_NEXT_INVOCATION, queuedMessages };
+      } catch (err) {
+        return { ok: false, error: String(err?.message || err || 'queue_send_now_failed') };
+      }
+    }
+
+    if (typeof lsClient.deleteAgentMessage !== 'function') {
+      return { ok: false, error: 'queue_send_now_not_supported' };
+    }
+
+    const liveQueued = readQueuedDetailsForConvo(cid);
+    const matched = liveQueued.find((m) => m.id === messageId) || null;
+    if (!matched) return { ok: false, error: 'queued_message_not_found' };
+    const text = editQueueText(matched.text, payload.text);
+    if (text.length > MAX_FIELD_CHARS) return { ok: false, error: 'invalid_text_length' };
+    const media = matched?.media || [];
+    if (!text.trim() && media.length === 0) {
+      return { ok: false, error: 'queued_message_not_found' };
+    }
+
+    try {
+      const built = buildMessageItemsWithSlashCommands(text, discoverSlashCommandItems());
+      await lsClient.sendUserCascadeMessage({
+        cascadeId: cid,
+        items: built.items,
+        ...(media.length ? { media } : {}),
+        deliveryStrategy: DELIVERY_STRATEGY_NEXT_INVOCATION,
+      });
+      queueManager?.markDispatched?.(cid);
+      let cleanupPending = false;
+      try { await lsClient.deleteAgentMessage({ messageId, recipient: cid }); }
+      catch { cleanupPending = true; }
+      return { ok: true, cascadeId: cid, messageId, cleanupPending, deliveryStrategy: DELIVERY_STRATEGY_NEXT_INVOCATION };
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err || 'queue_send_now_failed') };
+    }
+  }
+
+  async function mergeSendQueuedMessages(payload) {
+    const cid = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
+    if (!uuidRe.test(cid)) return { ok: false, error: 'invalid_cascade_id' };
+    const rawIds = Array.isArray(payload?.messageIds) ? payload.messageIds : [];
+    const seenIds = new Set();
+    const messageIds = [];
+    for (const r of rawIds) {
+      const id = typeof r === 'string' ? r.trim() : '';
+      if (!id || id.length > 160 || seenIds.has(id)) continue;
+      seenIds.add(id);
+      messageIds.push(id);
+    }
+    if (messageIds.length === 0 || messageIds.length > 50) {
+      return { ok: false, error: 'invalid_message_ids' };
+    }
+
+    let { store, lsClient, prefStore } = locateHandles();
+    if (!lsClient) ({ store, lsClient, prefStore } = locateHandles(true));
+    if (!lsClient || typeof lsClient.sendUserCascadeMessage !== 'function') {
+      return { ok: false, error: 'queue_merge_send_not_supported' };
+    }
+
+    const st = store ? safeCall(() => store.getState()) : null;
+    const { globalPreset } = readPresetInfo(st, prefStore);
+    if (isTurboPreset(globalPreset) && payload?.turboWriteConfirmed !== true) {
+      return { ok: false, error: 'turbo_write_confirmation_required', globalPreset: globalPreset ?? null };
+    }
+
+    const overrides = payload?.textOverrides && typeof payload.textOverrides === 'object' ? payload.textOverrides : {};
+    const nativeDetails = readQueuedDetailsForConvo(cid);
+    const nativeSelected = nativeDetails.filter((m) => seenIds.has(m.id));
+    const managedSelected = [];
+    if (queueManager) {
+      const pubManaged = queueManager.getCombinedQueue(cid).filter((m) => m.source === 'managed');
+      for (const pm of pubManaged) {
+        if (!seenIds.has(pm.id)) continue;
+        const full = queueManager.peekManaged(cid, pm.id);
+        if (full) managedSelected.push(full);
+      }
+    }
+    const orderedSelected = [...nativeSelected, ...managedSelected];
+    if (orderedSelected.length !== seenIds.size || seenIds.size < 2) return { ok: false, error: 'queued_message_not_found' };
+    if (nativeSelected.length && !lsClient.deleteAgentMessage) return { ok: false, error: 'queue_merge_send_not_supported' };
+    const mergedMedia = [];
+    const rows = [];
+    for (const item of orderedSelected) {
+      const text = editQueueText(item.text, overrides[item.id]);
+      const media = item.media || [];
+      if (!text && !media.length) return { ok: false, error: 'invalid_text_length' };
+      rows.push({ text, count: media.length });
+      mergedMedia.push(...media);
+    }
+    if (mergedMedia.length > 12) return { ok: false, error: 'too_many_media_items' };
+    const mergedText = groupQueueText(rows);
+    if (!mergedText.trim() || mergedText.length > MAX_FIELD_CHARS) return { ok: false, error: 'invalid_text_length' };
+
+    try {
+      const built = buildMessageItemsWithSlashCommands(mergedText, discoverSlashCommandItems());
+      await lsClient.sendUserCascadeMessage({
+        cascadeId: cid,
+        items: built.items,
+        ...(mergedMedia.length ? { media: mergedMedia } : {}),
+        deliveryStrategy: DELIVERY_STRATEGY_NEXT_INVOCATION,
+      });
+      if (queueManager && managedSelected.length > 0) {
+        queueManager.removeManagedMany(cid, new Set(managedSelected.map((m) => m.id)));
+      }
+      queueManager?.markDispatched?.(cid);
+      let cleanupPending = false;
+      for (const item of nativeSelected) {
+        try { await lsClient.deleteAgentMessage({ messageId: item.id, recipient: cid }); }
+        catch { cleanupPending = true; }
+      }
+      const queuedMessages = queueManager ? queueManager.emitQueueDelta(cid) : undefined;
+      flushSummaries?.(false);
+      return {
+        ok: true,
+        cascadeId: cid,
+        cleanupPending,
+        mergedCount: orderedSelected.length,
+        text: mergedText,
+        deliveryStrategy: DELIVERY_STRATEGY_NEXT_INVOCATION,
+        queuedMessages,
+      };
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err || 'queue_merge_send_failed') };
     }
   }
 
@@ -291,6 +617,7 @@ export function createTapWriteActions({
       return { ok: false, error: 'cancel_not_supported' };
     }
     try {
+      queueManager?.markPausedByCancel?.(cid);
       await lsClient.cancelCascadeInvocation({
         cascadeId: cid,
         killBackgroundTasks: Boolean(payload?.killBackgroundTasks),
@@ -490,7 +817,29 @@ export function createTapWriteActions({
       if (!t) return { ok: false, error: 'invalid_title' };
       cleanPatch.title = t;
     }
-    if (Object.keys(cleanPatch).length === 0) return { ok: false, error: 'invalid_annotation_patch' };
+    const { store } = locateHandles();
+    if (rawPatch.unread === false) {
+      if (store && typeof store.dispatch === 'function') {
+        safeCall(() => store.dispatch({ type: 'conversation/markViewedLocally', payload: { cascadeId: cid } }));
+      }
+      const rawSum = store ? safeCall(() => store.getState()?.trajectorySummaries?.summaries?.[cid]) : null;
+      const readPatch = buildMarkReadAnnotationPatch(rawSum);
+      if (readPatch) Object.assign(cleanPatch, readPatch);
+    } else if (rawPatch.unread === true) {
+      cleanPatch.markedAsUnread = true;
+    }
+    if (Object.keys(cleanPatch).length === 0) {
+      if (rawPatch.unread === false) {
+        flushSummaries(false);
+        return { ok: true, cascadeId: cid, patch: { unread: false }, skipped: true };
+      }
+      return { ok: false, error: 'invalid_annotation_patch' };
+    }
+
+    const safeResPatch = {
+      ...toJsonSafe(cleanPatch),
+      ...(typeof rawPatch.unread === 'boolean' ? { unread: rawPatch.unread } : {}),
+    };
 
     try {
       if (typeof rt?.hooks?.mutateRecentConversationAnnotation === 'function') {
@@ -498,7 +847,7 @@ export function createTapWriteActions({
         const ok = await rt.hooks.mutateRecentConversationAnnotation(cid, cleanPatch, bindings);
         if (ok) {
           flushSummaries(true);
-          return { ok: true, cascadeId: cid, patch: cleanPatch };
+          return { ok: true, cascadeId: cid, patch: safeResPatch };
         }
       }
       let { actionsCtx } = locateHandles();
@@ -510,15 +859,24 @@ export function createTapWriteActions({
       }
       await actionsCtx.updateConversationAnnotations(cid, cleanPatch, true);
       flushSummaries(true);
-      return { ok: true, cascadeId: cid, patch: cleanPatch };
+      return { ok: true, cascadeId: cid, patch: safeResPatch };
     } catch (err) {
       return { ok: false, error: String(err?.message || err || 'annotate_failed') };
     }
   }
 
+  const withQueueLock = (operation) => (payload) => queueManager?.withQueueLock
+    ? queueManager.withQueueLock(payload?.cascadeId, () => operation(payload))
+    : operation(payload);
+
   return {
     checkOwnsConversation,
     sendMessage,
+    updateQueuedMessage: withQueueLock(updateQueuedMessage),
+    deleteQueuedMessage: withQueueLock(deleteQueuedMessage),
+    reorderQueuedMessages: withQueueLock(reorderQueuedMessages),
+    sendQueuedMessageNow: withQueueLock(sendQueuedMessageNow),
+    mergeSendQueuedMessages: withQueueLock(mergeSendQueuedMessages),
     approveInteraction,
     cancelConversation,
     compactConversation,

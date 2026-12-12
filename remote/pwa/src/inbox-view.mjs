@@ -1,3 +1,4 @@
+import { appendHistory } from './inbox-history.mjs';
 /**
  * AGY Studio Remote PWA — Read-Only Decision & Landing Inbox View
  * Strict invariants:
@@ -6,7 +7,8 @@
  * - Strict Invariant I11: NEVER exposes worktree landing/merge writes on Remote;
  *   only allows jumping to conversations (existing CAS `convo.approve`) or opening Evidence Receipts.
  */
-import { clearNode, el, formatRelativeTime } from './ui-helpers.mjs';
+import { btn, btnSm, clearNode, div, el, formatRelativeTime, pill, span } from './ui-helpers.mjs';
+import { agyInboxFilter } from './inbox-filters.mjs';
 
 const BLOCKING_KINDS = new Set(['lock', 'approval', 'question']);
 const INBOX_DISMISSED_STORAGE_KEY = 'maga.remote.inboxDismissed.v1';
@@ -136,13 +138,7 @@ const VERIFICATION_META = {
   no_tests: { tone: 'neutral', label: '○ 无测试记录' },
 };
 
-const FILTERS = [
-  { id: 'all', label: '全部' },
-  { id: 'blocking', label: '阻塞决策' },
-  { id: 'alerts', label: '告警与审查' },
-  { id: 'landable', label: '可合入回执' },
-  { id: 'dismissed', label: '已隐藏' },
-];
+const FILTERS = agyInboxFilter.options;
 
 export function computeRemoteInboxBadgeCount(inboxData, fallbackPendingCount = 0, dismissedMap = null) {
   if (inboxData?.ok && Array.isArray(inboxData.items)) {
@@ -190,174 +186,48 @@ function filterInboxItems(items, activeFilter) {
   return items;
 }
 
-function renderInboxCard(
-  item,
-  { onJumpToConversation, onOpenReceipt, onDismissItem, onRestoreDismissed, isDismissed = false }
-) {
+function renderInboxCard(item, { onJumpToConversation, onOpenReceipt, onDismissItem, onRestoreDismissed, isDismissed = false }) {
   const km = KIND_META[item.kind] || KIND_META.approval;
-  const headerChildren = [
-    el('span', { className: 'rc-inbox-kind-pill', 'data-tone': km.tone, text: `${km.icon} ${km.label}` }),
-  ];
-  if (item.meta?.isSubagent) {
-    headerChildren.push(el('span', { className: 'rc-inbox-tag', 'data-tone': 'review', text: '子代理冒泡' }));
-  }
+  const headerChildren = [span('rc-inbox-kind-pill', `${km.icon} ${km.label}`, { 'data-tone': km.tone })];
+  if (item.meta?.isSubagent) headerChildren.push(span('rc-inbox-tag', '子代理冒泡', { 'data-tone': 'review' }));
   if (item.kind === 'swarm_alert' && item.meta?.alertType === 'collision' && item.meta?.collisionMode) {
-    const modeLabel =
-      item.meta.collisionMode === 'merge_conflict'
-        ? { tone: 'danger', text: '合并冲突' }
-        : item.meta.collisionMode === 'mixed'
-          ? { tone: 'danger', text: '并发编辑+冲突' }
-          : { tone: 'warn', text: '并发编辑' };
-    headerChildren.push(el('span', { className: 'rc-inbox-tag', 'data-tone': modeLabel.tone, text: modeLabel.text }));
+    const mode = item.meta.collisionMode;
+    headerChildren.push(span('rc-inbox-tag', mode === 'merge_conflict' ? '合并冲突' : mode === 'mixed' ? '并发编辑+冲突' : '并发编辑', { 'data-tone': mode === 'merge_conflict' || mode === 'mixed' ? 'danger' : 'warn' }));
   }
-  if (item.project) {
-    headerChildren.push(el('span', { className: 'rc-inbox-tag', text: item.project }));
-  }
-  if (item.branch) {
-    headerChildren.push(el('span', { className: 'rc-inbox-tag is-mono', 'data-tone': 'info', text: `⎇ ${item.branch}` }));
-  }
-  if (item.updatedAt) {
-    headerChildren.push(
-      el('span', { className: 'rc-inbox-time', text: formatRelativeTime(new Date(item.updatedAt).toISOString()) })
-    );
-  }
+  if (item.project) headerChildren.push(span('rc-inbox-tag', item.project));
+  if (item.branch) headerChildren.push(span('rc-inbox-tag is-mono', `⎇ ${item.branch}`, { 'data-tone': 'info' }));
+  if (item.updatedAt) headerChildren.push(span('rc-inbox-time', formatRelativeTime(new Date(item.updatedAt).toISOString())));
 
-  const cardChildren = [
-    el('div', { className: 'rc-inbox-card-top' }, ...headerChildren),
-    el('div', { className: 'rc-inbox-card-title', text: item.title || item.cid || '未命名条目' }),
-  ];
-
-  if (item.meta?.parentTitle) {
-    cardChildren.push(
-      el('div', { className: 'rc-inbox-card-parent', text: `父会话：${item.meta.parentTitle}` })
-    );
-  }
-
-  if (item.summary) {
-    cardChildren.push(el('div', { className: 'rc-inbox-card-summary', text: item.summary }));
-  }
-
+  const cardChildren = [div('rc-inbox-card-top', ...headerChildren), div('rc-inbox-card-title', item.title || item.cid || '未命名条目')];
+  if (item.meta?.parentTitle) cardChildren.push(div('rc-inbox-card-parent', `父会话：${item.meta.parentTitle}`));
+  if (item.summary) cardChildren.push(div('rc-inbox-card-summary', item.summary));
   if (item.kind === 'swarm_alert' && Array.isArray(item.meta?.collisionFiles) && item.meta.collisionFiles.length > 0) {
-    const filesRow = el(
-      'div',
-      { className: 'rc-inbox-files' },
-      ...item.meta.collisionFiles.slice(0, 5).map((f) => el('span', { className: 'rc-inbox-file-chip is-mono', text: f }))
-    );
-    cardChildren.push(filesRow);
+    cardChildren.push(div('rc-inbox-files', ...item.meta.collisionFiles.slice(0, 5).map((f) => span('rc-inbox-file-chip is-mono', f))));
   }
-
   if (item.receiptSummary) {
-    const rs = item.receiptSummary;
-    const vm = VERIFICATION_META[rs.verificationState] || VERIFICATION_META.no_tests;
+    const rs = item.receiptSummary, vm = VERIFICATION_META[rs.verificationState] || VERIFICATION_META.no_tests;
     cardChildren.push(
-      el(
-        'div',
-        { className: 'rc-inbox-receipt-row' },
-        el('span', { className: 'rc-inbox-tag', 'data-tone': vm.tone, text: vm.label }),
-        el('span', { className: 'rc-inbox-mono-dim', text: `${rs.headShortSha || ''} · ${rs.ahead || 0} 领先` }),
-        el('span', { className: 'rc-inbox-stat-add', text: `+${rs.added || 0}` }),
-        el('span', { className: 'rc-inbox-stat-del', text: `-${rs.deleted || 0}` })
-      )
+      div('rc-inbox-receipt-row', span('rc-inbox-tag', vm.label, { 'data-tone': vm.tone }), span('rc-inbox-mono-dim', `${rs.headShortSha || ''} · ${rs.ahead || 0} 领先`), span('rc-inbox-stat-add', `+${rs.added || 0}`), span('rc-inbox-stat-del', `-${rs.deleted || 0}`))
     );
   }
 
   const actions = [];
-  if (item.cid) {
-    actions.push(
-      el('button', {
-        type: 'button',
-        className: 'rc-btn is-sm is-primary',
-        'data-rc-inbox-action': 'jump',
-        text: BLOCKING_KINDS.has(item.kind) ? '跳转审批 / 回复' : '打开会话',
-        onClick: () => onJumpToConversation?.(item.cid, item.parentCid || ''),
-      })
-    );
-  }
-  if (item.cid && (item.kind === 'landable' || item.kind === 'review' || item.kind === 'swarm_alert')) {
-    actions.push(
-      el('button', {
-        type: 'button',
-        className: 'rc-btn is-sm',
-        'data-rc-inbox-action': 'receipt',
-        text: '查看回执',
-        onClick: () => onOpenReceipt?.(item.cid, item.meta?.projectId || ''),
-      })
-    );
-  }
-  if (isDismissed && typeof onRestoreDismissed === 'function') {
-    actions.push(
-      el('button', {
-        type: 'button',
-        className: 'rc-btn is-sm rc-inbox-restore-btn',
-        'data-rc-inbox-action': 'restore',
-        title: '恢复显示到收件箱',
-        text: '恢复显示',
-        onClick: () => onRestoreDismissed(item),
-      })
-    );
-  } else if (!isDismissed && isInboxItemDismissible(item) && typeof onDismissItem === 'function') {
-    actions.push(
-      el('button', {
-        type: 'button',
-        className: 'rc-btn is-sm rc-inbox-dismiss-btn',
-        'data-rc-inbox-action': 'dismiss',
-        title: '从收件箱移除（仅隐藏展示，不删除本机分支或文件；有新变化会自动重现）',
-        text: '移除',
-        onClick: () => onDismissItem(item),
-      })
-    );
-  }
-  if (item.kind === 'landable') {
-    actions.push(
-      el('span', {
-        className: 'rc-inbox-readonly-hint',
-        text: '仅 Antigravity 桌面客户端 (Ctrl+J / ⌘J) 可执行合入',
-      })
-    );
-  }
+  if (item.cid) actions.push(btnSm('is-primary', BLOCKING_KINDS.has(item.kind) ? '跳转审批 / 回复' : '打开会话', () => onJumpToConversation?.(item.cid, item.parentCid || ''), { 'data-rc-inbox-action': 'jump' }));
+  if (item.cid && (item.kind === 'landable' || item.kind === 'review' || item.kind === 'swarm_alert')) actions.push(btnSm('', '查看回执', () => onOpenReceipt?.(item.cid, item.meta?.projectId || ''), { 'data-rc-inbox-action': 'receipt' }));
+  if (isDismissed && typeof onRestoreDismissed === 'function') actions.push(btnSm('rc-inbox-restore-btn', '恢复显示', () => onRestoreDismissed(item), { 'data-rc-inbox-action': 'restore', title: '恢复显示到收件箱' }));
+  else if (!isDismissed && isInboxItemDismissible(item) && typeof onDismissItem === 'function') actions.push(btnSm('rc-inbox-dismiss-btn', '移除', () => onDismissItem(item), { 'data-rc-inbox-action': 'dismiss', title: '从收件箱移除（仅隐藏展示，不删除本机分支或文件；有新变化会自动重现）' }));
+  if (item.kind === 'landable') actions.push(span('rc-inbox-readonly-hint', '仅 Antigravity 桌面客户端 (Ctrl+J / ⌘J) 可执行合入'));
+  if (actions.length > 0) cardChildren.push(div('rc-inbox-card-actions', ...actions));
 
-  if (actions.length > 0) {
-    cardChildren.push(el('div', { className: 'rc-inbox-card-actions' }, ...actions));
-  }
-
-  return el(
-    'article',
-    {
-      className: 'rc-inbox-card',
-      'data-inbox-kind': item.kind,
-      'data-inbox-id': item.id,
-      'data-inbox-dismissed': isDismissed ? 'true' : null,
-    },
-    ...cardChildren
-  );
+  return el('article', { className: 'rc-inbox-card', 'data-inbox-kind': item.kind, 'data-inbox-id': item.id, 'data-inbox-dismissed': isDismissed ? 'true' : null }, ...cardChildren);
 }
 
-export function renderDecisionInboxView({
-  containerEl,
-  inboxData = null,
-  fallbackPending = [],
-  loading = false,
-  error = '',
-  activeFilter = 'all',
-  isOverlay = false,
-  dismissedMap = null,
-  onSelectFilter = null,
-  onRefresh = null,
-  onJumpToConversation = null,
-  onOpenReceipt = null,
-  onDismissItem = null,
-  onRestoreDismissed = null,
-  onClose = null,
-} = {}) {
+export function renderDecisionInboxView({ containerEl, inboxData = null, history = null, fallbackPending = [], loading = false, error = '', activeFilter = 'all', isOverlay = false, dismissedMap = null, onSelectFilter = null, onRefresh = null, onJumpToConversation = null, onOpenReceipt = null, onDismissItem = null, onRestoreDismissed = null, onClose = null } = {}) {
   if (!containerEl) return;
   clearNode(containerEl);
 
-  const rawItems = inboxData?.ok && Array.isArray(inboxData.items)
-    ? inboxData.items
-    : mapFallbackPendingToItems(fallbackPending);
-
+  const rawItems = inboxData?.ok && Array.isArray(inboxData.items) ? inboxData.items : mapFallbackPendingToItems(fallbackPending);
   const { visibleItems: items, dismissedItems, dismissedCount } = applyRemoteInboxDismissals(rawItems, dismissedMap);
-
   const counts = {
     total: items.length,
     blocking: items.filter((i) => BLOCKING_KINDS.has(i.kind)).length,
@@ -366,147 +236,46 @@ export function renderDecisionInboxView({
     landable: items.filter((i) => i.kind === 'landable').length,
     dismissed: dismissedCount,
   };
-
+  const past = history?.ready ? history.total : 0;
   const isDismissedTab = activeFilter === 'dismissed';
-  const filtered = isDismissedTab ? dismissedItems : filterInboxItems(items, activeFilter);
-
-  const gitAgeText =
-    inboxData?.ok && Number(inboxData.gitScannedAt) > 0
-      ? `Git ${formatRelativeTime(inboxData.gitScannedAt)}`
-      : '';
+  const filtered = activeFilter === 'handled' ? [] : isDismissedTab ? dismissedItems : filterInboxItems(items, activeFilter);
+  const gitAgeText = inboxData?.ok && Number(inboxData.gitScannedAt) > 0 ? `Git ${formatRelativeTime(inboxData.gitScannedAt)}` : '';
   const headerRight = [
-    ...(gitAgeText
-      ? [el('span', { className: 'rc-pill', 'data-tone': 'neutral', title: '最近一次只读 Git 扫描时间', text: gitAgeText })]
-      : []),
-    el('button', {
-      type: 'button',
-      className: 'rc-btn is-sm',
-      disabled: loading ? 'true' : null,
-      text: loading ? '刷新中…' : '↻ 刷新',
-      onClick: () => onRefresh?.(),
-    }),
+    ...(gitAgeText ? [el('span', { className: 'rc-pill', 'data-tone': 'neutral', title: '最近一次只读 Git 扫描时间', text: gitAgeText })] : []),
+    btnSm('', loading ? '刷新中…' : '↻ 刷新', () => { history?.refresh(); onRefresh?.(); }, { disabled: loading ? 'true' : null }),
   ];
-  if (isOverlay && typeof onClose === 'function') {
-    headerRight.push(
-      el('button', {
-        type: 'button',
-        className: 'rc-icon-btn',
-        'aria-label': '关闭收件箱',
-        title: '关闭 (Esc)',
-        text: '✕',
-        onClick: () => onClose(),
-      })
-    );
-  }
+  if (isOverlay && typeof onClose === 'function') headerRight.push(btn('rc-icon-btn', '✕', () => onClose(), { 'aria-label': '关闭收件箱', title: '关闭 (Esc)' }));
 
   const filterBar = el(
     'div',
     { className: 'rc-inbox-filters', role: 'tablist' },
     ...FILTERS.map((f) => {
-      const cnt =
-        f.id === 'all'
-          ? counts.total || items.length
-          : f.id === 'blocking'
-            ? counts.blocking || 0
-            : f.id === 'alerts'
-              ? (counts.swarm_alert || 0) + (counts.review || 0)
-              : f.id === 'dismissed'
-                ? counts.dismissed || 0
-                : counts.landable || 0;
+      const cnt = { all: items.length + past, pending: items.length, handled: past, blocking: counts.blocking,
+        alerts: counts.swarm_alert + counts.review, dismissed: counts.dismissed, landable: counts.landable }[f.id];
       const active = activeFilter === f.id;
-      return el('button', {
-        type: 'button',
-        role: 'tab',
-        className: 'rc-chip is-compact',
-        'aria-pressed': active ? 'true' : 'false',
-        'aria-selected': active ? 'true' : 'false',
-        'data-rc-inbox-filter': f.id,
-        text: `${f.label} (${cnt})`,
-        onClick: () => onSelectFilter?.(f.id),
-      });
+      return btn('rc-chip is-compact', `${f.label} (${cnt})`, () => onSelectFilter?.(f.id), { role: 'tab', 'aria-pressed': active ? 'true' : 'false', 'aria-selected': active ? 'true' : 'false', 'data-rc-inbox-filter': f.id });
     })
   );
 
-  const listWrap = el('div', { className: 'rc-inbox-list' });
-  if (error) {
-    listWrap.appendChild(el('div', { className: 'rc-inbox-status is-err', text: `加载失败：${error}` }));
-  } else if (loading && filtered.length === 0) {
-    listWrap.appendChild(el('div', { className: 'rc-inbox-status', text: '正在加载跨对话决策收件箱…' }));
-  } else if (filtered.length === 0) {
-    const emptyText = isDismissedTab
-      ? '暂无已隐藏条目。'
-      : activeFilter === 'all'
-        ? '当前没有待处理决策或可合入回执。'
-        : '当前分类下暂无条目。';
-    listWrap.appendChild(
-      el('div', { className: 'rc-empty rc-inbox-empty' }, el('div', { className: 'rc-inbox-empty-text', text: emptyText }))
-    );
+  const listWrap = div('rc-inbox-list');
+  if (error) listWrap.appendChild(div('rc-inbox-status is-err', `加载失败：${error}`));
+  else if (loading && filtered.length === 0) listWrap.appendChild(div('rc-inbox-status', '正在加载跨对话决策收件箱…'));
+  else if (filtered.length === 0 && !(history && (activeFilter === 'handled' || (activeFilter === 'all' && (past || history.loading))))) {
+    listWrap.appendChild(div('rc-empty rc-inbox-empty', div('rc-inbox-empty-text', isDismissedTab ? '暂无已隐藏条目。' : activeFilter === 'all' ? '当前没有待处理决策或可合入回执。' : '当前分类下暂无条目。')));
   } else {
-    for (const item of filtered) {
-      listWrap.appendChild(
-        renderInboxCard(item, {
-          onJumpToConversation,
-          onOpenReceipt,
-          onDismissItem,
-          onRestoreDismissed,
-          isDismissed: isDismissedTab,
-        })
-      );
-    }
+    for (const item of filtered) listWrap.appendChild(renderInboxCard(item, { onJumpToConversation, onOpenReceipt, onDismissItem, onRestoreDismissed, isDismissed: isDismissedTab }));
     if (isDismissedTab && dismissedCount > 1 && typeof onRestoreDismissed === 'function') {
-      listWrap.appendChild(
-        el(
-          'div',
-          { className: 'rc-inbox-dismissed-bar' },
-          el('span', { className: 'rc-inbox-dismissed-text', text: `共隐藏 ${dismissedCount} 条` }),
-          el('button', {
-            type: 'button',
-            className: 'rc-inbox-restore-btn',
-            'data-rc-inbox-action': 'restore-all',
-            text: '全部恢复',
-            onClick: () => onRestoreDismissed(),
-          })
-        )
-      );
+      listWrap.appendChild(div('rc-inbox-dismissed-bar', span('rc-inbox-dismissed-text', `共隐藏 ${dismissedCount} 条`), btn('rc-inbox-restore-btn', '全部恢复', () => onRestoreDismissed(), { 'data-rc-inbox-action': 'restore-all' })));
     }
   }
 
+  appendHistory(listWrap, history, activeFilter, onJumpToConversation);
   const panel = el(
     'section',
-    {
-      className: isOverlay ? 'rc-inbox-modal' : 'rc-inbox-inline',
-      role: isOverlay ? 'dialog' : 'region',
-      ...(isOverlay ? { 'aria-modal': 'true' } : {}),
-      'aria-label': '决策与合入收件箱',
-      onClick: isOverlay ? (ev) => ev.stopPropagation() : null,
-    },
-    el(
-      'div',
-      { className: 'rc-inbox-head' },
-      el(
-        'div',
-        { className: 'rc-inbox-head-l' },
-        el('strong', { className: 'rc-inbox-title', text: '决策收件箱' }),
-        el('span', { className: 'rc-pill', 'data-tone': counts.blocking > 0 ? 'warn' : 'info', text: `${counts.total || items.length} 项` })
-      ),
-      el('div', { className: 'rc-inbox-head-r' }, ...headerRight)
-    ),
+    { className: isOverlay ? 'rc-inbox-modal' : 'rc-inbox-inline', role: isOverlay ? 'dialog' : 'region', ...(isOverlay ? { 'aria-modal': 'true' } : {}), 'aria-label': '决策与合入收件箱', onClick: isOverlay ? (ev) => ev.stopPropagation() : null },
+    div('rc-inbox-head', div('rc-inbox-head-l', el('strong', { className: 'rc-inbox-title', text: '决策收件箱' }), pill(`${counts.total || items.length} 项`, counts.blocking > 0 ? 'warn' : 'info')), div('rc-inbox-head-r', ...headerRight)),
     filterBar,
     listWrap
   );
-
-  if (isOverlay) {
-    containerEl.appendChild(
-      el(
-        'div',
-        {
-          className: 'rc-inbox-backdrop',
-          onClick: () => onClose?.(),
-        },
-        panel
-      )
-    );
-  } else {
-    containerEl.appendChild(panel);
-  }
+  containerEl.appendChild(isOverlay ? el('div', { className: 'rc-inbox-backdrop', onClick: () => onClose?.() }, panel) : panel);
 }

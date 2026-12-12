@@ -100,27 +100,29 @@ button,input{font-family:inherit}
 .rc-error-banner{border-radius:10px;padding:9px 12px;background:var(--rc-red-soft);color:var(--rc-red);font-size:12.5px}
 
 /* Top Header */
-.rc-topbar{flex:0 0 auto;gap:8px;padding:max(8px,env(safe-area-inset-top)) 12px 8px;background:var(--rc-surface);border-bottom:1px solid var(--rc-border);min-height:46px}
-.rc-topbar-left,.rc-topbar-right{display:flex;align-items:center}
-.rc-topbar-left{gap:7px;min-width:0;overflow:hidden}
-.rc-brand-dot{width:8px;height:8px;border-radius:50%;background:var(--rc-muted);flex-shrink:0}
-.rc-brand-dot[data-state="connected"]{background:var(--rc-green);box-shadow:0 0 0 3px var(--rc-green-soft)}
-.rc-brand-dot[data-state="connecting"]{background:var(--rc-amber)}
-.rc-brand-dot[data-state="error"]{background:var(--rc-red)}
-.rc-topbar-title{font-weight:700;font-size:14.5px;letter-spacing:-.01em;white-space:nowrap}
-.rc-topbar-right{flex-shrink:0}
-.rc-notice-bar{flex:0 0 auto;padding:7px 14px;background:var(--rc-amber-soft);color:var(--rc-fg);border-bottom:1px solid var(--rc-border);font-size:12px}
-.rc-notice-bar[data-tone="danger"]{background:var(--rc-red-soft)}
-.rc-notice-bar[data-tone="info"]{background:var(--rc-blue-soft)}
+.rc-topbar { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: max(8px, env(safe-area-inset-top)) 12px 8px; background: var(--rc-surface); border-bottom: 1px solid var(--rc-border); min-height: 46px; }
+.rc-topbar-left { display: flex; align-items: center; gap: 7px; min-width: 0; overflow: hidden; }
+.rc-brand-dot {
+  width: 8px; height: 8px; border-radius: 50%; background: var(--rc-muted); flex-shrink: 0;
+  &[data-state="connected"] { background: var(--rc-green); box-shadow: 0 0 0 3px var(--rc-green-soft); }
+  &[data-state="connecting"] { background: var(--rc-amber); }
+  &[data-state="error"] { background: var(--rc-red); }
+}
+.rc-topbar-title { font-weight: 700; font-size: 16px; letter-spacing: -0.01em; opacity: 1; white-space: nowrap; }
+.rc-topbar-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.rc-notice-bar {
+  flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 7px 14px; background: var(--rc-amber-soft); color: var(--rc-fg); border-bottom: 1px solid var(--rc-border); font-size: 12px;
+  &[data-tone="danger"] { background: var(--rc-red-soft); }
+  &[data-tone="info"] { background: var(--rc-blue-soft); }
+}
 
 /* Dual-Form Workspace Grid (Mobile Single-Pane / Desktop 3-Column Workbench) */
-.rc-main{flex:1 1 auto;min-height:0;display:grid;grid-template-columns:minmax(0,1fr);overflow:hidden}
-.rc-sidebar,.rc-detail,.rc-overview{min-height:0;min-width:0}
-.rc-sidebar,.rc-overview{background:var(--rc-sidebar-bg)}
-.rc-sidebar{border-right:1px solid var(--rc-border)}
-.rc-detail,.rc-overview{display:none}
-.rc-detail{background:var(--rc-bg)}
-.rc-overview{border-left:1px solid var(--rc-border);overflow-y:auto}
+.rc-main { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); overflow: hidden; }
+:is(.rc-sidebar,.rc-detail,.rc-overview) { min-height: 0; min-width: 0; }
+.rc-sidebar { background: var(--rc-sidebar-bg); border-right: 1px solid var(--rc-border); }
+.rc-detail { display: none; background: var(--rc-bg); }
+.rc-overview { display: none; background: var(--rc-sidebar-bg); border-left: 1px solid var(--rc-border); overflow-y: auto; }
 
 /* Mobile Layout Visibility & Bottom Navigation */
 .rc-app[data-layout-mode="mobile"]{

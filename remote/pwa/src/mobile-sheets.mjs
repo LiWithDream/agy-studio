@@ -2,7 +2,7 @@
  * AGY Studio Remote PWA — New Chat Modal, Mobile History, Opus Gate Actions, Drafts & Slash Bar
  * Strict invariant: NEVER use unsafe HTML injection APIs; build DOM with createElement + textContent only.
  */
-import { activateFocusTrap, appendNodes, clearNode, el, releaseFocusTrap } from './ui-helpers.mjs';
+import { activateFocusTrap, releaseFocusTrap, appendNodes, btnSm, clearNode, createSvgIcon, div, el, setHidden, span } from './ui-helpers.mjs';
 
 export function syncTurboConfirmBar(labelEl, checkboxEl, textEl, { writable = false, needTurboConfirm = false, confirmed = false, busy = false } = {}) {
   if (!labelEl || !checkboxEl) return;
@@ -25,6 +25,20 @@ export function syncTurboConfirmBar(labelEl, checkboxEl, textEl, { writable = fa
 
 const newChatModalDom = new WeakMap();
 
+function resolveNewChatProjectPath(proj) {
+  if (!proj || typeof proj !== 'object') return { display: '', full: '' };
+  const firstRoot =
+    Array.isArray(proj.roots) && proj.roots.length > 0
+      ? typeof proj.roots[0] === 'string'
+        ? proj.roots[0]
+        : proj.roots[0]?.path || ''
+      : '';
+  const full = String(proj.rootPath || proj.cwd || proj.path || firstRoot || '').trim();
+  const shortP = String(proj.shortPath || '').trim();
+  const display = full || shortP;
+  return { display, full: full || shortP };
+}
+
 export function renderNewChatModal(
   container,
   {
@@ -45,6 +59,7 @@ export function renderNewChatModal(
   } = {}
 ) {
   if (!container) return;
+  setHidden(container, !open);
   if (!open) {
     if (newChatModalDom.has(container) || container.childNodes.length > 0) {
       clearNode(container);
@@ -67,10 +82,41 @@ export function renderNewChatModal(
       onSubmit: null,
       onClose: null,
     };
+    const projPathText = span('rc-modal-proj-path-text rc-mono');
+    const projPathRow = el(
+      'div',
+      { className: 'rc-modal-proj-path rc-hidden', 'data-role': 'new-chat-project-path', 'data-empty': 'true' },
+      createSvgIcon('folder', { size: 13, className: 'rc-svg-icon rc-modal-proj-path-ico' }),
+      projPathText
+    );
+    let domRef = null;
+    const syncProjectPath = (pid) => {
+      const cleanPid = String(pid || '').trim();
+      if (!cleanPid) {
+        setHidden(projPathRow, true);
+        projPathRow.setAttribute('data-empty', 'true');
+        projPathRow.removeAttribute('title');
+        if (projPathText.textContent !== '') projPathText.textContent = '';
+        return;
+      }
+      const list = domRef?.projectList || [];
+      const proj = list.find((p) => p && String(p.id || '') === cleanPid) || null;
+      const { display, full } = resolveNewChatProjectPath(proj);
+      setHidden(projPathRow, false);
+      projPathRow.setAttribute('data-empty', display ? 'false' : 'true');
+      if (full) projPathRow.setAttribute('title', full);
+      else projPathRow.removeAttribute('title');
+      const nextText = display || '未绑定本地目录';
+      if (projPathText.textContent !== nextText) projPathText.textContent = nextText;
+    };
 
     const selectEl = el('select', {
       className: 'rc-select',
-      onChange: (ev) => handlers.onProjectChange?.(ev.target.value),
+      onChange: (ev) => {
+        const nextPid = String(ev.target.value || '');
+        handlers.onProjectChange?.(nextPid);
+        syncProjectPath(nextPid);
+      },
     });
 
     const textareaEl = el('textarea', {
@@ -78,41 +124,45 @@ export function renderNewChatModal(
       rows: '4',
       placeholder: '输入首条指令，直接启动新会话…',
       onInput: (ev) => handlers.onPromptChange?.(ev.target.value),
-    });
-    textareaEl.addEventListener('keydown', (ev) => {
-      if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
-        ev.preventDefault();
-        handlers.onSubmit?.();
-      }
+      onKeydown: (ev) => {
+        if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
+          ev.preventDefault();
+          handlers.onSubmit?.();
+        }
+      },
     });
 
     const turboCheckbox = el('input', {
       type: 'checkbox',
       onChange: (ev) => handlers.onTurboChange?.(Boolean(ev.target.checked)),
     });
-    const turboText = el('span');
+    const turboText = span();
     const turboRow = el('label', { className: 'rc-turbo-inline rc-hidden' }, turboCheckbox, turboText);
 
     const errorEl = el('div', { className: 'rc-action-banner rc-hidden', 'data-tone': 'danger' });
 
-    const closeBtn = el('button', {
-      type: 'button',
-      className: 'rc-btn is-sm is-ghost',
-      text: '关闭',
-      onClick: () => handlers.onClose?.(),
-    });
-    const cancelBtn = el('button', {
-      type: 'button',
-      className: 'rc-btn is-sm',
-      text: '取消',
-      onClick: () => handlers.onClose?.(),
-    });
-    const submitBtn = el('button', {
-      type: 'button',
-      className: 'rc-btn is-sm is-primary rc-new-chat-submit',
-      text: '开始对话',
-      onClick: () => handlers.onSubmit?.(),
-    });
+    const closeBtn = btnSm('is-ghost', '关闭', () => handlers.onClose?.());
+    const cancelBtn = btnSm('rc-new-chat-cancel', '取消', () => handlers.onClose?.());
+    const submitSpin = span('rc-submit-spinner rc-hidden', null, { 'aria-hidden': 'true' });
+    const submitLabel = span('rc-submit-label', '开始对话');
+    const submitDots = span(
+      'rc-submit-dots rc-hidden',
+      null,
+      { 'aria-hidden': 'true' },
+      span('rc-submit-dot'),
+      span('rc-submit-dot'),
+      span('rc-submit-dot')
+    );
+    const submitBtn = btnSm(
+      'is-primary rc-new-chat-submit',
+      null,
+      () => handlers.onSubmit?.(),
+      { 'data-busy': 'false', 'aria-busy': 'false' },
+      submitSpin,
+      submitLabel,
+      submitDots
+    );
+    const busyBar = el('div', { className: 'rc-modal-busy-bar rc-hidden', 'aria-hidden': 'true' }, span('rc-modal-busy-fill'));
 
     const card = el(
       'div',
@@ -121,14 +171,16 @@ export function renderNewChatModal(
         role: 'dialog',
         'aria-modal': 'true',
         'aria-label': '新建会话',
+        'data-busy': 'false',
         onClick: (ev) => ev?.stopPropagation?.(),
       },
-      el('div', { className: 'rc-model-pop-head' }, el('strong', { text: '新建会话' }), closeBtn),
-      el('div', { className: 'rc-modal-field' }, el('label', { className: 'rc-modal-label', text: '所属项目' }), selectEl),
-      el('div', { className: 'rc-modal-field' }, el('label', { className: 'rc-modal-label', text: '首条指令' }), textareaEl),
+      busyBar,
+      div('rc-model-pop-head', el('strong', { text: '新建会话' }), closeBtn),
+      div('rc-modal-field', el('label', { className: 'rc-modal-label', text: '所属项目' }), selectEl, projPathRow),
+      div('rc-modal-field', el('label', { className: 'rc-modal-label', text: '首条指令' }), textareaEl),
       turboRow,
       errorEl,
-      el('div', { className: 'rc-modal-actions' }, cancelBtn, submitBtn)
+      div('rc-modal-actions', cancelBtn, submitBtn)
     );
 
     const backdrop = el(
@@ -148,7 +200,12 @@ export function renderNewChatModal(
       handlers,
       backdrop,
       card,
+      busyBar,
       selectEl,
+      projPathRow,
+      projPathText,
+      syncProjectPath,
+      projectList: [],
       textareaEl,
       turboRow,
       turboCheckbox,
@@ -157,22 +214,22 @@ export function renderNewChatModal(
       closeBtn,
       cancelBtn,
       submitBtn,
+      submitSpin,
+      submitLabel,
+      submitDots,
       projectsSig: null,
     };
+    domRef = dom;
     newChatModalDom.set(container, dom);
   }
 
-  dom.handlers.busy = Boolean(busy);
-  dom.handlers.onProjectChange = onProjectChange;
-  dom.handlers.onPromptChange = onPromptChange;
-  dom.handlers.onTurboChange = onTurboChange;
-  dom.handlers.onSubmit = onSubmit;
-  dom.handlers.onClose = onClose;
+  Object.assign(dom.handlers, { busy: Boolean(busy), onProjectChange, onPromptChange, onTurboChange, onSubmit, onClose });
 
   const doc = container.ownerDocument;
   const activeEl = doc?.activeElement || null;
 
   const projectList = Array.isArray(projects) ? projects : [];
+  dom.projectList = projectList;
   const projectsSig = projectList
     .map((p) => `${String(p?.id || '')}\u0000${String(p?.name || p?.shortPath || p?.id || 'Project')}`)
     .join('\u0001');
@@ -195,6 +252,7 @@ export function renderNewChatModal(
   if (dom.selectEl.value !== nextProjectId && activeEl !== dom.selectEl) {
     dom.selectEl.value = nextProjectId;
   }
+  dom.syncProjectPath(activeEl === dom.selectEl ? dom.selectEl.value : nextProjectId);
 
   const nextPrompt = String(promptText || '');
   dom.textareaEl.disabled = Boolean(busy);
@@ -202,7 +260,7 @@ export function renderNewChatModal(
     dom.textareaEl.value = nextPrompt;
   }
 
-  dom.turboRow.classList.toggle('rc-hidden', !needTurboConfirm);
+  setHidden(dom.turboRow, !needTurboConfirm);
   dom.turboRow.setAttribute('data-confirmed', turboConfirmed ? 'true' : 'false');
   dom.turboCheckbox.checked = Boolean(needTurboConfirm && turboConfirmed);
   dom.turboCheckbox.disabled = Boolean(busy);
@@ -214,19 +272,24 @@ export function renderNewChatModal(
   }
 
   const nextError = String(errorText || '');
-  dom.errorEl.classList.toggle('rc-hidden', !nextError);
+  setHidden(dom.errorEl, !nextError);
   if (dom.errorEl.textContent !== nextError) {
     dom.errorEl.textContent = nextError;
   }
 
-  const submitDisabled =
-    !online || busy || !nextPrompt.trim() || (needTurboConfirm && !turboConfirmed);
-  dom.closeBtn.disabled = Boolean(busy);
-  dom.cancelBtn.disabled = Boolean(busy);
-  dom.submitBtn.disabled = submitDisabled;
-  const nextSubmitText = busy ? '创建中…' : '开始对话';
-  if (dom.submitBtn.textContent !== nextSubmitText) {
-    dom.submitBtn.textContent = nextSubmitText;
+  const isBusy = Boolean(busy);
+  dom.card?.setAttribute('data-busy', isBusy ? 'true' : 'false');
+  setHidden(dom.busyBar, !isBusy);
+  dom.closeBtn.disabled = isBusy;
+  dom.cancelBtn.disabled = isBusy;
+  dom.submitBtn.disabled = !online || isBusy || !nextPrompt.trim() || (needTurboConfirm && !turboConfirmed);
+  dom.submitBtn.setAttribute('data-busy', isBusy ? 'true' : 'false');
+  dom.submitBtn.setAttribute('aria-busy', isBusy ? 'true' : 'false');
+  setHidden(dom.submitSpin, !isBusy);
+  setHidden(dom.submitDots, !isBusy);
+  const nextSubmitText = isBusy ? '正在启动' : '开始对话';
+  if (dom.submitLabel.textContent !== nextSubmitText) {
+    dom.submitLabel.textContent = nextSubmitText;
   }
   activateFocusTrap(container, dom.card, prevActiveEl);
 }
@@ -281,20 +344,49 @@ export function createNewChatController({
   onRequestClose,
   onCreatedWithTurbo = null,
 }) {
+  const isOnline = () => Boolean(state.hostAttached && state.wsStatus === 'connected');
+  const resolveProjects = () => {
+    const ovList = Array.isArray(state.studioOverview?.projects) ? state.studioOverview.projects : [];
+    const tapList = Array.isArray(state.tapProjects) ? state.tapProjects : [];
+    if (tapList.length === 0) return ovList;
+    const ovById = new Map(ovList.filter((p) => p?.id).map((p) => [p.id, p]));
+    const ovByName = new Map(ovList.filter((p) => p?.name).map((p) => [p.name, p]));
+    const out = [];
+    const seen = new Set();
+    for (const tp of tapList) {
+      if (!tp?.id || seen.has(tp.id)) continue;
+      seen.add(tp.id);
+      const ov = ovById.get(tp.id) || ovByName.get(tp.name) || null;
+      out.push({
+        ...(ov || {}),
+        ...tp,
+        id: tp.id,
+        name: tp.name || ov?.name || 'Project',
+        rootPath: tp.rootPath || ov?.rootPath || '',
+        shortPath: tp.shortPath || ov?.shortPath || '',
+      });
+    }
+    for (const op of ovList) {
+      if (!op?.id || seen.has(op.id)) continue;
+      seen.add(op.id);
+      out.push(op);
+    }
+    return out;
+  };
+
   function render() {
     const refs = getRefs();
     if (!refs?.newChatModal) return;
-    const online = Boolean(state.hostAttached && state.wsStatus === 'connected');
     renderNewChatModal(refs.newChatModal, {
       open: state.newChatOpen && canSteer(),
-      projects: state.studioOverview?.projects || [],
+      projects: resolveProjects(),
       selectedProjectId: state.newChatProjectId,
       promptText: state.newChatPrompt,
       busy: state.newChatBusy,
       errorText: state.newChatError,
       needTurboConfirm: isTurboPreset(state.globalPreset),
       turboConfirmed: state.newChatTurboConfirmed,
-      online,
+      online: isOnline(),
       onProjectChange: (pid) => {
         state.newChatProjectId = pid;
       },
@@ -303,9 +395,8 @@ export function createNewChatController({
         state.newChatError = '';
         const btn = refs.newChatModal.querySelector('.rc-new-chat-submit');
         if (btn) {
-          const isOnline = Boolean(state.hostAttached && state.wsStatus === 'connected');
           btn.disabled =
-            !isOnline ||
+            !isOnline() ||
             state.newChatBusy ||
             !String(txt || '').trim() ||
             (isTurboPreset(state.globalPreset) && !state.newChatTurboConfirmed);
@@ -349,11 +440,27 @@ export function createNewChatController({
       });
       state.newChatOpen = false;
       state.newChatPrompt = '';
+      state.newChatBusy = false;
       state.newChatTurboConfirmed = Boolean(state.newChatTurboDefault);
       setActionNotice('新会话已启动');
+      render();
       const hasNewCid = Boolean(res?.cascadeId && uuidRe.test(res.cascadeId));
       if (hasNewCid) {
         if (usedTurbo) onCreatedWithTurbo?.(res.cascadeId);
+        if (Array.isArray(state.conversations) && !state.conversations.some((c) => c && c.id === res.cascadeId)) {
+          state.conversations = [
+            {
+              id: res.cascadeId,
+              title: text.slice(0, 96),
+              summary: text,
+              status: 'RUNNING',
+              turnActive: true,
+              lastModifiedTime: Date.now(),
+              projectId: state.newChatProjectId || '',
+            },
+            ...state.conversations,
+          ];
+        }
         selectConversation(res.cascadeId);
       } else {
         onRequestClose?.({ alreadyClosed: true });
@@ -362,8 +469,10 @@ export function createNewChatController({
     } catch (err) {
       state.newChatError = formatWriteError(err);
     } finally {
-      state.newChatBusy = false;
-      render();
+      if (state.newChatBusy) {
+        state.newChatBusy = false;
+        render();
+      }
     }
   }
 
@@ -379,6 +488,7 @@ export function createMobileHistoryController({
   onCloseOverlays,
   onCloseModal,
 }) {
+  const activeCid = () => (state.activeEngine === 'codex' ? state.codex?.selectedThreadId : state.selectedId) || '';
   let bound = false;
   let suppressNextPop = '';
   let pendingReplaceDetailCid = '';
@@ -455,7 +565,7 @@ export function createMobileHistoryController({
       ensureBaseState();
       if (window.history.state?.rcView !== 'modal') {
         window.history.pushState(
-          { rcView: 'modal', fromView: state.mobileView || 'list', cid: state.selectedId || '' },
+          { rcView: 'modal', fromView: state.mobileView || 'list', cid: activeCid() },
           ''
         );
       }
@@ -491,9 +601,9 @@ export function createMobileHistoryController({
 
     if (hadOverlay) {
       onCloseOverlays?.();
-      if (state.mobileView === 'detail' && state.selectedId && nextState.rcView !== 'detail') {
+      if (state.mobileView === 'detail' && activeCid() && nextState.rcView !== 'detail') {
         try {
-          window.history.pushState({ rcView: 'detail', cid: state.selectedId }, '');
+          window.history.pushState({ rcView: 'detail', cid: activeCid() }, '');
         } catch {}
       }
       return;
@@ -501,7 +611,7 @@ export function createMobileHistoryController({
 
     const modalOpen =
       typeof hasOpenModal === 'function'
-        ? Boolean(hasOpenModal())
+        ? Boolean(state.viewer?.open || state.newChatOpen || hasOpenModal())
         : Boolean(state.viewer?.open || state.newChatOpen || (typeof document !== 'undefined' && document.getElementById('project-modal')));
     if (modalOpen && nextState.rcView !== 'modal') {
       onCloseModal?.();
@@ -533,7 +643,7 @@ export function createMobileHistoryController({
     leaveModal,
     handlePopState,
     closeOverlays: () => onCloseOverlays?.(),
-    closeModal: () => onCloseModal?.(),
+    closeModal: leaveModal,
     navigateToList: () => onNavigateToList?.(),
   };
 }
@@ -610,8 +720,8 @@ export function createOpusGateActions({
 }
 
 const DRAFTS_STORAGE_KEY = 'agy_remote_drafts_v1';
-const MAX_SAVED_DRAFTS = 30;
-const MAX_DRAFT_CHARS = 8000;
+const MAX_SAVED_DRAFTS = 80;
+const MAX_DRAFT_CHARS = 12000;
 const SLASH_COMMANDS = [
   { cmd: '/compact', desc: '压缩上下文', trailingSpace: false },
   { cmd: '/plan', desc: '先规划方案', trailingSpace: true },
@@ -638,6 +748,37 @@ export function loadConversationDraft(cascadeId) {
   const store = readDraftStore();
   const entry = store[cascadeId];
   return typeof entry?.text === 'string' ? entry.text : '';
+}
+
+export function listDraftConversationIds(engine = 'agy') {
+  const store = readDraftStore();
+  const out = new Set();
+  const isCodex = engine === 'codex';
+  for (const [k, entry] of Object.entries(store)) {
+    if (!k || typeof entry?.text !== 'string' || !entry.text.trim()) continue;
+    if (isCodex) {
+      if (k.startsWith('codex:')) {
+        const tid = k.slice(6).trim();
+        if (tid) out.add(tid);
+      }
+    } else if (!k.startsWith('codex:')) {
+      out.add(k);
+    }
+  }
+  return out;
+}
+
+export function collectEngineDraftIds({ engine = 'agy', activeId = '', activeText = '', activeMedia = null, mediaById = null } = {}) {
+  const out = listDraftConversationIds(engine);
+  const cleanActive = String(activeId || '').trim();
+  if (cleanActive) {
+    if (String(activeText || '').trim() || (Array.isArray(activeMedia) && activeMedia.length > 0)) out.add(cleanActive);
+    else out.delete(cleanActive);
+  }
+  if (mediaById instanceof Map) {
+    for (const [k, arr] of mediaById.entries()) if (k && Array.isArray(arr) && arr.length > 0) out.add(k);
+  }
+  return out;
 }
 
 export function saveConversationDraft(cascadeId, text) {

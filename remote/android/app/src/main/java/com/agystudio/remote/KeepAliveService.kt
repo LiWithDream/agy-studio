@@ -152,11 +152,15 @@ class KeepAliveService : Service() {
             actionName: String,
             targetCid: String
         ): PendingIntent {
+            val (cleanCid, resolvedEngine) = NotificationHelper.parseTarget(targetCid, "")
             val openIntent = Intent(context, MainActivity::class.java).apply {
                 action = actionName
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                if (targetCid.isNotBlank()) {
-                    putExtra(NotificationHelper.EXTRA_CASCADE_ID, targetCid)
+                if (cleanCid.isNotBlank()) {
+                    putExtra(NotificationHelper.EXTRA_CASCADE_ID, cleanCid)
+                }
+                if (resolvedEngine.isNotBlank()) {
+                    putExtra(NotificationHelper.EXTRA_ENGINE, resolvedEngine)
                 }
             }
             return PendingIntent.getActivity(

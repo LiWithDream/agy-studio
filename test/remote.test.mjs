@@ -578,6 +578,7 @@ test('Gateway file transfer enforces observe-brain RBAC, single-use GET tickets,
   const remoteDir = path.join(tmpRoot, 'remote');
   const brainFile = path.join(tmpRoot, 'page.html');
   const projFile = path.join(tmpRoot, 'secret-proj.txt');
+  const largeFile = path.join(tmpRoot, 'release.apk');
   const uploadDest = path.join(tmpRoot, 'upload.txt');
   fs.writeFileSync(brainFile, '<script>alert(1)</script>', 'utf8');
   fs.writeFileSync(projFile, 'project data', 'utf8');
@@ -594,6 +595,9 @@ test('Gateway file transfer enforces observe-brain RBAC, single-use GET tickets,
         if (method === 'bridge.health') return { ok: true, hostAttached: true, globalPreset: 2, capabilities: {} };
         if (method === 'convo.list') return { source: 'cdp', globalPreset: 2, conversations: [] };
         if (method === 'file.resolveDownload') {
+          if (params.filePath === largeFile) {
+            return { ok: true, absPath: fs.realpathSync(largeFile), fileName: 'release.apk', bytes: fs.statSync(largeFile).size, scope: 'project' };
+          }
           if (params.filePath === brainFile) {
             return { ok: true, absPath: fs.realpathSync(brainFile), fileName: 'page.html', mimeType: 'text/html; charset=utf-8', bytes: 25, scope: 'brain' };
           }
@@ -662,6 +666,22 @@ test('Gateway file transfer enforces observe-brain RBAC, single-use GET tickets,
   assert.equal(await get1.text(), '<script>alert(1)</script>');
   const get2 = await fetch(dlUrl);
   assert.equal(get2.status, 403, 'download ticket must be single-use on GET');
+
+  // AGY downloads accept exactly 500 MiB. Previews stay small and HTTP rechecks files that grow after ticket issuance.
+  const limit = 500 * 1024 * 1024;
+  fs.writeFileSync(largeFile, '');
+  fs.truncateSync(largeFile, limit);
+  const preview = await steer.rpc('dl-preview', 'file.downloadTicket', { filePath: largeFile, inline: true });
+  assert.equal(preview.error, 'file_too_large');
+  const large = await steer.rpc('dl-large', 'file.downloadTicket', { filePath: largeFile });
+  assert.equal(large.result.bytes, limit);
+  const largeUrl = `http://127.0.0.1:${gw.port}${large.result.url}`;
+  const largeHead = await fetch(largeUrl, { method: 'HEAD' });
+  assert.equal(largeHead.status, 200);
+  assert.equal(Number(largeHead.headers.get('content-length')), limit);
+  fs.truncateSync(largeFile, limit + 1);
+  assert.equal((await fetch(largeUrl)).status, 413);
+  assert.equal((await steer.rpc('dl-over', 'file.downloadTicket', { filePath: largeFile })).error, 'file_too_large');
 
   // 3. Upload never overwrites existing destination path when colliding concurrently
   const upTicket = await steer.rpc('u1', 'file.uploadTicket', { cascadeId: '11111111-1111-4111-8111-111111111111', fileName: 'upload.txt', sizeBytes: 11 });

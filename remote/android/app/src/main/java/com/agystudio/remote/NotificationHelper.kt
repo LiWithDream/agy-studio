@@ -14,6 +14,7 @@ import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 object NotificationHelper {
@@ -21,8 +22,32 @@ object NotificationHelper {
     const val CHANNEL_COMPLETED = "agy_completed"
     const val CHANNEL_KEEPALIVE = "agy_keepalive"
     const val EXTRA_CASCADE_ID = "com.agystudio.remote.EXTRA_CASCADE_ID"
+    const val EXTRA_ENGINE = "extra_engine"
     private const val DEDUP_TTL_MS = 15_000L
     private val recentTags = ConcurrentHashMap<String, Long>()
+
+    fun parseTarget(rawCascadeId: String?, rawEngine: String?): Pair<String, String> {
+        val trimmedId = rawCascadeId?.trim().orEmpty()
+        val trimmedEng = rawEngine?.trim()?.lowercase(Locale.US).orEmpty()
+        var cleanId = trimmedId
+        var prefixEngine = ""
+        when {
+            trimmedId.startsWith("codex:", ignoreCase = true) -> {
+                prefixEngine = "codex"
+                cleanId = trimmedId.substring(6).trim()
+            }
+            trimmedId.startsWith("agy:", ignoreCase = true) -> {
+                prefixEngine = "agy"
+                cleanId = trimmedId.substring(4).trim()
+            }
+        }
+        val normalizedRawEngine = when (trimmedEng) {
+            "codex", "agy" -> trimmedEng
+            else -> ""
+        }
+        val normalizedEngine = prefixEngine.ifEmpty { normalizedRawEngine }
+        return Pair(cleanId, normalizedEngine)
+    }
 
     fun truncateCodePoints(raw: String, maxCp: Int, suffix: String): String {
         val clean = raw.replace(Regex("\\s+"), " ").trim()
@@ -116,22 +141,33 @@ object NotificationHelper {
         title: String,
         body: String,
         tag: String,
-        category: String,
-        cascadeId: String
+        category: String = "completed",
+        cascadeId: String = "",
+        engine: String = ""
     ) {
         if (!hasNotificationPermission(context)) return
         if (shouldSuppressDuplicate(tag)) return
         ensureChannels(context)
         val isApproval = category.equals("approval", ignoreCase = true)
         val channelId = if (isApproval) CHANNEL_APPROVALS else CHANNEL_COMPLETED
+        val (cleanCid, resolvedEngine) = parseTarget(cascadeId, engine)
 
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            if (cascadeId.isNotBlank()) {
-                putExtra(EXTRA_CASCADE_ID, cascadeId)
+            if (cleanCid.isNotBlank()) {
+                putExtra(EXTRA_CASCADE_ID, cleanCid)
+            }
+            if (resolvedEngine.isNotBlank()) {
+                putExtra(EXTRA_ENGINE, resolvedEngine)
             }
         }
-        val reqCode = (tag.ifBlank { cascadeId.ifBlank { title } }).hashCode()
+        val fallbackKey = when {
+            resolvedEngine.isNotBlank() && cleanCid.isNotBlank() -> "$resolvedEngine:$cleanCid"
+            cleanCid.isNotBlank() -> cleanCid
+            resolvedEngine.isNotBlank() -> resolvedEngine
+            else -> title
+        }
+        val reqCode = (tag.ifBlank { fallbackKey }).hashCode()
         val pi = PendingIntent.getActivity(
             context,
             reqCode,

@@ -117,12 +117,16 @@ function prepareDispatch(payload, opts) {
   const event = String(payload?.hookEventName || '');
   const fallback = event === 'PreToolUse' ? { decision: 'allow' } : {};
   if (!payload || typeof payload !== 'object' || !VALID_EVENTS.has(event)) return { done: true, result: fallback };
+
+  const paths = resolvePaths(opts);
+  const basePrefs = loadPrefs(paths.prefsFile);
+  const fleetPrefEnabled = opts?.fleetEnabled === true ? true : basePrefs.fleetDelegationEnabled !== false;
+  const fleetActive = isFleetPluginActive(opts) && fleetPrefEnabled;
   const toolName = String(payload.toolCall?.name || '').trim();
   const lowerTool = toolName.toLowerCase();
   const args = payload.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
-  const ctx = { payload, toolName, args, opts, fleetActive: isFleetPluginActive(opts) };
+  const ctx = { payload, toolName, args, opts, fleetActive, fleetPrefEnabled };
   if (event === 'PreToolUse' && lowerTool === 'swarm') return { event, fallback, ctx, roles: ['swarm-model-guard'] };
-  const paths = resolvePaths(opts);
   const cid = getSafeCid(payload.conversationId);
   if (!cid) return { done: true, result: fallback };
   if (isChildConversation(cid, payload, { conversationsDir: paths.conversationsDir })) {
@@ -131,7 +135,6 @@ function prepareDispatch(payload, opts) {
     return { event, fallback, ctx, roles: ['subagent-wait'], swallowErrors: true };
   }
   if (event === 'PreToolUse' && lowerTool === 'manage_task') return { done: true, result: fallback };
-  const basePrefs = loadPrefs(paths.prefsFile);
   const effectiveGate = resolveEffectiveGateMode(basePrefs, payload.cwd || '', paths.stateDir);
   const opusReviewEnabled = basePrefs.opusGateMode !== 'off' && effectiveGate.mode !== 'off' && !isSelfOrHigherModel(basePrefs.opusGateModel, payload.modelName);
   if (!opusReviewEnabled && !ctx.fleetActive) {

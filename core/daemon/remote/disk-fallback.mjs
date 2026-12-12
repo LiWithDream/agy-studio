@@ -294,6 +294,78 @@ function readTranscriptTailMap(transcriptPath, maxTailBytes = MAX_TRANSCRIPT_TAI
   return map;
 }
 
+function formatArtifactTitle(fileName) {
+  const base = String(fileName || '').replace(/\.(?:md|markdown|txt)$/i, '').trim();
+  if (!base) return 'Artifact';
+  return base
+    .replace(/[_-]+/g, ' ')
+    .replace(/\b[a-z]/g, (c) => c.toUpperCase())
+    .trim();
+}
+
+function decodeArtifactUriToPath(uri) {
+  const raw = String(uri || '').trim();
+  if (!raw) return '';
+  if (!/^file:\/\//i.test(raw)) return raw.replace(/\\/g, '/');
+  try {
+    let p = decodeURIComponent(new URL(raw).pathname);
+    if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1);
+    return p;
+  } catch {
+    return raw.replace(/^file:\/\//i, '');
+  }
+}
+
+function toArtifactFileUri(rawPathOrUri) {
+  const raw = String(rawPathOrUri || '').trim();
+  if (!raw) return '';
+  if (/^file:\/\//i.test(raw)) return raw;
+  const norm = raw.replace(/\\/g, '/');
+  const winMatch = /^([A-Za-z]):\/(.*)$/.exec(norm);
+  if (winMatch) {
+    const drive = winMatch[1].toLowerCase();
+    const rest = winMatch[2]
+      .split('/')
+      .map((seg) => encodeURIComponent(seg))
+      .join('/');
+    return `file:///${drive}%3A/${rest}`;
+  }
+  try {
+    return pathToFileURL(raw).href;
+  } catch {
+    return `file://${norm.startsWith('/') ? '' : '/'}${norm}`;
+  }
+}
+
+function decodeArtifactCommentsFromPb(bufs) {
+  if (!Array.isArray(bufs) || bufs.length === 0) return [];
+  const out = [];
+  const seen = new Set();
+  for (const buf of bufs) {
+    if (!(buf instanceof Uint8Array)) continue;
+    const cm = parsePbMap(buf);
+    const uri = asUtf8(cm.get(1)?.[0]).trim();
+    if (!uri) continue;
+    const localPath = decodeArtifactUriToPath(uri);
+    const fileName = path.basename(localPath || uri);
+    const approvalStatus = Number(cm.get(7)?.[0] ?? 0);
+    const comment = (asUtf8(cm.get(4)?.[0]) || asUtf8(cm.get(3)?.[0])).trim();
+    const key = `${uri.toLowerCase()}|${approvalStatus}|${comment}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      uri,
+      path: localPath || uri,
+      fileName: fileName || 'artifact.md',
+      title: formatArtifactTitle(fileName),
+      approved: approvalStatus === 1,
+      ...(comment ? { comment: truncateText(comment, 512) } : {}),
+    });
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
 function decodeProtoStepFields(row) {
   const metaMap = row.metadata ? parsePbMap(row.metadata) : new Map();
   const payloadMap = row.step_payload ? parsePbMap(row.step_payload) : new Map();
@@ -301,6 +373,10 @@ function decodeProtoStepFields(row) {
   let text = '';
   let thinking = '';
   const toolCalls = [];
+  let mediaCount = 0;
+  const mediaNames = [];
+  const images = [];
+  let artifactFeedback = [];
 
   if (row.step_type === 14) {
     const f19 = payloadMap.get(19)?.[0];
@@ -311,12 +387,27 @@ function decodeProtoStepFields(row) {
         text = userResp;
       } else {
         const parts = [];
-        for (const itemBuf of m19.get(12) || []) {
+        // Field 3 is repeated TextOrScopeItem (chunk.text = field 1); field 12 is binary client config.
+        for (const itemBuf of m19.get(3) || []) {
+          if (!(itemBuf instanceof Uint8Array)) continue;
           const itemMap = parsePbMap(itemBuf);
           const txt = asUtf8(itemMap.get(1)?.[0]);
-          if (txt) parts.push(txt);
+          if (txt && !/[\u0000\uFFFD]/.test(txt)) parts.push(txt);
         }
         text = parts.join('');
+      }
+      artifactFeedback = decodeArtifactCommentsFromPb(m19.get(7) || []);
+      const mediaBufs = m19.get(9) || [];
+      if (mediaBufs.length > 0) {
+        mediaCount = mediaBufs.length;
+        for (const mediaBuf of mediaBufs) {
+          if (!(mediaBuf instanceof Uint8Array)) continue;
+          const mm = parsePbMap(mediaBuf);
+          const uri = asUtf8(mm.get(5)?.[0]).trim();
+          const name = (asUtf8(mm.get(4)?.[0]).trim() || (uri ? path.basename(uri) : 'image')).slice(0, 80);
+          if (mediaNames.length < 12) mediaNames.push(name);
+          if (uri && images.length < 6) images.push({ path: uri, name });
+        }
       }
     }
   } else if (row.step_type === 15) {
@@ -379,7 +470,22 @@ function decodeProtoStepFields(row) {
     error = { message: truncateText(text, 2048) };
   }
 
-  return { createdAt, text, thinking, toolCalls, error };
+  return { createdAt, text, thinking, toolCalls, error, mediaCount, mediaNames, images, artifactFeedback };
+}
+
+function extractTranscriptMedia(tx) {
+  const list = Array.isArray(tx?.media) ? tx.media : [];
+  if (list.length === 0) return { mediaCount: 0, mediaNames: [], images: [] };
+  const mediaNames = [];
+  const images = [];
+  for (const m of list) {
+    if (!m || typeof m !== 'object') continue;
+    const uri = String(m.uri || m.path || '').trim();
+    const name = String(m.description || m.displayName || m.name || (uri ? path.basename(uri) : 'image')).slice(0, 80);
+    if (mediaNames.length < 12) mediaNames.push(name);
+    if (uri && images.length < 6) images.push({ path: uri, name });
+  }
+  return { mediaCount: list.length, mediaNames, images };
 }
 
 function normalizeTranscriptToolCalls(rawList) {
@@ -542,9 +648,11 @@ export function readConversationSnapshotFromDisk(
   let activeStepIndices = null;
   let activeOlderTasks = [];
   let latestStepPlan = null;
+  let pendingArtifacts = [];
   let dbCheckedPlan = false;
   let authoritativeTotalSteps = null;
   let authoritativeLastStepIdx = null;
+  let dbCheckedArtifacts = false;
 
   if (safeDb && DatabaseSync) {
     let db = null;
@@ -554,8 +662,9 @@ export function readConversationSnapshotFromDisk(
         const mapRowToStep = (row) => {
           const pb = decodeProtoStepFields(row);
           const stepType = normalizeStepType(row.step_type);
+          const hasArtifactFeedback = Array.isArray(pb.artifactFeedback) && pb.artifactFeedback.length > 0;
           const needsTxFallback =
-            (stepType === 'USER_INPUT' && !pb.text) ||
+            (stepType === 'USER_INPUT' && !pb.text && !hasArtifactFeedback) ||
             (stepType === 'PLANNER_RESPONSE' && !pb.text && pb.toolCalls.length === 0) ||
             (stepType === 'TOOL_CALL' && pb.toolCalls.length === 0) ||
             pb.toolCalls.some((tc) => isEmptyToolArgs(tc.args)) ||
@@ -580,11 +689,17 @@ export function readConversationSnapshotFromDisk(
             });
           }
           // Avoid duplicating TOOL_CALL output from transcript.jsonl into step.text when toolCalls already carry it.
-          const allowTxText = finalType !== 'TOOL_CALL' || toolCalls.length === 0;
+          const allowTxText = (finalType !== 'TOOL_CALL' || toolCalls.length === 0) && !(finalType === 'USER_INPUT' && hasArtifactFeedback);
           const rawText = pb.text || (allowTxText ? txContent : '');
           const { text, eosLeak } =
             finalType === 'PLANNER_RESPONSE' ? splitPlannerEosLeak(rawText) : { text: rawText, eosLeak: null };
           const thinking = pb.thinking || txThinking;
+          const mediaInfo =
+            pb.mediaCount > 0
+              ? pb
+              : finalType === 'USER_INPUT'
+                ? extractTranscriptMedia(tx)
+                : { mediaCount: 0, mediaNames: [], images: [] };
           return {
             idx: Number(row.idx),
             type: finalType,
@@ -594,6 +709,14 @@ export function readConversationSnapshotFromDisk(
             thinking: truncateText(thinking),
             toolCalls,
             ...(eosLeak ? { eosLeak } : {}),
+            ...(hasArtifactFeedback ? { artifactFeedback: pb.artifactFeedback } : {}),
+            ...(mediaInfo.mediaCount > 0
+              ? {
+                  mediaCount: mediaInfo.mediaCount,
+                  mediaNames: mediaInfo.mediaNames,
+                  ...(mediaInfo.images.length > 0 ? { images: mediaInfo.images } : {}),
+                }
+              : {}),
             error: pb.error
           };
         };
@@ -677,6 +800,8 @@ export function readConversationSnapshotFromDisk(
             deepStepPlanCache.set(dbPath, { maxIdx: curMaxIdx, plan: latestStepPlan });
           }
           dbCheckedPlan = true;
+          pendingArtifacts = extractPendingArtifactsFromOpenDb(db, cascadeId, brainDir);
+          dbCheckedArtifacts = true;
         }
       }
     } catch {
@@ -708,6 +833,7 @@ export function readConversationSnapshotFromDisk(
             : stepType === 'PLANNER_RESPONSE' || stepType === '15'
               ? splitPlannerEosLeak(rawContent)
               : { text: rawContent, eosLeak: null };
+        const mediaInfo = stepType === 'USER_INPUT' ? extractTranscriptMedia(tx) : { mediaCount: 0, mediaNames: [], images: [] };
         return {
           idx: Number(tx.step_index),
           type: stepType,
@@ -717,6 +843,13 @@ export function readConversationSnapshotFromDisk(
           thinking: truncateText(tx.thinking || ''),
           toolCalls: normalizeTranscriptToolCalls(tx.tool_calls),
           ...(resolved.eosLeak ? { eosLeak: resolved.eosLeak } : {}),
+          ...(mediaInfo.mediaCount > 0
+            ? {
+                mediaCount: mediaInfo.mediaCount,
+                mediaNames: mediaInfo.mediaNames,
+                ...(mediaInfo.images.length > 0 ? { images: mediaInfo.images } : {}),
+              }
+            : {}),
           error: null
         };
       });
@@ -733,6 +866,10 @@ export function readConversationSnapshotFromDisk(
   }
   if (!hasBefore && !latestStepPlan && hasMore && !dbCheckedPlan) {
     latestStepPlan = extractLatestStepPlanFromDisk(cascadeId, { antigravityDir });
+  }
+
+  if (!hasBefore && !dbCheckedArtifacts) {
+    pendingArtifacts = extractPendingArtifactsFromStepsList(steps, cascadeId, { antigravityDir });
   }
 
   const lastStepIdx = Number.isInteger(authoritativeLastStepIdx)
@@ -758,11 +895,136 @@ export function readConversationSnapshotFromDisk(
     ...(Array.isArray(activeStepIndices) ? { activeStepIndices } : {}),
     ...(activeOlderTasks.length > 0 ? { activeOlderTasks } : {}),
     ...(latestStepPlan ? { latestStepPlan } : {}),
+    ...(pendingArtifacts.length > 0 ? { pendingArtifacts } : {}),
     hasMore,
     nextBeforeIdx: hasMore && steps.length > 0 ? steps[0].idx : null,
     waitingSteps: [],
     streamingText: ''
   });
+}
+
+function parseArtifactFromToolArgs(rawArgs, stepIdx, brainConvoDir = '') {
+  if (!rawArgs) return null;
+  let obj = null;
+  if (typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
+    obj = rawArgs;
+  } else if (typeof rawArgs === 'string') {
+    const t = rawArgs.trim();
+    if (!t || !t.includes('ArtifactMetadata')) return null;
+    try {
+      obj = JSON.parse(t);
+    } catch {
+      return null;
+    }
+  }
+  if (!obj || typeof obj !== 'object') return null;
+  const meta = obj.ArtifactMetadata ?? obj.artifactMetadata;
+  if (!meta || typeof meta !== 'object') return null;
+  const rawPath = String(obj.Path ?? obj.path ?? obj.TargetFile ?? '').trim();
+  if (!rawPath) return null;
+  const localPath = decodeArtifactUriToPath(rawPath);
+  const fileName = path.basename(localPath);
+  if (!fileName) return null;
+  let userFacing = meta.UserFacing !== false && meta.userFacing !== false;
+  let requestFeedback = Boolean(meta.RequestFeedback === true || meta.requestFeedback === true);
+  let summary = String(meta.Summary ?? meta.summary ?? '').trim();
+  if (brainConvoDir) {
+    const sidecar = readJsonOrFallback(path.join(brainConvoDir, `${fileName}.metadata.json`), null);
+    if (sidecar && typeof sidecar === 'object') {
+      if (typeof sidecar.userFacing === 'boolean') userFacing = sidecar.userFacing;
+      if (typeof sidecar.requestFeedback === 'boolean') requestFeedback = sidecar.requestFeedback;
+      if (typeof sidecar.summary === 'string' && sidecar.summary.trim()) summary = sidecar.summary.trim();
+    }
+  }
+  if (!userFacing) return null;
+  return {
+    uri: toArtifactFileUri(localPath),
+    path: localPath,
+    fileName,
+    title: formatArtifactTitle(fileName),
+    summary: truncateText(summary, 500),
+    requestFeedback,
+    userFacing: true,
+    ...(Number.isInteger(stepIdx) ? { stepIdx } : {}),
+  };
+}
+
+export function extractPendingArtifactsFromStepsList(
+  steps,
+  cascadeId = '',
+  { antigravityDir = path.join(HOME, '.gemini', 'antigravity') } = {}
+) {
+  if (!Array.isArray(steps) || steps.length === 0) return [];
+  const brainConvoDir = UUID_RE.test(String(cascadeId || '')) ? path.join(antigravityDir, 'brain', String(cascadeId).trim()) : '';
+  let lastUserPos = -1;
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const t = String(steps[i]?.type || '');
+    if (t === 'USER_INPUT' || t === '14') {
+      lastUserPos = i;
+      break;
+    }
+  }
+  const byFile = new Map();
+  for (let i = lastUserPos + 1; i < steps.length; i++) {
+    const s = steps[i];
+    const tcs = Array.isArray(s?.toolCalls) ? s.toolCalls : [];
+    for (const tc of tcs) {
+      const name = String(tc?.name || '').trim();
+      if (!/^(?:.*:)?(?:write_file|edit_file|write_to_file|replace_file_content)$/i.test(name)) continue;
+      const parsed = parseArtifactFromToolArgs(tc.args, Number(s?.idx), brainConvoDir);
+      if (parsed) byFile.set(parsed.fileName.toLowerCase(), parsed);
+    }
+  }
+  return Array.from(byFile.values()).slice(0, 8);
+}
+
+export function extractPendingArtifactsFromOpenDb(db, cascadeId, brainDir = path.join(HOME, '.gemini', 'antigravity', 'brain')) {
+  if (!db) return [];
+  try {
+    const lastUserRow = db.prepare('SELECT idx FROM steps WHERE step_type = 14 ORDER BY idx DESC LIMIT 1').get();
+    const lastUserIdx = Number.isInteger(Number(lastUserRow?.idx)) ? Number(lastUserRow.idx) : -1;
+    const rows = db
+      .prepare(
+        "SELECT idx, metadata, step_payload FROM steps WHERE idx > ? AND step_type = 132 AND instr(CAST(metadata AS TEXT), 'ArtifactMetadata') > 0 ORDER BY idx ASC LIMIT 24"
+      )
+      .all(lastUserIdx);
+    if (!rows.length) return [];
+    const brainConvoDir = UUID_RE.test(String(cascadeId || '')) ? path.join(brainDir, String(cascadeId).trim()) : '';
+    const byFile = new Map();
+    for (const row of rows) {
+      const metaMap = row.metadata ? parsePbMap(row.metadata) : new Map();
+      const tcBuf = metaMap.get(4)?.[0];
+      const tcMap = tcBuf instanceof Uint8Array ? parsePbMap(tcBuf) : new Map();
+      const rawArgs = asUtf8(tcMap.get(3)?.[0]);
+      const parsed = parseArtifactFromToolArgs(rawArgs, Number(row.idx), brainConvoDir);
+      if (parsed) byFile.set(parsed.fileName.toLowerCase(), parsed);
+    }
+    return Array.from(byFile.values()).slice(0, 8);
+  } catch {
+    return [];
+  }
+}
+
+export function extractPendingArtifactsFromDisk(
+  cascadeId,
+  { antigravityDir = path.join(HOME, '.gemini', 'antigravity') } = {}
+) {
+  if (!UUID_RE.test(String(cascadeId || '')) || !DatabaseSync) return [];
+  const convDir = path.join(antigravityDir, 'conversations');
+  const brainDir = path.join(antigravityDir, 'brain');
+  const dbPath = path.join(convDir, `${cascadeId}.db`);
+  if (!isPathInsideDir(convDir, dbPath) || !fs.existsSync(dbPath)) return [];
+  let db = null;
+  try {
+    db = openReadOnlySqlite(dbPath);
+    return extractPendingArtifactsFromOpenDb(db, cascadeId, brainDir);
+  } catch {
+    return [];
+  } finally {
+    try {
+      db?.close();
+    } catch {}
+  }
 }
 
 export const MAX_STEP_PLAN_LOOKBACK_STEPS = 400;

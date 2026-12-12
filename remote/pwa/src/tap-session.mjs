@@ -1,3 +1,4 @@
+import { invalidateHistory } from './inbox-history.mjs';
 /**
  * AGY Studio Remote PWA — WebSocket Tap Delta & Workspace Session Controller
  * Pure logic controller; avoids any HTML injection or DOM globals beyond injected refs/callbacks.
@@ -13,7 +14,8 @@ import {
   syncNativeWatcherBinding,
   triggerGuardedAuthReload,
 } from './mobile-enhancements.mjs';
-import { UUID_RE, isRunningStatus, mergeSummariesDelta, reconcilePreservedOlderSteps } from './ui-helpers.mjs';
+import { reconcileDesktopSidebarState } from './sidebar-view.mjs';
+import { UUID_RE, isRunningStatus, mergeSummariesDelta, normalizeMaxAttachments, reconcilePreservedOlderSteps } from './ui-helpers.mjs';
 import { createIdempotencyKey, createRemoteWsClient } from './ws-client.mjs';
 
 function toFiniteNonNegInt(val) {
@@ -71,6 +73,13 @@ export function createTapSessionController({
   renderDecisionInbox,
   renderMoreMenu,
   syncComposerControls,
+  getActiveEngine = null,
+  onCodexDelta = null,
+  onCodexConnected = null,
+  onCodexReconnected = null,
+  onRefreshCodex = null,
+  onDesktopCollapsedSync = null,
+  onQueuedMessagesChanged = null,
 }) {
   let wsClient = null;
   let studioOverviewSeq = 0;
@@ -242,6 +251,51 @@ export function createTapSessionController({
     });
   }
 
+  let overviewSpinTimer = null;
+  const lastReadSyncAtByCid = new Map();
+
+  function isViewingConversation(cid) {
+    if (!cid || getActiveEngine?.() === 'codex') return false;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false;
+    const isDetailOpen = getResolvedLayoutMode() === 'desktop' || state.mobileView === 'detail';
+    return Boolean(isDetailOpen && state.selectedId === cid);
+  }
+
+  function isOverviewVisible() {
+    if (getActiveEngine?.() === 'codex') return false;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false;
+    if (getResolvedLayoutMode() === 'desktop') return !state.overviewCollapsed;
+    return state.mobileView === 'list' && state.mobileTab === 'overview';
+  }
+
+  function markConversationRead(cascadeId, { syncServer = true } = {}) {
+    const cid = String(cascadeId || '').trim();
+    if (!cid) return false;
+    let chg = Boolean(alertManager.markRead(cid));
+    const cur = Array.isArray(state.conversations) ? state.conversations.find((c) => c && c.id === cid) : null;
+    if (cur?.unread) {
+      cur.unread = false;
+      chg = true;
+    }
+    if (
+      syncServer &&
+      wsClient &&
+      state.wsStatus === 'connected' &&
+      state.hostAttached &&
+      state.identity?.role !== 'observe' &&
+      UUID_RE.test(cid) &&
+      typeof wsClient.annotateConversation === 'function'
+    ) {
+      const nowMs = Date.now();
+      const prevAt = lastReadSyncAtByCid.get(cid) || 0;
+      if (chg || nowMs - prevAt >= 1500) {
+        lastReadSyncAtByCid.set(cid, nowMs);
+        wsClient.annotateConversation(cid, { unread: false }).catch(() => {});
+      }
+    }
+    return chg;
+  }
+
   function clearStudioOverviewRetry() {
     if (studioOverviewRetryTimer) {
       clearTimeout(studioOverviewRetryTimer);
@@ -253,6 +307,11 @@ export function createTapSessionController({
     clearStudioOverviewRetry();
     cancelScheduledStreamRender();
     clearAllHeadRefreshes();
+    if (overviewSpinTimer) {
+      clearTimeout(overviewSpinTimer);
+      overviewSpinTimer = null;
+    }
+    state.overviewRefreshing = false;
     studioOverviewSeq += 1;
     selectionGeneration += 1;
     maxObservedConnGen = 0;
@@ -264,25 +323,50 @@ export function createTapSessionController({
     }
   }
 
+  function syncDesktopSidebarMeta(payload) {
+    if (!payload || typeof payload !== 'object') return;
+    if (payload.sidebarCap && typeof payload.sidebarCap === 'object') {
+      state.tapSidebarCap = payload.sidebarCap;
+      state.sidebarCap = payload.sidebarCap;
+    }
+    if (Array.isArray(payload.projects) && payload.projects.length > 0) {
+      state.tapProjects = payload.projects;
+      state.lastDesktopCollapsed ??= new Map();
+      state.lastDesktopExpanded ??= new Map();
+      state.collapsedProjects ??= new Set();
+      state.expandedProjectGroups ??= new Set();
+      const res = reconcileDesktopSidebarState({
+        projects: payload.projects,
+        collapsedSet: state.collapsedProjects,
+        expandedSet: state.expandedProjectGroups,
+        lastDesktopCollapsed: state.lastDesktopCollapsed,
+        lastDesktopExpanded: state.lastDesktopExpanded,
+      });
+      if (res.collapsedChanged) onDesktopCollapsedSync?.(state.collapsedProjects);
+    }
+  }
+
   function applyConvoListResult(result) {
     if (!result || typeof result !== 'object') return;
     if (result.source) state.source = result.source;
     if (result.globalPreset !== undefined) updateGlobalPreset(result.globalPreset);
-    if (Array.isArray(result.projects) && result.projects.length > 0) {
-      state.tapProjects = result.projects;
-    }
+    syncDesktopSidebarMeta(result);
     if (typeof result.projectSortMode === 'string' && result.projectSortMode) {
       state.tapProjectSortMode = result.projectSortMode;
     }
     if (Array.isArray(result.conversations)) {
       state.conversations = result.conversations;
+      if (state.selectedId && isViewingConversation(state.selectedId)) {
+        const curSel = state.conversations.find((c) => c && c.id === state.selectedId);
+        if (curSel?.unread) markConversationRead(state.selectedId);
+      }
       alertManager.observeConversations(state.conversations);
       if (state.pendingFocusTarget && result.conversations.length > 0) {
         const target = state.pendingFocusTarget;
         state.pendingFocusTarget = '';
         if (focusConversationTarget(target)) return;
       }
-      if (!state.selectedId && result.conversations.length > 0 && getResolvedLayoutMode() === 'desktop') {
+      if (getActiveEngine?.() !== 'codex' && !state.selectedId && result.conversations.length > 0 && getResolvedLayoutMode() === 'desktop') {
         const firstTop = result.conversations.find((c) => !c.parentConversationId) || result.conversations[0];
         if (firstTop && UUID_RE.test(firstTop.id)) {
           selectConversation(firstTop.id);
@@ -293,13 +377,30 @@ export function createTapSessionController({
     renderWorkspace();
   }
 
-  function refreshStudioOverview(cascadeId = state.selectedId) {
+  function refreshStudioOverview(cascadeId = state.selectedId, { force = false, manual = false } = {}) {
     if (!wsClient) return;
-    lastOverviewRefreshAt = Date.now();
+    const startedAt = Date.now();
+    lastOverviewRefreshAt = startedAt;
     const reqSeq = ++studioOverviewSeq;
     const reqCid = cascadeId || '';
+    if (manual) {
+      if (overviewSpinTimer) { clearTimeout(overviewSpinTimer); overviewSpinTimer = null; }
+      state.overviewRefreshing = true;
+      if (state.identity) renderStudioPanels();
+    }
+    const finishSpin = (cb) => {
+      const done = () => {
+        if (reqSeq === studioOverviewSeq && state.overviewRefreshing) state.overviewRefreshing = false;
+        cb();
+      };
+      if (!manual) return done();
+      const remain = Math.max(0, 550 - (Date.now() - startedAt));
+      if (remain <= 0) return done();
+      if (overviewSpinTimer) clearTimeout(overviewSpinTimer);
+      overviewSpinTimer = setTimeout(() => { overviewSpinTimer = null; done(); }, remain);
+    };
     wsClient
-      .fetchStudioOverview(reqCid)
+      .fetchStudioOverview(reqCid, { force: Boolean(force) })
       .then((ov) => {
         if (!ov || !wsClient || reqSeq !== studioOverviewSeq) return;
         if (reqCid && state.selectedId !== reqCid) return;
@@ -311,19 +412,21 @@ export function createTapSessionController({
         const prevHideThink = (prevOv?.studioPrefs?.hideThinkingProse ?? state.modelCatalog?.studioPrefs?.hideThinkingProse) !== false;
         const nextHideThink = (ov?.studioPrefs?.hideThinkingProse ?? state.modelCatalog?.studioPrefs?.hideThinkingProse) !== false;
         const timelineImpactChanged = prevBranch !== nextBranch || prevHideThink !== nextHideThink;
-        state.studioOverview = ov;
-        if (state.identity) {
-          renderStudioPanels();
-          renderFilterChips();
-          renderSidebarList();
-          if (timelineImpactChanged) {
-            renderDetailTimeline();
+        finishSpin(() => {
+          if (!wsClient || reqSeq !== studioOverviewSeq) return;
+          state.studioOverview = ov;
+          if (state.identity) {
+            renderStudioPanels();
+            renderFilterChips();
+            renderSidebarList();
+            if (timelineImpactChanged) renderDetailTimeline();
+            renderMoreMenu();
+            syncComposerControls();
           }
-          renderMoreMenu();
-          syncComposerControls();
-        }
+        });
       })
       .catch(() => {
+        finishSpin(() => { if (state.identity && manual) renderStudioPanels(); });
         if (!wsClient || !state.identity || state.studioOverview || state.wsStatus !== 'connected') return;
         if (!studioOverviewRetryTimer) {
           studioOverviewRetryTimer = setTimeout(() => {
@@ -389,6 +492,11 @@ export function createTapSessionController({
       }
     }
     state.snapshots.set(cascadeId, nextSnap);
+    if (Array.isArray(nextSnap.queuedMessages)) {
+      if (!(state.queuedMessagesByCid instanceof Map)) state.queuedMessagesByCid = new Map();
+      state.queuedMessagesByCid.set(cascadeId, nextSnap.queuedMessages);
+      onQueuedMessagesChanged?.(cascadeId, nextSnap.queuedMessages);
+    }
     if (!meta?.isPagination) {
       const metaConnGen = Number.isInteger(meta?.connectionGeneration)
         ? meta.connectionGeneration
@@ -629,7 +737,7 @@ export function createTapSessionController({
 
   function scheduleSelectedSnapshotRefresh({ forceOverview = false } = {}) {
     const targetId = state.selectedId;
-    if (!targetId) return;
+    if (!targetId || getActiveEngine?.() === 'codex') return;
     const entry = getHeadRefreshEntry(targetId);
     const selGen = selectionGeneration;
     const connGen = getCurrentConnectionGeneration();
@@ -680,8 +788,9 @@ export function createTapSessionController({
     if (state.selectedId !== cascadeId) {
       if (state.selectedId) {
         saveConversationDraft(state.selectedId, state.draftText);
+        const maxAtt = normalizeMaxAttachments(state.maxAttachments);
         if (Array.isArray(state.draftMedia) && state.draftMedia.length > 0) {
-          state.draftMediaByCid.set(state.selectedId, state.draftMedia.slice(0, 4));
+          state.draftMediaByCid.set(state.selectedId, state.draftMedia.slice(0, maxAtt));
         } else {
           state.draftMediaByCid.delete(state.selectedId);
         }
@@ -689,7 +798,7 @@ export function createTapSessionController({
       state.draftText = loadConversationDraft(cascadeId);
       state.draftIdempotencyKey = createIdempotencyKey();
       const restoredMedia = state.draftMediaByCid.get(cascadeId);
-      state.draftMedia = Array.isArray(restoredMedia) ? restoredMedia.slice(0, 4) : [];
+      state.draftMedia = Array.isArray(restoredMedia) ? restoredMedia.slice(0, normalizeMaxAttachments(state.maxAttachments)) : [];
       state.loadingOlderCid = '';
       state.turboWriteConfirmed = state.turboConfirmedCids.has(cascadeId);
       state.resumeState = null;
@@ -699,6 +808,9 @@ export function createTapSessionController({
       state.actionError = '';
       state.actionNotice = '';
       resetCancelConfirm();
+    } else if (!state.draftText) {
+      const saved = loadConversationDraft(cascadeId);
+      if (saved) state.draftText = saved;
     }
     if (state.selectedId && state.selectedId !== cascadeId) {
       const prevEntry = headRefreshByCid.get(state.selectedId);
@@ -713,7 +825,7 @@ export function createTapSessionController({
     state.selectedId = cascadeId;
     activeDesiredCid = cascadeId;
     state.mobileView = 'detail';
-    alertManager.markRead(cascadeId);
+    markConversationRead(cascadeId);
     if (!skipHistoryPush) mobileHistory.enterDetail(cascadeId);
     state.snapshotError = '';
     state.snapshotLoading = !state.snapshots.has(cascadeId);
@@ -821,11 +933,14 @@ export function createTapSessionController({
       wsClient.reconnectNow();
       return Promise.resolve(true);
     }
+    if (getActiveEngine?.() === 'codex' && typeof onRefreshCodex === 'function') {
+      return Promise.resolve(onRefreshCodex({ manual })).then(() => true);
+    }
     const jobs = [
       wsClient.refreshList(state.includeSubagents).then(applyConvoListResult).catch(() => {}),
     ];
-    refreshStudioOverview(state.selectedId);
-    refreshDecisionInbox();
+    refreshStudioOverview(state.selectedId, { force: Boolean(manual) });
+    refreshDecisionInbox({ force: Boolean(manual) });
     refreshModels(state.selectedId);
     if (state.selectedId) {
       jobs.push(
@@ -841,7 +956,19 @@ export function createTapSessionController({
   }
 
   function handleTapDelta(delta) {
-    const { kind, data } = delta;
+    const { kind, data } = delta || {};
+    if (kind === 'inbox_history') {
+      invalidateHistory(state, data?.engine);
+      if (data?.engine === getActiveEngine?.()) {
+        if (state.inboxOpen) renderDecisionInbox();
+        if (getResolvedLayoutMode() === 'mobile' && state.mobileTab === 'approvals') renderSidebarList();
+      }
+      return;
+    }
+    if (typeof kind === 'string' && kind.startsWith('codex_')) {
+      onCodexDelta?.(delta);
+      return;
+    }
     if (!data || typeof data !== 'object') return;
 
     if (kind === 'host_status') {
@@ -861,11 +988,15 @@ export function createTapSessionController({
     if (kind === 'summaries') {
       if (data.globalPreset !== undefined) updateGlobalPreset(data.globalPreset);
       if (data.source) state.source = data.source;
-      if (Array.isArray(data.projects) && data.projects.length > 0) state.tapProjects = data.projects;
+      syncDesktopSidebarMeta(data);
       if (typeof data.projectSortMode === 'string' && data.projectSortMode) {
         state.tapProjectSortMode = data.projectSortMode;
       }
       state.conversations = mergeSummariesDelta(state.conversations, data);
+      if (state.selectedId && isViewingConversation(state.selectedId)) {
+        const curSel = state.conversations.find((c) => c && c.id === state.selectedId);
+        if (curSel?.unread) markConversationRead(state.selectedId);
+      }
       alertManager.observeConversations(state.conversations);
       renderTopStatus();
       renderFilterChips();
@@ -883,27 +1014,50 @@ export function createTapSessionController({
       } else {
         renderDecisionInbox();
       }
+      const changedArr = Array.isArray(data.changed) ? data.changed : [];
+      const removedArr = Array.isArray(data.removed) ? data.removed : [];
+      const summariesObj = data.summaries && typeof data.summaries === 'object' ? data.summaries : null;
+      const hasAnySummaryChange =
+        changedArr.length > 0 ||
+        removedArr.length > 0 ||
+        Boolean(summariesObj && Object.keys(summariesObj).length > 0);
+      if (
+        isOverviewVisible() &&
+        ((hasAnySummaryChange && nowMs - lastOverviewRefreshAt >= 6000) || nowMs - lastOverviewRefreshAt >= 20000)
+      ) {
+        refreshStudioOverview(state.selectedId);
+      }
       if (state.selectedId) {
         const sel = state.selectedId;
-        const changedArr = Array.isArray(data.changed) ? data.changed : [];
-        const removedArr = Array.isArray(data.removed) ? data.removed : [];
-        const summariesObj = data.summaries && typeof data.summaries === 'object' ? data.summaries : null;
         const selChangedItem =
           changedArr.find((c) => c && c.id === sel) || (summariesObj && summariesObj[sel]) || null;
         const subagentChanged =
           changedArr.some((c) => c && c.parentConversationId === sel) ||
           Boolean(summariesObj && Object.values(summariesObj).some((p) => p?.parentConversationId === sel));
         const affectsSelected = Boolean(selChangedItem) || removedArr.includes(sel) || subagentChanged;
-        if (affectsSelected) {
+        if (affectsSelected && getActiveEngine?.() !== 'codex') {
           const summaryStepCount = toFiniteNonNegInt(selChangedItem?.stepCount);
           const curSnap = state.snapshots.get(sel);
+          const statusChanged = curSnap && selChangedItem && ['turnActive', 'backgroundRunning', 'status'].some(
+            (key) => selChangedItem[key] !== undefined && selChangedItem[key] !== curSnap[key]
+          );
+          if (statusChanged) {
+            const next = { ...curSnap };
+            for (const key of ['turnActive', 'backgroundRunning', 'status']) {
+              if (selChangedItem[key] !== undefined) next[key] = selChangedItem[key];
+            }
+            state.snapshots.set(sel, next);
+          }
+          if (!curSnap || statusChanged || !selChangedItem || subagentChanged) renderDetailTimeline();
           const summaryUncovered =
+            !curSnap || statusChanged ||
             removedArr.includes(sel) ||
             subagentChanged ||
             summaryStepCount === null ||
             summaryStepCount <= 0 ||
             Boolean(selChangedItem?.waitingSteps?.length) ||
             Boolean(selChangedItem?.status && curSnap?.status && selChangedItem.status !== curSnap.status);
+          if (!summaryUncovered && summaryStepCount <= getSnapshotTotalSteps(curSnap)) return;
           noteSelectedSnapshotInvalidation(sel, {
             minTotalSteps: summaryStepCount !== null && summaryStepCount > 0 ? summaryStepCount : 0,
             uncovered: summaryUncovered,
@@ -911,6 +1065,16 @@ export function createTapSessionController({
           scheduleSelectedSnapshotRefresh();
         }
       }
+      return;
+    }
+
+    if (kind === 'agy_queue') {
+      const cid = data.cascadeId;
+      if (!cid || !Array.isArray(data.queuedMessages)) return;
+      if (!(state.queuedMessagesByCid instanceof Map)) state.queuedMessagesByCid = new Map();
+      state.queuedMessagesByCid.set(cid, data.queuedMessages);
+      onQueuedMessagesChanged?.(cid, data.queuedMessages);
+      if (cid === state.selectedId) syncComposerControls();
       return;
     }
 
@@ -969,6 +1133,11 @@ export function createTapSessionController({
           updatedAt: Date.now(),
         });
       }
+      if (Array.isArray(data.queuedMessages)) {
+        if (!(state.queuedMessagesByCid instanceof Map)) state.queuedMessagesByCid = new Map();
+        state.queuedMessagesByCid.set(cid, data.queuedMessages);
+        onQueuedMessagesChanged?.(cid, data.queuedMessages);
+      }
       if (cid === state.selectedId) {
         const snap = state.snapshots.get(cid);
         const snapTotalSteps = getSnapshotTotalSteps(snap);
@@ -977,7 +1146,7 @@ export function createTapSessionController({
         const stepIdxAdvanced =
           Number.isInteger(incomingStepIdx) && snap && snapLastStepIdx >= 0 && incomingStepIdx > snapLastStepIdx;
         const stepAdvanced = Boolean(stepCountAdvanced || stepIdxAdvanced);
-        if (isFinished) syncComposerControls();
+        if (isFinished || Array.isArray(data.queuedMessages)) syncComposerControls();
         if (gapDetected || isFinished || stepAdvanced) {
           const demandedSteps = Math.max(
             incomingStepCount !== null ? incomingStepCount : 0,
@@ -1037,8 +1206,14 @@ export function createTapSessionController({
           renderStudioPanels();
         }
         if (status === 'auth_expired') {
+          const hasQueueModal = Boolean(typeof document !== 'undefined' && document.querySelector?.('.rc-codex-queue-modal'));
           const hasDraft = Boolean(
-            state.sendBusy || (state.draftText && state.draftText.trim()) || state.draftMedia.length > 0
+            state.sendBusy ||
+              (state.draftText && state.draftText.trim()) ||
+              state.draftMedia.length > 0 ||
+              (state.codex?.draftText && state.codex.draftText.trim()) ||
+              (Array.isArray(state.codex?.draftMedia) && state.codex.draftMedia.length > 0) ||
+              hasQueueModal
           );
           triggerGuardedAuthReload({ hasUnsentDraft: hasDraft });
         }
@@ -1064,6 +1239,7 @@ export function createTapSessionController({
       },
       onWelcome: (msg) => {
         state.streams.clear();
+        invalidateHistory(state);
         let roleUpdated = false;
         if (msg.deviceRole && state.identity && state.identity.role !== msg.deviceRole) {
           state.identity.role = msg.deviceRole;
@@ -1082,6 +1258,7 @@ export function createTapSessionController({
           applyConvoListResult({
             conversations: msg.conversations,
             projects: msg.projects,
+            sidebarCap: msg.sidebarCap,
             projectSortMode: msg.projectSortMode,
             source: msg.health?.hostAttached ? 'cdp' : 'disk',
             globalPreset: msg.health?.globalPreset,
@@ -1102,6 +1279,13 @@ export function createTapSessionController({
         if (roleUpdated) {
           renderDetailTimeline();
         }
+        onCodexConnected?.(msg, wsClient);
+      },
+      onDeltasReconnect: (msg) => {
+        invalidateHistory(state);
+        if (state.inboxOpen) renderDecisionInbox();
+        if (getResolvedLayoutMode() === 'mobile' && state.mobileTab === 'approvals') renderSidebarList();
+        onCodexReconnected?.(msg, wsClient);
       },
       onRoleChanged: (nextRole) => {
         if (!state.identity || !nextRole || state.identity.role === nextRole) return;
@@ -1192,17 +1376,36 @@ export function createTapSessionController({
     return false;
   }
 
+  function handleNativeResume() {
+    wsClient?.handleNativeResume?.();
+    if (state.selectedId && (getResolvedLayoutMode() === 'desktop' || state.mobileView === 'detail')) {
+      if (markConversationRead(state.selectedId) && state.identity) {
+        renderTopStatus();
+        renderFilterChips();
+        renderSidebarList();
+      }
+    }
+    if (state.wsStatus === 'connected') {
+      if (state.selectedId) scheduleSelectedSnapshotRefresh();
+      if (isOverviewVisible() || Date.now() - lastOverviewRefreshAt >= 15000) {
+        refreshStudioOverview(state.selectedId, { force: isOverviewVisible() });
+      }
+    }
+  }
+
   return {
     getWsClient: () => wsClient,
     clearStudioOverviewRetry,
     dispose,
     applyConvoListResult,
     refreshStudioOverview,
+    handleNativeResume,
     applySnapshot,
     handleLoadOlderMessages,
     fetchAndRenderSnapshot,
     scheduleSelectedSnapshotRefresh,
     selectConversation,
+    markConversationRead,
     refreshAllData,
     handleTapDelta,
     startWorkspaceSession,

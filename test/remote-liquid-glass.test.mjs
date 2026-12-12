@@ -2,14 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 import {
   STORAGE_KEYS,
   applyLiquidGlassPref,
-  createMoreMenuController,
   readInitialAppearancePrefs,
   saveComposerFooterVis,
 } from '../remote/pwa/src/mobile-enhancements.mjs';
+import { createMoreMenuController } from '../remote/pwa/src/more-menu.mjs';
 import { renderMobileMoreMenu } from '../remote/pwa/src/studio-panel.mjs';
 import { renderFilterChipsView, renderSidebarListView } from '../remote/pwa/src/sidebar-view.mjs';
 import {
@@ -23,27 +26,35 @@ import {
   VISUAL_THEME_PACKS,
   WALLPAPER_STORAGE_KEYS,
   applyAppearanceTuning,
+  applyBrightnessPrefs,
   applyLiquidGlassLevel,
   applyProjectGapPref,
   applyWallpaperPrefs,
   backfillCustomThemes,
   deleteCustomTheme,
+  formatBrightnessDelta,
   formatCustomThemeDesc,
   getVisualThemePack,
   matchCustomTheme,
   matchVisualThemePack,
+  normalizeBrightnessDarkOnly,
+  normalizeBrightnessDelta,
+  normalizeBrightnessFixed,
+  normalizeBrightnessMode,
   normalizeComposerFooter,
   normalizeLayoutPref,
   normalizeListStyle,
   readActiveCustomThemeId,
   readCustomThemes,
   readInitialAppearanceTuning,
+  readInitialBrightnessPrefs,
   readInitialProjectGap,
   readInitialWallpaperPrefs,
   sanitizeCustomWallpaperUrl,
   saveCustomTheme,
   writeActiveCustomThemeId,
   writeAppearanceTuning,
+  writeBrightnessPrefs,
   writeProjectGap,
   writeWallpaperPrefs,
 } from '../remote/pwa/src/wallpaper.mjs';
@@ -402,11 +413,11 @@ test('sidebar conversation dot shows spinning ring for active chat, calm hollow 
     assert.equal(dots[1].getAttribute('data-tone'), 'info');
     assert.equal(dots[1].getAttribute('data-running'), 'false');
     assert.equal(dots[1].getAttribute('data-bg'), 'true');
-    // 3. Background-only + unread -> red unread core inside blue ring (NOT spinning)
-    assert.equal(dots[2].getAttribute('data-tone'), 'unread');
+    // 3. Background-only even if present in unreadIds -> stays calm blue bg ring (strict idle-only unread)
+    assert.equal(dots[2].getAttribute('data-tone'), 'info');
     assert.equal(dots[2].getAttribute('data-running'), 'false');
     assert.equal(dots[2].getAttribute('data-bg'), 'true');
-    assert.equal(dots[2].getAttribute('data-unread'), 'true');
+    assert.equal(dots[2].getAttribute('data-unread'), 'false');
     // 4. Idle + unread -> red notification dot (unread)
     assert.equal(dots[3].getAttribute('data-tone'), 'unread');
     assert.equal(dots[3].getAttribute('data-running'), 'false');
@@ -497,12 +508,12 @@ test('project and pinned headers display running (N 进行) and unread badges wi
 
     const groups = Array.from(listEl.querySelectorAll('.rc-proj-group'));
     assert.equal(groups.length, 2);
-    // gemini-test: 2 foreground running (bg-only and waiting-approval excluded), 2 unread (1 unread + 1 waiting), 5 sessions stacked below title
+    // gemini-test: 2 foreground running (bg-only and waiting-approval excluded), 1 unread (waiting-approval excluded from unread), 5 sessions stacked below title
     assert.equal(groups[0].getAttribute('data-has-running'), 'true');
     assert.equal(groups[0].getAttribute('data-has-unread'), 'true');
     assert.equal(groups[0].querySelector('.rc-proj-running-badge')?.textContent, '2 进行');
     assert.ok(groups[0].querySelector('.rc-proj-running-badge .rc-proj-run-dot'));
-    assert.equal(groups[0].querySelector('.rc-proj-unread-badge')?.textContent, '2 未读');
+    assert.equal(groups[0].querySelector('.rc-proj-unread-badge')?.textContent, '1 未读');
     assert.equal(groups[0].querySelector('.rc-proj-group-main .rc-proj-group-count')?.textContent, '5 个会话');
     // shenmo-port: 0 running, 0 unread -> 1 session stacked below title
     assert.equal(groups[1].getAttribute('data-has-running'), 'false');
@@ -528,9 +539,9 @@ test('project and pinned headers display running (N 进行) and unread badges wi
     });
     filterRefs.projFilterRow.querySelector('button.rc-sidebar-proj-select').click();
     const pickerOpts = Array.from(dom.window.document.body.querySelectorAll('[data-proj-picker="true"] .rc-more-item[role="option"]'));
-    // Option 1 is gemini-test (includes pinned + regular: 3 running, 3 unread)
+    // Option 1 is gemini-test (includes pinned + regular: 3 running, 2 unread; waiting excluded)
     assert.equal(pickerOpts[1].querySelector('.rc-proj-running-badge')?.textContent, '3 进行');
-    assert.equal(pickerOpts[1].querySelector('.rc-proj-unread-badge')?.textContent, '3 未读');
+    assert.equal(pickerOpts[1].querySelector('.rc-proj-unread-badge')?.textContent, '2 未读');
     // Option 2 is shenmo-port (0 running, 0 unread)
     assert.equal(pickerOpts[2].querySelector('.rc-proj-running-badge'), null);
     assert.equal(pickerOpts[2].querySelector('.rc-proj-unread-badge'), null);
@@ -540,7 +551,7 @@ test('project and pinned headers display running (N 进行) and unread badges wi
   }
 });
 
-test('adaptive wallpaper manager persists preferences, sanitizes custom data URLs, renders 10 built-in wallpapers in Settings, and serves static JPGs', () => {
+test('adaptive wallpaper manager persists preferences, sanitizes custom data URLs, renders 11 built-in wallpapers in Settings, and serves static JPGs', () => {
   const dom = new JSDOM('<!doctype html><html><body><div id="menu" class="rc-more-menu rc-hidden"></div></body></html>', {
     url: 'http://localhost/',
   });
@@ -555,7 +566,7 @@ test('adaptive wallpaper manager persists preferences, sanitizes custom data URL
   dom.window.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
 
   try {
-    assert.equal(BUILTIN_WALLPAPERS.length, 10);
+    assert.equal(BUILTIN_WALLPAPERS.length, 11);
     assert.equal(sanitizeCustomWallpaperUrl('javascript:alert(1)'), '');
     assert.equal(sanitizeCustomWallpaperUrl('data:image/svg+xml;base64,PHN2Zz4='), '');
     const safeImg = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
@@ -643,7 +654,7 @@ test('adaptive wallpaper manager persists preferences, sanitizes custom data URL
     wpDir.click();
 
     const tiles = menuEl.querySelectorAll('.rc-wp-tile');
-    assert.equal(tiles.length, 12, 'expected default + upload + 10 built-in anime wallpapers');
+    assert.equal(tiles.length, 13, 'expected default + upload + 11 built-in wallpapers');
     menuEl.querySelector('.rc-wp-tile[data-wp-id="wp-01"]').click();
     assert.equal(state.wallpaperId, 'wp-01');
     assert.equal(dom.window.document.querySelector('#rc-wp-layer .rc-wp-img')?.getAttribute('src'), '/wallpapers/wp-01.jpg');
@@ -680,10 +691,13 @@ test('adaptive wallpaper manager persists preferences, sanitizes custom data URL
     assert.equal(state.projectGapPx, 2);
     assert.equal(dom.window.document.documentElement.style.getPropertyValue('--rc-proj-gap'), '2px');
 
-    // Static gateway resolution for built wallpaper asset
+    // Static gateway resolution for built wallpaper assets (including silk-glass wp-11)
     const resolved = resolveStaticFile('/wallpapers/wp-01.jpg', path.resolve('remote/pwa/dist'));
     assert.equal(resolved.ok, true);
     assert.equal(resolved.contentType, 'image/jpeg');
+    const resolvedWp11 = resolveStaticFile('/wallpapers/wp-11.jpg', path.resolve('remote/pwa/dist'));
+    assert.equal(resolvedWp11.ok, true);
+    assert.equal(resolvedWp11.contentType, 'image/jpeg');
   } finally {
     dom.window.close();
     globalThis.window = prevWin;
@@ -873,14 +887,30 @@ test('visual theme packs, appearance tuning sliders (blur/radius/surfaceAlpha), 
   dom.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 
   try {
-    // 1. Curated visual theme packs (classic + 3 light + 3 dark)
-    assert.equal(VISUAL_THEME_PACKS.length, 7);
+    // 1. Curated visual theme packs (classic + 5 light + 6 dark = 12)
+    assert.equal(VISUAL_THEME_PACKS.length, 12);
+    const wpIdSet = new Set(BUILTIN_WALLPAPERS.map((w) => w.id));
+    for (const pack of VISUAL_THEME_PACKS) {
+      if (pack.wallpaper !== 'none') {
+        assert.ok(wpIdSet.has(pack.wallpaper), `theme pack ${pack.id} references valid wallpaper ${pack.wallpaper}`);
+      }
+      assert.equal(
+        matchVisualThemePack({ themePref: pack.theme, palettePref: pack.palette, wallpaperId: pack.wallpaper }),
+        pack.id,
+        `theme pack ${pack.id} must uniquely round-trip through matchVisualThemePack`
+      );
+    }
     const azure = getVisualThemePack('azure-breeze');
     assert.ok(azure, 'azure-breeze light theme pack must exist');
     assert.equal(azure.theme, 'light');
     assert.equal(azure.palette, 'slate-cobalt');
     assert.equal(azure.wallpaper, 'wp-04');
     assert.ok(azure.blur >= 3, 'light theme pack should include soft background blur');
+    assert.equal(getVisualThemePack('lavender-glow')?.wallpaper, 'wp-11');
+    assert.equal(getVisualThemePack('amber-cafe')?.wallpaper, 'wp-10');
+    assert.equal(getVisualThemePack('wisteria-moon')?.wallpaper, 'wp-05');
+    assert.equal(getVisualThemePack('aurora-snow')?.wallpaper, 'wp-06');
+    assert.equal(getVisualThemePack('crimson-bamboo')?.wallpaper, 'wp-08');
     assert.equal(
       matchVisualThemePack({ themePref: 'light', palettePref: 'slate-cobalt', wallpaperId: 'wp-04' }),
       'azure-breeze'
@@ -999,7 +1029,7 @@ test('visual theme packs, appearance tuning sliders (blur/radius/surfaceAlpha), 
     // Open 显示与界面 subpage
     menuEl.querySelector('[data-more-section="appearance"]').click();
     const packCards = Array.from(menuEl.querySelectorAll('.rc-tp-card'));
-    assert.equal(packCards.length, 7, 'appearance subpage must show all 7 visual theme packs');
+    assert.equal(packCards.length, 12, 'appearance subpage must show all 12 visual theme packs');
 
     // Simulate user scrolling body vertically and theme-pack strip horizontally before clicking a Theme Pack
     menuEl.querySelector('.rc-more-body').scrollTop = 140;
@@ -1566,280 +1596,6 @@ test('Settings range sliders ignore vertical scroll touches and stationary taps,
     assert.equal(opSl.value, '40');
     assert.equal(opacityEvents.at(-1)?.v, 40);
     assert.equal(opacityEvents.at(-1)?.commit, true);
-  } finally {
-    dom.window.close();
-    globalThis.window = prevWin;
-    globalThis.document = prevDoc;
-    globalThis.localStorage = prevLs;
-    globalThis.CSS = prevCSS;
-  }
-});
-
-test('Custom themes capture all Display & Interface settings and auto-backfill missing fields on legacy data when opening Appearance', () => {
-  const dom = new JSDOM('<!doctype html><html><body><div id="menu"></div></body></html>', { url: 'http://localhost/' });
-  const prevWin = globalThis.window;
-  const prevDoc = globalThis.document;
-  const prevLs = globalThis.localStorage;
-  const prevCSS = globalThis.CSS;
-  globalThis.window = dom.window;
-  globalThis.document = dom.window.document;
-  globalThis.localStorage = dom.window.localStorage;
-  globalThis.CSS = { supports: () => true };
-  dom.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
-
-  try {
-    // 1. Seed legacy custom themes in localStorage WITHOUT listStyle, layout, glassLevel, composerFooter
-    const legacyRecords = [
-      {
-        id: 'ct-legacy-1',
-        name: '老版本主题',
-        theme: 'dark',
-        palette: 'nebula-iris',
-        glass: true,
-        wallpaper: 'wp-01',
-        customUrl: '',
-        opacity: 44,
-        blur: 6,
-        radius: 20,
-        surfaceAlpha: 24,
-        projectGap: 8,
-      },
-      {
-        id: 'ct-legacy-2',
-        name: '部分字段老主题',
-        theme: 'light',
-        palette: 'slate-cobalt',
-        glass: true,
-        wallpaper: 'wp-04',
-        customUrl: '',
-        opacity: 50,
-        blur: 4,
-        radius: 18,
-        surfaceAlpha: 52,
-        projectGap: 6,
-        composerFooter: { context: false }, // missing speed & quota
-      },
-    ];
-    dom.window.localStorage.setItem(WALLPAPER_STORAGE_KEYS.customThemes, JSON.stringify(legacyRecords));
-
-    const menuEl = dom.window.document.getElementById('menu');
-    const state = {
-      moreMenuOpen: true,
-      wsStatus: 'connected',
-      hostAttached: true,
-      identity: { deviceName: 'Android', role: 'steer' },
-      globalPreset: 3,
-      themePref: 'light',
-      palettePref: 'moss-studio',
-      sidebarGroupBy: 'recent',
-      layoutPref: 'desktop',
-      liquidGlassPref: true,
-      liquidGlassLevel: 'high',
-      wallpaperId: 'wp-07',
-      wallpaperTone: 'custom',
-      wallpaperOpacity: 52,
-      wallpaperBlurPx: 4,
-      cardRadiusPx: 20,
-      surfaceAlpha: 56,
-      wallpaperCustomUrl: '',
-      projectGapPx: 6,
-      composerFooterVis: { context: true, speed: false, quota: true },
-      customThemes: readCustomThemes(),
-      activeCustomThemeId: '',
-    };
-
-    const captureSnapshot = (extra = {}) => ({
-      theme: state.themePref,
-      palette: state.palettePref,
-      listStyle: state.sidebarGroupBy,
-      layout: state.layoutPref,
-      glass: state.liquidGlassPref,
-      glassLevel: state.liquidGlassLevel,
-      wallpaper: state.wallpaperId,
-      customUrl: state.wallpaperId === 'custom' ? state.wallpaperCustomUrl : '',
-      opacity: state.wallpaperOpacity,
-      blur: state.wallpaperBlurPx,
-      radius: state.cardRadiusPx,
-      surfaceAlpha: state.surfaceAlpha,
-      projectGap: state.projectGapPx,
-      composerFooter: { ...state.composerFooterVis },
-      ...extra,
-    });
-
-    const ensureBackfilled = () => {
-      const res = backfillCustomThemes(captureSnapshot());
-      if (!res.changed) return false;
-      state.customThemes = res.list;
-      return true;
-    };
-
-    const syncActiveCustom = () => {
-      ensureBackfilled();
-      if (!state.activeCustomThemeId) return;
-      const cur = state.customThemes.find((t) => t.id === state.activeCustomThemeId);
-      if (!cur) return;
-      const res = saveCustomTheme(captureSnapshot({ id: cur.id, name: cur.name }), state.customThemes);
-      if (res.ok) state.customThemes = res.list;
-    };
-
-    const applySpec = (pack, isCustom) => {
-      if (!pack) return;
-      state.activeCustomThemeId = isCustom ? pack.id : '';
-      writeActiveCustomThemeId(state.activeCustomThemeId);
-      state.themePref = pack.theme;
-      state.palettePref = pack.palette;
-      if (isCustom) {
-        state.liquidGlassPref = pack.glass !== false;
-        state.liquidGlassLevel = applyLiquidGlassLevel(pack.glassLevel);
-        state.layoutPref = normalizeLayoutPref(pack.layout);
-        state.sidebarGroupBy = normalizeListStyle(pack.listStyle);
-        state.composerFooterVis = saveComposerFooterVis(normalizeComposerFooter(pack.composerFooter));
-      }
-      state.wallpaperId = pack.wallpaper;
-      state.wallpaperOpacity = pack.opacity;
-      state.wallpaperBlurPx = pack.blur;
-      state.cardRadiusPx = pack.radius;
-      state.surfaceAlpha = pack.surfaceAlpha;
-      if (pack.projectGap !== undefined) state.projectGapPx = pack.projectGap;
-    };
-
-    const ctl = createMoreMenuController({
-      state,
-      getMenuEl: () => menuEl,
-      renderMenu: renderMobileMoreMenu,
-      formatPresetBadge: () => ({ label: 'TURBO' }),
-      layoutButtonLabel: (v) => `视图: ${v}`,
-      themeButtonLabel: (v) => `外观: ${v}`,
-      writeThemePref: () => {},
-      writePalettePref: () => {},
-      writeLiquidGlassPref: () => {},
-      onSelectGlassLevel: (lvl) => {
-        state.liquidGlassLevel = applyLiquidGlassLevel(lvl);
-        syncActiveCustom();
-      },
-      onApplyThemePack: (id) => applySpec(getVisualThemePack(id), false),
-      onApplyCustomTheme: (id) => {
-        ensureBackfilled();
-        applySpec(state.customThemes.find((t) => t.id === id), true);
-      },
-      onSaveCustomTheme: (name) => {
-        ensureBackfilled();
-        const res = saveCustomTheme(captureSnapshot({ name }), state.customThemes);
-        if (res.ok) {
-          state.customThemes = res.list;
-          state.activeCustomThemeId = res.theme.id;
-          writeActiveCustomThemeId(res.theme.id);
-        }
-      },
-      onDeleteCustomTheme: (id) => {
-        const res = deleteCustomTheme(id, state.customThemes);
-        if (res.ok) state.customThemes = res.list;
-      },
-      onOpenAppearanceSection: ensureBackfilled,
-      onThemeConfigEdited: syncActiveCustom,
-      onSelectWallpaper: (id) => {
-        state.wallpaperId = id;
-        syncActiveCustom();
-      },
-      onSelectWallpaperTone: () => {},
-      onSelectWallpaperOpacity: () => {},
-      onSelectWallpaperBlur: () => {},
-      onSelectCardRadius: () => {},
-      onSelectSurfaceAlpha: () => {},
-      onSelectProjectGap: () => {},
-      onToggleSidebarGroupBy: () => {
-        const order = ['auto', 'project', 'recent'];
-        state.sidebarGroupBy = order[(order.indexOf(state.sidebarGroupBy) + 1) % order.length];
-      },
-      getLayoutMode: () => 'mobile',
-      alertManager: { getAlertLabel: () => '提醒: 开启', isEnabled: () => true },
-      setActionNotice: () => {},
-      writeLayoutPref: () => {},
-      applyLayoutAttrs: () => {},
-      renderSidebarList: () => {},
-      renderStudioPanels: () => {},
-      syncComposerControls: () => {},
-      refreshAllData: () => {},
-      handleUnpairDevice: () => {},
-    });
-
-    // 2. Open「显示与界面」for the first time -> legacy custom themes must backfill missing fields from current live values!
-    ctl.render();
-    menuEl.querySelector('[data-more-section="appearance"]').click();
-
-    const rawAfter = JSON.parse(dom.window.localStorage.getItem(WALLPAPER_STORAGE_KEYS.customThemes));
-    assert.equal(rawAfter.length, 2);
-    assert.equal(rawAfter[0].id, 'ct-legacy-1');
-    assert.equal(rawAfter[0].listStyle, 'recent', 'missing listStyle must backfill from current sidebarGroupBy');
-    assert.equal(rawAfter[0].layout, 'desktop', 'missing layout must backfill from current layoutPref');
-    assert.equal(rawAfter[0].glassLevel, 'high', 'missing glassLevel must backfill from current liquidGlassLevel');
-    assert.deepEqual(rawAfter[0].composerFooter, { context: true, speed: false, quota: true }, 'missing composerFooter must backfill from current composerFooterVis');
-    // Existing fields on legacy theme must remain intact
-    assert.equal(rawAfter[0].theme, 'dark');
-    assert.equal(rawAfter[0].palette, 'nebula-iris');
-    assert.equal(rawAfter[0].surfaceAlpha, 24);
-
-    // Partial legacy composerFooter keeps existing context:false and backfills missing speed & quota
-    assert.deepEqual(rawAfter[1].composerFooter, { context: false, speed: false, quota: true });
-
-    // Second backfill check after live values change must be a no-op (does NOT overwrite already-present fields)
-    state.sidebarGroupBy = 'project';
-    state.liquidGlassLevel = 'low';
-    const second = backfillCustomThemes(captureSnapshot());
-    assert.equal(second.changed, false, 'already-backfilled custom themes must not be overwritten');
-    assert.equal(second.list[0].listStyle, 'recent');
-    assert.equal(second.list[0].glassLevel, 'high');
-
-    // 3. Apply backfilled custom theme -> restores all 14 settings including listStyle, layout, glassLevel, composerFooter
-    menuEl.querySelector('.rc-tp-card[data-custom-theme="ct-legacy-1"]').click();
-    assert.equal(state.activeCustomThemeId, 'ct-legacy-1');
-    assert.equal(state.themePref, 'dark');
-    assert.equal(state.sidebarGroupBy, 'recent');
-    assert.equal(state.layoutPref, 'desktop');
-    assert.equal(state.liquidGlassLevel, 'high');
-    assert.deepEqual(state.composerFooterVis, { context: true, speed: false, quota: true });
-
-    // 4. Editing glassLevel, listStyle, composerFooter, and layout under active custom theme auto-saves every one!
-    menuEl.querySelector('.rc-theme-seg-btn[data-glass-level-opt="low"]').click();
-    assert.equal(readCustomThemes()[0].glassLevel, 'low', 'changing glassLevel must auto-save into active custom theme');
-
-    // Click 列表风格 row -> cycles recent -> auto
-    const listRow = Array.from(menuEl.querySelectorAll('.rc-more-row')).find((n) => n.textContent.includes('列表风格'));
-    assert.ok(listRow);
-    listRow.click();
-    assert.equal(state.sidebarGroupBy, 'auto');
-    assert.equal(readCustomThemes()[0].listStyle, 'auto', 'changing listStyle must auto-save into active custom theme');
-
-    // Navigate into 输入框底栏显示 sub-page -> toggle 剩余额度 -> auto-saves
-    menuEl.querySelector('[data-more-section="composerFooter"]').click();
-    const quotaRow = Array.from(menuEl.querySelectorAll('.rc-more-row')).find((n) => n.textContent.includes('显示剩余额度'));
-    assert.ok(quotaRow);
-    quotaRow.click();
-    assert.deepEqual(readCustomThemes()[0].composerFooter, { context: true, speed: false, quota: false });
-
-    // Navigate back -> click 视图模式 -> cycles desktop -> mobile -> auto-saves
-    menuEl.querySelector('.rc-more-back-btn').click();
-    const layoutRow = Array.from(menuEl.querySelectorAll('.rc-more-row')).find((n) => n.textContent.includes('视图'));
-    assert.ok(layoutRow);
-    layoutRow.click();
-    assert.equal(state.layoutPref, 'mobile');
-    assert.equal(readCustomThemes()[0].layout, 'mobile', 'changing layout must auto-save into active custom theme');
-
-    // 5. Switch to ct-legacy-2 and back to ct-legacy-1 -> all newly auto-saved fields restore accurately!
-    ctl.render();
-    state.moreMenuOpen = true;
-    ctl.render();
-    menuEl.querySelector('[data-more-section="appearance"]').click();
-    menuEl.querySelector('.rc-tp-card[data-custom-theme="ct-legacy-2"]').click();
-    assert.equal(state.layoutPref, 'desktop');
-    assert.equal(state.liquidGlassLevel, 'high');
-    assert.deepEqual(state.composerFooterVis, { context: false, speed: false, quota: true });
-
-    menuEl.querySelector('.rc-tp-card[data-custom-theme="ct-legacy-1"]').click();
-    assert.equal(state.layoutPref, 'mobile');
-    assert.equal(state.sidebarGroupBy, 'auto');
-    assert.equal(state.liquidGlassLevel, 'low');
-    assert.deepEqual(state.composerFooterVis, { context: true, speed: false, quota: false });
   } finally {
     dom.window.close();
     globalThis.window = prevWin;

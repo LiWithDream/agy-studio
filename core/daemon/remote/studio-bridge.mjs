@@ -227,6 +227,9 @@ export function readRemoteStudioPrefs(opts = {}) {
     opusGateMinQuotaWeeklyPct: Number(p.opusGateMinQuotaWeeklyPct ?? 15),
     desktopSidebarListStyle: (sidebarModules.claudeUxHideSidebarProjects ?? p.uiModules.claudeUxHideSidebarProjects)
       ? 'flat' : 'project',
+    sidebarProjectCapEnabled: p.sidebarProjectCapEnabled !== false,
+    sidebarProjectMaxPerProject: Number(p.sidebarProjectMaxPerProject ?? 4),
+    sidebarProjectMaxTotal: Number(p.sidebarProjectMaxTotal ?? 8),
     sidebarProjectSortMode: p.sidebarProjectSortMode || 'recent',
     sidebarProjectSortCooldownSec: Number(p.sidebarProjectSortCooldownSec ?? 300),
   };
@@ -256,7 +259,8 @@ export async function collectStudioOverview(params = {}, opts = {}) {
       return { dirPath, wtRes };
     })
   );
-  const usagePayload = { force: false };
+  const usagePayload = { force: Boolean(params?.force) };
+  if (cascadeId) usagePayload.activeId = cascadeId;
   if (opts.conversationsDir) usagePayload.conversationsDir = opts.conversationsDir;
   const usagePromise = Promise.resolve()
     .then(() => collectUsageFn(usagePayload))
@@ -300,6 +304,7 @@ export async function collectStudioOverview(params = {}, opts = {}) {
     projects.push({
       id: projId,
       name: projName,
+      rootPath: dirPath,
       shortPath: formatShortPath(dirPath),
       isGitRepo: Boolean(wtRes?.ok && worktrees.length > 0),
       worktreeCount: worktrees.length,

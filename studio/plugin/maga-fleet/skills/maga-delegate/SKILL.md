@@ -23,7 +23,7 @@ description: 按 Orchestrator 两阶段分工并行派发 `scout`、`runner`、`
 
 - **Step-0 编排切分**。项目默认 Orchestrator（`XHigh->High`，`Gemini 4 Neon (XHigh)` 规划，`High` 执行）。独立会话用 `Gemini 4 Hydrogen (High)`，单文件小改可用 `Gemini 4 Neon (High)`。开局即选定，宿主忽略会话中途的更改。
 - **规划阶段**。仅派只读 `scout` 探查代码、日志和文档，严禁派 `inherit` 角色 `worker` 或 `runner`。
-- **执行阶段**。`worker` 和 `runner` 直接继承当前执行器档位（如 `Gemini 4 Neon (High)`），禁止嵌套规划模式。
+- **执行阶段**。`worker` 和 `runner` 直接继承当前执行器档位（不限模型），禁止嵌套规划模式。
 - **质量验收**。`runner` 提供真实测试和环境证据，`scout` 仅核对客观来源，代码与架构交给跨模型审查（`codex_review`、`review-opus`）。高风险计划可显式写入 **Orchestrator 规划者复核** 检查点，交回保有缓存的规划者核验并直接回复。
 
 **跨轮总并发软顶 `8`**（`max_depth = 1`），超出部分排入下一波。严禁 `fork` 或倾倒完整聊天历史，每单须独立说明目标和边界。
@@ -31,8 +31,8 @@ description: 按 Orchestrator 两阶段分工并行派发 `scout`、`runner`、`
 ## 2. 拆分与派发
 
 1. **首轮先拆未知项**。首次探索读取前，按独立问题同轮并行调用 `invoke_subagent` 派 `2–6` 个 `flash` 探查员。涉及 `>=3` 个未知文件时拆给 `2–4` 个 `scout`。每人一个问题、范围和停止条件，严禁将独立问题塞给单人串查。仅在剩余调查确实无法拆分时用一个子智能体。单次受限本地实时探测由主会话并行执行。
-2. **确定性直办**。已知答案，或明确 `1–2` 个目标文件、改法和验证且无调用方、历史、日志或多因缺陷疑点时，可由主会话直办。发现未知项立即重分。用户批准计划后，Neon 执行器将独立 UI、衔接代码、测试和配置同轮派给 `2–6` 个 `worker`，便于回滚。可预见的测试、环境或 SSH 循环提前派 `runner`。边界明确的非 UI 逻辑派 `codex_exec`，每工作树限一个写入者。
-3. **计划声明**。`exit_plan_mode` 时写明 `Execution owner: High`（启用 `codexExecEnabled` 时可写 `Execution owner: High | Codex`）、`Parallel: none | invoke_subagent (2-6 parallel slices, soft cap 8) | swarm (>=3 shared-board)` 和 `Verify: exact host/test command or live observation`。逐步注明角色、目标路径、通过条件以及实际验证命令或观察项。仅提及 `scout` 或 `runner` 不代表已分配 `Execution owner`。
+2. **确定性直办与执行派工**。已知答案，或未达下方 `worker`/`runner` 并派条件且明确 `1–2` 个目标文件、改法和验证（无调用方、历史、日志、多因缺陷疑点或不可拆强依赖）时，可由主会话直办。发现未知项立即重分。用户批准计划或方向已获准执行后，首次写入前若能拆出 `>= 2` 个互斥的 UI、衔接代码、测试或配置切片，默认同轮并派 `2–6` 个 `worker`（不限执行器模型，禁主会话串改），便于回滚；共享特性工作树允许互斥切片并行写。可预见的 `>= 3` 次运行修复或大量输出的测试、环境、SSH 循环提前派 `runner`。边界明确、有测试保障的非 UI 逻辑优先派 `codex_exec`（Codex 禁用或工作树不合规时回退 `worker`；每工作树限一个 Codex 写入者，严禁与 `worker` 同树并写，混合任务改用双轨分树或同树分阶段）。
+3. **计划声明**。`exit_plan_mode` 时主动选定实际执行者与并行方式（不要原样照搬候选菜单），写明 `Execution owner: High`（启用 `codexExecEnabled` 时可写 `Execution owner: High | Codex`）、`Parallel: none | invoke_subagent (2-6 parallel slices, soft cap 8) | swarm (>=3 shared-board)` 和 `Verify: exact host/test command or live observation`。逐步注明角色、目标路径、通过条件以及实际验证命令或观察项。仅提及 `scout` 或 `runner` 不代表已分配 `Execution owner`。
    - 负责人和并行方式分开选。按 `Lane: Single (High | Codex) | Dual(--base)` 声明。单个 Codex 写入者也可用 `Single`。`>= 3` 个文件确能分成独立的 Codex 后端与 Gemini UI 或衔接通道时用 `Dual(--base)`。少于 3 个文件的衔接改动、UI/CSS 和 `AGENTS.md` 留给 Gemini。
 4. **独立运行修复**。即使关键路径并发为 1，预计 `>= 3` 次运行修复或大量构建、SSH、容器日志时也派 `runner`。多阶段探测有新证据可继续，停滞 `6` 次迭代或 `25` 分钟即停。成功只回传通过命令、支撑文件差异和 `Learned Env Facts`。若 `BLOCKED`，主会话按实测环境信息调整工单后最多重派一次，再自行处理或升级给用户。
 5. **主线并行**。主会话处理本地 `1–2` 步确定性修改，同时并派 `scout` 或 `worker`。不得跳过复杂探索或迭代的分工。主上下文压力大（`>= 200k` / `300k`）或用户要求并排调研分支或文档时立即派 `scout`。
@@ -96,6 +96,6 @@ description: 按 Orchestrator 两阶段分工并行派发 `scout`、`runner`、`
 4. **子智能体致命故障清理**。确认致命故障后，核对改动、远程任务和文件归属，`kill` 失败的子智能体，清理后再派替代者。
 5. **最终报告转述**。用平实语言说明用户可见结果。子智能体 ID、波次、切片和 `file:line` 差异仅放在末尾的简短凭据中。
 
-## 6. 升级交接
+## 6. 主动交接与升级
 
-收到 `gate-check` 的 `[MAGA Escalation · Rung 1]` 时，立即把迭代排错交给 `runner`，只读追踪交给 `scout`。派发循环即执行计划。仅当用户通过 `⚡ Boost` 确认确有架构或语义难题时使用 `/boost`。
+规划中发现未知范围先并派 `scout`；获准执行后遇预计 `>= 3` 次运行修复或大量输出立即把迭代排错交给 `runner`，互斥多文件改动首写前并派 `worker`。仅当用户通过 `⚡ Boost` 确认确有架构或语义难题时使用 `/boost`。

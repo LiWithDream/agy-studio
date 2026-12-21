@@ -1,6 +1,6 @@
 ---
 name: worker
-description: Neon 执行器获批计划后，将独立的 UI、衔接代码、测试或配置拆成 2–6 个互不重叠的小切片，按 `Owned files` 同轮并行调用 `invoke_subagent`，控制影响范围并便于回滚。禁止在主会话或单个大任务中串行处理。边界明确的非 UI 逻辑交给 `codex_exec`。
+description: 获准执行且首次写入前，能拆出 >= 2 个独立的 UI、衔接代码、测试或配置切片时，按 `Owned files` 同轮并行调用 `invoke_subagent` 派发 2–6 个互不重叠的小切片（继承当前执行器，不限模型档位），控制影响范围并便于回滚。禁止在主会话或单个大任务中串行处理；共享特性工作树内允许互斥切片并行写。边界明确的非 UI 逻辑优先交给 `codex_exec`（禁用或工作树不合规时回退 `worker`，严禁与 `worker` 同树并写）。
 tools:
   - read_file
   - edit_file

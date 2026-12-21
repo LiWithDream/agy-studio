@@ -482,9 +482,18 @@ test('Parent Fleet Guards: CreateConversation Opus/pro block, Opus invoke_subage
   }
   const childCcDeny = pre('conv_cc_child_bad', 'run_command', { CommandLine: `curl -s http://127.0.0.1:42000/ConversationService/CreateConversation -d '{"model":"claude-opus-5-5-high"}'` }, { isSubagent: true });
   assert.equal(childCcDeny.decision, 'deny'); assert.match(childCcDeny.reason, /\[MAGA Fleet · CreateConversation Guard\]/);
-  for (const okCmd of [
+  for (const badExecCmd of [
     `curl -s http://127.0.0.1:42000/ConversationService/CreateConversation -d '{"model": "gemini-4-neon-xhigh"}'`,
-    `node -e "fetch('http://127.0.0.1:42000/ConversationService/CreateConversation',{body:JSON.stringify({model:'flash'})})"`, `rg -n "ConversationService/CreateConversation" studio/ test/`,
+    `node -e "fetch('http://127.0.0.1:42000/ConversationService/CreateConversation',{body:JSON.stringify({model:'flash'})})"`,
+  ]) {
+    const res = pre('conv_cc_exec_bad', 'run_command', { CommandLine: badExecCmd }, {}, noFleetOpts);
+    assert.equal(res.decision, 'deny', `expected deny for non-executor model: ${badExecCmd}`);
+    assert.match(res.reason, /gemini-4-neon-high/);
+  }
+  for (const okCmd of [
+    `curl -s http://127.0.0.1:42000/ConversationService/CreateConversation -d '{"model": "gemini-4-neon-high"}'`,
+    `curl -s http://127.0.0.1:42000/ConversationService/CreateConversation -d '{"model": "gemini-4-neon-xhigh", "tags": ["milestone-handoff"]}'`,
+    `rg -n "ConversationService/CreateConversation" studio/ test/`,
     `grep -rn "CreateConversation" studio/ && echo "claude-opus-5-5-high"`
   ]) { assert.deepEqual(pre('conv_cc_ok', 'run_command', { CommandLine: okCmd }, {}, noFleetOpts), { decision: 'allow' }); }
   fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'semi', opusGateModel: 'opus' }), 'utf8');

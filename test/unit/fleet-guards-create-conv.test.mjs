@@ -132,6 +132,40 @@ test('fleet-guards inspects invoked Python scripts calling CreateConversation', 
       'payload = {"model": "gemini-4-neon-high", "title": "slice"}',
     ].join('\n'), 'utf8');
     assert.equal(checkCreateConversationGuard(`python "${okPy}"`, { stateDir, cwd: scriptDir }), null);
+
+    // Dynamic URL interpolation: ConversationService/{method} + rpc("CreateConversation", ...)
+    const dynBadPy = path.join(scriptDir, 'launch_dyn_bad.py');
+    fs.writeFileSync(dynBadPy, [
+      'def rpc(method, payload):',
+      '    url = f"http://{LS_ADDR}/product.v1.ConversationService/{method}"',
+      'models = ["gemini-4-carbon-high", "gemini-4-neon-xhigh"]',
+      'res = rpc("CreateConversation", {"model": models[0]})',
+    ].join('\n'), 'utf8');
+    const dynVerdict = checkCreateConversationGuard(`& "python.exe" -B -X utf8 "${dynBadPy}"`, { stateDir, cwd: scriptDir });
+    assert.equal(dynVerdict?.decision, 'deny');
+    assert.match(dynVerdict.reason, /gemini-4-carbon-high/);
+
+    const dynOkPy = path.join(scriptDir, 'launch_dyn_ok.py');
+    fs.writeFileSync(dynOkPy, [
+      'SERVICE = "product.v1.ConversationService"',
+      'def rpc(method, payload):',
+      '    url = f"http://{LS_ADDR}/{SERVICE}/{method}"',
+      'res = rpc("CreateConversation", {"model": "gemini-4-neon-high"})',
+    ].join('\n'), 'utf8');
+    assert.equal(checkCreateConversationGuard(`python "${dynOkPy}"`, { stateDir, cwd: scriptDir }), null);
+
+    const dynGetOnlyPy = path.join(scriptDir, 'get_only.py');
+    fs.writeFileSync(dynGetOnlyPy, [
+      'def rpc(method, payload):',
+      '    url = f"http://{LS_ADDR}/product.v1.ConversationService/{method}"',
+      'res = rpc("GetConversation", {"conversationId": "abc"})',
+    ].join('\n'), 'utf8');
+    assert.equal(checkCreateConversationGuard(`python "${dynGetOnlyPy}"`, { stateDir, cwd: scriptDir }), null);
+
+    // Non-executing VCS/read commands must not false-positive on test/script files,
+    // while chained execution after && must still be denied.
+    assert.equal(checkCreateConversationGuard(`git add "${dynBadPy}"`, { stateDir, cwd: scriptDir }), null);
+    assert.equal(checkCreateConversationGuard(`git status && python "${dynBadPy}"`, { stateDir, cwd: scriptDir })?.decision, 'deny');
   } finally {
     fs.rmSync(stateDir, { recursive: true, force: true });
     fs.rmSync(scriptDir, { recursive: true, force: true });

@@ -16,6 +16,8 @@ export const MODEL_GUARD_CONFIG = Object.freeze({
 
 const HTTP_INVOKE_RE = /\b(?:curl|fetch|wget|axios|urllib|requests|httpx|Invoke-RestMethod|Invoke-WebRequest)\b|\bhttps?\.request\b/i;
 const CREATE_CONV_ENDPOINT_RE = /ConversationService\/CreateConversation\b/;
+const CONV_SERVICE_RE = /\bConversationService\b/;
+const CREATE_CONV_METHOD_RE = /["'`]CreateConversation["'`]/;
 const UNESCAPED_MODEL_RE = /(?:["']model["']|\bmodel)\s*[:=]\s*(["'])([^"'\r\n\\{},]+)\1/gi;
 const ESCAPED_MODEL_RE = /\\"model\\"\s*:\s*\\"([^"\\\r\n{},]+)\\"/gi;
 const MODELS_LIST_RE = /\bmodels?(?:_to_try)?\s*=\s*\[([^\]]{1,512})\]/gi;
@@ -66,21 +68,39 @@ function extractCreateConvModels(text) {
   return models;
 }
 
+function hasCreateConversationEndpoint(text) {
+  return CREATE_CONV_ENDPOINT_RE.test(text) || (CONV_SERVICE_RE.test(text) && CREATE_CONV_METHOD_RE.test(text));
+}
+
+const NON_EXEC_CMD_RE = /^(?:git|rg|grep|egrep|fgrep|ls|dir|cat|type|head|tail|wc|stat|echo|printf|Write-Output|Write-Host|Get-Content|Get-Item|Select-String|Test-Path|Resolve-Path|Copy-Item|Move-Item|Remove-Item|cp|mv|rm|touch|mkdir|cd|Set-Location)\b/i;
+
+function splitCommandSegments(cmdLine) {
+  return String(cmdLine || '').split(/(?:\r?\n|&&|\|\||[;|])/);
+}
+
+function stripLeadingEnvAndQuotes(seg) {
+  return seg.trim().replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S+)\s+)+/, '');
+}
+
 function collectCandidateScriptTexts(cmdLine, cwd = '') {
   const texts = [];
   const seen = new Set();
-  for (const m of cmdLine.matchAll(SCRIPT_PATH_RE)) {
-    const rawPath = String(m[1] || m[2] || m[3] || '').trim();
-    if (!rawPath || seen.has(rawPath)) continue;
-    seen.add(rawPath);
-    const resolved = path.isAbsolute(rawPath) ? rawPath : (cwd ? path.resolve(cwd, rawPath) : path.resolve(rawPath));
-    let st = null;
-    try { st = fs.statSync(resolved); } catch { continue; }
-    if (!st.isFile() || st.size <= 0 || st.size > SCRIPT_MAX_BYTES) continue;
-    let body = '';
-    try { body = fs.readFileSync(resolved, 'utf8'); } catch { continue; }
-    if (CREATE_CONV_ENDPOINT_RE.test(body)) texts.push(body);
-    if (texts.length >= 4) break;
+  for (const rawSeg of splitCommandSegments(cmdLine)) {
+    const seg = stripLeadingEnvAndQuotes(rawSeg);
+    if (!seg || NON_EXEC_CMD_RE.test(seg)) continue;
+    for (const m of seg.matchAll(SCRIPT_PATH_RE)) {
+      const rawPath = String(m[1] || m[2] || m[3] || '').trim();
+      if (!rawPath || seen.has(rawPath)) continue;
+      seen.add(rawPath);
+      const resolved = path.isAbsolute(rawPath) ? rawPath : (cwd ? path.resolve(cwd, rawPath) : path.resolve(rawPath));
+      let st = null;
+      try { st = fs.statSync(resolved); } catch { continue; }
+      if (!st.isFile() || st.size <= 0 || st.size > SCRIPT_MAX_BYTES) continue;
+      let body = '';
+      try { body = fs.readFileSync(resolved, 'utf8'); } catch { continue; }
+      if (hasCreateConversationEndpoint(body)) texts.push(body);
+      if (texts.length >= 4) return texts;
+    }
   }
   return texts;
 }
@@ -182,7 +202,7 @@ function evaluateCreateConvPayload(text, expectedExecutor, { allowHandoffExempti
 export function checkCreateConversationGuard(cmdLine, opts = {}) {
   if (!cmdLine) return null;
   const expectedExecutor = readSyncedExecutorModel(opts);
-  const inlineHit = HTTP_INVOKE_RE.test(cmdLine) && CREATE_CONV_ENDPOINT_RE.test(cmdLine);
+  const inlineHit = HTTP_INVOKE_RE.test(cmdLine) && hasCreateConversationEndpoint(cmdLine);
   if (inlineHit) {
     return evaluateCreateConvPayload(cmdLine, expectedExecutor, { allowHandoffExemption: true });
   }

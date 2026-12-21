@@ -22,11 +22,11 @@ export const KPI_TO_PERIOD = Object.freeze({ today: 'day', week: 'week', month: 
 export const FALLBACK_PALETTE = ['#388bfd', '#e07b53', '#16a34a', '#d97706', '#8b5cf6', '#e14d67'];
 
 const TIER_LABEL = {
-  off: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', extra: 'Extra', max: 'Max', thinking: 'Thinking',
+  off: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', extra: 'Extra', max: 'Max', persistent: 'Persistent', thinking: 'Thinking',
 };
-const PAREN_TIER_RE = /^(.*?)\s*\((?:thinking[\s,/-]+)?(off|minimal|low|medium|high|xhigh|extra|max)(?:\s+thinking)?\)$/i;
+const PAREN_TIER_RE = /^(.*?)\s*\((?:thinking[\s,/-]+)?(off|minimal|low|medium|high|xhigh|extra|max|persistent)(?:\s+thinking)?\)$/i;
 const PAREN_THINK_RE = /^(.*?)\s*\((thinking)\)$/i;
-const SLUG_TIER_RE = /^([^\s()]+?)(?:-thinking)?-(off|minimal|low|medium|high|xhigh|extra|max)(?:-thinking)?$/i;
+const SLUG_TIER_RE = /^([^\s()]+?)(?:-thinking)?-(off|minimal|low|medium|high|xhigh|extra|max|persistent)(?:-thinking)?$/i;
 const SLUG_THINK_RE = /^([^\s()]+)-(thinking)$/i;
 
 export { escapeHtml as esc } from '../core/dom.mjs';
@@ -126,14 +126,12 @@ export function computeModelView(data, today, period, shift, colorForModel, sele
     }
   }
   const ranked = [...allTime].sort(([a, x], [b, y]) => y - x || (a < b ? -1 : 1)).map(([k]) => k);
-  const MAX_SLOTS = 6;
-  const slotOf = new Map(ranked.map((k, idx) => [k, Math.min(idx, MAX_SLOTS)]));
-  const series = Array.from({ length: MAX_SLOTS + 1 }, (_, idx) => {
-    const key = idx < MAX_SLOTS ? ranked[idx] : null;
-    const name = key === null ? null : (key === undefined ? undefined : familyLabel.get(key)?.name ?? '');
+  const slotOf = new Map(ranked.map((k, idx) => [k, idx]));
+  const series = ranked.map((key, idx) => {
+    const name = familyLabel.get(key)?.name ?? '';
     return {
       key, name,
-      color: key === null ? 'rgba(142, 142, 147, 0.65)' : colorForModel(name, idx),
+      color: colorForModel(name, idx),
       ...emptyParts(),
       tiersMap: new Map(),
     };
@@ -175,11 +173,9 @@ export function computeModelView(data, today, period, shift, colorForModel, sele
         if (slot === undefined) continue;
         const entry = series[slot];
         addParts(entry, m);
-        if (slot < MAX_SLOTS) {
-          const tb = entry.tiersMap.get(parsed.tier) || emptyParts();
-          addParts(tb, m);
-          entry.tiersMap.set(parsed.tier, tb);
-        }
+        const tb = entry.tiersMap.get(parsed.tier) || emptyParts();
+        addParts(tb, m);
+        entry.tiersMap.set(parsed.tier, tb);
       }
     }
   }
@@ -192,7 +188,7 @@ export function computeModelView(data, today, period, shift, colorForModel, sele
         .sort((a, b) => b.tokens - a.tokens),
     }))
     .filter((e) => e.tokens > 0)
-    .sort((a, b) => (a.name === null) - (b.name === null) || b.tokens - a.tokens);
+    .sort((a, b) => b.tokens - a.tokens);
   const first = bars[0], last = bars[bars.length - 1];
   const activeParts = activeBar
     ? { requests: activeBar.requests, uncached: activeBar.uncached, cacheRead: activeBar.cacheRead, cacheWrite: activeBar.cacheWrite, output: activeBar.output }
@@ -315,7 +311,7 @@ export function buildUsageBody({
     };
   }
   const view = computeModelView(data, today, period, shift, colorForModel, selectedBarIdx);
-  const nameOf = (e) => (e.name === null ? L('其他模型', 'Other') : e.name || L('未知模型', 'Unknown'));
+  const nameOf = (e) => e.name || L('未知模型', 'Unknown');
   const renderCtx = { totals, view, nameOf }, zh = isZhUi(), pCopy = PERIOD_COPY[period] || PERIOD_COPY.day;
 
   const kpi = (key, label, val) =>

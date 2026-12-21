@@ -4,7 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { createCodexUsageHistory } from '../../core/daemon/services/codex-usage-reader.mjs';
 import { collectUsageStatsAsync } from '../../core/daemon/services/usage-service.mjs';
-import { splitModelName } from '../../desktop/modules/usage-card-core.mjs';
+import { computeModelView, splitModelName } from '../../desktop/modules/usage-card-core.mjs';
 import { motionThemes } from '../../vendor/agy-capsule/motion_themes.mjs';
 import { createTrajectoryDb, encodeField, encodeLenField as bytes } from '../helpers/sqlite-proto.mjs';
 import { makeTempDir } from '../helpers/tmp.mjs';
@@ -114,6 +114,23 @@ test('local midnight, duplicate totals, cache splits and inclusive reasoning mat
   assert.equal(parsed.family, 'GPT-6.3-Astra');
   assert.equal(parsed.tier, 'High');
   assert.equal(motionThemes().dotColorFor(parsed.family), motionThemes().CODEX_PALETTE.accent);
+  assert.deepEqual(splitModelName('GPT-6.3-Astra (Persistent)'), {
+    key: 'gpt-6-3-astra', family: 'GPT-6.3-Astra', tier: 'Persistent', isDisplay: true,
+  });
+});
+
+test('computeModelView preserves every model family without collapsing into Other bucket', () => {
+  const models = Array.from({ length: 9 }, (_, i) => ({
+    name: i === 1 ? 'GPT-6.3-Astra (Persistent)' : i === 2 ? 'GPT-6.3-Astra (High)' : `Model ${i + 1} (High)`,
+    requests: 1, uncached: (9 - i) * 100, cacheRead: 0, cacheWrite: 0, output: 0,
+  }));
+  const view = computeModelView({ days: [{ date: '2026-12-21', models }] }, '2026-12-21', 'day', 0, (_name, idx) => `#c${idx}`);
+  assert.equal(view.models.length, 8);
+  assert.equal(view.models.some(m => m.name === null), false);
+  const astra = view.models.find(m => m.name === 'GPT-6.3-Astra');
+  assert.ok(astra);
+  assert.equal(astra.tokens, 1500);
+  assert.deepEqual(astra.tiers.map(t => [t.tier, t.tokens]), [['Persistent', 800], ['High', 700]]);
 });
 
 test('missing and reset totals fall back to last usage once and resume from the right baseline', async t => {

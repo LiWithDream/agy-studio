@@ -58,6 +58,36 @@ function pickExactReleaseTag(repoRoot) {
   return tags[0];
 }
 
+const DOCS_ONLY_PREFIXES = ['docs/', 'docs-site/'];
+const DOCS_ONLY_FILES = new Set([
+  'README.md', 'README.zh-CN.md', 'INSTALL.md', 'CHANGELOG.md',
+  'CONTRIBUTING.md', 'SECURITY.md', 'CODE_OF_CONDUCT.md', 'LICENSE', 'LICENSE.md',
+]);
+
+export function isDocsOnlyPath(rawPath) {
+  const norm = String(rawPath || '').trim().replace(/^"(.*)"$/, '$1').replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!norm) return false;
+  if (DOCS_ONLY_FILES.has(norm)) return true;
+  return DOCS_ONLY_PREFIXES.some((prefix) => norm.startsWith(prefix));
+}
+
+export function classifyPorcelainStatus(statusOut) {
+  const paths = [];
+  for (const rawLine of String(statusOut || '').split(/\r?\n/)) {
+    const line = rawLine.trimEnd();
+    if (!line.trim()) continue;
+    const body = line.replace(/^[ A-Z?!]{1,2}\s+/, '');
+    if (!body) continue;
+    for (const part of body.split(' -> ')) {
+      const cleaned = part.trim().replace(/^"(.*)"$/, '$1');
+      if (cleaned) paths.push(cleaned);
+    }
+  }
+  const dirty = paths.length > 0;
+  const runtimeDirty = paths.some((p) => !isDocsOnlyPath(p));
+  return { dirty, runtimeDirty, docsOnlyDirty: dirty && !runtimeDirty, dirtyCount: paths.length };
+}
+
 export function collectGitDeployProvenance(repoRoot) {
   const absRoot = path.resolve(String(repoRoot || process.cwd()));
   let branch = runGitRead(absRoot, ['symbolic-ref', '--short', 'HEAD']);
@@ -66,12 +96,14 @@ export function collectGitDeployProvenance(repoRoot) {
   const topLevel = runGitRead(absRoot, ['rev-parse', '--show-toplevel']) || absRoot;
   const releaseTag = sha ? pickExactReleaseTag(absRoot) : '';
   if (!branch && sha) branch = releaseTag || 'HEAD';
-  const statusOut = runGitRead(absRoot, ['status', '--porcelain']);
+  const statusOut = runGitRead(absRoot, ['status', '--porcelain', '-uall']);
+  const classified = classifyPorcelainStatus(statusOut);
   let isLinkedWorktree = false;
   try { isLinkedWorktree = fs.lstatSync(path.join(topLevel, '.git')).isFile(); } catch {}
   return {
     schema: 1, branch, releaseTag, sha, shortSha, worktreePath: topLevel, isLinkedWorktree,
-    dirty: Boolean(statusOut), deployedAt: Date.now(),
+    dirty: classified.dirty, runtimeDirty: classified.runtimeDirty, docsOnlyDirty: classified.docsOnlyDirty,
+    dirtyCount: classified.dirtyCount, deployedAt: Date.now(),
   };
 }
 
@@ -113,7 +145,7 @@ export function readDeployMeta(metaPath = DEPLOY_META_PATH) {
 
 export function evaluateDeployGuard(
   repoRoot,
-  { allowNonMain = false, mode = 'deploy', metaPath = DEPLOY_META_PATH, platform = process.platform } = {}
+  { allowNonMain = false, force = false, mode = 'deploy', metaPath = DEPLOY_META_PATH, platform = process.platform } = {}
 ) {
   const daemonLabel =
     platform === 'darwin' ? 'LaunchAgent daemon' : platform === 'win32' ? 'Windows daemon' : 'systemd daemon';
@@ -127,7 +159,8 @@ export function evaluateDeployGuard(
       !isExactReleaseTag
   );
   const needsBranchOrWtGuard = provenance.isLinkedWorktree || isNonMainBranch;
-  const needsGuard = needsBranchOrWtGuard || provenance.dirty;
+  const needsDirtyGuard = provenance.runtimeDirty;
+  const needsGuard = needsBranchOrWtGuard || needsDirtyGuard;
 
   const liveBranch = live.present && live.meta?.branch ? live.meta.branch : '';
   const liveWorktree = live.present && live.meta?.worktreePath ? live.meta.worktreePath : '';
@@ -151,7 +184,8 @@ export function evaluateDeployGuard(
     return { allowed: true, preview: false, warnings, provenance, live: live.meta, reason: null };
   }
 
-  if (needsGuard && !allowNonMain) {
+  const forceAllowedPrimary = Boolean(force && !needsBranchOrWtGuard);
+  if (needsGuard && !allowNonMain && !forceAllowedPrimary) {
     const parts = [];
     if (needsBranchOrWtGuard) {
       const srcDesc = provenance.isLinkedWorktree
@@ -166,7 +200,7 @@ export function evaluateDeployGuard(
       );
     } else {
       parts.push(
-        `Blocked deploy from dirty primary '${provenance.branch || 'main'}' (${provenance.worktreePath}): commit or isolate uncommitted changes into a worktree before deploying so temporary edits do not leak to desktop runtime (or pass '--force' / '--preview' explicitly).`
+        `Blocked deploy from dirty primary '${provenance.branch || 'main'}' (${provenance.worktreePath}): commit or isolate uncommitted runtime changes into a worktree before deploying so temporary edits do not leak to desktop runtime (pass '--force' to deploy & sync plugins anyway, or '--preview' for preview-only).`
       );
       if (liveSummary) parts.push(liveSummary);
     }
@@ -182,7 +216,12 @@ export function evaluateDeployGuard(
       warnings.push(`Replacing previous live bundle deployed from '${liveBranch || 'unknown'}' (${liveWorktree}).`);
     }
   }
-  if (provenance.dirty) warnings.push(`Deploying from dirty working tree at '${provenance.worktreePath}'.`);
+  if (provenance.runtimeDirty) {
+    warnings.push(`Deploying from dirty working tree at '${provenance.worktreePath}'.`);
+  } else if (provenance.docsOnlyDirty) {
+    warnings.push(`Ignoring docs-only uncommitted changes at '${provenance.worktreePath}'.`);
+  }
 
-  return { allowed: true, preview: Boolean(needsGuard), warnings, provenance, live: live.meta, reason: null };
+  const isPreview = Boolean(needsBranchOrWtGuard || (allowNonMain && provenance.dirty));
+  return { allowed: true, preview: isPreview, warnings, provenance, live: live.meta, reason: null };
 }

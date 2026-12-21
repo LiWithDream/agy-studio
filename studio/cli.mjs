@@ -579,8 +579,9 @@ const isMainModule = isDirectEntryExecution(import.meta.url);
 
 if (isMainModule) {
   const [cmd = 'deploy', ...cliArgs] = process.argv.slice(2);
-  const allowNonMainDeploy =
-    cliArgs.includes('--preview') || cliArgs.includes('--force') || process.env.MAGA_DEPLOY_ALLOW_NON_MAIN === '1';
+  const isPreviewDeploy = cliArgs.includes('--preview') || process.env.MAGA_DEPLOY_ALLOW_NON_MAIN === '1';
+  const isForceDeploy = cliArgs.includes('--force');
+  const allowNonMainDeploy = isPreviewDeploy || isForceDeploy;
   const skipRulesSync = cliArgs.includes('--no-rules');
   const enableRulesSync = cliArgs.includes('--with-rules');
   const skipShortcut = cliArgs.includes('--no-shortcut');
@@ -632,8 +633,8 @@ if (isMainModule) {
       });
     } else if (cmd === 'deploy') {
       await prepareHookBundles();
-      const res = await deployStudio({ allowNonMain: allowNonMainDeploy });
-      const shouldSyncPlugins = Boolean(res?.ok && !allowNonMainDeploy && !res?.deployedFrom?.preview);
+      const res = await deployStudio({ allowNonMain: isPreviewDeploy, force: isForceDeploy });
+      const shouldSyncPlugins = Boolean(res?.ok && !isPreviewDeploy && !res?.deployedFrom?.preview);
       const studioPrefsPath = path.join(STATE_DIR, 'studio-prefs.json');
       const studioPrefs = loadStudioPrefs();
       const fastIoPluginRes = shouldSyncPlugins

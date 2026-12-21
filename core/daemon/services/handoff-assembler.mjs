@@ -2,13 +2,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { isCompletedCheckpointStep, selectPrioritizedAnchors } from '../../shared/anchor-paths.mjs';
-import { redactSensitiveText } from '../../shared/redact.mjs';
+import { createCommandReceipts, genericResult, parseSystemTaskCompletion, redactCommand } from '../../shared/command-receipts.mjs';
 import { splitShellSegments, stripUnquotedGroupDelimiters } from '../../shared/shell-parser.mjs';
 import { execGitStrict } from '../stores/git-service.mjs';
 
 import {
   cleanCheckpointForHandoff, extractTurnMilestoneEntries, formatMilestoneLedger,
-  parseAsyncLaunchTaskId, parseSystemTaskCompletion, sanitizeClean, sanitizeTailPreserving,
+  sanitizeClean, sanitizeTailPreserving,
   trimCleanedCheckpointSectionAware, trimPostCpReply,
 } from './handoff-checkpoint.mjs';
 
@@ -73,10 +73,6 @@ function readTranscriptTailForScan(txFile) {
   }
 }
 
-const CMD_SECRET_FLAG_RE = /(--?(?:password|passwd|pwd|pass|token|api[-_]?key|auth[-_]?token|access[-_]?token|secret(?:[-_]?key)?|client[-_]?secret|bearer|cookie|session(?:[-_]?id)?|private[-_]?key|user|proxy[-_]?user|header|auth|credentials?)(?:=|\s+))(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s;&|]+)/gi;
-const CMD_SHORT_SECRET_FLAG_RE = /(^|[\s;&|])(-[puHb](?:=|\s+))(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s;&|]+)/g;
-const CMD_URL_CRED_RE = /(https?:\/\/[^/\s:@]+:)([^/\s@]+)(@)/gi;
-
 function stripLeadingEnvPrefix(seg) {
   let s = stripUnquotedGroupDelimiters(seg).trim();
   while (s) {
@@ -92,10 +88,7 @@ function stripLeadingEnvPrefix(seg) {
 function redactVerifyCommand(raw, maxLen = 120) {
   const firstLine = String(raw || '').split(/\r?\n/, 1)[0].trim();
   if (!firstLine) return '';
-  const scrubbed = redactSensitiveText(firstLine)
-    .replace(CMD_SECRET_FLAG_RE, '$1[REDACTED]')
-    .replace(CMD_SHORT_SECRET_FLAG_RE, '$1$2[REDACTED]')
-    .replace(CMD_URL_CRED_RE, '$1[REDACTED]$3');
+  const scrubbed = redactCommand(firstLine);
   return sanitizeText(scrubbed, maxLen);
 }
 
@@ -112,60 +105,6 @@ function extractVerifyCommand(tc) {
   }
   if (!kept.length) return '';
   return sanitizeText(kept.join(' && '), 120);
-}
-
-function genericResult(step, stepIdx) {
-  const raw = typeof step.content === 'string' ? step.content : '';
-  const head = raw.slice(0, 1024).split('Command output:', 1)[0];
-  const exit = head.match(/^(?:Command exited with code |Exit code:\s*)(-?\d+)\.?[ \t]*$/mi);
-  const taskId = parseAsyncLaunchTaskId(raw);
-  return {
-    stepIdx, taskId, status: step.status,
-    callId: step.tool_call_id || step.call_id || '',
-    exitCode: Number.isInteger(step.exit_code) ? step.exit_code : exit ? Number(exit[1]) : null,
-    isRunning: !!taskId || step.status === 'RUNNING' || /^Command is still running\b/m.test(head),
-  };
-}
-
-function uniqueById(rows, key) {
-  const index = new Map();
-  for (const row of rows) {
-    const id = row[key];
-    if (id) index.set(id, index.has(id) ? null : row);
-  }
-  return index;
-}
-
-function matchResults(calls, generics) {
-  const byCall = uniqueById(calls, 'id');
-  const byResult = uniqueById(generics, 'callId');
-  const compatible = (call, result) => {
-    if (call.id && byCall.get(call.id) !== call) return false;
-    if (result.callId && byResult.get(result.callId) !== result) return false;
-    if (result.callId && call.id) return call.id === result.callId;
-    return !byCall.has(result.callId) && !byResult.has(call.id);
-  };
-  const positional = calls.length === generics.length && calls.every((c, i) => compatible(c, generics[i]));
-  const commands = calls.filter(c => c.name === 'run_command');
-  const exits = generics.filter(g => g.exitCode !== null || g.isRunning);
-  return calls.map((call, i) => {
-    if (call.id && byCall.get(call.id) === call && byResult.has(call.id)) return byResult.get(call.id);
-    if (positional) return generics[i];
-    if (commands.length === 1 && call === commands[0] && exits.length === 1 && compatible(call, exits[0])) {
-      return exits[0];
-    }
-    return null;
-  });
-}
-
-function resolveVerification(record, { exitCode, resultStep }) {
-  if (record.exitCode !== null) {
-    if (record.exitCode !== exitCode) record.outcome = 'UNKNOWN';
-    return;
-  }
-  record.exitCode = exitCode;
-  record.resultStep = resultStep;
-  record.outcome = exitCode === 0 ? 'PASS' : 'FAIL';
 }
 
 export function scanHandoffTranscript(txFile, { maxEntriesForModel = 120 } = {}) {
@@ -195,7 +134,7 @@ export function scanHandoffTranscript(txFile, { maxEntriesForModel = 120 } = {})
   let pendingTurn = null;
   let currentPair = null;
 
-  const pendingTasksById = new Map(), earlyCompletionsByTaskId = new Map();
+  const receipts = createCommandReceipts();
   const recordedReplies = new Set();
   let lastReply = null;
 
@@ -212,29 +151,11 @@ export function scanHandoffTranscript(txFile, { maxEntriesForModel = 120 } = {})
     if (!pendingTurn) return;
     const { calls, generics } = pendingTurn;
     pendingTurn = null;
-    const results = matchResults(calls, generics);
-    for (const [i, call] of calls.entries()) {
-      const result = results[i];
+    for (const { call, result, record } of receipts.matchTurn(calls, generics)) {
       if (call.isEdit && result?.status !== 'ERROR') {
         out.lastEditStep = Math.max(out.lastEditStep, result?.stepIdx ?? call.stepIdx);
       }
-      if (!call.verifyCmd) continue;
-      const record = {
-        cmd: call.verifyCmd, launchStep: call.stepIdx, resultStep: result?.stepIdx ?? call.stepIdx,
-        outcome: 'UNKNOWN', exitCode: null, taskId: result?.taskId || '',
-      };
-      if (result?.isRunning) {
-        record.outcome = 'RUNNING';
-        if (record.taskId) {
-          pendingTasksById.set(record.taskId, record);
-          for (const completion of earlyCompletionsByTaskId.get(record.taskId) || []) {
-            resolveVerification(record, completion);
-          }
-          earlyCompletionsByTaskId.delete(record.taskId);
-        }
-      } else if (Number.isInteger(result?.exitCode)) {
-        resolveVerification(record, { exitCode: result.exitCode, resultStep: result.stepIdx });
-      }
+      if (!record) continue;
       out.verifications.push(record);
       if (out.verifications.length > 12) out.verifications.shift();
     }
@@ -257,14 +178,7 @@ export function scanHandoffTranscript(txFile, { maxEntriesForModel = 120 } = {})
       if (step.source !== 'SYSTEM' || step.status !== 'DONE') continue;
       const done = parseSystemTaskCompletion(step.content);
       if (!done) continue;
-      const completion = { ...done, resultStep: stepIdx };
-      const record = pendingTasksById.get(done.taskId);
-      if (record) resolveVerification(record, completion);
-      else {
-        const early = earlyCompletionsByTaskId.get(done.taskId) || [];
-        early.push(completion);
-        earlyCompletionsByTaskId.set(done.taskId, early);
-      }
+      receipts.complete(done, stepIdx);
       continue;
     }
 
@@ -304,7 +218,7 @@ export function scanHandoffTranscript(txFile, { maxEntriesForModel = 120 } = {})
           const id = typeof tc?.id === 'string' ? tc.id : typeof tc?.call_id === 'string' ? tc.call_id : '';
           const isEdit = FILE_EDIT_TOOLS.has(name);
           const verifyCmd = name === 'run_command' ? extractVerifyCommand(tc) : '';
-          calls.push({ id, name, isEdit, verifyCmd, stepIdx });
+          calls.push({ id, name, isEdit, command: verifyCmd, stepIdx });
         }
         pendingTurn = { stepIdx, calls, generics: [] };
       }

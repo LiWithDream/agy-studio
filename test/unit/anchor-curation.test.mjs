@@ -78,11 +78,15 @@ test('AC1 canonical identity unifies symlinks and linked worktrees, parser honor
   equal(readAnchorDecisions(opts.stateDir).get(line.anchorId).decision, 'discarded');
 });
 
-test('AC2 four tool schemas and handlers enforce positive patterns, optional IDs, scope and text limits', () => {
+test('AC2 tool schemas and handlers enforce positive patterns, optional IDs, scope and text limits', () => {
   const schemas = Object.fromEntries(MCP_TOOLS.map(tool => [tool.name, tool.inputSchema]));
   deepEqual(schemas.anchor.required, ['kind', 'text']);
   deepEqual(schemas.memory_note.required, ['topic', 'text']);
   deepEqual(schemas.anchor_dismiss.required, ['anchorId']);
+  deepEqual(schemas.history_list.required, []);
+  deepEqual(schemas.history_search.required, ['query']);
+  deepEqual(schemas.history_read.required, ['conversationId']);
+  deepEqual(schemas.history_brief.required, ['conversationId']);
   deepEqual(schemas.anchor.properties.scope.enum, ['session', 'project']);
   for (const { properties } of Object.values(schemas)) {
     for (const field of Object.values(properties)) if (field.pattern) doesNotMatch(field.pattern, /\(\?<?[!=]|\\[1-9]/);
@@ -101,8 +105,8 @@ test('AC2 four tool schemas and handlers enforce positive patterns, optional IDs
   for (const reason of [' ', 'x'.repeat(161)]) throws(() => validateCall('anchor_dismiss', { anchorId: source, reason }));
 });
 
-test('AC3 project metadata survives compaction, subagents stay local and notices drain once alongside re-anchor', t => {
-  const { root, repoRoot, opts, anchor, pre, note } = fixture(t);
+test('AC3 project metadata survives compaction, subagents stay local and notices drain once alongside re-anchor', async t => {
+  const { root, repoRoot, opts, anchor, note } = fixture(t);
   const cwd = join(repoRoot, 'src', 'lib');
   mkdir(cwd);
   anchor('Keep\nbackups', { when: 'before\nupgrade' }, { cwd, parentConversationId: cid });
@@ -124,12 +128,15 @@ test('AC3 project metadata survives compaction, subagents stay local and notices
   const transcriptPath = join(root, 'transcript.jsonl');
   write(transcriptPath, '{"type":"CHECKPOINT","status":"DONE","step_index":9}\n');
   note('No target', { replaces: oldId });
-  const steps = pre(cid, { transcriptPath });
+  const invoke = () => evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, cwd: repoRoot, transcriptPath }, opts);
+  const result = await invoke();
+  const steps = result.injectSteps.map(step => step.systemMessage.systemMessage);
   equal(steps.length, 2);
   match(steps[0], /\[when: before upgrade\] Keep backups/);
+  match(steps[0], /history_search/);
   doesNotMatch(steps[0], /<!--/);
   match(steps[1], /Memory Notice[\s\S]*replace_target_missing/);
-  deepEqual(pre(cid, { transcriptPath }), []);
+  deepEqual(await invoke(), {});
 });
 
 test('AC4 feedback persists disabled, session cap, duplicate and fuse rejections with bounded queue', t => {

@@ -46,6 +46,10 @@ export const STATE_REGISTRY = Object.freeze([
   def('codex-review-receipts.jsonl', 'file', 'core/shared/codex-core.mjs', 'codex-review-receipts@1'),
   def('codex-tool-claims', 'dir', 'core/shared/codex-ipc.mjs', 'codex-tool-claims@1'),
   def('memory-journal.jsonl', 'file', 'core/daemon/services/memory-rules-service.mjs', 'memory-journal@1'),
+  ...['sqlite', 'sqlite-wal', 'sqlite-shm', 'lock'].map(suffix =>
+    def('history-index.' + suffix, 'file', 'core/daemon/services/history-index-store.mjs', 'history-index@1')),
+  ...['token', 'sock'].map(suffix =>
+    def('history-index.' + suffix, 'file', 'core/daemon/services/history-ipc.mjs', 'history-ipc@1')),
   def('rule-snapshots', 'dir', 'core/daemon/services/project-doc-service.mjs', 'rule-snapshots@1'),
 
   // Retired entries (reversibly archived into .archive/<YYYY-MM-DD>/ on daemon boot)

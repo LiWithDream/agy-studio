@@ -11,6 +11,13 @@
  * IMPORTANT: Keep this module out of `desktop/` so it never bloats the live `user/custom.js` bundle.
  */
 
+// Optional local index input. Not part of the live per-conversation steps probe.
+export const HISTORY_SUMMARIES = Object.freeze({
+  sqlTable: 'conversation_summaries',
+  requiredColumns: ['conversation_id', 'workspace_uris'],
+  optionalColumns: ['title', 'parent_conversation_id', 'last_modified_time'],
+});
+
 export const HOST_CONTRACT_TIERS = Object.freeze([
   'read_dom_testid',
   'read_fiber_store',

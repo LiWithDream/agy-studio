@@ -23,7 +23,9 @@ import {
   runtimeState,
   skippedNonHostTargets
 } from './daemon/env.mjs';
-import { checkPidOwnership, claimPidFile, isOwnDaemonProcess } from './daemon/pid.mjs';
+import { checkPidOwnership, claimPidFile, isOwnDaemonProcess, registerShutdownHook } from './daemon/pid.mjs';
+import { startDefaultHistoryService } from './daemon/services/history-index-service.mjs';
+import { startHistoryIpcServer } from './daemon/services/history-ipc.mjs';
 import { startCdpBootstrap, startMacCdpBootstrap, waitForMacRelaunchReady } from './daemon/cdp-bootstrap.mjs';
 import {
   DEFAULT_STUDIO_PREFS,
@@ -144,6 +146,18 @@ if (isMainModule) {
     rebuildBundleIfNeeded();
     if (!RUN_ONCE && !VERIFY_ONCE) {
       const autoCompactRunner = createAutoCompactRunner();
+      let historyServer;
+      const history = startDefaultHistoryService(() => {
+        historyServer ??= startHistoryIpcServer({ stateDir: STATE_DIR, service: history }).catch(err => {
+          historyServer = undefined;
+          console.warn('[Anti-Claude Daemon] History IPC unavailable', err.message);
+        });
+      });
+      registerShutdownHook(async () => {
+        const stopping = history.close();
+        await (await historyServer)?.close();
+        await stopping;
+      });
       process.on('exit', () => {
         try {
           autoCompactRunner.stop();

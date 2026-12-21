@@ -18,6 +18,22 @@
         "anchor_dismiss": {
           "eager": true,
           "background": "off"
+        },
+        "history_list": {
+          "eager": true,
+          "background": "off"
+        },
+        "history_search": {
+          "eager": true,
+          "background": "off"
+        },
+        "history_read": {
+          "eager": true,
+          "background": "off"
+        },
+        "history_brief": {
+          "eager": true,
+          "background": "off"
         }
       }
     }

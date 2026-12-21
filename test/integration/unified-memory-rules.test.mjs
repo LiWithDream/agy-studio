@@ -68,9 +68,10 @@ function policyRepo(t) {
   return { dir, git: (...args) => fixtureGit(dir, args) };
 }
 
-test('MCP tools/list and configuration expose exactly the three active anchor and memory tools', () => {
-  const names = ['anchor', 'memory_note', 'anchor_dismiss'];
+test('MCP tools/list and configuration expose three anchor and memory tools plus four read-only history tools', () => {
+  const names = ['anchor', 'memory_note', 'anchor_dismiss', 'history_list', 'history_search', 'history_read', 'history_brief'];
   deepEqual(MCP_TOOLS.map(tool => tool.name), names);
+  for (const spec of MCP_TOOLS.slice(3)) equal(spec.annotations.readOnlyHint, true);
   const listRes = dispatchJsonRpcMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
   deepEqual(listRes.result.tools.map(tool => tool.name), names);
   const config = readJson(join(REPO, 'studio', 'plugin', 'maga-anchors', 'mcp_config.json'));
@@ -93,10 +94,10 @@ test('AC1: cid-keyed session anchors survive compaction across nested sub-repos 
       output: mcpOut.content[0].text } }, hookOpts);
     const sessionMd = join(env.pluginDataDir, 'sessions', `${cid}.md`); equal(fs.existsSync(sessionMd), true);
     match(fs.readFileSync(sessionMd, 'utf8'), /32-card ablation/); writeCheckpointTranscript(env.brainDir, cid, 1);
-    const preRes = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, cwd: env.repoRoot }, hookOpts);
+    const preRes = await evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, cwd: env.repoRoot }, hookOpts);
     ok(Array.isArray(preRes.injectSteps) && preRes.injectSteps.length >= 1);
     const injectedText = preRes.injectSteps.map((s) => s?.systemMessage?.systemMessage || '').join('\n'); match(injectedText, /32-card ablation/);
-    const secondRes = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, cwd: env.repoRoot }, hookOpts);
+    const secondRes = await evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, cwd: env.repoRoot }, hookOpts);
     equal(Boolean(secondRes.injectSteps?.length), false);
   } finally { env.cleanup(); }
 });
@@ -395,7 +396,7 @@ test('maga-anchors 3-tool matching handles prefixed MCP tool names, hooks.json m
   }
   const pluginJson = readJson(join(REPO, 'studio', 'plugin', 'maga-anchors', 'plugin.json'));
   doesNotMatch(pluginJson.description, /verbatim user-correction|CoT comprehension/i);
-  for (const pattern of [/Three-tool unified session anchors/i, /\.agents\/locks\.json/]) match(pluginJson.description, pattern);
+  for (const pattern of [/Three-tool unified session anchors/i, /four read-only workspace history/i, /\.agents\/locks\.json/]) match(pluginJson.description, pattern);
   equal(pluginJson.extensions?.['dev.agy-studio']?.pulse?.adoptionMetric?.toolName, 'anchor');
   const tmp = makeTempDir(t, 'agy-anchor-adopt-');
   const opts = { antigravityDir: tmp, stateDir: join(tmp, 'state'), pluginDataDir: join(tmp, 'plugin-data'), conversationsDir: join(tmp, 'conversations'),
@@ -677,7 +678,7 @@ test('Project docs RPC: read/save allowlists .agents/{rules,memory}, enforces ba
   expectFields(await handleProjectDocRpc('project.doc.mountMemoryIndex', { repoRoot }, env), { ok: true, alreadyMounted: true, memoryIndexMounted: true });
 });
 
-test('quiet PreInvocation neither creates nor rewrites state between checkpoint advances', t => {
+test('quiet PreInvocation neither creates nor rewrites state between checkpoint advances', async t => {
   const env = makeTempEnv();
   t.after(env.cleanup);
   const cid = 'quiet_anchor', stateFile = join(env.pluginDataDir, cid + '.json');
@@ -688,7 +689,9 @@ test('quiet PreInvocation neither creates nor rewrites state between checkpoint 
   writeCheckpointTranscript(env.brainDir, cid);
   invoke('Stop');
   expectFields(readJson(stateFile), { inheritanceChecked: true, transcriptCheckpoints: 1 });
-  deepEqual(invoke('PreInvocation'), {});
+  const compacted = await invoke('PreInvocation');
+  equal(compacted.injectSteps.length, 1);
+  match(compacted.injectSteps[0].systemMessage.systemMessage, /\[prompt\].*hi/);
   equal(readJson(stateFile).lastReanchoredCheckpointStep, 1);
   fs.utimesSync(stateFile, 100, 100);
   const before = fs.statSync(stateFile).mtimeMs;
@@ -751,7 +754,7 @@ test('Reanchor and handoff prioritize veto>quant>dead_end, pack shorter anchors 
     );
     writeCheckpointTranscript(env.brainDir, cid, 1);
 
-    const pre = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, cwd: env.repoRoot }, hookOpts);
+    const pre = await evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, cwd: env.repoRoot }, hookOpts);
     equal(pre.injectSteps?.length, 1);
     const reanchorText = pre.injectSteps[0].systemMessage.systemMessage;
     match(reanchorText, /VETO_FIT_NEVER_FORCE_PUSH/);
@@ -770,9 +773,10 @@ test('Reanchor and handoff prioritize veto>quant>dead_end, pack shorter anchors 
     const cidLone = '8e33d44e-5566-4778-99aa-bbccddeeff02';
     fs.writeFileSync(join(sessionsDir, `${cidLone}.md`), `<!-- repo: none -->\n- [veto] LONE_BIG_${'Z'.repeat(2600)} <!-- id:anc:9 ts:2000 -->\n`, 'utf8');
     writeCheckpointTranscript(env.brainDir, cidLone, 1);
-    const preLone = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidLone, cwd: env.repoRoot }, hookOpts);
+    const preLone = await evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidLone, cwd: env.repoRoot }, hookOpts);
     equal(preLone.injectSteps?.length, 1);
-    const loneMsg = preLone.injectSteps[0].systemMessage.systemMessage;
+    const [loneMsg, brief] = preLone.injectSteps[0].systemMessage.systemMessage.split('\n\n');
+    match(brief, /history_search/);
     match(loneMsg, /- \[veto\] LONE_BIG_Z+…$/);
     ok(loneMsg.length <= 2200);
   } finally { env.cleanup(); }
@@ -806,22 +810,22 @@ test('Reanchor and readCompactionCount ignore incomplete checkpoints, detect uni
     writeCheckpointTranscript(env.brainDir, cidRetry, 1);
     const dirAsFile = join(sessionsDir, `${cidRetry}.md`);
     fs.mkdirSync(dirAsFile); // reading a directory throws EISDIR
-    const failedTry = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidRetry, cwd: env.repoRoot }, hookOpts);
+    const failedTry = await evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidRetry, cwd: env.repoRoot }, hookOpts);
     equal(Boolean(failedTry.injectSteps?.length), false);
     fs.rmdirSync(dirAsFile);
     fs.writeFileSync(dirAsFile, '<!-- repo: none -->\n- [veto] Retry succeeded after transient read error. <!-- id:anc:11 ts:1000 -->\n', 'utf8');
-    const recoveredTry = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidRetry, cwd: env.repoRoot }, hookOpts);
+    const recoveredTry = await evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidRetry, cwd: env.repoRoot }, hookOpts);
     equal(recoveredTry.injectSteps?.length, 1);
     match(recoveredTry.injectSteps[0].systemMessage.systemMessage, /Retry succeeded after transient read error/);
 
     // Compaction #1 re-anchors; then >512 KiB of padding pushes cp1 out of tail before unindexed cp2 arrives.
-    const pre1 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, cwd: env.repoRoot }, hookOpts);
+    const pre1 = await evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, cwd: env.repoRoot }, hookOpts);
     equal(pre1.injectSteps?.length, 1);
     const padLine = JSON.stringify({ source: 'MODEL', type: 'GENERIC', status: 'DONE', content: 'P'.repeat(4000) });
     const padding = Array.from({ length: 150 }, () => padLine).join('\n');
     const cp2 = JSON.stringify({ source: 'SYSTEM', type: 'CHECKPOINT', step_type: 23, status: 'DONE', created_at: '2026-12-16T02:00:00Z', content: 'Compaction #1' });
     fs.appendFileSync(txPath, `${padding}\n${cp2}\n`, 'utf8');
-    const pre2 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, cwd: env.repoRoot }, hookOpts);
+    const pre2 = await evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, cwd: env.repoRoot }, hookOpts);
     equal(pre2.injectSteps?.length, 1);
     match(pre2.injectSteps[0].systemMessage.systemMessage, /Keep strict checkpoint filtering/);
 
@@ -832,10 +836,11 @@ test('Reanchor and readCompactionCount ignore incomplete checkpoints, detect uni
     fs.writeFileSync(join(sessionsDir, `${cidMixed}.md`), '<!-- repo: none -->\n- [veto] Mixed checkpoint anchor. <!-- id:anc:12 ts:1000 -->\n', 'utf8');
     const mixedTx = join(mixedLogDir, 'transcript_full.jsonl');
     fs.writeFileSync(mixedTx, `${JSON.stringify({ step_index: 42, source: 'SYSTEM', type: 'CHECKPOINT', step_type: 23, status: 'DONE', created_at: '2026-12-16T03:00:00Z', content: 'Indexed cp 42' })}\n`, 'utf8');
-    equal(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidMixed, cwd: env.repoRoot }, hookOpts).injectSteps?.length, 1);
+    const mixed = () => evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidMixed, cwd: env.repoRoot }, hookOpts);
+    equal((await mixed()).injectSteps?.length, 1);
     fs.appendFileSync(mixedTx, `${JSON.stringify({ source: 'SYSTEM', type: 'CHECKPOINT', step_type: 23, status: 'DONE', created_at: '2026-12-16T03:10:00Z', content: 'Unindexed cp after 42' })}\n`, 'utf8');
-    equal(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidMixed, cwd: env.repoRoot }, hookOpts).injectSteps?.length, 1);
-    equal(Boolean(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidMixed, cwd: env.repoRoot }, hookOpts).injectSteps?.length), false);
+    equal((await mixed()).injectSteps?.length, 1);
+    equal(Boolean((await mixed()).injectSteps?.length), false);
   } finally { env.cleanup(); }
 });
 
@@ -988,7 +993,7 @@ test('Handoff v2: full native CHECKPOINT, linked worktree vs policy root, STALE 
 
     // Now simulate child's first compaction -> inherited parent veto MUST be re-injected!
     fs.appendFileSync(childTx, `${JSON.stringify({ step_index: 12, source: 'SYSTEM', type: 'CHECKPOINT', step_type: 23, status: 'DONE', content: 'Child compaction #1' })}\n`, 'utf8');
-    const postCompactChild = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: childCid, cwd: wtDir }, hookOpts);
+    const postCompactChild = await evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: childCid, cwd: wtDir }, hookOpts);
     equal(postCompactChild.injectSteps?.length, 1);
     match(postCompactChild.injectSteps[0].systemMessage.systemMessage, /Never push directly to main without smoke:live/);
 

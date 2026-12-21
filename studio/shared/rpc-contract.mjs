@@ -2,6 +2,10 @@ const action = (timeoutMs = 5000) => Object.freeze({ timeoutMs });
 
 /** Canonical Desktop project RPC names and caller timeouts in milliseconds. */
 export const RPC_CONTRACT = Object.freeze({
+  'history.list': action(),
+  'history.search': action(),
+  'history.read': action(),
+  'history.brief': action(),
   'studio.uiPrefs.save': action(),
   'studio.hostSeed.clear': action(4000),
   'studio.prefs.get': action(4000),

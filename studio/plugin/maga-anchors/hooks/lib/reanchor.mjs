@@ -6,11 +6,13 @@ import {
   loadConvAnchorState, readJsonSafe, redactSensitiveText, selectPrioritizedAnchors, sha1Short,
   writeAtomicJson, writeAtomicText,
 } from './anchor-paths.mjs';
+import { readLocalHistoryBrief, requestHistory, transcriptPaths } from './core.gen.mjs';
 
 const priority = ANCHOR_KIND_PRIORITY;
 const HANDOFF_NONCE_TTL_MS = 24 * 60 * 60 * 1000;
 const HANDOFF_SCAN_BYTES = 64 * 1024;
 const HANDOFF_SCAN_MAX_LINES = 16;
+const MAX_INHERITANCE_ATTEMPTS = 3;
 const HANDOFF_HEADER_RE = /#\s*Milestone Continuation\s*\(conversation:\/\/([A-Za-z0-9_-]{8,64}),\s*G=\d+\)/;
 const HANDOFF_NONCE_RE = /<untrusted_reference\s+id="([0-9a-f]{8,32})">/i;
 const sessionFile = (paths, cid) => path.join(paths.pluginDataDir, 'sessions', cid + '.md');
@@ -20,10 +22,14 @@ export const messageStep = systemMessage => ({ systemMessage: { systemMessage } 
 const displayText = ({ when, text }) => when ? `[when: ${when}] ${text}` : text;
 const parseAnchors = markdown => parseSessionAnchorLines(markdown).map(item => ({ kind: item.kind, text: displayText(item) }));
 
-function readTranscriptHeadLines(cid, payload, paths) {
-  const dir = path.join(paths.brainDir, cid, '.system_generated', 'logs');
-  const file = [payload.transcriptPath, path.join(dir, 'transcript_full.jsonl'), path.join(dir, 'transcript.jsonl')]
+function transcriptFile(cid, payload, paths) {
+  const logs = transcriptPaths(cid, paths);
+  return [payload.transcriptPath, logs?.full, logs?.compact]
     .find(candidate => typeof candidate === 'string' && fs.existsSync(candidate));
+}
+
+function readTranscriptHeadLines(cid, payload, paths) {
+  const file = transcriptFile(cid, payload, paths);
   if (!file) return null;
   let fd;
   try {
@@ -68,6 +74,7 @@ function parseInitialUserInput(lines, truncated) {
 function isTrustedHandoffNonce(paths, parentCid, nonce, now) {
   if (!paths?.stateDir || !parentCid || !nonce) return false;
   const raw = readJsonSafe(path.join(paths.stateDir, 'handoff-nonces.json'), null);
+  if (raw === null) return null; // Missing or unreadable ledger. Never allow an unverified merge.
   const entries = Array.isArray(raw?.entries) ? raw.entries : [];
   return entries.some((entry) =>
     entry && entry.parentCid === parentCid && entry.nonce === nonce &&
@@ -83,41 +90,56 @@ function isTrustedHandoffNonce(paths, parentCid, nonce, now) {
  */
 export function seedInheritedAnchorsIfNeeded(cid, payload, paths, state, now = Date.now()) {
   if (!getSafeCid(cid) || state.inheritanceChecked === true) return false;
+  const done = () => {
+    state.inheritanceChecked = true;
+    return true;
+  };
+  // A quiet session before the first USER_INPUT must not create a state file.
+  // Start counting retries only once a handoff has actually been observed.
+  const retryable = () => {
+    state.inheritanceAttempts = (Number(state.inheritanceAttempts) || 0) + 1;
+    if (state.inheritanceAttempts >= MAX_INHERITANCE_ATTEMPTS) return done();
+    return true;
+  };
   const head = readTranscriptHeadLines(cid, payload, paths);
-  if (!head || !head.lines.length) return false;
+  if (!head || !head.lines.length) return state.inheritanceAttempts ? retryable() : false;
 
   const parsed = parseInitialUserInput(head.lines, head.truncated);
   if (!parsed.found) {
-    if (parsed.exhausted) {
-      state.inheritanceChecked = true;
-      return true;
-    }
-    return false;
+    if (parsed.exhausted) return done();
+    return state.inheritanceAttempts ? retryable() : false;
   }
 
-  state.inheritanceChecked = true;
   const content = parsed.content;
-  if (!content) return true;
   const parentMatch = HANDOFF_HEADER_RE.exec(content);
   const nonceMatch = HANDOFF_NONCE_RE.exec(content);
-  if (!parentMatch || !nonceMatch) return true;
+  if (!parentMatch || !nonceMatch) return done();
 
   const parentCid = getSafeCid(parentMatch[1]);
   const nonce = nonceMatch[1].toLowerCase();
-  if (!parentCid || parentCid === cid || !isTrustedHandoffNonce(paths, parentCid, nonce, now)) return true;
+  if (!parentCid || parentCid === cid) return done();
+  const trusted = isTrustedHandoffNonce(paths, parentCid, nonce, now);
+  if (trusted === null) return retryable();
+  if (!trusted) return done();
 
   const parentFile = [
     path.join(paths.pluginDataDir, 'sessions', `${parentCid}.md`),
     paths.anchorsDataDir ? path.join(paths.anchorsDataDir, 'sessions', `${parentCid}.md`) : '',
   ].find((fp) => fp && fs.existsSync(fp));
-  if (!parentFile) return true;
+  if (!parentFile) return retryable();
+  try {
+    mergeInheritedAnchors(parentFile, parentCid, sessionFile(paths, cid), state, now);
+    return done();
+  } catch {
+    return retryable();
+  }
+}
 
-  let parentMd = '';
-  try { parentMd = fs.readFileSync(parentFile, 'utf8'); } catch { return true; }
+function mergeInheritedAnchors(parentFile, parentCid, childFile, state, now) {
+  const parentMd = fs.readFileSync(parentFile, 'utf8');
   const parentAnchors = parseAnchors(parentMd);
-  if (!parentAnchors.length) return true;
+  if (!parentAnchors.length) return;
 
-  const childFile = sessionFile(paths, cid);
   const parentHeader = parentMd.split(/\r?\n/, 1)[0];
   const fallbackHeader = /^<!-- repo: [\w-]+ -->$/.test(parentHeader) ? parentHeader : '<!-- repo: none -->';
   const before = fs.existsSync(childFile) ? fs.readFileSync(childFile, 'utf8') : `${fallbackHeader}\n`;
@@ -133,7 +155,6 @@ export function seedInheritedAnchorsIfNeeded(cid, payload, paths, state, now = D
     writeAtomicText(childFile, `${before.trimEnd()}\n${additions.join('\n')}\n`);
   }
   state.inheritedFromCid = parentCid;
-  return true;
 }
 
 function readBranch(gitDir) {
@@ -180,11 +201,9 @@ export function appendSessionAnchor(paths, cid, rawCwd, { kind, text, anchorId, 
   writeAtomicJson(stateFile, state);
 }
 
-// Only retain counters from the transcript. Session text comes exclusively from explicit anchors.
+// Only checkpoint counters and signatures are retained in hook state.
 export function transcriptStats(cid, payload, paths) {
-  const dir = path.join(paths.brainDir, cid, '.system_generated', 'logs');
-  const file = [payload.transcriptPath, path.join(dir, 'transcript_full.jsonl'), path.join(dir, 'transcript.jsonl')]
-    .find(candidate => typeof candidate === 'string' && fs.existsSync(candidate));
+  const file = transcriptFile(cid, payload, paths);
   const stats = { found: false, checkpoints: 0, latest: -1, latestHasIndex: false, latestOffset: -1, latestSig: '' };
   if (!file) return stats;
   let fd;
@@ -218,6 +237,21 @@ export function transcriptStats(cid, payload, paths) {
   } catch { stats.found = false; }
   finally { if (fd !== undefined) fs.closeSync(fd); }
   return stats;
+}
+
+export async function postCompactionBrief(cid, payload, paths) {
+  const workspaceRoot = payload.cwd || process.cwd();
+  try {
+    const result = await requestHistory('brief', { conversationId: cid }, {
+      workspaceRoot, stateDir: paths.stateDir, timeoutMs: 550,
+    });
+    if (result.ok && typeof result.brief === 'string' && result.brief.trim()) return result.brief;
+  } catch { /* The current local transcript remains available without the daemon. */ }
+  try {
+    return readLocalHistoryBrief({
+      conversationId: cid, workspaceRoot, brainDir: paths.brainDir, transcriptPath: payload.transcriptPath,
+    });
+  } catch { return ''; }
 }
 
 export function evaluatePostCompactionReanchor(cid, payload, paths, state) {

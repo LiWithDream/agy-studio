@@ -282,27 +282,4 @@ export function formatMilestoneLedger(entries, maxChars = 2200) {
   return lines.join('\n');
 }
 
-const TASK_ID = String.raw`([A-Za-z0-9_-]{8,64}/task-\d+)`;
-const LAUNCH = new RegExp(String.raw`^Tool is running as a background task with task id:\s*${TASK_ID}(?=[\s."']|$)`, 'm');
-const SENDER = new RegExp(String.raw`\bsender=${TASK_ID}(?=\s|$)`);
-const FINISH = new RegExp(String.raw`\bTask(?: id "${TASK_ID}")? finished with result:`);
-
-export function parseAsyncLaunchTaskId(rawContent) {
-  const head = String(rawContent || '').slice(0, 512).split('Command output:', 1)[0];
-  return head.match(LAUNCH)?.[1] || '';
-}
-
-export function parseSystemTaskCompletion(rawContent) {
-  const header = String(rawContent || '').split('Command output:', 1)[0];
-  const finish = header.match(FINISH);
-  if (!finish) return null;
-  const prefix = header.slice(0, finish.index);
-  const sender = prefix.match(SENDER)?.[1];
-  if (/\bsender=/.test(prefix) && (!sender || (finish[1] && sender !== finish[1]))) return null;
-  const taskId = finish[1] || sender;
-  const offset = finish.index + finish[0].length;
-  const result = header.slice(offset, offset + 400);
-  const code = result.match(/^[ \t]*Command exited with code (-?\d+)\.?[ \t]*$/m);
-  if (!taskId || !code || !Number.isSafeInteger(Number(code[1]))) return null;
-  return { taskId, exitCode: Number(code[1]) };
-}
+export { parseAsyncLaunchTaskId, parseSystemTaskCompletion } from '../../shared/command-receipts.mjs';

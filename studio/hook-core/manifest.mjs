@@ -35,6 +35,10 @@ export {
     output: 'hooks/lib/core.gen.mjs',
     entry: `export * from './anchor-paths.mjs';
 export { findGitRootsNoSpawn } from './git-paths.mjs';
+export { transcriptPaths } from './transcript.mjs';
+export { readLocalHistoryBrief } from './history-brief.mjs';
+export { requestHistory } from './history-ipc.mjs';
+export { historyWorkspace } from './history-scope.mjs';
 export { touchPluginPulse, withFileLock } from './fs-atomic.mjs';`,
   }],
   'maga-auto-compact': [{

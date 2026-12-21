@@ -1,0 +1,84 @@
+import { randomBytes } from 'node:crypto';
+import { isMainThread, parentPort, workerData, threadId } from 'node:worker_threads';
+import { authorizeHistory } from '../../shared/history-scope.mjs';
+import { queryHistory } from '../../shared/history-query.mjs';
+import { formatHistoryBrief, readLocalHistoryBrief } from '../../shared/history-brief.mjs';
+import { HistoryIndexStore } from './history-index-store.mjs';
+
+function brief(db, conversationId, workspaceRoot) {
+  const goal = db.prepare("SELECT step,body FROM events WHERE cid=? AND kind='prompt' ORDER BY step DESC LIMIT 1")
+    .get(conversationId);
+  const files = db.prepare('SELECT file FROM file_touches WHERE cid=? GROUP BY file ORDER BY MAX(step) DESC,file LIMIT 6')
+    .all(conversationId).reverse().map(row => row.file);
+  const commands = db.prepare('SELECT step,command,status FROM commands WHERE cid=? ORDER BY step DESC,rowid DESC LIMIT 24')
+    .all(conversationId).reverse();
+  return formatHistoryBrief({ conversationId, workspaceRoot, goal, files, commands });
+}
+
+function run() {
+  const store = new HistoryIndexStore(workerData);
+  const cursorKey = randomBytes(32);
+  let synced = 0, lastCid;
+
+  function execute({ op, params, binding }) {
+    if (op === 'close') {
+      store.close();
+      parentPort.close();
+      return {};
+    }
+    if (op === 'sync') {
+      const result = store.sync({ maxSessions: 100, budgetMs: 500 });
+      synced = Date.now();
+      lastCid = undefined;
+      return result;
+    }
+    const cid = params.conversationId ?? binding.currentCid;
+    const discovery = op === 'list' || op === 'search';
+    const due = op === 'brief' || params.full || params.cursor !== undefined
+      || Date.now() - synced >= 1000 || (cid && cid !== lastCid);
+    if (due || discovery) {
+      store.ensureSessions({ conversationId: cid, forceRefresh: params.full || params.cursor !== undefined });
+    }
+    const sessions = store.db.prepare('SELECT cid, workspace_uris FROM sessions ORDER BY cid').all();
+    const scope = authorizeHistory(sessions, binding, params, op);
+    if (due || (discovery && store.pendingSessions(scope.ids))) {
+      const sync = store.syncTranscripts({
+        conversationId: discovery ? params.conversationId : cid,
+        priorityIds: discovery ? scope.ids : undefined,
+        maxSessions: op === 'brief' ? 1 : 8, budgetMs: op === 'brief' ? 350 : 120,
+      });
+      if (op === 'brief' && sync.failed) throw new Error('stale_source');
+      synced = Date.now();
+      lastCid = discovery ? undefined : cid;
+    }
+    if (op === 'brief') {
+      if (Object.keys(params).some(key => !['scope', 'workspace', 'conversationId'].includes(key))) {
+        throw new Error('invalid_request');
+      }
+      const mark = store.db.prepare('SELECT stamp, offset FROM watermarks WHERE cid=?').get(cid);
+      if (!store.fresh || !mark?.offset) throw new Error('stale_source');
+      if (!mark.stamp) {
+        // A paused prefix cannot supply the latest goal. Keep its resume point and read the bounded tail.
+        const brief = readLocalHistoryBrief({ conversationId: cid, brainDir: store.brainDir, workspaceRoot: scope.active });
+        return { brief, fresh: false, pendingSessions: 1 };
+      }
+      return { brief: brief(store.db, cid, scope.active) };
+    }
+    const result = queryHistory(store, op, params, scope, cursorKey);
+    if (discovery) result.pendingSessions = store.pendingSessions(scope.ids);
+    return result;
+  }
+
+  parentPort.on('message', message => {
+    const { id } = message;
+    try {
+      const result = execute(message);
+      parentPort.postMessage({ id, result: { ok: true, fresh: store.fresh, threadId, ...result } });
+    } catch (err) {
+      const error = ['invalid_request', 'forbidden', 'stale_source'].includes(err.message) ? err.message : 'unavailable';
+      parentPort.postMessage({ id, result: { ok: false, error } });
+    }
+  });
+}
+
+if (!isMainThread && parentPort) run();

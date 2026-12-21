@@ -10,7 +10,7 @@ import {
   resolveProjectShellLocksMode, touchPluginPulse, writeAtomicJson,
 } from './lib/anchor-paths.mjs';
 import {
-  appendSessionAnchor, evaluatePostCompactionReanchor, seedInheritedAnchorsIfNeeded, messageStep, transcriptStats,
+  appendSessionAnchor, evaluatePostCompactionReanchor, postCompactionBrief, seedInheritedAnchorsIfNeeded, messageStep, transcriptStats,
 } from './lib/reanchor.mjs';
 import { editTarget, evaluateRuleWhyPinGuard } from './lib/rule-guard.mjs';
 import { isDirectEntryExecution, validateCall } from './../mcp/anchors-mcp-server.mjs';
@@ -202,7 +202,7 @@ export function evaluateHookEvent(payload, opts = {}) {
   } else if (event === 'PreInvocation') {
     touchPluginPulse(paths.pluginDataDir, HOOKS_JSON_PATH);
     const inherited = seedInheritedAnchorsIfNeeded(cid, payload, paths, state, now);
-    const { step, dirty } = evaluatePostCompactionReanchor(cid, payload, paths, state);
+    const { step, dirty, checkpointAdvanced } = evaluatePostCompactionReanchor(cid, payload, paths, state);
     const injectSteps = step ? [step] : [];
     const notices = state.pendingMemoryFeedback;
     if (notices?.length) {
@@ -210,6 +210,15 @@ export function evaluateHookEvent(payload, opts = {}) {
       state.pendingMemoryFeedback = [];
     }
     if (inherited || dirty || notices?.length) writeAtomicJson(stateFile, state);
+    if (checkpointAdvanced) {
+      // Preserve explicit anchors at the front with their own 2,200-character budget.
+      const stateDir = opts.stateDir || (opts.antigravityDir ? paths.stateDir : process.env.AGY_STUDIO_STATE_DIR) || paths.stateDir;
+      return postCompactionBrief(cid, payload, { ...paths, stateDir }).then(brief => {
+        if (brief && step) step.systemMessage.systemMessage += '\n\n' + brief;
+        else if (brief) injectSteps.unshift(messageStep(brief));
+        return injectSteps.length ? { injectSteps } : {};
+      });
+    }
     if (injectSteps.length) return { injectSteps };
   } else if (event === 'Stop') {
     const inherited = seedInheritedAnchorsIfNeeded(cid, payload, paths, state, now);
@@ -221,11 +230,11 @@ export function evaluateHookEvent(payload, opts = {}) {
   return {};
 }
 
-export function runAnchorGuardCli(opts = {}) {
+export async function runAnchorGuardCli(opts = {}) {
   let raw = '', result;
   try {
     raw = fs.readFileSync(0, 'utf8');
-    result = evaluateHookEvent(JSON.parse(raw), opts);
+    result = await evaluateHookEvent(JSON.parse(raw), opts);
   } catch {
     result = raw.includes('PreToolUse') || raw.includes('"toolCall"') ? allow : {};
   }

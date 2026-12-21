@@ -336,3 +336,40 @@ test('initial matching lock marks conversation checked so later internal stage s
   assert.equal(calls.length, 0);
   rt.dispose();
 });
+
+test('opening an unlocked existing conversation never seeds step-0 transcript to clobber current live selection', async () => {
+  const { api, state, calls, modelApi } = makeFakeModelApi();
+  // Live UI is currently on Helium/Neon (XHigh); must stay put and be locked as init instead of seeding old step-0 Carbon.
+  state.selected = api.modelOptions[0];
+  const cid = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  const getCalls = [];
+  const savedLocks = [];
+  const store = {
+    getState: () => ({ modelSelection: { default: { model: state.selected.value }, byConversation: { [cid]: { model: state.selected.value } } } }),
+    subscribe: () => () => {},
+  };
+  const rpc = {
+    studio: {
+      modelState: {
+        get: async (p) => { getCalls.push(p); return { ok: true, lock: null }; },
+        setExecutor: async () => ({ ok: true }),
+        setLock: async (p) => { savedLocks.push(p); return { ok: true, lock: p.lock }; },
+      },
+    },
+  };
+  const rt = createSessionModelLockRuntime({
+    studioPrefs: { getHostPref: () => 12, subscribe: () => () => {} },
+    modelApi, rpc, getLocation: () => ({ pathname: `/c/${cid}`, search: '' }), getStore: () => store, now: () => 10000,
+  });
+
+  rt.sync();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(getCalls.length, 1);
+  assert.equal(getCalls[0].seedFromTranscript, false);
+  assert.equal(calls.length, 0);
+  assert.equal(savedLocks.length, 1);
+  assert.equal(savedLocks[0].overwrite, false);
+  assert.equal(savedLocks[0].lock.modelId, 'gemini-4-neon-xhigh');
+  assert.equal(savedLocks[0].lock.source, 'init');
+  rt.dispose();
+});

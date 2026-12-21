@@ -330,7 +330,7 @@ export function createSessionModelLockRuntime({
     const getFn = rpc?.studio?.modelState?.get;
     if (!isCallable(getFn)) return;
     fetchInFlight.add(cid);
-    Promise.resolve(getFn({ cascadeId: cid, seedFromTranscript: !fromHome }))
+    Promise.resolve(getFn({ cascadeId: cid, seedFromTranscript: false }))
       .then((res) => {
         if (disposed) return;
         const lock = res?.ok && isRecord(res.lock) ? res.lock : null;

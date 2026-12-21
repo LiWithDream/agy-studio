@@ -54,11 +54,14 @@ export function isReduxSummaryRunning(s) {
   return Boolean(s.notFullyIdle || st === 2 || st === 3 || st === 4 || /RUNNING|IN_PROGRESS|ACTIVE/i.test(String(st)));
 }
 
-export function collectReduxDescendantEntries(parentCid, reduxSummaries) {
-  if (!parentCid || !reduxSummaries || typeof reduxSummaries !== 'object') return [];
-  const byParent = new Map(), direct = new Set();
+const descendantIndexCache = new WeakMap();
+
+function getDescendantIndex(reduxSummaries) {
+  let idx = descendantIndexCache.get(reduxSummaries);
+  if (idx) return idx;
+  const byParent = new Map(), byRoot = new Map();
   for (const [id, s] of Object.entries(reduxSummaries)) {
-    if (!s || id === parentCid) continue;
+    if (!s) continue;
     const p = s.parentConversationId || s.trajectoryMetadata?.parentConversationId || '';
     const r = s.rootConversationId || s.trajectoryMetadata?.rootConversationId || '';
     if (p) {
@@ -66,8 +69,23 @@ export function collectReduxDescendantEntries(parentCid, reduxSummaries) {
       if (!list) { list = []; byParent.set(p, list); }
       list.push(id);
     }
-    if (p === parentCid || r === parentCid) direct.add(id);
+    if (r) {
+      let list = byRoot.get(r);
+      if (!list) { list = []; byRoot.set(r, list); }
+      list.push(id);
+    }
   }
+  idx = { byParent, byRoot };
+  descendantIndexCache.set(reduxSummaries, idx);
+  return idx;
+}
+
+export function collectReduxDescendantEntries(parentCid, reduxSummaries, byParentIndex = null) {
+  if (!parentCid || !reduxSummaries || typeof reduxSummaries !== 'object') return [];
+  const { byParent, byRoot } = getDescendantIndex(reduxSummaries);
+  const direct = new Set();
+  for (const id of byParent.get(parentCid) || []) { if (id !== parentCid) direct.add(id); }
+  for (const id of byRoot.get(parentCid) || []) { if (id !== parentCid) direct.add(id); }
   if (direct.size === 0) return [];
   const queue = Array.from(direct), seen = new Set([parentCid, ...queue]);
   for (let i = 0; i < queue.length; i += 1) {

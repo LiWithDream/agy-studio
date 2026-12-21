@@ -223,7 +223,7 @@ export function createDomFlagsFeature() {
   }
 
   return {
-    topics: ['composer', 'stream', 'sidebar', 'overview', 'subagent', 'settings', 'metrics', 'route', 'all'],
+    topics: ['composer', 'stream', 'sidebar', 'overview', 'subagent', 'settings', 'metrics', 'route'],
     read, write, sync, dispose,
   };
 }

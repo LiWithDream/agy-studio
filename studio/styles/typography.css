@@ -62,6 +62,15 @@ button[data-maga-action-card="1"],
 ) > .ag-orbit-dots {
   margin-right: 6px;
 }
+html[data-agy-motion="off"] .ag-orbit-dots {
+  animation: none; opacity: 1;
+}
+html[data-agy-window-blur="1"] .ag-orbit-dots {
+  animation-play-state: paused; opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  html .ag-orbit-dots { animation: none; opacity: 1; }
+}
 :is(
 [data-step-rows="true"] > [data-step-index] > div > div > div[role="button"][aria-expanded],
 [data-maga-step-trigger="1"]

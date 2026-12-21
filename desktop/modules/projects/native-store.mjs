@@ -1,7 +1,7 @@
 /** Native project discovery, local mutations, context updates and action menu. */
 import {
   findAncestorProvider, providerValues, decodeFileUri as decodeFileUriToPath, asList, asText, hasDocument, isArray, isCallable, isRecord,
-  isString, trimText, summaryGet,
+  isString, trimText, summaryGet, summariesOf, indexesOf,
 } from '../../core/env.mjs';
 import { buildSummariesProjectIndex, isReadOnlyProject, isRemoteProjectId, projectIdentity } from './projection.mjs';
 import { rpcReady } from '../../core/ui-helpers.mjs';
@@ -21,6 +21,8 @@ export function createProjectNativeStore(ctx) {
   const renderProjectsView = (...args) => pHooks.renderProjectsView?.(...args);
   const closeProjectsModal = (...args) => pHooks.closeProjectsModal?.(...args);
   const showProjectsFloatingNotice = (...args) => pHooks.showProjectsFloatingNotice?.(...args);
+  const bumpOptimisticEpoch = () => { pState.optimisticEpoch = (pState.optimisticEpoch || 0) + 1; };
+  const nativeProjectsMemo = { full: null, stub: null };
 
   function clearNewProjectWatcher() {
     if (isCallable(pState.newProjectWatchCleanup)) {
@@ -201,6 +203,7 @@ export function createProjectNativeStore(ctx) {
     const raw = getRawNativeProjectRecord(project.id, pm);
     if (!raw) return { ok: false, error: 'project_record_unavailable' };
     pState.optimisticProjectNames.set(project.id, trimmed);
+    bumpOptimisticEpoch();
     if (rtState.projectsViewOpen) renderProjectsView();
     try {
       await pm.updateProject(Object.assign({}, raw, { name: trimmed }));
@@ -208,6 +211,7 @@ export function createProjectNativeStore(ctx) {
       return { ok: true };
     } catch (err) {
       pState.optimisticProjectNames.delete(project.id);
+      bumpOptimisticEpoch();
       syncProjects(false);
       return { ok: false, error: String((err && err.message) || err || 'rename_failed') };
     }
@@ -220,6 +224,7 @@ export function createProjectNativeStore(ctx) {
     const raw = getRawNativeProjectRecord(project.id, pm);
     if (!raw) return false;
     pState.optimisticallyArchivedProjectIds.set(project.id, Date.now());
+    bumpOptimisticEpoch();
     if (pState.activeProjectId === project.id) { pState.activeProjectId = null; pState.projectSelectedFolderPath = ''; }
     if (rtState.projectsViewOpen) renderProjectsView();
     try {
@@ -228,6 +233,7 @@ export function createProjectNativeStore(ctx) {
       return true;
     } catch {
       pState.optimisticallyArchivedProjectIds.delete(project.id);
+      bumpOptimisticEpoch();
       syncProjects(false);
       return false;
     }
@@ -240,6 +246,7 @@ export function createProjectNativeStore(ctx) {
     const { bindings } = resolveProjectsStoreAndBindings();
     pState.optimisticallyDeletedProjectIds.add(project.id);
     pState.optimisticProjectNames.delete(project.id);
+    bumpOptimisticEpoch();
     pState.projectComposerDrafts.delete(project.id);
     if (pState.activeProjectId === project.id) {
       pState.activeProjectId = null;
@@ -268,6 +275,7 @@ export function createProjectNativeStore(ctx) {
       return true;
     } catch {
       pState.optimisticallyDeletedProjectIds.delete(project.id);
+      bumpOptimisticEpoch();
       syncProjects(false);
       return false;
     }
@@ -473,9 +481,18 @@ export function createProjectNativeStore(ctx) {
   function collectNativeProjects({ includeConversations = true } = {}) {
     const { store } = resolveProjectsStoreAndBindings();
     const state = store ? store.getState() : null;
-    const rawProjects = (state?.sidebarProjects?.projects) || [];
-    const presentRawIds = new Set(), out = [], nowArchMs = Date.now();
-    for (const p of rawProjects) {
+    const rawProjects = state?.sidebarProjects?.projects || null;
+    const summaries = includeConversations ? summariesOf(state) : null;
+    const indexes = includeConversations ? indexesOf(state) : null;
+    const optEpoch = pState.optimisticEpoch || 0, lang = FEAT?.i18n ? 'zh' : 'en', nowArchMs = Date.now();
+    const rawProjectsLen = Array.isArray(rawProjects) ? rawProjects.length : 0;
+    const slot = includeConversations ? 'full' : 'stub', cached = nativeProjectsMemo[slot];
+    if (cached && nowArchMs < cached.expiresAt && cached.rawProjects === rawProjects && cached.rawProjectsLen === rawProjectsLen &&
+      cached.summaries === summaries && cached.indexes === indexes && cached.optEpoch === optEpoch && cached.lang === lang) {
+      return cached.result;
+    }
+    const presentRawIds = new Set(), out = [];
+    for (const p of (rawProjects || [])) {
       if (!p || !p.id) continue;
       presentRawIds.add(p.id);
       if (p.archived) {
@@ -498,7 +515,7 @@ export function createProjectNativeStore(ctx) {
       if (optName && optName === rawName) pState.optimisticProjectNames.delete(p.id);
       const name = isCliProject ? L('CLI 项目', 'CLI Project') : optName || rawName;
       const base = { ...identity, name, isCliProject, isBuiltin: isCliProject };
-      if (includeConversations && !identity.isRemoteHost) {
+      if (!identity.isRemoteHost) {
         const { dirPath } = identity;
         const needsRecord = !dirPath && !asList(p.folderUris).some(u => /^https?:\/\//i.test(asText(u)));
         const rawRec = needsRecord && !isCliProject ? getRawNativeProjectRecord(p.id) : null;
@@ -513,7 +530,14 @@ export function createProjectNativeStore(ctx) {
     for (const delId of pState.optimisticallyDeletedProjectIds) {
       if (!presentRawIds.has(delId)) pState.optimisticallyDeletedProjectIds.delete(delId);
     }
-    if (!includeConversations) return out;
+    let expiresAt = Infinity;
+    for (const ts of pState.optimisticallyArchivedProjectIds.values()) {
+      if (ts + 10000 < expiresAt) expiresAt = ts + 10000;
+    }
+    if (!includeConversations) {
+      nativeProjectsMemo[slot] = { rawProjects, rawProjectsLen, summaries, indexes, optEpoch, lang, expiresAt, result: out };
+      return out;
+    }
     const sumIndex = indexConversations(state, out);
     for (const base of out) {
       const chats = collectProjectConversations(base, state, sumIndex);
@@ -542,6 +566,7 @@ export function createProjectNativeStore(ctx) {
         runningCount, runningSubkind, runningMixed, runningChats, unreadCount, statusKind,
       });
     }
+    nativeProjectsMemo[slot] = { rawProjects, rawProjectsLen, summaries, indexes, optEpoch, lang, expiresAt, result: out };
     return out;
   }
 

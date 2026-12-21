@@ -78,9 +78,12 @@ function findControlsInSubtree(root, limit = 80) {
 
 // Nje owns the sidebar filter controls and passes them to a sibling menu subtree (Rhe),
 // while the host locationsProvider lives deeper up the ancestor chain (~40 fibers, hook > 15).
-function readSidebarControls() {
+let controlsCache = null;
+function readSidebarControls(force = false) {
+  const now = Date.now();
+  if (!force && controlsCache?.anchor?.isConnected && now - controlsCache.at < 4000) return controlsCache.result;
   const result = {};
-  let sidebarHostFiber = null;
+  let sidebarHostFiber = null, hitAnchor = null;
   function inspect(value) {
     if (!value || typeof value !== 'object') return;
     for (const candidate of [value, value.controls, value.props]) {
@@ -148,9 +151,13 @@ function readSidebarControls() {
           }
         }
       }
-      if (result.controls && result.locationsProvider) break;
+      if (!hitAnchor) hitAnchor = anchor;
+      if (result.controls && result.locationsProvider) { hitAnchor = anchor; break; }
     }
   } catch { return {}; }
+  if (hitAnchor && (result.controls || result.locationsProvider || result.locations)) {
+    controlsCache = { anchor: hitAnchor, at: now, result };
+  }
   return result;
 }
 
@@ -162,7 +169,7 @@ function activeEnvironments({ filterBy }) {
 }
 
 function chooseEnvironment(target) {
-  const { controls } = readSidebarControls();
+  const { controls } = readSidebarControls(true);
   if (!controls) return;
   const active = activeEnvironments(controls);
   for (const key of active) {
@@ -232,7 +239,7 @@ export function createSidebarRecentsModule(rt) {
   const disposePinnedDrag = bindPinnedDrag(rt, {
     findSidebarBindings, attachConversationDragTransfer,
   });
-  let cache, stopWatchingSidebar, stopHeaderClickWatch, nativeSidebar, unsubscribe, sidebarSyncTimer, envSignature, dirty = false;
+  let cache, stopWatchingSidebar, stopHeaderClickWatch, nativeSidebar, unsubscribe, sidebarSyncTimer, envSignature, bgDirty = false;
   let recentExpanded = false, recentItems = new Map(), dragEnd = 0, lastActiveId = '';
   const expandedPaginationGroups = new Set(), recentlyResetPagination = new Map();
   const RESET_COOLDOWN_MS = 400;
@@ -246,7 +253,7 @@ export function createSidebarRecentsModule(rt) {
   const bgStatusClient = createBgTaskStatusClient({
     onUpdated() {
       if (rtState.disposed) return;
-      dirty = true;
+      bgDirty = true;
       scheduleSidebarSync();
     },
     callRpc: (action, payload, timeoutMs) => rpcReady() ? desktopRpc.call(action, payload, { timeoutMs }) : Promise.resolve(null),
@@ -387,6 +394,7 @@ export function createSidebarRecentsModule(rt) {
     stopHeaderClickWatch = null;
     nativeSidebar = sidebar;
     cache = null;
+    controlsCache = null;
     // Undo markers left by older injected bundles after a hot reload.
     elementById('ag-claude-sidebar-projects')?.remove();
     elementById('ag-sbp-sort-menu')?.remove();
@@ -633,8 +641,8 @@ export function createSidebarRecentsModule(rt) {
       if (prev === state) {
         indexSets.delete(indexesOf(state)?.sidebar);
         indexSets.delete(indexesOf(state)?.pinned);
+        bgDirty = true;
       }
-      dirty = true;
       scheduleSidebarSync();
     });
   }
@@ -646,31 +654,42 @@ export function createSidebarRecentsModule(rt) {
     subscribe(bindings?.store);
     const { host } = getSidebarListHost(nativeSidebar);
     const native = readSidebarControls();
-    const activity = rt.projects?.syncProjectActivity?.(state, native, dirty);
-    dirty = false;
+    const activity = rt.projects?.syncProjectActivity?.(state, native, bgDirty);
+    bgDirty = false;
     syncEnvironmentBar(host, native.controls, activity?.environments);
     const activeId = getActiveCascadeId(), statuses = new Map(), candidates = [], list = [];
     const focused = document.hasFocus?.() ?? true;
     if (FEAT.folderStatus || FEAT.recentSection || rtState.projectsViewOpen) {
-      for (const [id, sum] of summaryEntries(state)) {
-        if (!isSidebarVisibleSummary(id, sum, state)) continue;
-        const chat = activity?.byChatId.get(id);
-        if (activity && !chat) continue;
-        const status = activity ? activity.statuses.get(id) : classifySidebarConversation(id, sum, state, activeId, focused);
-        if (status) statuses.set(id, status);
-        if (!isRemoteProjectId(id) && status?.needsBgLookup) {
-          candidates.push({ id, sig: [protoSeconds(sum.lastModifiedTime), sum.stepCount, sum.backgroundTaskCount].join(':') });
+      if (activity?.statuses && !FEAT.recentSection) {
+        for (const [id, status] of activity.statuses.entries()) {
+          if (!status) continue;
+          statuses.set(id, status);
+          if (!isRemoteProjectId(id) && status.needsBgLookup) {
+            const sum = summaryGet(state, id);
+            if (sum) candidates.push({ id, sig: [protoSeconds(sum.lastModifiedTime), sum.stepCount, sum.backgroundTaskCount].join(':') });
+          }
         }
-        if (!FEAT.recentSection || isSummaryPinned(id, sum, state)) continue;
-        const title = sum.annotations?.title || sum.summary;
-        if (!title && id !== activeId && !sum.stepCount && !['pending', 'running'].includes(status?.kind)) continue;
-        const projectId = chat?.projectId || sum.trajectoryMetadata?.projectId || '';
-        list.push({
-          id, title: title || L('新对话', 'New conversation'), projectId, status,
-          project: chat?.projectName || bindings?.projectLabels?.get(projectId) || '',
-          updatedAt: Math.max(protoSeconds(sum.lastModifiedTime), protoSeconds(sum.createdTime)),
-          priority: status?.kind === 'pending' ? 3 : status?.kind === 'running' ? 2 : 1,
-        });
+      } else {
+        for (const [id, sum] of summaryEntries(state)) {
+          if (!isSidebarVisibleSummary(id, sum, state)) continue;
+          const chat = activity?.byChatId.get(id);
+          if (activity && !chat) continue;
+          const status = activity ? activity.statuses.get(id) : classifySidebarConversation(id, sum, state, activeId, focused);
+          if (status) statuses.set(id, status);
+          if (!isRemoteProjectId(id) && status?.needsBgLookup) {
+            candidates.push({ id, sig: [protoSeconds(sum.lastModifiedTime), sum.stepCount, sum.backgroundTaskCount].join(':') });
+          }
+          if (!FEAT.recentSection || isSummaryPinned(id, sum, state)) continue;
+          const title = sum.annotations?.title || sum.summary;
+          if (!title && id !== activeId && !sum.stepCount && !['pending', 'running'].includes(status?.kind)) continue;
+          const projectId = chat?.projectId || sum.trajectoryMetadata?.projectId || '';
+          list.push({
+            id, title: title || L('新对话', 'New conversation'), projectId, status,
+            project: chat?.projectName || bindings?.projectLabels?.get(projectId) || '',
+            updatedAt: Math.max(protoSeconds(sum.lastModifiedTime), protoSeconds(sum.createdTime)),
+            priority: status?.kind === 'pending' ? 3 : status?.kind === 'running' ? 2 : 1,
+          });
+        }
       }
     }
     bgStatusClient.syncCandidates(candidates);
@@ -707,6 +726,7 @@ export function createSidebarRecentsModule(rt) {
     removeRecentSection();
     menu.dispose();
     cache = null;
+    controlsCache = null;
   }
 
   return {

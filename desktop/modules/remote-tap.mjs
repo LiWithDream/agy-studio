@@ -32,8 +32,8 @@ export function createRemoteTapModule(rt, modelApi = null) {
   ]);
   let active = false, rpcToken = '', throttleMs = 150;
   let storeUnsub = null, summaryTimer = 0, lastSummaryEmitTs = 0;
-  let lastPresetSig = '', lastIndexesSig = '', lastProjectsSig = '';
-  const lastSummarySigs = new Map();
+  let lastPresetSig = '', lastIndexesSig = '', lastProjectsSig = '', lastReadCtxSig = '', lastLocalViewedRef = null;
+  const lastSummarySigs = new Map(), lastRawByCid = new Map();
 
   function readDesktopProjectOrder() {
     if (!hasWindow()) return null;
@@ -213,7 +213,7 @@ export function createRemoteTapModule(rt, modelApi = null) {
       if (runningSubagents.length || clear) item.runningSubagents = runningSubagents;
       return item;
     }
-    return { rawSummaries, globalPreset, adminControls, hasWaitingSteps, pinnedKeys, projectCtx, sbState, enrichedProjects, byParent, itemFor };
+    return { rawSummaries, globalPreset, adminControls, hasWaitingSteps, pinnedKeys, projectCtx, readCtx, sbState, enrichedProjects, byParent, itemFor };
   }
 
   function flushSummaries(forceAll = false) {
@@ -223,24 +223,32 @@ export function createRemoteTapModule(rt, modelApi = null) {
     if (!store) return;
     const st = safeCall(() => store.getState());
     if (!st) return;
-    const { rawSummaries, globalPreset, adminControls, hasWaitingSteps, pinnedKeys, projectCtx, sbState, enrichedProjects, byParent, itemFor } = summarySnapshot(st, prefStore);
+    const { rawSummaries, globalPreset, adminControls, hasWaitingSteps, pinnedKeys, projectCtx, readCtx, sbState, enrichedProjects, byParent, itemFor } = summarySnapshot(st, prefStore);
     const presetSig = `${globalPreset ?? ''}|${JSON.stringify(adminControls)}`;
     const indexesSig = `${hasWaitingSteps.join(',')}|${pinnedKeys.join(',')}|${JSON.stringify(byParent)}`;
     const projectsSig = `${projectCtx.projectSortMode || ''}|${JSON.stringify(sbState.cap)}|${enrichedProjects
       .map((p) => `${p.id}:${p.name}:${p.collapsed ? 1 : 0}:${p.expandedMore ? 1 : 0}:${p.visibleLimit || 0}`)
       .join(',')}`;
+    const readCtxSig = `${readCtx.activeDesktopCid}|${readCtx.windowFocused ? 1 : 0}`;
+    const presetChanged = presetSig !== lastPresetSig, indexesChanged = indexesSig !== lastIndexesSig;
+    const projectsChanged = projectsSig !== lastProjectsSig;
+    const readCtxChanged = readCtxSig !== lastReadCtxSig || readCtx.localLastViewedTimes !== lastLocalViewedRef;
+    if (forceAll) lastRawByCid.clear();
     const changed = [], removed = [], seen = new Set();
+    const canSkip = !forceAll && !indexesChanged && !projectsChanged && !readCtxChanged;
     for (const [cid, raw] of summaryEntries(rawSummaries)) {
       if (!raw || raw.annotations?.archived) continue;
       seen.add(cid);
+      if (canSkip && !(byParent[cid]?.length) && lastRawByCid.get(cid) === raw && lastSummarySigs.has(cid)) continue;
+      lastRawByCid.set(cid, raw);
       const norm = itemFor(cid, raw, true), sig = computeSummarySig(norm);
       if (forceAll || lastSummarySigs.get(cid) !== sig) { lastSummarySigs.set(cid, sig); changed.push(norm); }
     }
     for (const prevId of Array.from(lastSummarySigs.keys())) {
-      if (!seen.has(prevId)) { lastSummarySigs.delete(prevId); removed.push(prevId); }
+      if (!seen.has(prevId)) { lastSummarySigs.delete(prevId); lastRawByCid.delete(prevId); removed.push(prevId); }
     }
-    const presetChanged = presetSig !== lastPresetSig, indexesChanged = indexesSig !== lastIndexesSig;
-    const projectsChanged = projectsSig !== lastProjectsSig;
+    lastReadCtxSig = readCtxSig;
+    lastLocalViewedRef = readCtx.localLastViewedTimes;
     if (forceAll || changed.length > 0 || removed.length > 0 || presetChanged || indexesChanged || projectsChanged) {
       lastPresetSig = presetSig;
       lastIndexesSig = indexesSig;
@@ -351,8 +359,11 @@ export function createRemoteTapModule(rt, modelApi = null) {
     if (!active) {
       active = true;
       lastSummarySigs.clear();
+      lastRawByCid.clear();
       lastPresetSig = '';
       lastIndexesSig = '';
+      lastReadCtxSig = '';
+      lastLocalViewedRef = null;
       try { storeUnsub = store.subscribe(() => { scheduleSummaryFlush(); }); } catch (err) {
         active = false;
         rpcToken = '';
@@ -372,9 +383,12 @@ export function createRemoteTapModule(rt, modelApi = null) {
     storeUnsub = null;
     for (const cid of Array.from(streams.keys())) { disposeStreamEntry(cid); }
     lastSummarySigs.clear();
+    lastRawByCid.clear();
     lastPresetSig = '';
     lastIndexesSig = '';
     lastProjectsSig = '';
+    lastReadCtxSig = '';
+    lastLocalViewedRef = null;
     return { ok: true, active: false };
   }
 

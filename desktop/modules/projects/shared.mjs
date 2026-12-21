@@ -116,7 +116,7 @@ export function createProjectSharedContext(rt, modelApi) {
     projectFolderSearch: '', projectSelectedFolderPath: '', newProjectWatchCleanup: null, projectMgmtSvcRef: null,
     projectMenuState: null, projectMenuDocBound: false, pdModelMenuEl: null, pdModelMenuOpen: false,
     optimisticallyDeletedProjectIds: new Set(), optimisticallyArchivedProjectIds: new Map(),
-    optimisticProjectNames: new Map(), projectsContextQueueByDir: new Map(), projectsWorkspaceStatusMap: {},
+    optimisticProjectNames: new Map(), optimisticEpoch: 0, projectsContextQueueByDir: new Map(), projectsWorkspaceStatusMap: {},
     projectsWorkspaceBusyDirs: new Set(), projectChatSearchQuery: '', pdDirtyExpanded: false,
     pdExpandedCommitHash: '', pdCommitDetailMap: {}, pdCommitBusyKey: '', pdBreadcrumbMenuOpen: false,
     projectsUsageMap: {}, repoWorktreesMap: {}, repoWorktreesBusyKeys: new Set(), convWorktreeMap: {},

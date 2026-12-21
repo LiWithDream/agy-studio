@@ -11,6 +11,7 @@ import { loadJson, saveJson, asList, asText, isArray, isCallable, isFiniteNumber
 import { rpcReady } from '../core/ui-helpers.mjs';
 import { isRemoteCascadeId, toSafeTokenCount } from '../../studio/shared/context-limit.mjs';
 import { createOverviewQuickBar } from './overview-quick-bar.mjs';
+import { patchQuotaCardInPlace } from './overview-quota-patch.mjs';
 import { contextMessage, quotaLabels, sortBuckets } from './quota-popover.mjs';
 import { desktopRpc } from '../../studio/shared/rpc-client.mjs';
 import { createDomKit } from '../../studio/shared/dom-kit.mjs';
@@ -136,7 +137,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     const state = isCallable(store?.getState) ? store.getState() : null;
     const summaries = summariesOf(state), sum = summaryGet(summaries, curCid);
     if (/^rc~/i.test(curCid)) return { cid: curCid, dirPath: '', project: null, state, summaries };
-    const projects = isCallable(collectNativeProjects) ? collectNativeProjects() : [];
+    const projects = isCallable(collectNativeProjects) ? collectNativeProjects({ includeConversations: false }) : [];
     const norm = (p) => asText(p).replace(/\/+$/, '').toLowerCase();
     const pid = (sum && (sum.projectId || (sum.trajectoryMetadata && sum.trajectoryMetadata.projectId))) || urlPid || '';
     let wsDir = '';
@@ -368,9 +369,11 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     const quotaDisplayMode = isCallable(getQuotaDisplayMode) ? getQuotaDisplayMode() : 'used';
     const isRemainingMode = quotaDisplayMode === 'remaining';
     const isQuotaSpinning = Date.now() < ovRefreshSpinUntil;
-    const quotaSig = `${langKey}|${ovCollapseState.quota ? 1 : 0}|${ovCollapseState.otherPools ? 1 : 0}|${rtState.quotaFetchInFlight ? 1 : 0}|${isQuotaSpinning ? 1 : 0}|${quotaDisplayMode}|${rtState.cachedUserTierName}|${ovPrimaryIdx}|${curModelLabel}|m${minuteBucket}|${groups
+    const quotaEmptyLoading = groups.length === 0 && rtState.quotaFetchInFlight ? 1 : 0;
+    const quotaStructSig = `${langKey}|${ovCollapseState.quota ? 1 : 0}|${ovCollapseState.otherPools ? 1 : 0}|${quotaEmptyLoading}|${quotaDisplayMode}|${rtState.cachedUserTierName}|${ovPrimaryIdx}|${curModelLabel}|${groups
       .map((g) => `${g.source || ''}:${g.displayName}:${(g.buckets || []).map((b) => `${b.window}=${b.remaining?.value ?? b.remainingFraction}:${b.resetTime?.seconds ?? ''}`).join(',')}`)
       .join(';')}`;
+    const quotaLiveSig = `${isQuotaSpinning ? 1 : 0}|m${minuteBucket}`;
     const rawSkills = (snap && snap.skills) || {}, skillsItems = asList(rawSkills.items);
     const skillsData = {
       total: isFiniteNumber(Number(rawSkills.total)) ? Number(rawSkills.total) : skillsItems.length,
@@ -390,7 +393,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
       skillsData.total, skillsData.items.slice(0, 12).map((s) => `${s.name || ''}:${s.path || ''}`).join(','),
       agentsData.total, agentsData.items.map((a) => `${a.name || ''}:${a.path || ''}`).join(','), connList.length, shownConns.map((c) => c.name || c.id || '').join(','),
     ].join('|');
-    const renderSig = `${curCid}||${envSig}||${ctxStructSig}||${ctxLiveSig}||${quotaSig}||${connSig}`;
+    const renderSig = `${curCid}||${envSig}||${ctxStructSig}||${ctxLiveSig}||${quotaStructSig}||${quotaLiveSig}||${connSig}`;
     if (!force && sectionsEl === lastOverviewSectionsEl && lastCardSigs && readAttr(sectionsEl, ATTR_RENDER_SIG) === renderSig) return;
     writeAttr(sectionsEl, ATTR_RENDER_SIG, renderSig);
     const doc = sectionsEl.ownerDocument || document;
@@ -494,23 +497,25 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     };
 
     /* ---- 3. Quota Card ---- */
+    const pIdx = ovPrimaryIdx >= 0 && ovPrimaryIdx < groups.length ? ovPrimaryIdx : 0;
+    const featuredIndices = groups.length > 0 ? [pIdx] : [];
+    if (groups.length > 0) {
+      groups.forEach((g, idx) => { if (idx !== pIdx && isCoreQuotaPool(g)) featuredIndices.push(idx); });
+    }
+    const bucketView = (grp, b) => {
+      const view = quotaLabels(b, isRemainingMode, L, true);
+      return {
+        ...view, winTag: localizeQuotaWindowTag(b.window, b.displayName || ''),
+        col: ovQuotaUsedColor(view.usedRaw, grp), resetTxt: formatResetLabel(b, view.usedRaw),
+      };
+    };
     const buildQuotaCard = () => {
       const tierDisplay = rtState.cachedUserTierName ? rtState.cachedUserTierName.trim() : '';
       let quotaInnerNodes = [];
       if (groups.length === 0) {
         quotaInnerNodes = [classDiv(kh, UI_AG_OV_EMPTY_INLINE, null, rtState.quotaFetchInFlight ? L('正在读取实时套餐限额…', 'Loading plan quotas…') : L('点击右上角刷新读取实时配额', 'Click refresh to load plan quotas'))];
       } else {
-        const pIdx = ovPrimaryIdx >= 0 && ovPrimaryIdx < groups.length ? ovPrimaryIdx : 0;
-        const featuredIndices = [pIdx];
-        groups.forEach((g, idx) => { if (idx !== pIdx && isCoreQuotaPool(g)) featuredIndices.push(idx); });
         const featuredSet = new Set(featuredIndices);
-        const bucketView = (grp, b) => {
-          const view = quotaLabels(b, isRemainingMode, L, true);
-          return {
-            ...view, winTag: localizeQuotaWindowTag(b.window, b.displayName || ''),
-            col: ovQuotaUsedColor(view.usedRaw, grp), resetTxt: formatResetLabel(b, view.usedRaw),
-          };
-        };
         const renderQuotaBoxes = (grp) => {
           const gShort = localizeGroupShortName(grp.displayName);
           return sortBuckets(grp.buckets).map((b) => {
@@ -523,7 +528,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
                   kh('div', { className: 'ag-ov-time-fill', style: { width: `${elapsedPct}%` } }),
                   kh('span', { className: 'ag-ov-time-cursor', style: { left: `${elapsedPct}%` } }))
               : null;
-            return kh('div', { className: 'ag-ov-quota-box', title: v.tipBase },
+            return kh('div', { className: 'ag-ov-quota-box', 'data-ov-qkey': `${grp.source || ''}:${grp.displayName}:${b.window || ''}`, title: v.tipBase },
               classDiv(kh, 'ag-ov-kv-row', null,
                 classSpan(kh, UI_AG_OV_ROW_LEFT, null, kh('i', { className: 'ag-ov-qdot', style: { background: v.col } }), classSpan(kh, 'ag-ov-qtitle', null, `${gShort} · ${v.winTag}`)),
                 classSpan(kh, 'ag-ov-qpct', null, v.pctLabel)),
@@ -605,7 +610,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     };
     const existingEnv = findCard('environment'), existingCtx = findCard('context');
     const existingQuota = findCard('quota'), existingConn = findCard('connectors');
-    const nextCardSigs = { envSig, ctxStructSig, ctxLiveSig, quotaSig, connSig };
+    const nextCardSigs = { envSig, ctxStructSig, ctxLiveSig, quotaStructSig, quotaLiveSig, connSig };
     let dispatchedRender = false;
     if (!existingEnv || !existingCtx || !existingQuota || !existingConn) {
       setChildren(sectionsEl, buildEnvCard(), buildCtxCard(), buildQuotaCard(), buildConnCard());
@@ -614,7 +619,12 @@ export function createOverviewPanelModule(rt, metricsQuota) {
       const prev = sectionsEl === lastOverviewSectionsEl ? lastCardSigs : null;
       if (!prev || envSig !== prev.envSig) { existingEnv.replaceWith(buildEnvCard()); dispatchedRender = true; }
       if (!prev || ctxStructSig !== prev.ctxStructSig) { existingCtx.replaceWith(buildCtxCard()); dispatchedRender = true; } else if (ctxLiveSig !== prev.ctxLiveSig || force) { patchCtxCardInPlace(existingCtx); }
-      if (!prev || quotaSig !== prev.quotaSig) { existingQuota.replaceWith(buildQuotaCard()); dispatchedRender = true; }
+      if (!prev || quotaStructSig !== prev.quotaStructSig) { existingQuota.replaceWith(buildQuotaCard()); dispatchedRender = true; } else if (quotaLiveSig !== prev.quotaLiveSig || force) {
+        patchQuotaCardInPlace(existingQuota, {
+          isQuotaSpinning, groups, featuredIndices, isRemainingMode, sortBuckets, bucketView,
+          computeWindowElapsedPct, L, setLeafText, findOne, readAttr, writeAttr,
+        });
+      }
       if (!prev || connSig !== prev.connSig) { existingConn.replaceWith(buildConnCard()); dispatchedRender = true; }
     }
     lastOverviewSectionsEl = sectionsEl;

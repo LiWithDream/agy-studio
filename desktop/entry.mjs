@@ -1,8 +1,8 @@
 import {
-  hasAttr, ATTR_AGY_PERF, ATTR_AGY_PLATFORM, dropAttr, elementById, nearest, pageElement, pageElements, writeAttr,
+  bindEvent, hasAttr, ATTR_AGY_PERF, ATTR_AGY_PLATFORM, dropAttr, elementById, nearest, pageElement, pageElements, unbindEvent, writeAttr,
   ATTR_AG_CJK_SCALE, ATTR_AG_UX_LANG, ATTR_ARIA_EXPANDED, SEL_SETTINGS_SIDEBAR,
 } from './core/dom.mjs';
-import { hasDocument, isArray, isRecord, summariesOf, summaryGet, trimText } from './core/env.mjs';
+import { hasDocument, hasWindow, isArray, isRecord, summariesOf, summaryGet, trimText } from './core/env.mjs';
 import { AGENT_ENTRY_CSS } from '../vendor/agy-capsule/agent_entry.mjs';
 import { createDomFlagsFeature } from './core/dom-flags.mjs';
 import { CAPSULE_LABELS } from '../studio/shared/capsule-labels.mjs';
@@ -274,12 +274,28 @@ function mountDesktop(context) {
     i18n.applyUiI18nState(FEAT.i18n);
   }
 
+  const ATTR_AGY_WINDOW_BLUR = 'data-agy-window-blur';
+  const syncWindowBlurAttr = () => {
+    if (!hasDocument() || !document.documentElement) return;
+    const blurred = Boolean(document.hidden) || (typeof document.hasFocus === 'function' && !document.hasFocus());
+    if (blurred) writeAttr(document.documentElement, ATTR_AGY_WINDOW_BLUR, '1');
+    else dropAttr(document.documentElement, ATTR_AGY_WINDOW_BLUR);
+  };
+
   let disposeStudio;
   let notifyCodexJobsChanged = null;
   let notifyAutomationChanged = null;
   function dispose() {
     if (rtState.disposed) return;
     rtState.disposed = true;
+    if (hasWindow()) {
+      unbindEvent(window, 'blur', syncWindowBlurAttr);
+      unbindEvent(window, 'focus', syncWindowBlurAttr);
+    }
+    if (hasDocument()) {
+      unbindEvent(document, 'visibilitychange', syncWindowBlurAttr);
+      if (document.documentElement) dropAttr(document.documentElement, ATTR_AGY_WINDOW_BLUR);
+    }
     notifyCodexJobsChanged = null;
     notifyAutomationChanged = null;
     window.__ag_custom_js_mounted = false;
@@ -353,8 +369,14 @@ function mountDesktop(context) {
   context.onCleanup?.(dispose);
   try {
     prepareBody();
+    if (hasWindow()) {
+      bindEvent(window, 'blur', syncWindowBlurAttr);
+      bindEvent(window, 'focus', syncWindowBlurAttr);
+    }
+    if (hasDocument()) bindEvent(document, 'visibilitychange', syncWindowBlurAttr);
+    syncWindowBlurAttr();
     kernel.registerImmediateMutationHandler(handleImmediateMutation);
-    kernel.register({ id: 'custom-ux', topics: ['all'], write: ({ topics }) => syncByTopics(topics) });
+    kernel.register({ id: 'custom-ux', topics: ['stream', 'composer', 'metrics', 'sidebar', 'overview', 'route', 'prefs'], write: ({ topics }) => syncByTopics(topics) });
     if (studioCssReady) {
       disposeStudio = registerFeatures(
         rt,

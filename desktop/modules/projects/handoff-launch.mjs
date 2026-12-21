@@ -228,7 +228,7 @@ export function createHandoffLaunchHelper(deps) {
     return null;
   }
 
-  function resolveActiveConversationContext(cidOverride = '') {
+  function resolveActiveConversationContext(cidOverride = '', { includeModel = true } = {}) {
     const { store, bindings } = resolveProjectsStoreAndBindings();
     const rPath = bindings?.router?.state?.location?.pathname || '';
     const winPath = hasWindow() && window.location ? asText(window.location.pathname) : '';
@@ -236,7 +236,7 @@ export function createHandoffLaunchHelper(deps) {
     const cid = trimText(cidOverride || (routeMatch ? decodeURIComponent(routeMatch[1]) : '') || getActiveCascadeId());
     const state = isCallable(store?.getState) ? store.getState() : null;
     const sum = summaryGet(state, cid), remote = /^rc~/i.test(cid);
-    const allProjects = remote ? [] : (collectNativeProjects() || []).filter(p => !p.isRemoteHost);
+    const allProjects = remote ? [] : (collectNativeProjects({ includeConversations: false }) || []).filter(p => !p.isRemoteHost);
     const pid = sum && !remote ? conversationProjectId(state, cid, sum) : '';
     let project = pid && pid !== 'outside-of-project' ? allProjects.find((p) => p.id === pid) || null : null;
     let repoRoot = project?.dirPath || '';
@@ -256,13 +256,15 @@ export function createHandoffLaunchHelper(deps) {
       }
     }
     let activeModelLabel = '', activeModelId = '';
-    try {
-      const mApi = modelApi?.discoverModelSelectorApi?.() || modelApi?.buildReduxModelSelectorApi?.() || null;
-      if (mApi?.selectedModel) {
-        activeModelLabel = trimText(mApi.selectedModel.label);
-        activeModelId = trimText(mApi.selectedModel.modelId);
-      }
-    } catch {}
+    if (includeModel) {
+      try {
+        const mApi = modelApi?.discoverModelSelectorApi?.() || modelApi?.buildReduxModelSelectorApi?.() || null;
+        if (mApi?.selectedModel) {
+          activeModelLabel = trimText(mApi.selectedModel.label);
+          activeModelId = trimText(mApi.selectedModel.modelId);
+        }
+      } catch {}
+    }
 
     return {
       cid, projectId: project?.id || '', projectName: project?.name || '',
@@ -290,7 +292,7 @@ export function createHandoffLaunchHelper(deps) {
     }
     const { store, bindings } = resolveProjectsStoreAndBindings();
     const targetPid = trimText(projectId);
-    const targetProj = targetPid ? (collectNativeProjects() || []).find((p) => p.id === targetPid) || null : null;
+    const targetProj = targetPid ? (collectNativeProjects({ includeConversations: false }) || []).find((p) => p.id === targetPid) || null : null;
     if (targetPid && !targetProj) { return { ok: false, status: 'failed', phase: 'precondition', error: 'project_not_found' }; }
     const fromCid = trimText(expectedFromCid || getActiveCascadeId());
     if (targetProj?.isRemoteHost || /^rc~/i.test(fromCid)) {

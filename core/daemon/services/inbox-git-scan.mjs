@@ -31,12 +31,14 @@ import { redactCommandText } from './receipt-transcript.mjs';
 import { sanitizeInline } from '../../shared/sanitize.mjs';
 
 export const GIT_SCAN_TTL_MS = 20_000;
+export const CLEAN_SIGNATURE_TTL_MS = 60_000;
+export const GIT_SCAN_FAILED_BACKOFF_MS = 15_000;
 export const MIN_FORCE_SCAN_INTERVAL_MS = 5_000;
 export const MAX_GIT_CONCURRENCY = 4;
 export const MAX_SCAN_REPOS = 12;
 export const MAX_WORKTREES_PER_REPO = 8;
 export const MAX_LANDABLE_RECEIPTS = 12;
-const gitScanCache = new Map(); // cacheKey -> { ts, signature, data }
+const gitScanCache = new Map(); // cacheKey -> { ts, signature, data, isFailedCache?, execGitRef? }
 const gitScanInFlight = new Map(); // inFlightKey -> Promise
 
 export function resetInboxGitCache() {
@@ -337,6 +339,62 @@ export function buildCollisionItems(gitScan, convoById, activeConversationCids, 
   return items;
 }
 
+const MEMOIZABLE_GIT_SUBCOMMANDS = new Set([
+  'status', 'rev-parse', 'merge-base', 'diff', 'rev-list',
+  'show', 'config', 'cherry', 'log', 'worktree',
+]);
+const READ_ONLY_CONFIG_FLAGS = new Set(['--get', '--get-all', '--get-regexp', '--list', '-l']);
+
+function parseMemoizableGitArgs(args) {
+  if (!Array.isArray(args) || args.length === 0) return null;
+  const normalized = [];
+  let i = 0;
+  let subcmd = '';
+  while (i < args.length) {
+    const tok = String(args[i]);
+    if (tok === '--no-optional-locks') {
+      i += 1;
+      continue;
+    }
+    if (tok === '-c' && i + 1 < args.length) {
+      normalized.push(tok, String(args[i + 1]));
+      i += 2;
+      continue;
+    }
+    if (tok.startsWith('-')) return null;
+    subcmd = tok;
+    for (let j = i; j < args.length; j += 1) normalized.push(String(args[j]));
+    break;
+  }
+  if (!subcmd || !MEMOIZABLE_GIT_SUBCOMMANDS.has(subcmd)) return null;
+  const subArgs = normalized.slice(normalized.indexOf(subcmd) + 1);
+  if (subcmd === 'config' && !subArgs.some((a) => READ_ONLY_CONFIG_FLAGS.has(a))) return null;
+  if (subcmd === 'worktree' && subArgs[0] !== 'list') return null;
+  return normalized;
+}
+
+function createMemoizedReadOnlyExecGit(baseExecGit = execGitStrict) {
+  const memo = new Map();
+  return function memoizedExecGit(absDir, args, execOpts) {
+    const normalized = parseMemoizableGitArgs(args);
+    if (!normalized) return baseExecGit(absDir, args, execOpts);
+    const normDir = normalizeRealPath(absDir) || String(absDir || '');
+    const key = `${normDir}\0${normalized.join('\0')}`;
+    if (memo.has(key)) return memo.get(key);
+    const hasNoOptLocks = Array.isArray(args) && args.includes('--no-optional-locks');
+    const callArgs = hasNoOptLocks ? args : ['--no-optional-locks', ...normalized];
+    const callOpts = execOpts
+      ? { optionalLocks: true, disableFsMonitor: true, ...execOpts }
+      : { optionalLocks: true, disableFsMonitor: true };
+    const promise = Promise.resolve(baseExecGit(absDir, callArgs, callOpts)).catch((err) => {
+      memo.delete(key);
+      throw err;
+    });
+    memo.set(key, promise);
+    return promise;
+  };
+}
+
 function runReadOnlyGit(absDir, args, { execGit = execGitStrict, limiter = defaultGitLimiter, timeoutMs = 2500 } = {}) {
   return limiter(() =>
     execGit(absDir, ['--no-optional-locks', ...args], {
@@ -631,6 +689,30 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
     if (item.wt.isProtected || protectedBranches.has(item.branch) || item.branch === baseBranch) continue;
     if (item.statusFailed || item.dirtyCount > 0 || item.ahead <= 0 || !item.committedPaths.length) continue;
 
+    // Pre-filter already-merged/squashed worktrees BEFORE invoking buildEvidenceReceipt (12+ git spawns).
+    let preChecked = false;
+    let preUnapplied = [];
+    if (baseBranch && SHA40_RE.test(item.headSha)) {
+      const preBaseRef = 'refs/heads/' + baseBranch;
+      const preCherry = await readGit(mainReal, ['cherry', preBaseRef, item.headSha]);
+      if (!preCherry.ok) {
+        scanFailed = true;
+        scanError ||= 'git_cherry_failed';
+        continue;
+      }
+      preUnapplied = Array.from(preCherry.stdout.matchAll(/^\+ ([a-f0-9]{40})$/gm), (match) => match[1]);
+      if (!preUnapplied.length) continue;
+      // A squash may have different patch IDs yet leave the two tip trees identical.
+      const preDiff = await readGit(mainReal, ['diff', '--quiet', preBaseRef, item.headSha, '--']);
+      if (preDiff.ok) continue;
+      if (preDiff.code !== 1) {
+        scanFailed = true;
+        scanError ||= 'git_diff_failed';
+        continue;
+      }
+      preChecked = true;
+    }
+
     receiptBudgetRef.remaining -= 1;
     let receipt = null;
     try {
@@ -650,26 +732,30 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
 
     if (!receipt?.ok) continue;
     if (!receipt.landEligibility?.canLand) continue;
-    if (!SHA40_RE.test(String(receipt.headSha || ''))) continue;
+    const receiptHeadSha = String(receipt.headSha || '').toLowerCase();
+    if (!SHA40_RE.test(receiptHeadSha)) continue;
 
     const base = receipt.baseBranch || baseBranch;
     const baseRef = 'refs/heads/' + base;
-    const cherry = await readGit(mainReal, ['cherry', baseRef, receipt.headSha]);
-    if (!cherry.ok) {
-      scanFailed = true;
-      scanError ||= 'git_cherry_failed';
-      continue;
-    }
-    const unapplied = Array.from(cherry.stdout.matchAll(/^\+ ([a-f0-9]{40})$/gm), match => match[1]);
-    if (!unapplied.length) continue;
-    // A squash may have different patch IDs yet leave the two tip trees identical.
-    if (receipt.behind > 0) {
-      const diff = await readGit(mainReal, ['diff', '--quiet', baseRef, receipt.headSha, '--']);
-      if (diff.ok) continue;
-      if (diff.code !== 1) {
+    let unapplied = preUnapplied;
+    if (!preChecked || base !== baseBranch || receiptHeadSha !== item.headSha) {
+      const cherry = await readGit(mainReal, ['cherry', baseRef, receipt.headSha]);
+      if (!cherry.ok) {
         scanFailed = true;
-        scanError ||= 'git_diff_failed';
+        scanError ||= 'git_cherry_failed';
         continue;
+      }
+      unapplied = Array.from(cherry.stdout.matchAll(/^\+ ([a-f0-9]{40})$/gm), (match) => match[1]);
+      if (!unapplied.length) continue;
+      // A squash may have different patch IDs yet leave the two tip trees identical.
+      if (receipt.behind > 0) {
+        const diff = await readGit(mainReal, ['diff', '--quiet', baseRef, receipt.headSha, '--']);
+        if (diff.ok) continue;
+        if (diff.code !== 1) {
+          scanFailed = true;
+          scanError ||= 'git_diff_failed';
+          continue;
+        }
       }
     }
 
@@ -720,7 +806,11 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
 export async function scanInboxGitLayerAsync(opts = {}) {
   const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
   const force = Boolean(opts.force);
-  const ttlMs = Number(opts.gitCacheTtlMs) >= 0 ? Number(opts.gitCacheTtlMs) : GIT_SCAN_TTL_MS;
+  const hasExplicitTtl = opts.gitCacheTtlMs !== undefined && Number(opts.gitCacheTtlMs) >= 0;
+  const ttlMs = hasExplicitTtl ? Number(opts.gitCacheTtlMs) : GIT_SCAN_TTL_MS;
+  const failedBackoffMs = hasExplicitTtl
+    ? Math.min(ttlMs, GIT_SCAN_FAILED_BACKOFF_MS)
+    : GIT_SCAN_FAILED_BACKOFF_MS;
   const minForceIntervalMs =
     Number(opts.minForceIntervalMs) >= 0 ? Number(opts.minForceIntervalMs) : MIN_FORCE_SCAN_INTERVAL_MS;
   const nativeProjectsDir = opts.nativeProjectsDir || NATIVE_PROJECTS_DIR;
@@ -736,14 +826,32 @@ export async function scanInboxGitLayerAsync(opts = {}) {
   const signature = targetRepos.map((r) => computeRepoFastSignature(r.dirPath)).join('||');
   const cacheKey = `${repoKey}::${convWtDir}`;
   const inFlightKey = `${cacheKey}::${signature}`;
+  const execGitRef = opts.execGit && opts.execGit !== execGitStrict ? opts.execGit : null;
 
   const cached = gitScanCache.get(cacheKey);
   if (cached && cached.signature === signature) {
     const ageMs = now - cached.ts;
-    if (opts.fastOnly === true) return { ...cached.data, fromCache: true };
-    if (!force && ttlMs > 0 && ageMs < ttlMs) return { ...cached.data, fromCache: true };
-    if (force && minForceIntervalMs > 0 && ageMs < minForceIntervalMs) {
-      return { ...cached.data, fromCache: true };
+    if (cached.isFailedCache) {
+      if (cached.execGitRef === execGitRef) {
+        if (opts.fastOnly === true && failedBackoffMs > 0 && ageMs < failedBackoffMs) {
+          return { ...cached.data, fromCache: true };
+        }
+        if (!force && failedBackoffMs > 0 && ageMs < failedBackoffMs) {
+          return { ...cached.data, fromCache: true };
+        }
+        if (force && minForceIntervalMs > 0 && ageMs < minForceIntervalMs) {
+          return { ...cached.data, fromCache: true };
+        }
+      }
+    } else {
+      if (opts.fastOnly === true) return { ...cached.data, fromCache: true };
+      const effectiveTtlMs = hasExplicitTtl ? ttlMs : CLEAN_SIGNATURE_TTL_MS;
+      if (!force && effectiveTtlMs > 0 && ageMs < effectiveTtlMs) {
+        return { ...cached.data, fromCache: true };
+      }
+      if (force && minForceIntervalMs > 0 && ageMs < minForceIntervalMs) {
+        return { ...cached.data, fromCache: true };
+      }
     }
   }
 
@@ -752,6 +860,7 @@ export async function scanInboxGitLayerAsync(opts = {}) {
   const convWtMap = loadConversationWorktreeMap({ convWtDir });
   const limiter = opts.limiter || defaultGitLimiter;
   const receiptBudgetRef = { remaining: MAX_LANDABLE_RECEIPTS };
+  const memoExecGit = createMemoizedReadOnlyExecGit(opts.execGit || execGitStrict);
 
   const task = (async () => {
     const collisions = [];
@@ -759,7 +868,9 @@ export async function scanInboxGitLayerAsync(opts = {}) {
     const failedRepos = [];
     const settled = await Promise.allSettled(
       targetRepos.map((repoEntry) =>
-        scanSingleRepoAsync(repoEntry, convWtMap, { ...opts, limiter, receiptBudgetRef, convWtDir, now })
+        scanSingleRepoAsync(repoEntry, convWtMap, {
+          ...opts, execGit: memoExecGit, limiter, receiptBudgetRef, convWtDir, now,
+        })
       )
     );
     for (let i = 0; i < settled.length; i += 1) {
@@ -787,12 +898,12 @@ export async function scanInboxGitLayerAsync(opts = {}) {
       collisions, landables, scannedAt: now, fromCache: false, scanFailed: failedRepos.length > 0,
       ...(failedRepos.length > 0 ? { failedRepos } : {}),
     };
-    if (failedRepos.length === 0) {
-      gitScanCache.set(cacheKey, { ts: now, signature, data: result });
-      if (gitScanCache.size > 16) {
-        const oldest = gitScanCache.keys().next().value;
-        if (oldest !== undefined) gitScanCache.delete(oldest);
-      }
+    gitScanCache.set(cacheKey, {
+      ts: now, signature, data: result, isFailedCache: failedRepos.length > 0, execGitRef,
+    });
+    if (gitScanCache.size > 16) {
+      const oldest = gitScanCache.keys().next().value;
+      if (oldest !== undefined) gitScanCache.delete(oldest);
     }
     return result;
   })().finally(() => {

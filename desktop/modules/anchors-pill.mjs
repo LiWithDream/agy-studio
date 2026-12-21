@@ -27,14 +27,19 @@ export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange }
   const isEnabled = () => (studioPrefs?.get?.()?.anchorsMode || 'semi') !== 'off';
   let wasEnabled = isEnabled();
 
-  function resolveHandoffContext(cid) {
-    const b = isCallable(getBridge()?.resolveActiveConversationContext) ? getBridge().resolveActiveConversationContext(cid) : null;
+  function resolveHandoffContext(cid, { includeModel = false } = {}) {
+    const b = isCallable(getBridge()?.resolveActiveConversationContext)
+      ? getBridge().resolveActiveConversationContext(cid, { includeModel }) : null;
     return { cid: asText(b?.cid || cid), projectId: asText(b?.projectId), projectName: asText(b?.projectName), repoRoot: trimText(b?.repoRoot || detectComposerWorkspaceRoot(cid)), title: asText(b?.title), activeModelLabel: asText(b?.activeModelLabel), activeModelId: asText(b?.activeModelId) };
   }
 
   function readMetricsGenForCid(cid) {
     const m = cid && hasWindow() ? window.__ag_last_metrics : null;
     return !m || !m.cascadeId || m.cascadeId !== cid ? 0 : Math.max(0, Number(m.metrics?.compactionCount || m.stats?.compactions || 0));
+  }
+
+  function getCompactionCount(cid = getActiveRouteCid()) {
+    return cid ? Math.max(0, Number(getCachedStatusData(cid)?.compactionCount || 0), readMetricsGenForCid(cid)) : 0;
   }
 
   const computeSignalSig = (s) => !s ? '' : `${s.enabled ? 1 : 0}|${s.statusReady ? 1 : 0}|${s.cid}|${s.compactionCount}|${s.repoRoot}|${s.projectName}|${s.inFlight ? 1 : 0}|${s.recommended ? 1 : 0}|${s.dismissedGen || 0}`;
@@ -69,7 +74,7 @@ export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange }
     const cid = cidArg || getActiveRouteCid();
     if (disposed || handoffInFlight || !cid || !rpcReady()) return false;
     if (!copyOnly && isHandoffBusy(cid)) { toast(L('当前对话仍在执行中，请等待完成后再继续。', 'Wait for active tasks to finish before continuing in a new chat.')); return false; }
-    const cached = getCachedStatusData(cid), hCtx = resolveHandoffContext(cid), repoRoot = hCtx.repoRoot || cached?.repoRoot || '';
+    const cached = getCachedStatusData(cid), hCtx = resolveHandoffContext(cid, { includeModel: true }), repoRoot = hCtx.repoRoot || cached?.repoRoot || '';
     const archiveParent = !copyOnly, parentModelHint = trimText(hCtx.activeModelLabel || hCtx.activeModelId), bridge = getBridge();
     handoffInFlight = true; emitChange();
 
@@ -159,7 +164,7 @@ export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange }
     const enabled = isEnabled(), cid = cidArg || '';
     const base = { enabled, statusReady: false, cid, compactionCount: 0, recommended: false, dismissedGen: 0, repoRoot: '', projectName: '', inFlight: false };
     if (!enabled || !cid) return base;
-    const cached = getCachedStatusData(cid), hCtx = resolveHandoffContext(cid), compactionCount = Math.max(Number(cached?.compactionCount || 0), readMetricsGenForCid(cid));
+    const cached = getCachedStatusData(cid), hCtx = resolveHandoffContext(cid, { includeModel: false }), compactionCount = Math.max(Number(cached?.compactionCount || 0), readMetricsGenForCid(cid));
     const dismissedGen = Number(dismissedHandoffByCid.get(cid) || 0);
     const recommended = Boolean(enabled && cid && compactionCount >= 3 && !(dismissedGen > 0 && compactionCount <= dismissedGen));
     return {
@@ -215,5 +220,5 @@ export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange }
     timers.clearAll();
   }
 
-  return { topics: ['composer', 'metrics', 'route', 'prefs', 'subagent'], read, write, sync, dispose, getSignal, fetchStatus, dismissHandoff, executeHandoff };
+  return { topics: ['composer', 'metrics', 'route', 'prefs', 'subagent'], read, write, sync, dispose, getSignal, getCompactionCount, fetchStatus, dismissHandoff, executeHandoff };
 }

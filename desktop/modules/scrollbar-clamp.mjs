@@ -276,7 +276,7 @@ export function createScrollbarClampRuntime() {
   }
 
   return {
-    topics: ['stream', 'composer', 'overview', 'subagent', 'route', 'all'], read, write,
+    topics: ['stream', 'composer', 'overview', 'subagent', 'route'], read, write,
     sync: (snapshot) => write(snapshot, read()), dispose,
   };
 }

@@ -204,7 +204,7 @@ export function createAppearanceRuntime({ studioPrefs, rpc = desktopRpc, doc: do
   const offSub = studioPrefs?.subscribe?.((next) => { if (!disposed) apply(next); });
   apply(readPrefs());
   return {
-    topics: ['prefs', 'route', 'all'], apply, write, sync: write,
+    topics: ['prefs', 'route'], apply, write, sync: write,
     previewRange: (key, val) => setAppearanceRangeVar(getDoc()?.documentElement, key, val),
     loadAllPresets, uploadCustom, clearCustom, resetAppearance,
     getCacheState: () => ({ ...state, thumbs: { ...state.thumbs } }),

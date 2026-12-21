@@ -3,7 +3,8 @@ import {
   setAttr, setChildren, unbindEvent, EVENT_PROJECTS_USAGE_UPDATED, ATTR_ARIA_EXPANDED, ATTR_SIDEBAR_SECTION_DROP_ID, SEL_BUTTON_PROJECT_HEADER,
   SEL_SIDEBAR_SECTION_DROP_ID, UI_AG_CLAUDE_UNREAD_DOT,
 } from '../../core/dom.mjs';
-import { indexesOf, summariesOf } from '../../core/env.mjs';
+import { indexesOf, summariesOf, summaryGet } from '../../core/env.mjs';
+import { isSummaryDesktopUnread } from '../remote-tap-helpers.mjs';
 import { rpcReady } from '../../core/ui-helpers.mjs';
 import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
 import {
@@ -284,6 +285,26 @@ function attentionKeys(saved, key) {
   return new Set(saved.keys());
 }
 
+function diffViewedKeys(prev, next, maxKeys = 8) {
+  const out = new Set();
+  if (prev === next) return out;
+  const prevMap = prev instanceof Map ? prev : new Map(prev && typeof prev === 'object' ? Object.entries(prev) : []);
+  const nextMap = next instanceof Map ? next : new Map(next && typeof next === 'object' ? Object.entries(next) : []);
+  for (const [k, v] of nextMap) {
+    if (Number(prevMap.get(k)) !== Number(v)) {
+      out.add(k);
+      if (out.size > maxKeys) return null;
+    }
+  }
+  for (const [k, v] of prevMap) {
+    if (!nextMap.has(k) && Number(v) !== 0) {
+      out.add(k);
+      if (out.size > maxKeys) return null;
+    }
+  }
+  return out;
+}
+
 export function createProjectWorkspaceUi(ctx, actions) {
   const { L, pState, classifySidebarConversation, getActiveCascadeId } = ctx;
   let search, body, pendingProjectId;
@@ -306,13 +327,64 @@ export function createProjectWorkspaceUi(ctx, actions) {
     modelSelection = state?.modelSelection;
     modelConfig = config;
     const activeCid = getActiveCascadeId(), windowFocused = document.hasFocus?.() ?? true;
-    const summaries = summariesOf(state);
+    const summaries = summariesOf(state), indexes = indexesOf(state), rawProjects = state?.sidebarProjects?.projects;
+    const viewed = state?.conversation?.localLastViewedTimes, optEpoch = pState.optimisticEpoch || 0;
     const machinesKey = JSON.stringify(locations.map(
       loc => [loc?.id, loc?.kind, loc?.label, loc?.availability, loc?.online, loc?.readOnlyReason]
     ));
-    const next = [summaries, indexesOf(state), state?.sidebarProjects?.projects,
-      state?.conversation?.localLastViewedTimes, activeCid, windowFocused, machinesKey];
+    const next = [summaries, indexes, rawProjects, machinesKey, optEpoch, viewed, activeCid, windowFocused];
     if (!force && next.every((item, i) => inputs[i] === item)) return snapshot;
+    const structuralSame = !force && snapshot &&
+      inputs[0] === next[0] && inputs[1] === next[1] && inputs[2] === next[2] && inputs[3] === next[3] && inputs[4] === next[4];
+    if (structuralSame) {
+      const affected = diffViewedKeys(inputs[5], viewed, 8);
+      if (affected !== null) {
+        if (inputs[6]) affected.add(inputs[6]);
+        if (activeCid) affected.add(activeCid);
+        const viewedObj = viewed instanceof Map ? Object.fromEntries(viewed) : viewed;
+        let unreadFlipped = false;
+        for (const cid of affected) {
+          const chat = snapshot.byChatId.get(cid);
+          if (!chat || chat.offlineCache || chat.waiting || chat.running) continue;
+          const sum = summaryGet(state, cid);
+          const cls = classifySidebarConversation?.(cid, sum, state, activeCid, windowFocused);
+          if (cls) snapshot.statuses.set(cid, cls);
+          else snapshot.statuses.delete(cid);
+          const nextUnread = cls ? cls.kind === 'unread' : isSummaryDesktopUnread(cid, sum, {
+            activeDesktopCid: activeCid, windowFocused, localLastViewedTimes: viewedObj, waitingSteps: chat.waitingSteps,
+          });
+          if (nextUnread !== chat.unread) {
+            const delta = nextUnread ? 1 : -1;
+            chat.unread = nextUnread;
+            chat.statusKind = nextUnread ? 'unread' : 'idle';
+            if (chat.projectInstanceKey) {
+              const proj = snapshot.byProjectId.get(chat.projectInstanceKey);
+              if (proj) proj.unreadCount = Math.max(0, (proj.unreadCount || 0) + delta);
+            }
+            const machine = snapshot.machines.find(m => m.hostId === (chat.remoteHostId || ''));
+            if (machine) {
+              machine.counts.unread = Math.max(0, machine.counts.unread + delta);
+              machine.counts.idle = Math.max(0, machine.counts.idle - delta);
+            }
+            snapshot.counts.unread = Math.max(0, snapshot.counts.unread + delta);
+            snapshot.counts.idle = Math.max(0, snapshot.counts.idle - delta);
+            unreadFlipped = true;
+          }
+        }
+        inputs = next;
+        if (unreadFlipped) {
+          const nextUnreadList = [];
+          for (const c of snapshot.byChatId.values()) {
+            if (c.unread) nextUnreadList.push(c);
+          }
+          nextUnreadList.sort((a, b) => (a.pinned ? 0 : 1) - (b.pinned ? 0 : 1) || (b.lastSec || 0) - (a.lastSec || 0));
+          snapshot.triage.unread = nextUnreadList;
+          hubSnapshot = null;
+          rendered = null;
+        }
+        return snapshot;
+      }
+    }
     inputs = next;
     const statuses = new Map();
     snapshot = projectMultideviceState({

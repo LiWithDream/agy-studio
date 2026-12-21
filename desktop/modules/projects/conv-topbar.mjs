@@ -117,7 +117,7 @@ export function createConvProjectTopbar(ctx) {
     const isHomeRoute = pathname === '/' || pathname === '';
     if (!isConvRoute && !isHomeRoute) return null;
     if (/^rc~/i.test(curCid)) return null;
-    const allProjects = collectNativeProjects().filter(p => !p.isRemoteHost);
+    const allProjects = collectNativeProjects({ includeConversations: false }).filter(p => !p.isRemoteHost);
     if (!allProjects.length) return null;
     const state = isCallable(store?.getState) ? store.getState() : null;
     const sum = summaryGet(state, curCid);
@@ -170,7 +170,7 @@ export function createConvProjectTopbar(ctx) {
         const newInBtn = consumeAction(ev, '[data-ag-cpb-new-in-proj]');
         if (newInBtn) {
           const pid = readAttr(newInBtn, 'data-ag-cpb-new-in-proj');
-          const target = collectNativeProjects().find((p) => p.id === pid);
+          const target = collectNativeProjects({ includeConversations: false }).find((p) => p.id === pid);
           closeMenu();
           if (target && !target.isRemoteHost) focusOrStartNewChat(target);
           return;
@@ -189,12 +189,13 @@ export function createConvProjectTopbar(ctx) {
       });
       appendNode(document.body, menu);
     }
+    const menuProjects = collectNativeProjects({ includeConversations: true }).filter(p => !p.isRemoteHost);
     const doc = menu.ownerDocument || document;
     setChildren(
       menu,
       classDiv(h, 'ag-cpb-menu-hdr', doc, L('跳转项目工作区', 'Switch project workspace')),
       classDiv(h, 'ag-cpb-menu-list', doc,
-        allProjects.map((p) => {
+        menuProjects.map((p) => {
           const isCur = p.id === activeProject.id, cnt = isArray(p.chats) ? p.chats.length : 0;
           return h(
             'div',

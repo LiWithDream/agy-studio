@@ -277,8 +277,10 @@ function ordered(items, keyFor) {
   return result;
 }
 
+const PRIORITY_TEXT_ENCODER = typeof TextEncoder === 'function' ? new TextEncoder() : null;
+
 function priorityKey(group, score, label = '') {
-  const suffix = label ? new TextEncoder().encode(label.toLowerCase()) : [];
+  const suffix = label && PRIORITY_TEXT_ENCODER ? PRIORITY_TEXT_ENCODER.encode(label.toLowerCase()) : [];
   const key = new Uint8Array(9 + suffix.length);
   key[0] = group;
   // Nonnegative IEEE-754 numbers in big-endian order increase bytewise. Invert for newest first.

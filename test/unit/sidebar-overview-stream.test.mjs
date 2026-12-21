@@ -490,13 +490,13 @@ test('sidebar-recents-settings animates five running and three pending icons and
   const doc = window.document;
   const icons = [
     [renderRunningGlyphEl, 'orbit', '', 'agOrbitSpin'],
-    [renderRunningGlyphEl, 'subagent', '.ag-run-bot-body', 'agRunBotFloat'],
-    [renderRunningGlyphEl, 'command', '.ag-run-term-cursor', 'agRunTermCursor'],
-    [renderRunningGlyphEl, 'timer', '.ag-run-clock-min', 'agRunClockSweep'],
+    [renderRunningGlyphEl, 'subagent', '', 'agStatusPulse'],
+    [renderRunningGlyphEl, 'command', '', 'agStatusPulse'],
+    [renderRunningGlyphEl, 'timer', '', 'agStatusPulse'],
     [renderRunningGlyphEl, 'bg-wait', '', 'agRunBgCore'],
-    [iconPendingGlyph, 'terminal', '.ag-pend-term-cursor', 'agPendTermCursor'],
-    [iconPendingGlyph, 'lock', '.ag-pend-lock-shackle', 'agPendLockShackle'],
-    [iconPendingGlyph, 'bell', '.ag-pend-bell-body', 'agPendBellRing'],
+    [iconPendingGlyph, 'terminal', '', 'agStatusPulse'],
+    [iconPendingGlyph, 'lock', '', 'agStatusPulse'],
+    [iconPendingGlyph, 'bell', '', 'agStatusPulse'],
   ];
   const animated = icons.map(([render, kind, selector, name]) => {
     const icon = doc.body.appendChild(render(kind, doc));

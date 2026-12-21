@@ -1596,8 +1596,10 @@ test('Windows perf lite mode keeps visible sidebar status icons animating while 
   );
   const { document, getComputedStyle } = dom.window;
   assert.equal(getComputedStyle(document.querySelector('.ag-folder-orbit')).animationName, 'agOrbitSpin');
-  assert.equal(getComputedStyle(document.querySelector('.ag-pend-svg-bell .ag-pend-bell-body')).animationName, 'agPendBellRing');
-  assert.equal(getComputedStyle(document.querySelector('.ag-run-ico-subagent .ag-run-bot-body')).animationName, 'agRunBotFloat');
+  assert.equal(getComputedStyle(document.querySelector('.ag-pend-svg-bell')).animationName, 'none');
+  assert.equal(getComputedStyle(document.querySelector('.ag-pend-svg-bell .ag-pend-bell-body')).animationName, 'none');
+  assert.equal(getComputedStyle(document.querySelector('.ag-run-ico-subagent')).animationName, 'none');
+  assert.equal(getComputedStyle(document.querySelector('.ag-run-ico-subagent .ag-run-bot-body')).animationName, 'none');
   assert.equal(getComputedStyle(document.querySelector('#visible-status-svg')).animationName, 'nativeSpin');
   assert.equal(getComputedStyle(document.querySelector('.ag-pinned-drag-ghost')).backdropFilter, 'none');
   assert.equal(getComputedStyle(document.querySelector('#ag-claude-project-modal')).backdropFilter, 'none');

@@ -74,6 +74,7 @@ export function createSplitSettleScheduler(onSettle, isDisposed) {
 export function createMagaKernel({ onMutations, syncTheme, ownFallbackSel = '', minStreamSyncGapMs = 120, fallbackPollMs = 15000 } = {}) {
   const features = [], immediateMutationHandlers = [], dirtyTopics = new Set();
   let disposed = false, started = false, rafId = 0;
+  let flushing = false, deferredUrgent = false;
   let throttleTimer = 0, fallbackTimer = 0, lastSyncTs = 0;
   let pendingUrgent = false, bodyReadyCleanup = null, docObs = null;
   const stats = { flushCount: 0, lastFlushMs: 0, maxFlushMs: 0, totalFlushMs: 0, lastTopics: [], observerCount: 0 };
@@ -218,8 +219,30 @@ export function createMagaKernel({ onMutations, syncTheme, ownFallbackSel = '', 
     return urgent || hasUrgentTopic(topics, subagentStreamOnly);
   }
 
+  function collectExternalTopics(mutations, topicsOut) {
+    const externalMuts = [];
+    let urgent = pendingUrgent, hasExternal = false, splitEdge = false;
+    for (let i = 0; i < mutations.length; i++) {
+      const m = mutations[i];
+      if (m.type === 'characterData' || ['title', 'placeholder', ATTR_ARIA_LABEL, 'style', ATTR_SUBTEXT,
+        ATTR_INDEX, 'disabled', ATTR_ARIA_DISABLED, 'data-theme', 'data-agy-theme', 'data-newux-theme'].includes(m.attributeName)) continue;
+      if (isOwnMutation(m, ownFallbackSel)) continue;
+      if (
+        m.type === 'attributes' && m.attributeName === ATTR_SPLIT_TRANSITION &&
+        readAttr(m.target, ATTR_TESTID) === KEY_AUX_PANE_SPLIT
+      ) { splitEdge = true; }
+      const res = classifyMutation(m, topicsOut);
+      if (res === null) continue;
+      hasExternal = true;
+      externalMuts.push(m);
+      if (res) urgent = true;
+    }
+    return { hasExternal, externalMuts, urgent, splitEdge };
+  }
+
   function scheduleFlush(urgent = false, forceEdge = false) {
     if (disposed || !started || (hasDocument() && document.hidden)) return;
+    if (flushing) { if (urgent) deferredUrgent = true; return; }
     const splitCoalesce = !forceEdge && Boolean(getActiveSplitTransitionEl()) && !dirtyTopics.has('route') && !dirtyTopics.has('settings') && !dirtyTopics.has('all');
     if (urgent && !splitCoalesce) {
       pendingUrgent = true;
@@ -249,24 +272,32 @@ export function createMagaKernel({ onMutations, syncTheme, ownFallbackSel = '', 
   function flush(forceAll = false) {
     if (disposed) return;
     if (hasDocument() && document.hidden) return;
-    const pending = docObs?.takeRecords?.();
-    if (pending?.length) {
-      deliverRecords(pending);
-      for (const handler of immediateMutationHandlers) handler(pending);
-      forceAll = true;
-    }
-    const topicsToRun = forceAll ? new Set(['all']) : new Set(dirtyTopics);
-    dirtyTopics.clear();
-    pendingUrgent = false;
-    if (topicsToRun.size === 0) return;
-    const t0 = typeof performance !== 'undefined' && isCallable(performance.now) ? performance.now() : Date.now();
-    lastSyncTs = Date.now();
-    const activeFeatures = [], runAll = topicsToRun.has('all');
-    for (const f of features) {
-      if (runAll || f.topicSet.has('all')) { activeFeatures.push(f); continue; }
-      for (const t of topicsToRun) { if (f.topicSet.has(t)) { activeFeatures.push(f); break; } }
-    }
+    flushing = true;
+    deferredUrgent = false;
+    let t0 = 0, topicsToRun = null;
     try {
+      const pending = docObs?.takeRecords?.();
+      if (pending?.length) {
+        deliverRecords(pending);
+        const { externalMuts } = collectExternalTopics(pending, dirtyTopics);
+        if (immediateMutationHandlers.length && externalMuts.length) {
+          for (let i = 0; i < immediateMutationHandlers.length; i++) {
+            try { immediateMutationHandlers[i](externalMuts); } catch {}
+          }
+          docObs?.takeRecords?.();
+        }
+      }
+      topicsToRun = forceAll ? new Set(['all']) : new Set(dirtyTopics);
+      dirtyTopics.clear();
+      pendingUrgent = false;
+      if (topicsToRun.size === 0) return;
+      t0 = typeof performance !== 'undefined' && isCallable(performance.now) ? performance.now() : Date.now();
+      lastSyncTs = Date.now();
+      const activeFeatures = [], runAll = topicsToRun.has('all');
+      for (const f of features) {
+        if (runAll || f.topicSet.has('all')) { activeFeatures.push(f); continue; }
+        for (const t of topicsToRun) { if (f.topicSet.has(t)) { activeFeatures.push(f); break; } }
+      }
       const snapshot = captureFrameSnapshot(topicsToRun);
       // Phase 1: Read-only measurements & plan preparation
       const plans = new Array(activeFeatures.length);
@@ -283,7 +314,15 @@ export function createMagaKernel({ onMutations, syncTheme, ownFallbackSel = '', 
           if (isCallable(f.write)) { f.write(snapshot, plans[i]); } else if (isCallable(f.sync)) { f.sync(snapshot); }
         } catch (err) { console.warn(`[agy-studio/${f.id}] write failed:`, err); }
       }
-    } finally { docObs?.takeRecords?.(); }
+    } finally {
+      docObs?.takeRecords?.();
+      const needFollowUp = dirtyTopics.size > 0;
+      const followUrgent = deferredUrgent;
+      flushing = false;
+      deferredUrgent = false;
+      if (needFollowUp && !disposed && started) scheduleFlush(followUrgent);
+    }
+    if (!topicsToRun || topicsToRun.size === 0) return;
     const dt = (typeof performance !== 'undefined' && isCallable(performance.now) ? performance.now() : Date.now()) - t0;
     stats.flushCount += 1;
     stats.lastFlushMs = Math.round(dt * 100) / 100;
@@ -380,23 +419,8 @@ export function createMagaKernel({ onMutations, syncTheme, ownFallbackSel = '', 
         if (bodyReadyCleanup) { if (document.body) onReady(); return; }
         // Translation needs text and form labels even when layout classification skips them.
         deliverRecords(mutations);
-        const mutTopics = new Set(), externalMuts = [];
-        let urgent = pendingUrgent, hasExternal = false, splitEdge = false;
-        for (let i = 0; i < mutations.length; i++) {
-          const m = mutations[i];
-          if (m.type === 'characterData' || ['title', 'placeholder', ATTR_ARIA_LABEL, 'style', ATTR_SUBTEXT,
-            ATTR_INDEX, 'disabled', ATTR_ARIA_DISABLED, 'data-theme', 'data-agy-theme', 'data-newux-theme'].includes(m.attributeName)) continue;
-          if (isOwnMutation(m, ownFallbackSel)) continue;
-          if (
-            m.type === 'attributes' && m.attributeName === ATTR_SPLIT_TRANSITION &&
-            readAttr(m.target, ATTR_TESTID) === KEY_AUX_PANE_SPLIT
-          ) { splitEdge = true; }
-          const res = classifyMutation(m, mutTopics);
-          if (res === null) continue;
-          hasExternal = true;
-          externalMuts.push(m);
-          if (res) urgent = true;
-        }
+        const mutTopics = new Set();
+        const { hasExternal, externalMuts, urgent, splitEdge } = collectExternalTopics(mutations, mutTopics);
         docObs?.takeRecords?.();
         if (!hasExternal) return;
         if (immediateMutationHandlers.length && externalMuts.length) {

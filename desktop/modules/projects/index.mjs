@@ -550,6 +550,7 @@ export function createProjectsModule(rt, modelApi = rt.modelApi) {
     pState.optimisticallyDeletedProjectIds.clear();
     pState.optimisticallyArchivedProjectIds.clear();
     pState.optimisticProjectNames.clear();
+    pState.optimisticEpoch = (pState.optimisticEpoch || 0) + 1;
   }
 
   const syncConvProjectTopbar = () => convTopbar.sync();

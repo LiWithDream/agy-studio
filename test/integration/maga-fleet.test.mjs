@@ -103,7 +103,8 @@ test('maga-fleet agent frontmatter, tool allowlist, max_depth=1, rules <=1000B',
   const autoCompactRule = fs.readFileSync(join(REPO, 'studio', 'plugin', 'maga-auto-compact', 'rules', 'AGENTS.md'), 'utf8');
   const autoCompactSkill = fs.readFileSync(join(REPO, 'studio', 'plugin', 'maga-auto-compact', 'skills', 'auto-compact', 'SKILL.md'), 'utf8');
   match(autoCompactRule, /压缩前不得另写总结/);
-  match(autoCompactRule, /gemini-4-neon-xhigh/);
+  match(autoCompactRule, /milestone-handoff/);
+  match(autoCompactRule, /编排器执行模型/);
   match(autoCompactRule, /严禁传 `"model": "pro"`/);
   match(autoCompactRule, /claude-opus-\*/);
   doesNotMatch(autoCompactRule, /load the `auto-compact` skill/i);

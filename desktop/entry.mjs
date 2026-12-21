@@ -36,6 +36,7 @@ import { createCustomRuntime } from './core/runtime-ctx.mjs';
 import { readLiveTrajectoryContext } from './core/trajectory-reader.mjs';
 import { createModelApi } from './core/model-api.mjs';
 import { createNewChatDefaultsRuntime } from './modules/new-chat-defaults.mjs';
+import { createSessionModelLockRuntime } from './modules/session-model-lock.mjs';
 import { createColdBootHealRuntime } from './modules/cold-boot-heal.mjs';
 import { createStepStreamModule } from './modules/step-stream.mjs';
 import { createI18nModule } from './modules/i18n.mjs';
@@ -112,6 +113,7 @@ function registerFeatures(rt, desktop, setCodexJobsNotifier, setAutomationNotifi
     labelsByLang: CAPSULE_LABELS,
   });
   const newChatDefaults = createNewChatDefaultsRuntime({ rt, studioPrefs, modelApi: rt.modelApi });
+  const sessionModelLock = rt.sessionModelLock = createSessionModelLockRuntime({ rt, studioPrefs, modelApi: rt.modelApi });
   const coldBootHeal = createColdBootHealRuntime({ studioPrefs });
   kernel.register({ id: 'dom-flags', ...createDomFlagsFeature() });
 
@@ -144,6 +146,7 @@ function registerFeatures(rt, desktop, setCodexJobsNotifier, setAutomationNotifi
   kernel.register({ id: 'project-usage', ...createProjectUsageRuntime({ motionThemes, studioPrefs }) });
   kernel.register({ id: 'studio-settings', ...studioSettings });
   kernel.register({ id: 'new-chat-defaults', ...newChatDefaults });
+  kernel.register({ id: 'session-model-lock', ...sessionModelLock });
   kernel.register({ id: 'cold-boot-heal', ...coldBootHeal });
   const offPrefsSync = studioPrefs.subscribe((_, reason) => {
     if (reason === 'base-module' || reason === 'reset-all' || reason === 'import' || reason === 'daemon-hydrate') {

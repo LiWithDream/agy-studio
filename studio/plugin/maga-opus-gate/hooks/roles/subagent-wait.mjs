@@ -26,7 +26,11 @@ export function evaluate(event, ctx) {
   }
 
   if (tool === 'run_command') {
-    return checkCreateConversationGuard(String(args?.CommandLine || args?.command || '').trim());
+    const cwd = String(args?.Cwd || args?.cwd || ctx.payload?.cwd || '').trim();
+    return checkCreateConversationGuard(String(args?.CommandLine || args?.command || '').trim(), {
+      stateDir: ctx.stateDir || ctx.opts?.stateDir,
+      cwd,
+    });
   }
   return null;
 }

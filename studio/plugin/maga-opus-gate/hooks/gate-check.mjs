@@ -144,6 +144,7 @@ function prepareDispatch(payload, opts) {
   const roles = selectParentRoles(event, lowerTool, opusReviewEnabled, fleetActive);
   if (!roles.length) return { done: true, result: fallback };
   touchPluginPulse(paths.pluginDataDir, HOOKS_JSON_PATH);
+  ctx.stateDir = paths.stateDir;
   if (roles.length === 1 && roles[0] === 'fleet-guards') return { event, fallback, ctx, roles };
   return { event, fallback, ctx, roles, loadState: { paths, cid, basePrefs, effectiveGate, opusReviewEnabled } };
 }

@@ -17,6 +17,7 @@ import { getRealPathPreserveCase, normalizePolicyKey, resolveCommonGitDir } from
 import { withReadOnlyDb } from '../../shared/sqlite.mjs';
 import { readTranscriptSnapshot, transcriptPaths } from '../stores/transcript-store.mjs';
 import { loadConversationWorktreeMap } from '../worktrees.mjs';
+import { saveConversationModelLock } from './session-model-service.mjs';
 import {
   assembleHandoffPrompt, collectActiveWorktreeGitSnapshot, sanitizeText, scanHandoffTranscript,
 } from './handoff-assembler.mjs';
@@ -322,6 +323,21 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
     if (!res?.ok) return { ...baseOut, mode: 'prompt_ready', wireFallbackReason: `http_${res?.status || 0}` };
     const newId = String((await res.json())?.conversation?.id || '').trim();
     if (!SAFE_CID_RE.test(newId)) return { ...baseOut, mode: 'prompt_ready', wireFallbackReason: 'missing_conversation_id' };
+    try {
+      const isOrchHandoff = ORCHESTRATOR_MODEL_RE.test(parentModelHint);
+      saveConversationModelLock({
+        cascadeId: newId,
+        overwrite: false,
+        lock: {
+          isOrchestrator: isOrchHandoff,
+          modelId: wireModel,
+          label: parentModelHint || wireModel,
+          plannerModelId: isOrchHandoff ? wireModel : '',
+          plannerLabel: isOrchHandoff ? parentModelHint : '',
+          source: 'handoff',
+        },
+      }, { stateDir: paths.stateDir, now: nowMs });
+    } catch {}
     if (payload.archiveParent === true) {
       try {
         const archiveRes = await fetchFn(`http://${lsAddress}/product.v1.ConversationService/UpdateConversation`, {

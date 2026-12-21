@@ -110,3 +110,8 @@ defineLazyService(
   ['studio.guidelines.get', 'studio.guidelines.undo'],
   () => import('../../services/memory-rules-service.mjs'), 'handleWorkingGuidelinesRpc'
 );
+
+defineLazyService(
+  ['studio.modelState.get', 'studio.modelState.setExecutor', 'studio.modelState.setLock'],
+  () => import('../../services/session-model-service.mjs'), 'handleSessionModelRpc'
+);

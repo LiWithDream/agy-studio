@@ -512,10 +512,28 @@ export function createModelApi(rt) {
     return { primaryFamilies, moreFamilies, activeFamily, activeVariant };
   }
 
-  function applyModelSelectionOption(api, targetOpt, orchestratorPlannerOpt) {
+  function applyModelSelectionOption(api, targetOpt, orchestratorPlannerOpt, cascadeId = '') {
     if (!targetOpt) return;
     const isReduxFallback = Boolean(!api || api.isReduxFallback);
     const resolveStore = rt.projects?.resolveProjectsStoreAndBindings;
+    // Native setters and fallback setters can target the draft or a different pane.
+    if (cascadeId) {
+      const store = resolveStore?.()?.store;
+      if (!isCallable(store?.dispatch) || targetOpt.value == null) return false;
+      const scope = { cascadeId, conversationId: cascadeId };
+      if (orchestratorPlannerOpt) {
+        if (orchestratorPlannerOpt.value == null) return false;
+        store.dispatch({
+          type: 'modelSelection/orchestratorModelPicked',
+          payload: { ...scope, model: orchestratorPlannerOpt.value },
+        });
+      }
+      store.dispatch({
+        type: 'modelSelection/modelPicked',
+        payload: { ...scope, model: targetOpt.value, ...(targetOpt.customLabel ? { customLabel: targetOpt.customLabel } : {}) },
+      });
+      return true;
+    }
     if (orchestratorPlannerOpt && orchestratorPlannerOpt.value !== undefined) {
       let calledNativeOrch = false;
       if (api && api.orchestratorPick && isCallable(api.orchestratorPick.select)) {

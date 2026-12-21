@@ -171,3 +171,80 @@ test('fleet-guards inspects invoked Python scripts calling CreateConversation', 
     fs.rmSync(scriptDir, { recursive: true, force: true });
   }
 });
+
+const endpoint = 'http://127.0.0.1:1/product.v1.ConversationService/CreateConversation';
+const executor = 'gemini-4-neon-high';
+function fixtureGuard(t) {
+  const stateDir = makeStateDir(executor);
+  t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }));
+  return {
+    check: (command) => checkCreateConversationGuard(command, { stateDir, cwd: stateDir }),
+    script: (name, content) => {
+      const file = path.join(stateDir, name);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, content, 'utf8');
+    },
+  };
+}
+
+test('P1.5 aliases and inline interpreters bind every request to its own body', (t) => {
+  const { check } = fixtureGuard(t);
+  const good = `irm -Uri ${endpoint} -Body '{"model":"${executor}","title":"foo; && bar"}'`;
+  const missing = `iwr ${endpoint} -Body '{"title":"x"}'`;
+  assert.equal(check(good), null);
+  for (const cmd of [
+    missing, `irm ${endpoint} -Body '{"model":"pro"}'`, `${good} && ${missing}`,
+    `pwsh -NoProfile -c "irm ${endpoint}"`,
+    `node -e "fetch('${endpoint}',{body:JSON.stringify({model:'${executor}'})}); fetch('${endpoint}',{body:'{}'})"`,
+    `python -c "import requests; requests.post('${endpoint}', json={'model':'${executor}'}); requests.post('${endpoint}', json={})"`,
+  ]) assert.equal(check(cmd)?.decision, 'deny', cmd);
+  assert.equal(check(`node -e "fetch('${endpoint}',{body:JSON.stringify({model:'${executor}'})})"`), null);
+  assert.equal(check(`python -c "import requests; requests.post('${endpoint}', json={'model':'${executor}'})"`), null);
+});
+
+test('P1.5 test fixtures and file arguments are inert while chained script entries still run', (t) => {
+  const { script, check } = fixtureGuard(t);
+  const bad = `fetch('${endpoint}', {body:JSON.stringify({model:'pro'})})`;
+  script('test/unit/ok.test.mjs', bad);
+  script('bad.mjs', bad);
+  script('bad.py', `requests.post('${endpoint}', json={})`);
+  script('ok.mjs', 'console.log(process.argv)');
+  for (const cmd of [
+    'node --test test/unit/ok.test.mjs', 'node --import ./test/hermetic-preload.mjs --test test/unit/ok.test.mjs',
+    'node ok.mjs bad.py', 'git add bad.mjs', 'git diff -- bad.py', 'rg fetch bad.mjs',
+    `rg "fetch('${endpoint}'); python bad.py" bad.mjs`,
+  ]) assert.equal(check(cmd), null, cmd);
+  for (const cmd of [
+    'git status && python bad.py', 'node --test test/unit/ok.test.mjs && python bad.py',
+    '& "python.exe" -X utf8 bad.py', 'node bad.mjs', 'pwsh -c "python bad.py"',
+    `curl ${endpoint} -d '{"model":"${executor}"}' && node bad.mjs`,
+  ]) assert.equal(check(cmd)?.decision, 'deny', cmd);
+});
+
+test('P1.5 dynamic RPC lists and repeated method calls stay isolated', (t) => {
+  const { script, check } = fixtureGuard(t);
+  const service = 'url = f"http://{addr}/ConversationService/{method}"';
+  for (const name of ['models', 'models_to_try']) {
+    script('dynamic.py', [service, `${name} = ["pro", "${executor}"]`,
+      `rpc("CreateConversation", {"model": ${name}[0]})`].join('\n'));
+    assert.match(check('python dynamic.py').reason, /"pro"/);
+  }
+  script('twice.py', [service, `rpc("CreateConversation", {"model":"${executor}"})`,
+    'rpc("CreateConversation", {"title":"no model"})'].join('\n'));
+  assert.match(check('python twice.py').reason, /Missing/);
+});
+
+test('P1.5 handoff requires a single inline payload with top-level model and exact tags', (t) => {
+  const { check, script } = fixtureGuard(t);
+  const post = (data) => `curl ${endpoint} --json '${JSON.stringify(data)}'`;
+  const valid = { model: 'other', tags: ['milestone-handoff'] };
+  assert.equal(check(post(valid)), null);
+  for (const cmd of [
+    post({ nested: valid }), post({ model: 'other', nested: valid }), post({ tags: valid.tags }),
+    post({ ...valid, tags: [...valid.tags, 'extra'] }), post({ ...valid, model: 'pro' }),
+    post({ ...valid, model: 'claude-opus' }), `${post(valid)} ; ${post({ model: executor })}`,
+    `curl ${endpoint} -H '${JSON.stringify(valid)}' --data '{}'`,
+  ]) assert.equal(check(cmd)?.decision, 'deny', cmd);
+  script('handoff.ps1', post(valid));
+  assert.equal(check('pwsh -File handoff.ps1')?.decision, 'deny');
+});

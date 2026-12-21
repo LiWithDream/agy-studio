@@ -10,15 +10,11 @@
  */
 import { isRemoteCascadeId } from '../../studio/shared/context-limit.mjs';
 import { desktopRpc } from '../../studio/shared/rpc-client.mjs';
-import { SEL_BUTTON_MODEL_SELECTOR_TRIGGER } from '../core/dom.mjs';
-import { asList, asText, hasDocument, isArray, isCallable, isRecord, isString, isZhUi, lowerText, trimText } from '../core/env.mjs';
+import { asList, asText, hasWindow, isArray, isCallable, isRecord, isString, isZhUi, lowerText, trimText } from '../core/env.mjs';
 
 export const DEFAULT_EXECUTOR_MODEL_ID = 'gemini-4-neon-high';
 const ROUTE_CID_RE = /^\/c\/([^/?#]+)/i;
-const MANUAL_INTENT_MS = 4000;
-const NATIVE_MENU_MS = 10000;
-const CAPSULE_PICKER_HIT_SEL = '[data-el="modelPicker"], .dk-model-options, .dk-model-sub, .dk-model-tiers, .dk-orch-slot, [data-ag-pd-model-trigger="true"]';
-const NATIVE_MENU_HIT_SEL = '[role="listbox"], [role="menu"], [role="option"], [role="menuitem"], [role="menuitemradio"]';
+const PICK_OPTION = '.dk-model-options button[data-label], .dk-model-sub button[data-label], .dk-model-tiers button[data-label], .agy-effort button, .dk-orch-slot button, [role="option"], [role="menuitemradio"]';
 
 function isUsableOpt(o) {
   return Boolean(o && !o.disabled && !o.isDisabled && o.isAvailable !== false);
@@ -41,10 +37,9 @@ function sameModelOpt(opt, id, value, label, customLabel) {
   } else if (optCustom) {
     return false;
   }
-  if (id && opt.modelId && lowerText(opt.modelId) === lowerText(id)) return true;
-  if (value !== undefined && value !== null && value !== '' && opt.value !== undefined && String(opt.value) === String(value)) return true;
-  if (label && opt.label && lowerText(opt.label) === lowerText(label)) return true;
-  return false;
+  if (id && opt.modelId) return lowerText(opt.modelId) === lowerText(id);
+  if (value != null && value !== '') return opt.value != null && String(opt.value) === String(value);
+  return Boolean(!id && label && lowerText(normalizeLabelForMatch(opt.label)) === lowerText(normalizeLabelForMatch(label)));
 }
 
 function extractRouteCid(pathname) {
@@ -62,7 +57,11 @@ function normalizeLabelForMatch(raw) {
 }
 
 export function resolveSyncedExecutorModel({ hostExecVal, api, studioPrefs } = {}) {
+  const useDefault = hostExecVal === 0 || hostExecVal === '0';
+  if (!useDefault && !/^[1-9]\d*$/.test(String(hostExecVal))) return null;
   const numVal = Number(hostExecVal);
+  const validId = (id) => /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(id) &&
+    !/^pro$|claude[-_\s]?opus|\bopus\b/i.test(id);
   const pools = [];
   if (isArray(api?.modelOptions)) pools.push(...api.modelOptions.filter(isUsableOpt));
   try {
@@ -71,16 +70,16 @@ export function resolveSyncedExecutorModel({ hostExecVal, api, studioPrefs } = {
     if (isArray(cat?.families)) {
       for (const fam of cat.families) {
         for (const item of asList(fam?.items)) {
-          if (item && !item.disabled) pools.push(item);
+          if (isUsableOpt(item)) pools.push(item);
         }
       }
     }
   } catch {}
 
-  if (Number.isFinite(numVal) && numVal > 0) {
-    const hit = pools.find((o) => o && o.value !== undefined && Number(o.value) === numVal);
+  if (!useDefault) {
+    const hit = pools.find((o) => Number(o.value) === numVal && validId(trimText(o.modelId)));
     const modelId = trimText(hit?.modelId);
-    if (modelId && modelId.toLowerCase() !== 'pro' && !/claude[-_\s]?opus|\bopus\b/i.test(modelId)) {
+    if (validId(modelId)) {
       return { modelId, label: trimText(hit?.label) || modelId, explicit: true };
     }
     return null;
@@ -88,7 +87,7 @@ export function resolveSyncedExecutorModel({ hostExecVal, api, studioPrefs } = {
 
   const defExec = api?.orchestratorDefaultExecutor;
   const defId = trimText(defExec?.modelId);
-  if (defId && defId.toLowerCase() !== 'pro' && !/claude[-_\s]?opus|\bopus\b/i.test(defId)) {
+  if (validId(defId)) {
     return { modelId: defId, label: trimText(defExec?.label) || defId, explicit: false };
   }
 
@@ -110,51 +109,30 @@ export function readCurrentConversationModelSelection({ cid, store, api, modelAp
   try { st = store && isCallable(store.getState) ? store.getState() : null; } catch {}
   const ms = st?.modelSelection || null;
 
-  let chosenOpt = null;
-  if (cid && ms?.byConversation && isRecord(ms.byConversation[cid])) {
-    const entry = ms.byConversation[cid];
-    chosenOpt = allOpts.find((o) =>
-      (entry.customLabel ? o.customLabel === entry.customLabel || o.label === entry.customLabel : true) &&
-      o.value !== undefined && String(o.value) === String(entry.model)
-    ) || null;
-  }
-  if (!chosenOpt && isRecord(api?.selectedModel) && !api.isReduxFallback) {
-    chosenOpt = api.selectedModel;
-  }
-  if (!chosenOpt && isRecord(ms?.default)) {
-    const def = ms.default;
-    chosenOpt = allOpts.find((o) =>
-      (def.customLabel ? o.customLabel === def.customLabel || o.label === def.customLabel : true) &&
-      o.value !== undefined && String(o.value) === String(def.model)
-    ) || null;
-  }
-  if (!chosenOpt && isRecord(api?.selectedModel)) {
-    chosenOpt = api.selectedModel;
-  }
-  if (!chosenOpt) return null;
+  const lookup = (entry) => {
+    const value = isRecord(entry) ? entry.model : entry;
+    if (value == null) return null;
+    return allOpts.find((o) => String(o.value) === String(value) &&
+      trimText(o.customLabel) === trimText(entry?.customLabel));
+  };
+  const entry = cid && ms?.byConversation?.[cid];
+  const nativeCid = api?.cascadeId || api?.conversationId;
+  const native = isUsableOpt(api?.selectedModel) ? api.selectedModel : null;
+  const confirmed = cid && (entry != null ? lookup(entry) : (!api?.isReduxFallback && nativeCid === cid && native));
+  const opt = confirmed || lookup(ms?.default) || native;
+  if (!opt) return null;
 
-  const isOrchestrator = isOrchOpt(chosenOpt, modelApi);
-  let plannerOpt = null;
-  if (isOrchestrator) {
-    const planners = isArray(api?.orchestratorPlanners) ? api.orchestratorPlanners.filter(isUsableOpt) : [];
-    const pickVal = cid && ms?.orchestratorByConversation?.[cid] !== undefined
-      ? ms.orchestratorByConversation[cid]
-      : (ms?.orchestratorByConversation?.[''] !== undefined ? ms.orchestratorByConversation[''] : api?.orchestratorPick?.model);
-    if (pickVal && pickVal !== 0) {
-      plannerOpt = planners.find((p) => String(p.value) === String(pickVal)) || null;
-    }
-    if (!plannerOpt && isCallable(modelApi?.resolveActiveOrchestratorPlanner) && planners.length) {
-      plannerOpt = modelApi.resolveActiveOrchestratorPlanner(api, planners) || null;
-    }
-    if (!plannerOpt && isRecord(api?.orchestratorDefaultPlanner)) {
-      plannerOpt = api.orchestratorDefaultPlanner;
-    }
-  }
-  return { opt: chosenOpt, isOrchestrator, plannerOpt };
+  const isOrchestrator = isOrchOpt(opt, modelApi);
+  const pick = cid && ms?.orchestratorByConversation?.[cid];
+  const value = isRecord(pick) ? pick.model : pick;
+  const plannerOpt = isOrchestrator && value != null && String(value) !== '0'
+    ? asList(api?.orchestratorPlanners).find((p) => isUsableOpt(p) && String(p.value) === String(value)) || null
+    : null;
+  return { opt, isOrchestrator, plannerOpt, origin: confirmed ? 'conversation' : 'fallback' };
 }
 
 export function buildLockFromSelection(selection, source = 'init', nowMs = Date.now()) {
-  if (!selection?.opt) return null;
+  if (!selection?.opt || selection.origin === 'fallback' || (selection.isOrchestrator && !selection.plannerOpt)) return null;
   const opt = selection.opt;
   const isOrchestrator = Boolean(selection.isOrchestrator);
   const p = isOrchestrator ? selection.plannerOpt : null;
@@ -172,55 +150,26 @@ export function buildLockFromSelection(selection, source = 'init', nowMs = Date.
   };
 }
 
-export function resolveLockTargetOption(api, lock, modelApi, currentSelection = null) {
-  if (!api || !lock) return null;
-  const modelOpts = isArray(api.modelOptions) ? api.modelOptions.filter(isUsableOpt) : [];
-  const customOpts = isArray(api.customModels) ? api.customModels.filter(isUsableOpt) : [];
-  const allOpts = modelOpts.concat(customOpts);
-  if (!allOpts.length) return null;
-
-  const planners = isArray(api.orchestratorPlanners) ? api.orchestratorPlanners.filter(isUsableOpt) : [];
-  const normLockLabel = normalizeLabelForMatch(lock.label);
-  const normPlannerLabel = normalizeLabelForMatch(lock.plannerLabel || lock.label);
-
-  // For legacy transcript-seeded locks: preserve Orchestrator mode when the chat is already orchestrated.
-  if (lock.source === 'init_transcript' && !lock.isOrchestrator && currentSelection?.isOrchestrator) {
-    const canonicalOrch = modelOpts.find((o) => isOrchOpt(o, modelApi));
-    const plannerHit = planners.find((p) => sameModelOpt(p, lock.modelId, null, normLockLabel, ''));
-    if (canonicalOrch && plannerHit) {
-      return { opt: canonicalOrch, plannerOpt: plannerHit, isOrchestrator: true };
-    }
-  }
-
-  if (lock.isOrchestrator) {
-    const canonicalOrch = modelOpts.find((o) => isOrchOpt(o, modelApi));
-    if (!canonicalOrch) return null;
-    const pool = planners.length ? planners : allOpts.filter((o) => !isOrchOpt(o, modelApi));
-    const plannerOpt = pool.find((p) => sameModelOpt(p, lock.plannerModelId || lock.modelId, lock.plannerValue, normPlannerLabel, '')) || null;
-    if (!plannerOpt && (lock.plannerModelId || lock.plannerValue !== null || lock.plannerLabel)) {
-      return null;
-    }
-    return { opt: canonicalOrch, plannerOpt, isOrchestrator: true };
-  }
-
-  const hit = allOpts.find((o) => sameModelOpt(o, lock.modelId, lock.modelValue, normLockLabel, lock.customLabel)) || null;
-  return hit ? { opt: hit, plannerOpt: null, isOrchestrator: false } : null;
+function findLockedOption(pool, id, value, label, customLabel) {
+  const matches = pool.filter((opt) => isUsableOpt(opt) && sameModelOpt(opt, id, value, label, customLabel));
+  return (id && matches.find((opt) => lowerText(opt.modelId) === lowerText(id))) || matches[0];
 }
 
-export function isSelectionMatchingLock(selection, lock, modelApi) {
-  if (!selection?.opt || !lock) return false;
-  if (lock.source === 'init_transcript' && !lock.isOrchestrator && selection.isOrchestrator && selection.plannerOpt) {
-    const normLockLabel = normalizeLabelForMatch(lock.label);
-    return sameModelOpt(selection.plannerOpt, lock.modelId, null, normLockLabel, '');
-  }
+export function resolveLockTargetOption(api, lock, modelApi) {
+  if (!api || !lock || lock.source === 'init_transcript') return null;
+  const options = asList(api.modelOptions).concat(asList(api.customModels));
+  const opt = findLockedOption(options, lock.modelId, lock.modelValue, lock.label, lock.customLabel);
+  if (!opt || isOrchOpt(opt, modelApi) !== Boolean(lock.isOrchestrator)) return null;
+  if (!lock.isOrchestrator) return { opt, plannerOpt: null, isOrchestrator: false };
+  const plannerOpt = findLockedOption(asList(api.orchestratorPlanners), lock.plannerModelId, lock.plannerValue, lock.plannerLabel, '');
+  return plannerOpt ? { opt, plannerOpt, isOrchestrator: true } : null;
+}
+
+export function isSelectionMatchingLock(selection, lock) {
+  if (!selection?.opt || selection.origin === 'fallback' || !lock || lock.source === 'init_transcript') return false;
   if (Boolean(selection.isOrchestrator) !== Boolean(lock.isOrchestrator)) return false;
-  if (lock.isOrchestrator) {
-    if (!selection.plannerOpt) return true;
-    const normPlannerLabel = normalizeLabelForMatch(lock.plannerLabel || lock.label);
-    return sameModelOpt(selection.plannerOpt, lock.plannerModelId || lock.modelId, lock.plannerValue, normPlannerLabel, '');
-  }
-  const normLockLabel = normalizeLabelForMatch(lock.label);
-  return sameModelOpt(selection.opt, lock.modelId, lock.modelValue, normLockLabel, lock.customLabel);
+  if (!sameModelOpt(selection.opt, lock.modelId, lock.modelValue, lock.label, lock.customLabel)) return false;
+  return !lock.isOrchestrator || sameModelOpt(selection.plannerOpt, lock.plannerModelId, lock.plannerValue, lock.plannerLabel, '');
 }
 
 function lockDisplayLabel(lock) {
@@ -251,18 +200,16 @@ export function createSessionModelLockRuntime({
 } = {}) {
   let disposed = false;
   let applyingLock = false;
-  let sawHome = false;
   let activeCid = '';
-  let manualIntentUntil = 0;
-  let nativeMenuOpenUntil = 0;
   let lastSyncedExecutorKey = '';
   let executorSyncInFlight = false;
   let subscribedStore = null;
   let unsubStore = null;
   let unsubPrefs = null;
-  let listenersBound = false;
+  let restoreDispatch = null;
+  const pendingPicks = new Map();
 
-  const lockCache = new Map(); // cid -> { loaded: boolean, lock: object | null, fromHome: boolean }
+  const lockCache = new Map(); // cid -> { loaded: boolean, lock: object | null }
   const fetchInFlight = new Set();
   const restoredKeyByCid = new Map();
   const unavailableKeyByCid = new Map();
@@ -297,7 +244,7 @@ export function createSessionModelLockRuntime({
     }
   }
 
-  function syncExecutorModel(api) {
+  function syncExecutorModel(api, previousAttempt = null) {
     if (disposed || executorSyncInFlight) return;
     const fn = rpc?.studio?.modelState?.setExecutor;
     if (!isCallable(fn)) return;
@@ -305,42 +252,101 @@ export function createSessionModelLockRuntime({
     const resolved = resolveSyncedExecutorModel({ hostExecVal, api, studioPrefs });
     if (!resolved?.modelId) return;
     const key = `${resolved.modelId}|${resolved.label}`;
-    if (key === lastSyncedExecutorKey) return;
+    if (key === lastSyncedExecutorKey || key === previousAttempt) return;
     executorSyncInFlight = true;
-    Promise.resolve(fn({ executorModelId: resolved.modelId, executorModelLabel: resolved.label }))
+    Promise.resolve().then(() => fn({ executorModelId: resolved.modelId, executorModelLabel: resolved.label }))
       .then((res) => {
         if (res?.ok) lastSyncedExecutorKey = key;
       })
       .catch(() => {})
-      .finally(() => { executorSyncInFlight = false; });
+      .finally(() => {
+        executorSyncInFlight = false;
+        if (!disposed) syncExecutorModel(modelApi?.discoverModelSelectorApi?.(), key);
+      });
+  }
+
+  // One picker operation can dispatch planner and outer model synchronously.
+  // Hold subscriber reconciliation until both actions have reached the reducer.
+  function observePicker(store) {
+    const original = store.dispatch;
+    if (!isCallable(original)) return;
+    function dispatch(action, ...args) {
+      const payload = action?.payload;
+      const planner = action?.type === 'modelSelection/orchestratorModelPicked';
+      if (disposed || applyingLock || store !== subscribedStore || payload?.model == null ||
+          (!planner && action.type !== 'modelSelection/modelPicked')) {
+        return original.call(this, action, ...args);
+      }
+      let cid = payload.cascadeId || payload.conversationId;
+      if (!cid && activeCid && hasWindow()) {
+        // Unscoped draft actions only count during a concrete option activation.
+        const event = window.event;
+        if ((event?.type === 'click' || (event?.type === 'keydown' && event.key === 'Enter')) &&
+            event.composedPath?.().some((node) => node?.matches?.(PICK_OPTION))) cid = activeCid;
+      }
+      if (!cid || isRemoteCascadeId(cid)) return original.call(this, action, ...args);
+      let pick = pendingPicks.get(cid);
+      if (!pick) {
+        pick = {};
+        pendingPicks.set(cid, pick);
+        queueMicrotask(() => {
+          if (disposed || pendingPicks.get(cid) !== pick) return;
+          pendingPicks.delete(cid);
+          const api = modelApi?.discoverModelSelectorApi?.();
+          const sel = readCurrentConversationModelSelection({ cid, store, api, modelApi });
+          if (sel?.origin !== 'conversation') return;
+          if (pick.model && (String(sel.opt.value) !== String(pick.model.model) ||
+              trimText(sel.opt.customLabel) !== trimText(pick.model.customLabel))) return;
+          if (pick.planner && (!sel.isOrchestrator || String(sel.plannerOpt?.value) !== String(pick.planner.model))) return;
+          recordManualSelection(cid, sel);
+        });
+      }
+      try {
+        const result = original.call(this, action, ...args);
+        pick[planner ? 'planner' : 'model'] = payload;
+        return result;
+      } catch (error) {
+        pendingPicks.delete(cid);
+        throw error;
+      }
+    }
+    store.dispatch = dispatch;
+    restoreDispatch = () => {
+      if (store.dispatch === dispatch) store.dispatch = original;
+    };
   }
 
   function ensureStoreSub(store) {
-    if (disposed || !store || !isCallable(store.subscribe) || subscribedStore === store) return;
+    if (disposed || subscribedStore === store) return;
     if (unsubStore) { try { unsubStore(); } catch {} unsubStore = null; }
+    restoreDispatch?.();
+    restoreDispatch = null;
+    pendingPicks.clear();
     subscribedStore = store;
+    if (!store) return;
+    try { observePicker(store); } catch {}
     try {
-      const unsub = store.subscribe(() => { if (!disposed) sync(); });
+      const unsub = store.subscribe?.(() => { if (!disposed) sync(); });
       if (isCallable(unsub)) unsubStore = unsub;
-    } catch { subscribedStore = null; }
+    } catch {}
   }
 
-  function fetchLockForCid(cid, fromHome) {
+  async function fetchLockForCid(cid) {
     if (disposed || !cid || fetchInFlight.has(cid)) return;
     const getFn = rpc?.studio?.modelState?.get;
     if (!isCallable(getFn)) return;
     fetchInFlight.add(cid);
-    Promise.resolve(getFn({ cascadeId: cid, seedFromTranscript: false }))
-      .then((res) => {
-        if (disposed) return;
-        const lock = res?.ok && isRecord(res.lock) ? res.lock : null;
-        lockCache.set(cid, { loaded: true, lock, fromHome });
-        if (activeCid === cid) sync();
-      })
-      .catch(() => {
-        if (!disposed) lockCache.set(cid, { loaded: true, lock: null, fromHome });
-      })
-      .finally(() => { fetchInFlight.delete(cid); });
+    const pending = { loaded: false };
+    lockCache.set(cid, pending);
+    try {
+      const res = await getFn({ cascadeId: cid, seedFromTranscript: false });
+      if (disposed || lockCache.get(cid) !== pending || !res?.ok || res.error ||
+          (res.cascadeId && res.cascadeId !== cid) || (res.lock !== null && !isRecord(res.lock))) return;
+      lockCache.set(cid, { loaded: true, lock: res.lock });
+      if (activeCid === cid) sync();
+    } catch {
+      // Leave the unloaded entry retryable on the next sync.
+    } finally { fetchInFlight.delete(cid); }
   }
 
   function computeLockSig(cid, lock) {
@@ -351,122 +357,59 @@ export function createSessionModelLockRuntime({
     })}`;
   }
 
-  function persistLock(cid, lock, overwrite) {
+  async function persistLock(cid, lock, overwrite) {
     const setFn = rpc?.studio?.modelState?.setLock;
     if (!isCallable(setFn) || !cid || !lock) return;
-    lockCache.set(cid, { loaded: true, lock, fromHome: false });
+    const pending = { loaded: false, saving: true };
+    lockCache.set(cid, pending);
     unavailableKeyByCid.delete(cid);
-    restoredKeyByCid.set(cid, computeLockSig(cid, lock));
-    Promise.resolve(setFn({ cascadeId: cid, overwrite, lock }))
-      .then((res) => {
-        if (!disposed && res?.ok && res.lock) {
-          lockCache.set(cid, { loaded: true, lock: res.lock, fromHome: false });
-          restoredKeyByCid.set(cid, computeLockSig(cid, res.lock));
-        }
-      })
-      .catch(() => {});
-  }
-
-  function recordManualSelection(cid, selectedInfo = null) {
-    if (disposed || !cid || isRemoteCascadeId(cid)) return;
-    const store = resolveStore();
-    const api = modelApi?.discoverModelSelectorApi?.();
-    const sel = readCurrentConversationModelSelection({ cid, store, api, modelApi });
-    const lock = sel
-      ? buildLockFromSelection(sel, 'manual', now())
-      : (selectedInfo && (selectedInfo.modelId || selectedInfo.label)
-        ? {
-            isOrchestrator: Boolean(selectedInfo.isOrchestrator),
-            modelId: trimText(selectedInfo.modelId),
-            modelValue: selectedInfo.value ?? null,
-            label: trimText(selectedInfo.label),
-            customLabel: trimText(selectedInfo.customLabel),
-            plannerModelId: trimText(selectedInfo.plannerModelId),
-            plannerValue: selectedInfo.plannerValue ?? null,
-            plannerLabel: trimText(selectedInfo.plannerLabel),
-            source: 'manual',
-            updatedAt: Math.floor(now()),
-          }
-        : null);
-    if (lock) persistLock(cid, lock, true);
-  }
-
-  function onUserInteract(event) {
-    if (disposed || !activeCid) return;
-    const path = isCallable(event?.composedPath) ? event.composedPath() : [];
-    const curNow = now();
-    for (const node of path) {
-      if (!node || typeof node.matches !== 'function') continue;
-      if (node.matches(SEL_BUTTON_MODEL_SELECTOR_TRIGGER)) {
-        nativeMenuOpenUntil = curNow + NATIVE_MENU_MS;
-        manualIntentUntil = curNow + MANUAL_INTENT_MS;
-        return;
-      }
-      if (node.matches(CAPSULE_PICKER_HIT_SEL)) {
-        manualIntentUntil = curNow + MANUAL_INTENT_MS;
-        return;
-      }
-      if (curNow <= nativeMenuOpenUntil && node.matches(NATIVE_MENU_HIT_SEL)) {
-        manualIntentUntil = curNow + MANUAL_INTENT_MS;
-        return;
-      }
+    restoredKeyByCid.delete(cid);
+    let res;
+    try { res = await setFn({ cascadeId: cid, overwrite, lock }); } catch {}
+    if (disposed || lockCache.get(cid) !== pending) return;
+    if (!res?.ok || !res.lock) {
+      lockCache.delete(cid);
+      return;
     }
+    lockCache.set(cid, { loaded: true, lock: res.lock });
+    if (activeCid === cid) sync();
   }
 
-  function bindListeners() {
-    if (listenersBound || !hasDocument()) return;
-    listenersBound = true;
-    document.addEventListener('pointerdown', onUserInteract, true);
-    document.addEventListener('keydown', onUserInteract, true);
+  function recordManualSelection(cid, selectedInfo) {
+    if (disposed || !cid || isRemoteCascadeId(cid) || !selectedInfo) return;
+    pendingPicks.delete(cid);
+    const selection = selectedInfo.opt ? selectedInfo : {
+      opt: selectedInfo,
+      isOrchestrator: selectedInfo.isOrchestrator,
+      plannerOpt: selectedInfo.plannerValue != null || selectedInfo.plannerModelId ? {
+        value: selectedInfo.plannerValue, modelId: selectedInfo.plannerModelId, label: selectedInfo.plannerLabel,
+      } : null,
+    };
+    const lock = buildLockFromSelection(selection, 'manual', now());
+    if (lock) persistLock(cid, lock, true);
   }
 
   function sync(locationHint = null) {
     if (disposed || applyingLock) return false;
-    bindListeners();
-
     const store = resolveStore();
-    if (store) ensureStoreSub(store);
+    ensureStoreSub(store);
     const api = modelApi?.discoverModelSelectorApi?.();
     syncExecutorModel(api);
 
-    const loc = resolveLoc(locationHint);
-    const pathname = asText(loc.pathname);
-    if (pathname === '/' || pathname === '') {
-      sawHome = true;
-      activeCid = '';
-      manualIntentUntil = 0;
-      nativeMenuOpenUntil = 0;
-      return false;
-    }
-
-    const cid = extractRouteCid(pathname);
-    if (!cid) {
-      activeCid = '';
-      return false;
-    }
-
-    if (cid !== activeCid) {
-      const fromHome = sawHome;
-      sawHome = false;
-      activeCid = cid;
-      manualIntentUntil = 0;
-      nativeMenuOpenUntil = 0;
-      if (!lockCache.has(cid)) {
-        fetchLockForCid(cid, fromHome);
-        return false;
-      }
-    }
-
+    const cid = extractRouteCid(resolveLoc(locationHint).pathname);
+    activeCid = cid;
+    if (!cid || pendingPicks.has(cid)) return false;
     const cached = lockCache.get(cid);
-    if (!cached?.loaded) return false;
-    if (!api || !isArray(api.modelOptions) || api.modelOptions.length === 0) return false;
+    if (!cached?.loaded) {
+      if (!cached?.saving) fetchLockForCid(cid);
+      return false;
+    }
+    if (!api || !asList(api.modelOptions).length) return false;
 
     const curSel = readCurrentConversationModelSelection({ cid, store, api, modelApi });
-    if (!curSel) return false;
-
-    const curNow = now();
-    if (!cached.lock) {
-      const initLock = buildLockFromSelection(curSel, 'init', curNow);
+    if (curSel?.origin !== 'conversation') return false;
+    if (!cached.lock || cached.lock.source === 'init_transcript') {
+      const initLock = buildLockFromSelection(curSel, 'init', now());
       if (initLock) persistLock(cid, initLock, false);
       return false;
     }
@@ -477,15 +420,8 @@ export function createSessionModelLockRuntime({
       return false;
     }
 
-    // Explicit user interaction wins and updates the conversation lock.
-    if (curNow <= manualIntentUntil) {
-      manualIntentUntil = 0;
-      const manualLock = buildLockFromSelection(curSel, 'manual', curNow);
-      if (manualLock) persistLock(cid, manualLock, true);
-      return false;
-    }
-
-    const target = resolveLockTargetOption(api, cached.lock, modelApi, curSel);
+    if (restoredKeyByCid.get(cid) === lockSig) return false;
+    const target = resolveLockTargetOption(api, cached.lock, modelApi);
     const label = lockDisplayLabel(cached.lock);
     const zh = isZhUi();
 
@@ -497,15 +433,19 @@ export function createSessionModelLockRuntime({
       return false;
     }
 
-    if (restoredKeyByCid.get(cid) === lockSig) return false;
-    restoredKeyByCid.set(cid, lockSig);
-
     applyingLock = true;
     try {
-      modelApi?.applyModelSelectionOption?.(api, target.opt, target.plannerOpt);
+      modelApi?.applyModelSelectionOption?.(api, target.opt, target.plannerOpt, cid);
+    } catch {
+      return false;
     } finally {
       applyingLock = false;
     }
+    const actual = readCurrentConversationModelSelection({
+      cid, store: resolveStore(), api: modelApi?.discoverModelSelectorApi?.(), modelApi,
+    });
+    if (!isSelectionMatchingLock(actual, cached.lock)) return false;
+    restoredKeyByCid.set(cid, lockSig);
     notify(zh ? `已恢复锁定模型：${label}` : `Restored locked model: ${label}`);
     return true;
   }
@@ -526,11 +466,8 @@ export function createSessionModelLockRuntime({
   function dispose() {
     if (disposed) return;
     disposed = true;
-    if (listenersBound && hasDocument()) {
-      document.removeEventListener('pointerdown', onUserInteract, true);
-      document.removeEventListener('keydown', onUserInteract, true);
-      listenersBound = false;
-    }
+    restoreDispatch?.();
+    pendingPicks.clear();
     if (unsubStore) { try { unsubStore(); } catch {} unsubStore = null; }
     subscribedStore = null;
     if (unsubPrefs) { try { unsubPrefs(); } catch {} unsubPrefs = null; }

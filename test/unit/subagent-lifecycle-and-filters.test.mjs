@@ -475,6 +475,7 @@ test('Parent Fleet Guards: CreateConversation Opus/pro block, Opus invoke_subage
     `curl -s http://127.0.0.1:42000/ConversationService/CreateConversation -d "{\\"model\\":\\"opus\\"}"`,
     `node -e "fetch('http://127.0.0.1:42000/ConversationService/CreateConversation',{method:'POST',body:JSON.stringify({model:'pro'})})"`,
     `Invoke-RestMethod -Uri http://127.0.0.1:42000/ConversationService/CreateConversation -Body '{"model":"pro"}'`,
+    `node --test test/unit/subagent-lifecycle-and-filters.test.mjs && irm http://127.0.0.1:42000/ConversationService/CreateConversation -Body '{}'`,
     `python3 -c "import requests; requests.post('http://127.0.0.1:42000/ConversationService/CreateConversation', json={'model':'claude-opus-5-5-high'})"`
   ]) {
     const res = pre('conv_cc_bad', 'run_command', { CommandLine: badCmd }, {}, noFleetOpts); assert.equal(res.decision, 'deny', `expected deny for: ${badCmd}`);
@@ -494,6 +495,7 @@ test('Parent Fleet Guards: CreateConversation Opus/pro block, Opus invoke_subage
     `curl -s http://127.0.0.1:42000/ConversationService/CreateConversation -d '{"model": "gemini-4-neon-high"}'`,
     `curl -s http://127.0.0.1:42000/ConversationService/CreateConversation -d '{"model": "gemini-4-neon-xhigh", "tags": ["milestone-handoff"]}'`,
     `rg -n "ConversationService/CreateConversation" studio/ test/`,
+    `node --test test/unit/subagent-lifecycle-and-filters.test.mjs`,
     `grep -rn "CreateConversation" studio/ && echo "claude-opus-5-5-high"`
   ]) { assert.deepEqual(pre('conv_cc_ok', 'run_command', { CommandLine: okCmd }, {}, noFleetOpts), { decision: 'allow' }); }
   fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'semi', opusGateModel: 'opus' }), 'utf8');

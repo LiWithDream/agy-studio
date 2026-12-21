@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { createModelApi } from '../../desktop/core/model-api.mjs';
+import { createTapModelController } from '../../desktop/modules/remote-tap-models.mjs';
 import {
   DEFAULT_EXECUTOR_MODEL,
   MAX_SESSION_MODEL_LOCKS,
@@ -154,13 +156,14 @@ test('session-model-service seeds initial model from transcript step 0 ignoring 
     assert.equal(res.lock.modelId, 'gemini-4-neon-xhigh');
     assert.equal(res.lock.label, 'Gemini Neon (XHigh)');
     assert.equal(res.lock.source, 'init_transcript');
+    assert.equal(getConversationModelLock({ cascadeId: cid }, { stateDir }).lock, null);
   } finally {
     fs.rmSync(stateDir, { recursive: true, force: true });
     fs.rmSync(brainDir, { recursive: true, force: true });
   }
 });
 
-test('desktop helpers resolve executor, preserve Orchestrator on transcript seed, and detect mismatch', () => {
+test('desktop helpers resolve executor, ignore transcript hints, and detect mismatch', () => {
   const { api, modelApi } = makeFakeModelApi();
   const explicit = resolveSyncedExecutorModel({ hostExecVal: 12, api });
   assert.equal(explicit.modelId, 'gemini-4-neon-high');
@@ -173,9 +176,7 @@ test('desktop helpers resolve executor, preserve Orchestrator on transcript seed
   const transcriptLock = { isOrchestrator: false, modelId: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (XHigh)', source: 'init_transcript' };
   const currentOrch = { opt: api.modelOptions[3], isOrchestrator: true, plannerOpt: api.orchestratorPlanners[1] };
   assert.equal(isSelectionMatchingLock(currentOrch, transcriptLock, modelApi), false);
-  const target = resolveLockTargetOption(api, transcriptLock, modelApi, currentOrch);
-  assert.equal(target.isOrchestrator, true);
-  assert.equal(target.plannerOpt.modelId, 'gemini-4-neon-xhigh');
+  assert.equal(resolveLockTargetOption(api, transcriptLock, modelApi, currentOrch), null);
 
   const directLock = buildLockFromSelection({ opt: api.modelOptions[0], isOrchestrator: false }, 'manual', 100);
   assert.equal(isSelectionMatchingLock({ opt: api.modelOptions[1], isOrchestrator: false }, directLock, modelApi), false);
@@ -232,7 +233,7 @@ test('createSessionModelLockRuntime restores mismatched model once after restart
 
   // Manual remote pick updates lock with overwrite=true.
   state.selected = api.modelOptions[1];
-  rt.recordManualSelection(cid, null);
+  rt.recordManualSelection(cid, state.selected);
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(savedLocks.length, 1);
   assert.equal(savedLocks[0].overwrite, true);
@@ -248,7 +249,7 @@ test('createSessionModelLockRuntime stops looping and notifies once when locked 
   const notices = [];
   const cid = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
   const store = {
-    getState: () => ({ modelSelection: { default: { model: state.selected.value } } }),
+    getState: () => ({ modelSelection: { byConversation: { [cid]: { model: state.selected.value } } } }),
     subscribe: () => () => {},
   };
   const rpc = {
@@ -303,7 +304,7 @@ test('initial matching lock marks conversation checked so later internal stage s
   state.orchPick = 10; // Gemini 4 Neon (XHigh)
   const cid = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
   const store = {
-    getState: () => ({ modelSelection: { default: { model: state.selected.value }, orchestratorByConversation: { [cid]: state.orchPick } } }),
+    getState: () => ({ modelSelection: { byConversation: { [cid]: { model: state.selected.value } }, orchestratorByConversation: { [cid]: state.orchPick } } }),
     subscribe: () => () => {},
   };
   const rpc = {
@@ -372,4 +373,217 @@ test('opening an unlocked existing conversation never seeds step-0 transcript to
   assert.equal(savedLocks[0].lock.modelId, 'gemini-4-neon-xhigh');
   assert.equal(savedLocks[0].lock.source, 'init');
   rt.dispose();
+});
+
+const cidA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const cidB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+function sessionFixture(t, lock = null) {
+  const { api, modelApi, calls } = makeFakeModelApi();
+  const carbon = { value: 1667, modelId: 'gemini-pro-orchestrator', label: 'Orchestrator (Carbon)' };
+  const neon = { value: 1537, modelId: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)' };
+  api.modelOptions.splice(3, 1, carbon, neon);
+  const ms = { default: { model: 10 }, byConversation: {}, orchestratorByConversation: { '': 11 } };
+  const saves = [], notices = [], actions = [], listeners = new Set();
+  const store = {
+    getState: () => ({ modelSelection: ms }),
+    subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+    dispatch(action) {
+      actions.push(action);
+      const { cascadeId, model } = action.payload;
+      if (cascadeId && action.type === 'modelSelection/modelPicked') ms.byConversation[cascadeId] = { model };
+      if (cascadeId && action.type === 'modelSelection/orchestratorModelPicked' && !store.ignorePlanner) {
+        ms.orchestratorByConversation[cascadeId] = model;
+      }
+      for (const listener of listeners) listener();
+      return action;
+    },
+  };
+  const original = store.dispatch;
+  const modelState = {
+    get: async () => ({ ok: true, lock }),
+    setLock: async (p) => { saves.push(p); return { ok: true, lock: p.lock }; },
+  };
+  const runtime = createSessionModelLockRuntime({
+    modelApi, rpc: { studio: { modelState } }, getStore: () => store,
+    getLocation: () => ({ pathname: '/c/' + cidA }), showNotice: (m) => notices.push(m),
+  });
+  t.after(() => runtime.dispose());
+  return { api, carbon, neon, modelApi, calls, ms, saves, notices, actions, store, original, modelState, runtime, listeners };
+}
+
+test('P1.1 failed reads retry and global defaults never initialize an unhydrated CID', async (t) => {
+  const { runtime, ms, saves, modelState, api } = sessionFixture(t);
+  let count = 0;
+  modelState.get = async () => {
+    count++;
+    if (count === 1) throw new Error('offline');
+    if (count === 2) return { ok: false, error: 'rpc_error' };
+    return { ok: true, lock: null };
+  };
+  api.cascadeId = cidB;
+  ms.byConversation[cidA] = { model: 11 };
+  for (let n = 0; n < 2; n++) {
+    runtime.sync();
+    await settle();
+    assert.equal(saves.length, 0);
+  }
+  delete ms.byConversation[cidA];
+  runtime.sync();
+  await settle();
+  assert.equal(count, 3);
+  assert.equal(saves.length, 0);
+  ms.byConversation[cidA] = { model: 11 };
+  runtime.sync();
+  await settle();
+  assert.equal(saves.length, 1);
+  assert.equal(saves[0].lock.modelValue, 11);
+});
+
+test('P1.1 transcript hint is never restored and is replaced atomically without overwriting a newer manual lock', async (t) => {
+  const stateDir = makeTmpDir();
+  t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }));
+  const hint = { source: 'init_transcript', modelId: 'gemini-4-neon-xhigh' };
+  saveConversationModelLock({ cascadeId: cidA, lock: hint }, { stateDir });
+  const { runtime, ms, calls, modelState } = sessionFixture(t);
+  modelState.get = (p) => getConversationModelLock(p, { stateDir });
+  modelState.setLock = (p) => saveConversationModelLock(p, { stateDir });
+  runtime.sync();
+  await settle();
+  assert.equal(readSessionModelState({ stateDir }).locks[cidA].source, 'init_transcript');
+  ms.byConversation[cidA] = { model: 11 };
+  runtime.sync();
+  await settle();
+  assert.equal(calls.length, 0);
+  const init = readSessionModelState({ stateDir }).locks[cidA];
+  assert.equal(init.source, 'init');
+  assert.equal(init.modelValue, 11);
+  const payload = { cascadeId: cidA, overwrite: true };
+  saveConversationModelLock({ ...payload, lock: { source: 'manual', modelId: 'other' } }, { stateDir });
+  assert.equal(saveConversationModelLock({ ...payload, lock: init }, { stateDir }).lock.modelId, 'other');
+});
+
+test('P1.2 trigger and internal changes cannot overwrite, scoped picker actions commit once and dispose restores dispatch', async (t) => {
+  const { runtime, ms, saves, store, original, listeners } = sessionFixture(t, { modelValue: 10 });
+  ms.byConversation[cidA] = { model: 10 };
+  const doc = new EventTarget();
+  const previous = globalThis.document;
+  globalThis.document = doc;
+  t.after(() => { if (previous === undefined) delete globalThis.document; else globalThis.document = previous; });
+  runtime.sync();
+  await settle();
+  const event = new Event('pointerdown');
+  event.composedPath = () => [{ matches: (s) => s.includes('model-selector') }];
+  doc.dispatchEvent(event);
+  ms.byConversation[cidA] = { model: 11 };
+  runtime.sync();
+  store.dispatch({ type: 'modelSelection/modelPicked', payload: { model: 11 } });
+  runtime.recordManualSelection(cidA, null);
+  await settle();
+  assert.equal(saves.length, 0);
+  const dispatch = (name, model) => {
+    const action = { type: 'modelSelection/' + name, payload: { cascadeId: cidA, model } };
+    assert.equal(store.dispatch(action), action);
+  };
+  dispatch('orchestratorModelPicked', 10);
+  dispatch('modelPicked', 1537);
+  await settle();
+  assert.equal(saves.length, 1);
+  assert.equal(saves[0].lock.modelValue, 1537);
+  assert.equal(saves[0].lock.plannerValue, 10);
+  assert.equal(saves[0].overwrite, true);
+  runtime.dispose();
+  assert.equal(store.dispatch, original);
+  assert.equal(listeners.size, 0);
+});
+
+test('P1.2 remote pick persists matched outer and planner for an inactive CID despite stale catalog', async (t) => {
+  const { runtime, store, modelApi, saves, neon, api } = sessionFixture(t);
+  runtime.sync();
+  await settle();
+  // Simulate a remote pane whose Redux snapshot still reports the default.
+  store.getState = () => ({
+    userStatus: { cascadeModelConfigData: { clientModelConfigs: api.modelOptions } },
+    modelSelection: { default: { model: 10 } },
+  });
+  const controller = createTapModelController({
+    modelApi, locateHandles: () => ({ store }), safeCall: (fn) => fn(), uuidRe: /^[a-f0-9-]+$/,
+    onManualModelPick: ({ cascadeId, selected }) => runtime.recordManualSelection(cascadeId, selected),
+  });
+  const result = controller.selectModel({ cascadeId: cidB, model: 1537, plannerModel: 11 });
+  assert.equal(result.ok, true);
+  assert.equal(result.selected.value, 10);
+  await settle();
+  assert.equal(saves.length, 1);
+  assert.equal(saves[0].cascadeId, cidB);
+  assert.equal(saves[0].lock.modelId, neon.modelId);
+  assert.equal(saves[0].lock.plannerModelId, api.orchestratorPlanners[1].modelId);
+  assert.equal(saves[0].lock.isOrchestrator, true);
+});
+
+test('P1.3 exact Orchestrator and planner IDs beat conflicting values, missing CID planner stays pending', async (t) => {
+  const lock = {
+    isOrchestrator: true, modelId: 'gemini-pro-orchestrator-neon', modelValue: 1667,
+    plannerModelId: 'gemini-4-carbon-high', plannerValue: 10, source: 'manual',
+  };
+  const { runtime, modelApi, api, store, actions, saves, notices, neon, carbon, ms } = sessionFixture(t, lock);
+  const target = resolveLockTargetOption(api, lock, modelApi);
+  assert.equal(target.opt, neon);
+  assert.equal(target.plannerOpt.value, 11);
+  assert.equal(isSelectionMatchingLock({ ...target, opt: carbon }, lock), false);
+  assert.equal(isSelectionMatchingLock({ ...target, plannerOpt: null }, lock), false);
+  ms.byConversation[cidA] = { model: 1667 };
+  store.ignorePlanner = true;
+  modelApi.applyModelSelectionOption = createModelApi({
+    state: {}, projects: { resolveProjectsStoreAndBindings: () => ({ store }) },
+  }).applyModelSelectionOption;
+  runtime.sync();
+  await settle();
+  assert.deepEqual(actions.map(({ payload }) => payload), [
+    { cascadeId: cidA, conversationId: cidA, model: 11 },
+    { cascadeId: cidA, conversationId: cidA, model: 1537 },
+  ]);
+  assert.equal(notices.length, 0);
+  assert.equal(ms.orchestratorByConversation[cidA], undefined);
+  store.ignorePlanner = false;
+  assert.equal(runtime.sync(), true);
+  assert.equal(notices.length, 1);
+  assert.equal(ms.orchestratorByConversation[cidA], 11);
+  ms.orchestratorByConversation[cidA] = 10;
+  assert.equal(runtime.sync(), false);
+  assert.equal(actions.length, 4);
+  assert.equal(saves.length, 0);
+});
+
+test('P1.4 unloaded or unresolved executor preserves durable value and in-flight preference change is resent', async (t) => {
+  const { modelApi, api } = makeFakeModelApi();
+  const stateDir = makeTmpDir();
+  t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }));
+  saveExecutorModel({ executorModelId: 'previous' }, { stateDir });
+  let pref, finish;
+  const writes = [];
+  const runtime = createSessionModelLockRuntime({
+    modelApi, studioPrefs: { getHostPref: () => pref },
+    rpc: { studio: { modelState: { setExecutor: async (p) => {
+      writes.push(p.executorModelId);
+      if (writes.length === 1) await new Promise((resolve) => { finish = resolve; });
+      return saveExecutorModel(p, { stateDir });
+    } } } },
+  });
+  t.after(() => runtime.dispose());
+  for (pref of [undefined, null, '', false, -1, 999]) runtime.sync();
+  await settle();
+  assert.deepEqual(writes, []);
+  assert.equal(readSessionModelState({ stateDir }).executorModelId, 'previous');
+  pref = 10;
+  runtime.sync();
+  await settle();
+  pref = '11';
+  runtime.sync();
+  finish();
+  await settle();
+  assert.deepEqual(writes, ['gemini-4-neon-xhigh', 'gemini-4-carbon-high']);
+  assert.equal(readSessionModelState({ stateDir }).executorModelId, 'gemini-4-carbon-high');
+  assert.equal(resolveSyncedExecutorModel({ hostExecVal: '0', api }).modelId, DEFAULT_EXECUTOR_MODEL);
 });

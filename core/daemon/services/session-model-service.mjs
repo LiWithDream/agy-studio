@@ -42,7 +42,7 @@ function cleanText(raw, maxLen = 128) {
 }
 
 export function sanitizeExecutorModelId(raw) {
-  const id = cleanText(raw, 128);
+  const id = typeof raw === 'string' ? raw.trim() : '';
   if (!id || !SAFE_MODEL_ID_RE.test(id)) return '';
   if (id.toLowerCase() === 'pro' || OPUS_MODEL_RE.test(id)) return '';
   return id;
@@ -208,10 +208,12 @@ export function saveConversationModelLock(payload = {}, opts = {}) {
   const now = resolveNow(opts);
   const entry = sanitizeLockEntry(payload.lock || payload, now);
   if (!entry) return { ok: false, error: 'invalid_lock' };
-  const overwrite = payload.overwrite === true;
+  const overwrite = payload.overwrite === true && entry.source === 'manual';
   const state = readSessionModelState(opts);
   const existing = state.locks[cid] || null;
-  if (existing && !overwrite) {
+  // Replace a historical hint in the same read/modify/write as initialization.
+  const replaceHint = existing?.source === 'init_transcript' && entry.source !== 'init_transcript';
+  if (existing && !overwrite && !replaceHint) {
     return { ok: true, saved: false, lock: existing, executorModelId: state.executorModelId || DEFAULT_EXECUTOR_MODEL };
   }
   state.locks[cid] = entry;
@@ -239,8 +241,7 @@ export function getConversationModelLock(payload = {}, opts = {}) {
   if (!lock && payload.seedFromTranscript === true) {
     const initial = extractInitialModelFromTranscript(cid, opts);
     if (initial) {
-      state.locks[cid] = initial;
-      writeSessionModelState(state, opts);
+      // Transcript hints are returned on request only. Never promote one to a lock.
       lock = initial;
       seeded = true;
     }

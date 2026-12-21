@@ -2,8 +2,7 @@
  * Model catalog & selection helpers for Remote Tap.
  * zero DOM mutations.
  */
-import { pageElement, readAttr, ATTR_CASCADE_ID, SEL_CONVERSATION_ROW_SIDEBAR_SELECTED_TRUE } from '../core/dom.mjs';
-import { asList, asText, hasDocument, hasWindow, isArray, isCallable, isFiniteNumber, isNumeric, isString, readText, isRecord } from '../core/env.mjs';
+import { asList, asText, isArray, isCallable, isFiniteNumber, isNumeric, isString, readText, isRecord } from '../core/env.mjs';
 import { sanitizeSlashCommands, toJsonSafe, errorResult } from './remote-tap-helpers.mjs';
 
 const EFFORT_LABEL_RE = /^(.*?)\s*\((Low|Medium|High|XHigh|Extra|Max)\)\s*$/i;
@@ -216,18 +215,12 @@ export function createTapModelController({ modelApi, locateHandles, safeCall, di
       matchedPlanner = plannerPool.find((o) => sameModel(o, plannerTarget)) || null;
       if (!matchedPlanner) return errorResult('model_not_found');
     }
-    const selCid = hasDocument() ? readAttr(pageElement(SEL_CONVERSATION_ROW_SIDEBAR_SELECTED_TRUE), ATTR_CASCADE_ID) : '';
-    const isActivePane =
-      !rawCid ||
-      (hasWindow() &&
-        ((isString(window.location?.pathname) && window.location.pathname.includes(rawCid)) ||
-          window.__ag_watched_cascade_id === rawCid ||
-          selCid === rawCid));
+    // A scoped remote pick must never change the active pane's draft.
     let appliedViaNative = false;
-    if (isActivePane && api && isCallable(modelApi?.applyModelSelectionOption)) {
+    if (!rawCid && api && isCallable(modelApi?.applyModelSelectionOption)) {
       try { modelApi.applyModelSelectionOption(api, matched, matchedPlanner); appliedViaNative = true; } catch {}
     }
-    if (!appliedViaNative || api?.isReduxFallback || rawCid) {
+    if (!appliedViaNative || api?.isReduxFallback) {
       if (matchedPlanner) {
         store.dispatch({
           type: 'modelSelection/orchestratorModelPicked',
@@ -243,10 +236,13 @@ export function createTapModelController({ modelApi, locateHandles, safeCall, di
         },
       });
     }
-    const catalog = normalizeModelCatalog(store, rawCid);
     if (rawCid && isCallable(onManualModelPick)) {
-      try { onManualModelPick({ cascadeId: rawCid, selected: catalog.selected }); } catch {}
+      const selected = {
+        opt: matched, plannerOpt: matchedPlanner, isOrchestrator: isOrchestratorOption(matched, modelApi),
+      };
+      try { onManualModelPick({ cascadeId: rawCid, selected }); } catch {}
     }
+    const catalog = normalizeModelCatalog(store, rawCid);
     return { ok: true, cascadeId: rawCid || '', selected: catalog.selected, catalog };
   }
 

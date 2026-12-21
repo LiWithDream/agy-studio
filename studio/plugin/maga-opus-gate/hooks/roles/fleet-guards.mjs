@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { splitShellSegmentsWithOffsets, tokenizeSegment } from '../lib/core.gen.mjs';
 import { jsonRows } from '../lib/git-landing.mjs';
 import { readTranscriptTailUtf8 } from '../lib/conversation-state.mjs';
 
@@ -14,16 +15,8 @@ export const MODEL_GUARD_CONFIG = Object.freeze({
   HANDOFF_TAG: 'milestone-handoff',
 });
 
-const HTTP_INVOKE_RE = /\b(?:curl|fetch|wget|axios|urllib|requests|httpx|Invoke-RestMethod|Invoke-WebRequest)\b|\bhttps?\.request\b/i;
 const CREATE_CONV_ENDPOINT_RE = /ConversationService\/CreateConversation\b/;
 const CONV_SERVICE_RE = /\bConversationService\b/;
-const CREATE_CONV_METHOD_RE = /["'`]CreateConversation["'`]/;
-const UNESCAPED_MODEL_RE = /(?:["']model["']|\bmodel)\s*[:=]\s*(["'])([^"'\r\n\\{},]+)\1/gi;
-const ESCAPED_MODEL_RE = /\\"model\\"\s*:\s*\\"([^"\\\r\n{},]+)\\"/gi;
-const MODELS_LIST_RE = /\bmodels?(?:_to_try)?\s*=\s*\[([^\]]{1,512})\]/gi;
-const QUOTED_STR_RE = /(["'])([^"'\r\n]{1,128})\1/g;
-const CREATE_CONV_COUNT_RE = /ConversationService\/CreateConversation\b/g;
-const SCRIPT_PATH_RE = /(?:"([^"\r\n]+?\.(?:py|mjs|js|cjs|ps1|sh))"|'([^'\r\n]+?\.(?:py|mjs|js|cjs|ps1|sh))'|([^\s"'`;&|<>]+?\.(?:py|mjs|js|cjs|ps1|sh)))/gi;
 const SCRIPT_MAX_BYTES = 128 * 1024;
 const SAFE_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 
@@ -48,118 +41,205 @@ export function readSyncedExecutorModel(opts = {}) {
   return DEFAULT_EXECUTOR_MODEL;
 }
 
-function extractCreateConvModels(text) {
-  const models = [];
-  for (const m of text.matchAll(UNESCAPED_MODEL_RE)) {
-    const val = String(m[2] || '').trim();
-    if (val) models.push(val);
-  }
-  for (const m of text.matchAll(ESCAPED_MODEL_RE)) {
-    const val = String(m[1] || '').trim();
-    if (val) models.push(val);
-  }
-  for (const m of text.matchAll(MODELS_LIST_RE)) {
-    const body = String(m[1] || '');
-    for (const s of body.matchAll(QUOTED_STR_RE)) {
-      const val = String(s[2] || '').trim();
-      if (val && SAFE_MODEL_ID_RE.test(val)) models.push(val);
-    }
-  }
-  return models;
-}
-
-function hasCreateConversationEndpoint(text) {
-  return CREATE_CONV_ENDPOINT_RE.test(text) || (CONV_SERVICE_RE.test(text) && CREATE_CONV_METHOD_RE.test(text));
-}
-
-const NON_EXEC_CMD_RE = /^(?:git|rg|grep|egrep|fgrep|ls|dir|cat|type|head|tail|wc|stat|echo|printf|Write-Output|Write-Host|Get-Content|Get-Item|Select-String|Test-Path|Resolve-Path|Copy-Item|Move-Item|Remove-Item|cp|mv|rm|touch|mkdir|cd|Set-Location)\b/i;
-
-function splitCommandSegments(cmdLine) {
-  return String(cmdLine || '').split(/(?:\r?\n|&&|\|\||[;|])/);
-}
-
-function stripLeadingEnvAndQuotes(seg) {
-  return seg.trim().replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S+)\s+)+/, '');
-}
-
-function collectCandidateScriptTexts(cmdLine, cwd = '') {
-  const texts = [];
-  const seen = new Set();
-  for (const rawSeg of splitCommandSegments(cmdLine)) {
-    const seg = stripLeadingEnvAndQuotes(rawSeg);
-    if (!seg || NON_EXEC_CMD_RE.test(seg)) continue;
-    for (const m of seg.matchAll(SCRIPT_PATH_RE)) {
-      const rawPath = String(m[1] || m[2] || m[3] || '').trim();
-      if (!rawPath || seen.has(rawPath)) continue;
-      seen.add(rawPath);
-      const resolved = path.isAbsolute(rawPath) ? rawPath : (cwd ? path.resolve(cwd, rawPath) : path.resolve(rawPath));
-      let st = null;
-      try { st = fs.statSync(resolved); } catch { continue; }
-      if (!st.isFile() || st.size <= 0 || st.size > SCRIPT_MAX_BYTES) continue;
-      let body = '';
-      try { body = fs.readFileSync(resolved, 'utf8'); } catch { continue; }
-      if (hasCreateConversationEndpoint(body)) texts.push(body);
-      if (texts.length >= 4) return texts;
-    }
-  }
-  return texts;
-}
-
-function parseJsonObjectCandidate(rawObj) {
+function readScript(file, cwd) {
   try {
-    const parsed = JSON.parse(rawObj);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    const resolved = path.resolve(cwd || '.', file);
+    const st = fs.statSync(resolved);
+    if (st.isFile() && st.size > 0 && st.size <= SCRIPT_MAX_BYTES) return fs.readFileSync(resolved, 'utf8');
   } catch {}
-  if (/^\{\s*\\"/.test(rawObj)) {
-    try {
-      const unescaped = rawObj.replace(/\\"/g, '"').replace(/\\\\/g, '\\');
-      const parsed = JSON.parse(unescaped);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
-    } catch {}
-  }
-  return null;
+  return '';
 }
 
-function hasInlineHandoffPayload(text, models) {
-  if (models.length !== 1) return false;
-  if (MODELS_LIST_RE.test(text)) { MODELS_LIST_RE.lastIndex = 0; return false; }
-  MODELS_LIST_RE.lastIndex = 0;
-  const endpointMatches = (text.match(CREATE_CONV_COUNT_RE) || []).length;
-  if (endpointMatches !== 1) return false;
-  let depth = 0, start = -1, inDbl = false, esc = false;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (inDbl) {
-      if (esc) { esc = false; continue; }
-      if (ch === '\\') { esc = true; continue; }
-      if (ch === '"') inDbl = false;
+function jsonRequest(text, inline) {
+  try {
+    const data = JSON.parse(text);
+    const model = typeof data?.model === 'string' ? data.model.trim() : '';
+    return {
+      models: model ? [model] : [],
+      handoff: Boolean(inline && model && Array.isArray(data.tags) &&
+        data.tags.length === 1 && data.tags[0] === MODEL_GUARD_CONFIG.HANDOFF_TAG),
+    };
+  } catch { return null; }
+}
+
+const MISSING = { models: [] };
+const HTTP_COMMAND = /^(?:curl|wget|irm|iwr|Invoke-RestMethod|Invoke-WebRequest)$/i;
+const BODY_FLAG = /^(?:-d|--data(?:-raw|-binary|-ascii)?|--json|--post-data|-Body)$/i;
+
+function shellRequest(args, inline) {
+  const bodies = [];
+  let endpoints = 0;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    const eq = arg.indexOf('=');
+    if (BODY_FLAG.test(arg)) bodies.push(args[++i]);
+    else if (eq > 0 && BODY_FLAG.test(arg.slice(0, eq))) bodies.push(arg.slice(eq + 1));
+    else if (/^-d\{/.test(arg)) bodies.push(arg.slice(2));
+    else if (/^(?:-H|--header|-Headers|-o|--output|-UserAgent)$/i.test(arg)) i++;
+    else if (CREATE_CONV_ENDPOINT_RE.test(arg)) endpoints++;
+  }
+  if (!endpoints) return null;
+  if (endpoints !== 1 || bodies.length !== 1) return MISSING;
+  return jsonRequest(bodies[0], inline) || MISSING;
+}
+
+// Tokenize literal strings as units so calls in comments, prompts and quoted
+// examples cannot donate a model to another request. Never evaluate source.
+const CODE_TOKEN = /#[^\n]*|\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\x60(?:\\[\s\S]|[^\x60\\])*\x60|[\w$]+(?:\.[\w$]+)*|[^\s]/g;
+const CALL = /^(?:rpc|fetch|axios(?:\.post|\.request)?|(?:requests|httpx|https?)\.(?:post|request)|urllib(?:\.request)?\.(?:Request|urlopen))$/i;
+
+function literal(token) {
+  if (!token || !/^["'\x60]/.test(token)) return '';
+  return token.slice(1, -1).replace(/\\(["'\\])/g, '$1');
+}
+
+// Split only the immediate children of a call, object or array.
+function parts(tokens, start) {
+  const result = [];
+  let depth = 0, from = start + 1;
+  for (let i = from; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t === '(' || t === '{' || t === '[') depth++;
+    else if (t === ')' || t === '}' || t === ']') {
+      if (depth-- === 0) {
+        if (i > from) result.push(tokens.slice(from, i));
+        return result;
+      }
+    } else if (t === ',' && depth === 0) {
+      result.push(tokens.slice(from, i));
+      from = i + 1;
+    }
+  }
+  return [];
+}
+
+function field(tokens, key) {
+  if (tokens[0] !== '{') return [];
+  const pairs = parts(tokens, 0).filter(([k, sep]) => (literal(k) || k) === key && sep === ':');
+  return pairs.length === 1 ? pairs[0].slice(2) : [];
+}
+
+function assignment(tokens, pos) {
+  if (tokens[pos] === 'f') pos++;
+  const start = pos;
+  if (['JSON.stringify', 'json.dumps', 'dict'].includes(tokens[pos])) pos++;
+  if (!['{', '[', '('].includes(tokens[pos])) return tokens.slice(start, start + 1);
+  let depth = 0;
+  for (let i = pos; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (['{', '[', '('].includes(token)) depth++;
+    else if (['}', ']', ')'].includes(token) && --depth === 0) return tokens.slice(start, i + 1);
+  }
+  return [];
+}
+
+function codeRequests(source, inline) {
+  const tokens = (source.match(CODE_TOKEN) || []).filter((t) => !/^(?:#|\/\/|\/\*)/.test(t));
+  const vars = new Map(), requests = [];
+  const service = tokens.some((t) => CONV_SERVICE_RE.test(t));
+  let endpoints = 0;
+  const valueOf = (expr) => vars.get(expr[0]) || expr;
+  function payload(expr, depth = 0) {
+    if (depth > 8) return MISSING;
+    const raw = valueOf(expr);
+    if (!raw.length) return MISSING;
+    if (/^(?:JSON\.stringify|json\.dumps|dict)$/.test(raw[0])) {
+      const args = parts(raw, 1);
+      if (raw[0] !== 'dict') return payload(args[0] || [], depth + 1);
+      const model = args.find(([k, sep]) => k === 'model' && sep === '=')?.[2];
+      return literal(model) ? { models: [literal(model)] } : MISSING;
+    }
+    if (literal(raw[0])) return jsonRequest(literal(raw[0]), inline && expr === raw) || MISSING;
+    if (raw[0] !== '{') return MISSING;
+    const modelExpr = field(raw, 'model');
+    if (modelExpr.length === 1 && literal(modelExpr[0])) return { models: [literal(modelExpr[0])] };
+    const ref = valueOf(modelExpr);
+    if (ref[0] === '[') return { models: parts(ref, 0).map(([t]) => literal(t)).filter(Boolean) };
+    return literal(ref[0]) ? { models: [literal(ref[0])] } : MISSING;
+  }
+  for (let i = 0; i < tokens.length; i++) {
+    const name = tokens[i];
+    if (CREATE_CONV_ENDPOINT_RE.test(literal(name))) endpoints++;
+    if (tokens[i + 1] === '=' && /^[\w$]+$/.test(name)) {
+      vars.set(name, assignment(tokens, i + 2));
+    }
+    if (tokens[i + 1] !== '(' || !CALL.test(name)) continue;
+    const args = parts(tokens, i + 1);
+    const rpc = name.toLowerCase() === 'rpc';
+    const urlIndex = /\.(?:request)$/i.test(name) && /^(?:requests|httpx)\./i.test(name) ? 1 : 0;
+    const url = args[urlIndex] || [];
+    const address = valueOf(url).map(literal).join('');
+    if (rpc ? !(service && address === 'CreateConversation') : !CREATE_CONV_ENDPOINT_RE.test(address)) continue;
+    let data = args[urlIndex + 1] || [];
+    const named = args.find(([k, sep]) => /^(?:json|data|body)$/.test(k) && sep === '=');
+    if (named) data = named.slice(2);
+    else if (/^(?:fetch|https?\.request)$/i.test(name)) data = field(valueOf(data), 'body');
+    requests.push(payload(data));
+  }
+  if (!requests.length && endpoints && (vars.has('url') || vars.has('payload') || vars.has('models') || vars.has('models_to_try'))) {
+    // Simple launch scripts may only declare the endpoint and a payload/list.
+    const list = vars.get('models') || vars.get('models_to_try');
+    if (endpoints > 1) return [MISSING];
+    if (list) return [{ models: parts(list, 0).map(([t]) => literal(t)).filter(Boolean) }];
+    return [payload(['payload'])];
+  }
+  return requests;
+}
+
+function collectRequests(cmdLine, cwd, inline = true, depth = 0) {
+  if (depth > 6) return [MISSING];
+  const requests = [];
+  const platform = /\\"/.test(cmdLine) ? 'linux' : process.platform;
+  for (const { text } of splitShellSegmentsWithOffsets(cmdLine, platform)) {
+    const tokens = tokenizeSegment(text, null, platform);
+    if (/^\$[\w:]+$/.test(tokens[0]) && tokens[1] === '=') tokens.splice(0, 2);
+    while (/^(?:[A-Za-z_]\w*=|(?:env|sudo|command)$)/.test(tokens[0])) tokens.shift();
+    const entry = tokens.shift() || '';
+    const name = entry.split(/[\\/]/).pop().replace(/\.exe$/i, '').toLowerCase();
+    if (HTTP_COMMAND.test(name)) {
+      let start = 0;
+      for (let i = 0; i <= tokens.length; i++) {
+        if (i !== tokens.length && tokens[i] !== '--next') continue;
+        const request = shellRequest(tokens.slice(start, i), inline);
+        if (request) requests.push(request);
+        start = i + 1;
+      }
       continue;
     }
-    if (ch === '"') { inDbl = true; continue; }
-    if (ch === '{') {
-      if (depth === 0) start = i;
-      depth++;
-    } else if (ch === '}' && depth > 0) {
-      depth--;
-      if (depth === 0 && start >= 0) {
-        const parsed = parseJsonObjectCandidate(text.slice(start, i + 1));
-        start = -1;
-        if (!parsed) continue;
-        if (typeof parsed.model !== 'string' || !parsed.model.trim()) continue;
-        if (Array.isArray(parsed.tags) && parsed.tags.some((t) => typeof t === 'string' && t.trim().toLowerCase() === MODEL_GUARD_CONFIG.HANDOFF_TAG)) {
-          return true;
+    const node = /^(?:node|nodejs)$/.test(name);
+    const python = /^(?:py|python(?:\d+(?:\.\d+)?)?)$/.test(name);
+    const shell = /^(?:pwsh|powershell|sh|bash|zsh)$/.test(name);
+    let file = entry, code = '';
+    if (node || python || shell) {
+      file = '';
+      while (tokens.length) {
+        const arg = tokens.shift();
+        if (node && /^(?:--test|--check|-c)(?:=|$)/.test(arg)) break;
+        if (python && arg === '-m') break;
+        if (node ? /^(?:-e|--eval|-p|--print)$/.test(arg) : /^-(?:c|command)$/i.test(arg)) {
+          code = (shell && tokens.length > 1) ? tokens.join(' ') : tokens[0] || '';
+          break;
         }
+        if (/^(?:-X|-W|-r|--require|--import|--loader|--input-type|-ExecutionPolicy|-WindowStyle)$/i.test(arg)) tokens.shift();
+        else if (!arg.startsWith('-')) { file = arg; break; }
       }
     }
+    if (!code && /\.(?:py|mjs|js|cjs|ps1|sh)$/i.test(file)) {
+      code = readScript(file, cwd);
+    }
+    if (!code) continue;
+    const isInline = inline && !file;
+    if (shell || /\.(?:ps1|sh)$/i.test(file)) {
+      requests.push(...collectRequests(code, cwd, isInline, depth + 1));
+    } else if (CONV_SERVICE_RE.test(code)) {
+      requests.push(...codeRequests(code, isInline));
+    }
   }
-  return false;
+  return requests;
 }
 
-function evaluateCreateConvPayload(text, expectedExecutor, { allowHandoffExemption = false } = {}) {
+function evaluateCreateConvPayload({ models, handoff }, expectedExecutor, singleRequest) {
   const { DISALLOWED_CREATE_CONV_ALIASES, OPUS_MODEL_RE, HANDOFF_TAG } = MODEL_GUARD_CONFIG;
-  const models = extractCreateConvModels(text);
-  const isHandoff = allowHandoffExemption && hasInlineHandoffPayload(text, models);
-
   if (models.some((m) => OPUS_MODEL_RE.test(m))) {
     return {
       decision: 'deny',
@@ -176,7 +256,7 @@ function evaluateCreateConvPayload(text, expectedExecutor, { allowHandoffExempti
         `Pass explicit \`"model": "${expectedExecutor}"\` (or \`"${HANDOFF_TAG}"\` tag for manual handoff inheriting the parent model).`,
     };
   }
-  if (isHandoff) return null;
+  if (singleRequest && handoff) return null;
   if (!models.length) {
     return {
       decision: 'deny',
@@ -201,14 +281,11 @@ function evaluateCreateConvPayload(text, expectedExecutor, { allowHandoffExempti
 
 export function checkCreateConversationGuard(cmdLine, opts = {}) {
   if (!cmdLine) return null;
+  const requests = collectRequests(cmdLine, opts.cwd);
+  if (!requests.length) return null;
   const expectedExecutor = readSyncedExecutorModel(opts);
-  const inlineHit = HTTP_INVOKE_RE.test(cmdLine) && hasCreateConversationEndpoint(cmdLine);
-  if (inlineHit) {
-    return evaluateCreateConvPayload(cmdLine, expectedExecutor, { allowHandoffExemption: true });
-  }
-  const scriptTexts = collectCandidateScriptTexts(cmdLine, opts.cwd || '');
-  for (const body of scriptTexts) {
-    const verdict = evaluateCreateConvPayload(body, expectedExecutor, { allowHandoffExemption: false });
+  for (const request of requests) {
+    const verdict = evaluateCreateConvPayload(request, expectedExecutor, requests.length === 1);
     if (verdict) return verdict;
   }
   return null;

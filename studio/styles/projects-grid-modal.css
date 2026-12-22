@@ -173,8 +173,12 @@
   display: inline-block; width: 6px; height: 6px; flex: none; border-radius: 50%; background: #35a374;
 }
 :is(#ag-sb-env-bar, #ag-claude-projects-view) .ag-machine-dot[data-offline="true"] { background: var(--agy-caption); }
+#ag-sb-env-bar .ag-machine-dot:not(.is-waiting) { margin-inline: 3px; }
 #ag-sb-env-bar .ag-machine-dot.is-waiting { margin-inline-start: auto; background: #e99b21; width: 5px; height: 5px; }
-#ag-sb-env-bar .ag-sb-env-cloud-icon { flex: none; opacity: 0.78; }
+#ag-sb-env-bar .ag-sb-env-cloud-icon { width: 12px; height: 12px; flex: none; opacity: 0.78; }
+#ag-sb-env-bar .ag-sb-env-menu button[data-env=""]::before {
+  content: ""; display: inline-block; width: 12px; height: 12px; flex: none;
+}
 :is(#ag-sb-env-bar, #ag-claude-projects-view) .ag-proj-truncate {
   min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }

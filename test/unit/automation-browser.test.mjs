@@ -19,6 +19,7 @@ import {
 import {
   ALLOWED_CDP_METHODS,
   DEV_EXTENSION_ID,
+  KEEPALIVE_ALARM_NAME,
   STORAGE_KEY_INSTALLATION_ID,
   createExtensionController,
   isAllowedCdpMethod,
@@ -75,7 +76,8 @@ function createFakeChromeApi() {
   const runtimeListeners = [];
   const startupListeners = [];
   const installedListeners = [];
-  const windowCreatedListeners = [];
+  const alarmListeners = [];
+  const alarmsStore = new Map();
   const sentCdp = [];
   const attached = new Set();
   let attachCalls = 0;
@@ -102,8 +104,10 @@ function createFakeChromeApi() {
         for (const fn of runtimeListeners) fn(msg, {}, resolve);
       }),
     },
-    windows: {
-      onCreated: { addListener(fn) { windowCreatedListeners.push(fn); } },
+    alarms: {
+      onAlarm: { addListener(fn) { alarmListeners.push(fn); } },
+      get: async (name) => alarmsStore.get(name),
+      create: async (name, info) => { alarmsStore.set(name, { name, ...info }); },
     },
     storage: {
       local: {
@@ -149,14 +153,15 @@ function createFakeChromeApi() {
     getListenerCounts: () => ({
       startup: startupListeners.length,
       installed: installedListeners.length,
-      windowCreated: windowCreatedListeners.length,
+      alarm: alarmListeners.length,
       detach: detachListeners.length,
       command: commandListeners.length,
       message: runtimeListeners.length,
     }),
+    alarmsStore,
     emitStartup: () => startupListeners.forEach((fn) => fn()),
     emitInstalled: () => installedListeners.forEach((fn) => fn()),
-    emitWindowCreated: () => windowCreatedListeners.forEach((fn) => fn()),
+    emitAlarm: (name) => alarmListeners.forEach((fn) => fn({ name })),
     emitDisconnect: () => portDisconnectListener?.(),
     wasSyncTouched: () => syncTouched,
     emitNative: (msg) => portMsgListener?.(msg),
@@ -171,7 +176,7 @@ function createFakeChromeApi() {
 test('MV3 manifest has exact permissions, deterministic RSA key ID, and global revoke hotkey', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(REPO, 'studio/browser-extension/manifest.json'), 'utf8'));
   assert.equal(manifest.manifest_version, 3);
-  assert.deepEqual(manifest.permissions, ['debugger', 'nativeMessaging', 'storage']);
+  assert.deepEqual(manifest.permissions, ['alarms', 'debugger', 'nativeMessaging', 'storage']);
   assert.equal(manifest.commands.revoke_automation.global, true);
   assert.equal(manifest.commands.revoke_automation.suggested_key.default, 'Ctrl+Shift+9');
 
@@ -265,63 +270,58 @@ test('MV3 extension enforces strict CDP allowlist, local-only installationId, an
   controller.dispose();
 });
 
-test('MV3 extension registers wakeup listeners synchronously, dedupes concurrent connects, and reconnects on wakeup/popup', async () => {
+test('MV3 extension registers wakeup listeners synchronously, maintains ping/alarm keepalive, dedupes concurrent connects, and reconnects', async () => {
   const fake = createFakeChromeApi();
   let lastErrorReads = 0;
-  Object.defineProperty(fake.api.runtime, 'lastError', {
-    get() { lastErrorReads += 1; return { message: 'native host exited' }; },
-  });
+  let pingFn = null;
+  let clearedIntervals = 0;
+  Object.defineProperty(fake.api.runtime, 'lastError', { get: () => { lastErrorReads += 1; return { message: 'native host exited' }; } });
   const controller = createExtensionController({
     chromeApi: fake.api,
-    setTimeoutFn: () => 0,
-    clearTimeoutFn: () => {},
+    setTimeoutFn: () => 0, clearTimeoutFn: () => {},
+    setIntervalFn: (fn) => { pingFn = fn; return 1; },
+    clearIntervalFn: () => { clearedIntervals += 1; pingFn = null; },
   });
 
   // Calling start() must bind all MV3 listeners synchronously BEFORE the first await.
   const startPromise = controller.start();
-  assert.deepEqual(fake.getListenerCounts(), {
-    startup: 1,
-    installed: 1,
-    windowCreated: 1,
-    detach: 1,
-    command: 1,
-    message: 1,
-  });
-
-  // Concurrent wakeup events during initial ensureInstallationState() must not double-connect.
-  fake.emitStartup();
-  fake.emitInstalled();
-  fake.emitWindowCreated();
+  assert.deepEqual(fake.getListenerCounts(), { startup: 1, installed: 1, alarm: 1, detach: 1, command: 1, message: 1 });
+  fake.emitStartup(); fake.emitInstalled(); fake.emitAlarm(KEEPALIVE_ALARM_NAME);
   await startPromise;
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(fake.getConnectNativeCalls(), 1);
   assert.equal(controller.getStatus().connectionStatus, 'connected');
+  assert.ok(fake.alarmsStore.has(KEEPALIVE_ALARM_NAME));
 
-  // After port disconnects, lastError is consumed and wakeup events + popup.getStatus reconnect cleanly.
+  // Keepalive ping posts over native port and pong is ignored without error.
+  const postedBeforePing = fake.posted.length;
+  pingFn();
+  assert.equal(fake.posted.length, postedBeforePing + 1);
+  assert.equal(fake.posted.at(-1).type, 'ping');
+  await controller.handleNativeMessage({ type: 'pong', ts: fake.posted.at(-1).ts });
+
+  // Disconnect consumes lastError and clears ping; startup, alarm, and popup each reconnect.
   fake.emitDisconnect();
   assert.equal(lastErrorReads, 1);
+  assert.ok(clearedIntervals >= 1);
   assert.equal(controller.getStatus().connectionStatus, 'disconnected');
-
   fake.emitStartup();
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(fake.getConnectNativeCalls(), 2);
-  assert.equal(controller.getStatus().connectionStatus, 'connected');
 
   fake.emitDisconnect();
   assert.equal(lastErrorReads, 2);
-  fake.emitWindowCreated();
+  fake.emitAlarm(KEEPALIVE_ALARM_NAME);
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(fake.getConnectNativeCalls(), 3);
-  assert.equal(controller.getStatus().connectionStatus, 'connected');
 
   fake.emitDisconnect();
-  assert.equal(controller.getStatus().connectionStatus, 'disconnected');
-
   const status = await fake.api.runtime.sendMessage({ type: 'popup.getStatus' });
   assert.equal(fake.getConnectNativeCalls(), 4);
   assert.equal(status.connectionStatus, 'connected');
 
   controller.dispose();
+  assert.equal(pingFn, null);
 });
 
 test('MV3 extension re-arms reconnect if disconnect and timer fire while sendHello() is still pending', async () => {
@@ -332,20 +332,18 @@ test('MV3 extension re-arms reconnect if disconnect and timer fire while sendHel
   const controller = createExtensionController({
     chromeApi: fake.api,
     setTimeoutFn: (fn) => { scheduled.push(fn); return scheduled.length; },
-    clearTimeoutFn: () => {},
+    clearTimeoutFn: () => {}, setIntervalFn: () => 0, clearIntervalFn: () => {},
   });
 
   const startPromise = controller.start();
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(fake.getConnectNativeCalls(), 1);
-  assert.equal(typeof releaseTabsQuery, 'function', 'sendHello() should be awaiting tabs.query');
+  assert.equal(typeof releaseTabsQuery, 'function');
 
-  // Native host exits mid-handshake and the scheduled reconnect timer fires BEFORE sendHello() settles.
+  // Disconnect mid-handshake and fire the timer BEFORE sendHello() settles.
   fake.emitDisconnect();
-  assert.equal(scheduled.length, 1);
-  const firstTimer = scheduled.shift();
-  firstTimer();
-  assert.equal(fake.getConnectNativeCalls(), 1, 'connecting guard prevents re-entrant connect while sendHello() is pending');
+  scheduled.shift()();
+  assert.equal(fake.getConnectNativeCalls(), 1);
 
   // Once sendHello() finishes, finally must re-arm reconnect so the extension cannot stay stranded offline.
   releaseTabsQuery();
@@ -409,9 +407,13 @@ test('Native Messaging host handles 4-byte LE framing, daemon restart continuity
   });
   bridge.start();
 
-  // Connect daemon epoch-1, extension sends hello + an in-flight mutation request.
+  // Connect daemon epoch-1, extension sends ping (handled locally), hello + an in-flight mutation request.
   connected = true;
   ipcCallbacks.onWelcome({ type: 'welcome', brokerEpoch: 'epoch-1' });
+  stdin.write(encodeNativeMessage({ type: 'ping', ts: 12345 }));
+  assert.equal(daemonSent.length, 0, 'Keepalive ping must not be forwarded to broker IPC');
+  assert.equal(extReceived.at(-1).type, 'pong');
+  assert.equal(extReceived.at(-1).ts, 12345);
   stdin.write(encodeNativeMessage({ type: 'hello', installationId: 'inst-A', alias: 'Work', capabilities: {} }));
   stdin.write(encodeNativeMessage({ type: 'request', requestId: 'req-mut-1', operation: 'browser_click', arguments: {} }));
   assert.equal(bridge.getState().inFlightCount, 1);

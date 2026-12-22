@@ -150,7 +150,7 @@ export function createBrowserHostBridge({
   function handleExtensionEnvelope(msg) {
     if (!msg || typeof msg !== 'object') return;
     const type = String(msg.type || '');
-    const isControl = type === 'hello' || type === 'request' || type === 'cancel' || type === 'revoke';
+    const isControl = type === 'hello' || type === 'request' || type === 'cancel' || type === 'revoke' || type === 'ping';
     const budget = isControl ? MAX_CONTROL_BYTES : MAX_DATA_ENVELOPE_BYTES;
 
     if (Buffer.byteLength(JSON.stringify(msg), 'utf8') > budget) {
@@ -164,6 +164,16 @@ export function createBrowserHostBridge({
           error: { code: ERROR_CODES.PAYLOAD_TOO_LARGE, message: `Envelope exceeds ${budget} bytes` },
         }, MAX_CONTROL_BYTES);
       }
+      return;
+    }
+
+    if (type === 'ping') {
+      // Handle MV3 keepalive pings locally without waking or spamming the broker IPC.
+      writeToExtension({
+        type: 'pong',
+        version: AUTOMATION_PROTOCOL_VERSION,
+        ts: Number(msg.ts) || Date.now(),
+      }, MAX_CONTROL_BYTES);
       return;
     }
 
@@ -245,6 +255,7 @@ export function createBrowserHostBridge({
     stdin.on('data', (chunk) => decoder.push(chunk));
     stdin.on('end', () => close());
     stdin.on('error', () => close());
+    stdout?.on?.('error', () => close());
     return api;
   }
 

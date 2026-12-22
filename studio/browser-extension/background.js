@@ -8,6 +8,9 @@ export const DEV_EXTENSION_ID = 'kbeklfpgnhijdddadmbhadehbeipimlg';
 export const AUTOMATION_PROTOCOL_VERSION = 'automation/1';
 export const STORAGE_KEY_INSTALLATION_ID = 'agy_browser_installation_id';
 export const STORAGE_KEY_PROFILE_ALIAS = 'agy_browser_profile_alias';
+export const KEEPALIVE_ALARM_NAME = 'agy_browser_keepalive';
+export const KEEPALIVE_PERIOD_MINUTES = 0.5;
+export const KEEPALIVE_PING_MS = 20_000;
 
 export const EXTENSION_CAPABILITIES = Object.freeze({
   semanticSnapshot: true,
@@ -83,6 +86,8 @@ export function createExtensionController({
   randomId = defaultRandomId,
   setTimeoutFn = (fn, ms) => setTimeout(fn, ms),
   clearTimeoutFn = (id) => clearTimeout(id),
+  setIntervalFn = (fn, ms) => setInterval(fn, ms),
+  clearIntervalFn = (id) => clearInterval(id),
 } = {}) {
   let port = null;
   let connecting = false;
@@ -93,6 +98,7 @@ export function createExtensionController({
   let brokerEpoch = '';
   let reconnectAttempt = 0;
   let reconnectTimer = null;
+  let keepAliveTimer = null;
   let disposed = false;
 
   const attachedTabs = new Set();
@@ -127,6 +133,46 @@ export function createExtensionController({
       reconnectTimer = null;
     }
   };
+
+  const stopKeepAlivePing = () => {
+    if (keepAliveTimer !== null) {
+      clearIntervalFn(keepAliveTimer);
+      keepAliveTimer = null;
+    }
+  };
+
+  const startKeepAlivePing = () => {
+    stopKeepAlivePing();
+    if (disposed || !port) return;
+    // Periodic native ping resets MV3 idle timers and keeps the host port active.
+    keepAliveTimer = setIntervalFn(() => {
+      if (disposed || !port) {
+        stopKeepAlivePing();
+        return;
+      }
+      postNative({
+        type: 'ping',
+        version: AUTOMATION_PROTOCOL_VERSION,
+        ts: Date.now(),
+      });
+    }, KEEPALIVE_PING_MS);
+  };
+
+  async function ensureKeepAliveAlarm() {
+    if (disposed || !chromeApi?.alarms?.create) return;
+    try {
+      const existing = chromeApi.alarms.get
+        ? await chromeApi.alarms.get(KEEPALIVE_ALARM_NAME)
+        : null;
+      if (!existing && !disposed) {
+        await chromeApi.alarms.create(KEEPALIVE_ALARM_NAME, {
+          periodInMinutes: KEEPALIVE_PERIOD_MINUTES,
+        });
+      }
+    } catch {
+      // Ignore transient alarms API failures; native ping and startup events still apply.
+    }
+  }
 
   async function ensureInstallationState() {
     if (!chromeApi?.storage?.local) {
@@ -446,6 +492,7 @@ export function createExtensionController({
 
   async function handleNativeMessage(msg) {
     if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'pong') return;
     if (msg.type === 'welcome') {
       brokerEpoch = String(msg.brokerEpoch || '');
       connectionStatus = 'connected';
@@ -497,19 +544,24 @@ export function createExtensionController({
       reconnectAttempt = 0;
       clearReconnect();
       connectionStatus = 'connected';
+      startKeepAlivePing();
       nextPort.onMessage.addListener((msg) => {
         handleNativeMessage(msg);
       });
       nextPort.onDisconnect.addListener(() => {
         // Consume lastError to avoid unchecked runtime.lastError warnings in chrome://extensions.
         void chromeApi?.runtime?.lastError?.message;
-        if (port === nextPort) port = null;
+        if (port === nextPort) {
+          port = null;
+          stopKeepAlivePing();
+        }
         connectionStatus = 'disconnected';
         scheduleReconnect();
       });
       await sendHello();
     } catch {
       port = null;
+      stopKeepAlivePing();
       connectionStatus = 'disconnected';
       scheduleReconnect();
     } finally {
@@ -574,13 +626,17 @@ export function createExtensionController({
     if (listenersBound) return;
     listenersBound = true;
     chromeApi?.runtime?.onStartup?.addListener(() => {
+      void ensureKeepAliveAlarm();
       connectNative();
     });
     chromeApi?.runtime?.onInstalled?.addListener(() => {
+      void ensureKeepAliveAlarm();
       connectNative();
     });
-    chromeApi?.windows?.onCreated?.addListener(() => {
-      if (!port) connectNative();
+    chromeApi?.alarms?.onAlarm?.addListener((alarm) => {
+      if (alarm?.name === KEEPALIVE_ALARM_NAME && !port && !disposed) {
+        connectNative();
+      }
     });
     chromeApi?.debugger?.onDetach?.addListener((source, reason) => {
       handleDebuggerDetach(source, reason);
@@ -615,6 +671,7 @@ export function createExtensionController({
     start: async () => {
       // Register MV3 wakeup listeners synchronously before the first await.
       bindChromeListeners();
+      await ensureKeepAliveAlarm();
       await ensureInstallationState();
       await connectNative();
       return getStatus();
@@ -629,6 +686,7 @@ export function createExtensionController({
     dispose: () => {
       disposed = true;
       clearReconnect();
+      stopKeepAlivePing();
       if (port) {
         try { port.disconnect?.(); } catch {}
         port = null;

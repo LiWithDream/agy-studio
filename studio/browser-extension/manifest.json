@@ -5,6 +5,7 @@
   "description": "Constrained MV3 capability adapter bridging Chrome tabs to the local AGY Studio Automation Broker.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwsN1tKj0tThnN48ecbU116Y3E/tuIeByemFQ105hK1BP9NmPZlhixmPikUk+zzcmtABhpHtDb+RSRcvYwGJLST7wPouiEuRz/9xkGHKMb5zDH0zTGhDHmGeMcyAM7qrumVXsDgAm9GZV41GW+vyYpApQk/davw5plPX/LsxP2H8vDeRUJqvU9rP4Aaonfu9iVg1pcanVADG/dMyofOzNdLle9oeM1DIaWfpPaVZHdFnFrxX6Og9ZbrBDWF257NmU939IZr7hT/p0QtzdZb8ujXvwdGyve1FfwygPsCbTJ1EY+AAXgajidctjXBxiS8pQNfQFUAMDeCLGPh3aor3GZQIDAQAB",
   "permissions": [
+    "alarms",
     "debugger",
     "nativeMessaging",
     "storage"

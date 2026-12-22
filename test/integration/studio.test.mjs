@@ -1075,7 +1075,7 @@ test('Conversation-switch SWR isolation: core runtime metrics cache, subagent fo
   });
 });
 
-test('Orchestrator/Neon alignment: partial executor roles preserve Neon planners, Mendel refreshes open Settings, mid-chat toast fires once, and remote rejects mismatched planner', async () => {
+test('Orchestrator/Neon alignment: partial executor roles preserve Neon planners, Mendel refreshes open Settings, and remote rejects mismatched planner', async () => {
   const { createModelApi } = await import('../../desktop/core/model-api.mjs');
   const { createStudioSettingsRuntime } = await import('../../desktop/modules/studio-settings.mjs');
   const { createTapModelController } = await import('../../desktop/modules/remote-tap-models.mjs');
@@ -1155,74 +1155,7 @@ test('Orchestrator/Neon alignment: partial executor roles preserve Neon planners
     }
   }
 
-  // 2. Mid-conversation non-Orch -> Orch toast gating & one-shot action
-  {
-    const env = makeMockDomEnv({ pathname: '/c/conv-started', lang: 'en', width: 720 });
-    await withGlobals(env, () => {
-      const summaries = { 'conv-started': { stepCount: 3 }, 'conv-empty': { stepCount: 0 }, 'conv-orch': { stepCount: 5 } };
-      const rootDiv = env.createEl('div'); rootDiv.id = 'root';
-      const rootChild = env.createEl('div');
-      rootChild.__reactFiber$store = { memoizedProps: { store: { getState: () => ({ trajectorySummaries: { summaries } }) } }, return: null };
-      rootDiv.append(rootChild);
-      const convView = env.createEl('div'); convView.setAttribute('data-testid', 'conversation-view');
-      const footer = env.createEl('div'); footer.className = 'agy-composer-footer';
-      const leftGroup = env.createEl('div'), triggerWrap = env.createEl('div'), trigger = env.createEl('button');
-      trigger.setAttribute('data-testid', 'model-selector-trigger'); trigger.textContent = 'Gemini 4 Neon High';
-      triggerWrap.append(trigger); leftGroup.append(triggerWrap); footer.append(leftGroup); convView.append(footer);
-      env.doc.body.append(rootDiv, convView);
-      leftGroup.checkVisibility = () => true; footer.checkVisibility = () => true;
-      const origCreate = env.doc.createElement;
-      env.doc.createElement = (tag) => {
-        const el = origCreate(tag);
-        el.attachShadow = () => {
-          const sr = origCreate('shadow-root'); sr.getElementById = (id) => sr.querySelector(`#${id}`); el.shadowRoot = sr; return sr;
-        };
-        return el;
-      };
-      const notices = [], startedProjects = [];
-      const projectsStub = {
-        showProjectsFloatingNotice: (msg, opts) => notices.push({ msg, opts }),
-        resolveActiveConversationContext: (cid) => ({ cid, projectId: 'proj-42' }),
-        startNewChatInProjectById: (pid) => startedProjects.push(pid),
-      };
-      const picker = createCapsulePickerRuntime({
-        prefs: { modelEffortPicker: true }, projects: projectsStub,
-        labelsByLang: { en: { modelEffortPicker: 'Enhanced model capsule' }, 'zh-CN': { modelEffortPicker: '优化模型胶囊' } },
-        shadowCss: '',
-        syncModelPicker: (root) => {
-          let btn = root.querySelector('button.dk-pill[data-el="modelPicker"]');
-          if (!btn) {
-            btn = origCreate('button'); btn.className = 'dk-pill'; btn.setAttribute('data-el', 'modelPicker');
-            const tw = origCreate('span'); tw.className = 'dk-mp-text';
-            const nm = origCreate('span'); nm.className = 'dk-mp-name'; tw.append(nm); btn.append(tw); root.append(btn);
-          }
-          btn.querySelector('.dk-mp-name').textContent = trigger.textContent;
-        },
-        effortEffects: () => ({ applySidecarPrefs() {} }), motionThemes, shortenModelName, shortenEffortBadge,
-      });
-
-      // Started conversation: non-Orch -> Orch fires ONCE, action launches new chat in project
-      picker.sync(() => {}); equal(notices.length, 0);
-      trigger.textContent = 'Orchestrator'; picker.sync(() => {}); equal(notices.length, 1);
-      equal(notices[0].msg, 'Start a new conversation to activate Orchestrator');
-      equal(notices[0].opts.actionLabel, 'New chat');
-      notices[0].opts.onAction(); deepEqual(startedProjects, ['proj-42']);
-      // Repeated toggle in same conversation does NOT spam
-      trigger.textContent = 'Gemini 4 Neon High'; picker.sync(() => {});
-      trigger.textContent = 'Orchestrator'; picker.sync(() => {}); equal(notices.length, 1);
-      // Navigating directly into an existing Orchestrator chat NEVER triggers a toast
-      env.loc.pathname = '/c/conv-orch'; trigger.textContent = 'Orchestrator'; picker.sync(() => {}); equal(notices.length, 1);
-      // Empty draft conversation (stepCount === 0) stays quiet
-      env.loc.pathname = '/c/conv-empty'; trigger.textContent = 'Gemini 4 Neon High'; picker.sync(() => {});
-      trigger.textContent = 'Orchestrator'; picker.sync(() => {}); equal(notices.length, 1);
-      // Home route '/' stays quiet
-      env.loc.pathname = '/'; trigger.textContent = 'Gemini 4 Neon High'; picker.sync(() => {});
-      trigger.textContent = 'Orchestrator'; picker.sync(() => {}); equal(notices.length, 1);
-      picker.dispose();
-    });
-  }
-
-  // 3. Remote selectModel rejects plannerModel paired with non-Orchestrator target
+  // 2. Remote selectModel rejects plannerModel paired with non-Orchestrator target
   {
     const dispatched = [];
     const modelOptions = [

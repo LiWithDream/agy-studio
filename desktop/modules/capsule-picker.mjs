@@ -7,12 +7,12 @@ import {
   markOwn, setAttr, setLeafText, setStyle, appendNode, bindEvent, dropAttr, elementById, findAll, findOne, nearest,
   newElement, pageElement, pageElements, readAttr, rectOf, writeAttr, ATTR_AGY_DOCK_TIER, ATTR_AGY_HAS_ROW2,
   ATTR_AGY_MODEL_WRAP, ATTR_AGY_PICKER_HOST, ATTR_AG_I18N_IGNORE, ATTR_AG_UX_LANG, ATTR_ARIA_DISABLED, ATTR_ARIA_HIDDEN,
-  ATTR_ARIA_LABEL, ATTR_DECK_MODEL_BUBBLE, ATTR_DOCK_TIER, ATTR_NO_DRAG, SEL_AGENT_INPUT_BOX, SEL_AGENT_RESPONSE,
+  ATTR_ARIA_LABEL, ATTR_DECK_MODEL_BUBBLE, ATTR_DOCK_TIER, ATTR_NO_DRAG, SEL_AGENT_INPUT_BOX,
   SEL_AGY_COMPOSER_FOOTER, SEL_BUTTON_MODEL_SELECTOR_TRIGGER, SEL_CONVERSATION_VIEW,
   SEL_SIDE_PANEL_COMPOSER_SUBAGENT_TAB_COMPOSER, SEL_SIDE_QUESTION_TAB_CONTENT_VOICE_DOCK_COMPOSER,
-  SEL_SUBAGENT_TAB_CONVERSATION, UI_AGY_CAPSULE_PICKER_HOST,
+  UI_AGY_CAPSULE_PICKER_HOST,
 } from '../core/dom.mjs';
-import { getActiveRouteCid, isZhUi, readLiveConversationSummary, asText, isCallable, isString, trimText } from '../core/env.mjs';
+import { getActiveRouteCid, isZhUi, asText, isCallable, isString, trimText } from '../core/env.mjs';
 
 const SEL_BUTTON_AG_PD_MODEL_TRIGGER_TRUE = 'button[data-ag-pd-model-trigger="true"]';
 const SEL_BUTTON_DECK_MODEL_BUBBLE = 'button[data-deck-model-bubble]';
@@ -360,7 +360,7 @@ export function shortenEffortBadge(effortText) {
  * Relies on vendored agy-capsule helpers already in scope inside the bundle.
  */
 export function createCapsulePickerRuntime({
-  kernel, prefs, studioPrefs, projects = null, labelsByLang, shadowCss, syncModelPicker, effortEffects, motionThemes,
+  kernel, prefs, studioPrefs, labelsByLang, shadowCss, syncModelPicker, effortEffects, motionThemes,
   shortenModelName, shortenEffortBadge,
 }) {
   const HOST_ID = UI_AGY_CAPSULE_PICKER_HOST, HOST_ATTR = ATTR_AGY_PICKER_HOST;
@@ -378,8 +378,6 @@ export function createCapsulePickerRuntime({
   ].join('\n');
   let disposed = false, seededPrefs = false, lastScheduleParent = null;
   const instances = new Map(); // footerLeft -> { hostEl, rootEl, stopObservingTrigger, modelWrap, ... }
-  const notifiedMidOrchCids = new Set();
-  const getProjectsBridge = () => projects || (typeof window === 'object' ? window?.__agyStudio : null);
   const activePrefs = () => (studioPrefs ? studioPrefs.get() : prefs);
   const offStudioPrefs = studioPrefs?.subscribe?.(() => {
     if (disposed) return;
@@ -495,7 +493,7 @@ export function createCapsulePickerRuntime({
       inst = {
         hostEl, rootEl, stopObservingTrigger: inst?.stopObservingTrigger || null, modelWrap: null, dirty: true,
         visibleVerified: true, lastTrigger: null, lastTriggerText: '', lastTriggerAttrSig: '', lastRoute: '',
-        lastLang: '', lastPickerSyncTs: 0, lastWasOrch: null,
+        lastLang: '', lastPickerSyncTs: 0,
       };
       instances.set(footerLeft, inst);
     }
@@ -512,7 +510,7 @@ export function createCapsulePickerRuntime({
 
   function decorateModelCapsule(root, footerLeft) {
     const btn = findOne(root, 'button.dk-pill[data-el="modelPicker"]');
-    if (!btn) return null;
+    if (!btn) return;
     const footer = nearest(footerLeft, SEL_AGY_COMPOSER_FOOTER);
     const dockTier = readAttr(footer, ATTR_AGY_DOCK_TIER) || 'full';
     setAttr(root, ATTR_DOCK_TIER, dockTier);
@@ -557,34 +555,6 @@ export function createCapsulePickerRuntime({
     let accent = '#7c5ce6';
     try { const c = motionThemes().dotColorFor(modelName); if (c) accent = c; } catch {}
     setStyle(btn, '--agy-model-accent', accent);
-    return { isOrch, isZh };
-  }
-
-  function hasConversationStarted(cid, footerLeft) {
-    if (!cid) return false;
-    const sum = readLiveConversationSummary(cid);
-    if (sum) return sum.stepCount > 0;
-    const scope = nearest(footerLeft, SEL_CONVERSATION_VIEW) || document;
-    return findAll(scope, `[data-testid="user-input-step"], ${SEL_AGENT_RESPONSE}, [data-step-index]`)
-      .some((el) => !nearest(el, SEL_SUBAGENT_TAB_CONVERSATION));
-  }
-
-  function maybeNotifyMidConvoOrchSwitch({ curCid, curPath, isSide, isProjectDetail, sameRoute, prevWasOrch, capState, footerLeft }) {
-    if (isProjectDetail || isSide || !sameRoute || prevWasOrch !== false || !capState?.isOrch) return;
-    if (!curCid || !/^\/c\/[^/?#]+/.test(asText(curPath)) || notifiedMidOrchCids.has(curCid)) return;
-    if (!hasConversationStarted(curCid, footerLeft)) return;
-    const bridge = getProjectsBridge();
-    if (!isCallable(bridge?.showProjectsFloatingNotice)) return;
-    notifiedMidOrchCids.add(curCid);
-    const msg = capState.isZh
-      ? '编排器需在新对话中生效（当前对话仍按原单模型运行）'
-      : 'Start a new conversation to activate Orchestrator';
-    try {
-      bridge.showProjectsFloatingNotice(msg, {
-        actionLabel: capState.isZh ? '新开对话' : 'New chat',
-        onAction: () => { try { bridge.startNewChatInProjectById?.(bridge.resolveActiveConversationContext?.(curCid)?.projectId || ''); } catch {} },
-      });
-    } catch {}
   }
 
   function seedEffortPrefsOnce() {
@@ -614,7 +584,7 @@ export function createCapsulePickerRuntime({
     const curRoute = `${curPath}|${curCid}`, eligible = findEligibleFooterLefts(curRoute);
     const curLang = snapshot ? snapshot.langTag : (readAttr(document.documentElement, ATTR_AG_UX_LANG) || '');
     const now = snapshot ? snapshot.now : Date.now();
-    return { disabled: false, eligible, curPath, curCid, curRoute, curLang, now, curPrefs, labelsPack: getActiveLabels() };
+    return { disabled: false, eligible, curRoute, curLang, now, curPrefs, labelsPack: getActiveLabels() };
   }
 
   function write(snapshot = null, planArg = undefined, scheduleParent = lastScheduleParent) {
@@ -625,7 +595,7 @@ export function createCapsulePickerRuntime({
     if (plan.disabled) { if (plan.shouldTeardownAll) teardownAll(); return; }
     ensureNativeStyle();
     seedEffortPrefsOnce();
-    const { eligible, curPath, curCid, curRoute, curLang, now, curPrefs, labelsPack } = plan;
+    const { eligible, curRoute, curLang, now, curPrefs, labelsPack } = plan;
     const { labels, settingsLabels } = labelsPack;
     const activeSet = new Set(eligible.map((item) => item.el));
     for (const prevFooter of Array.from(instances.keys())) { if (!activeSet.has(prevFooter)) teardownInstance(prevFooter); }
@@ -647,20 +617,12 @@ export function createCapsulePickerRuntime({
         inst.lastLang !== curLang ||
         (panelOpen && now - inst.lastPickerSyncTs >= 800);
       if (needsPickerSync) {
-        const sameRoute = inst.lastRoute === curRoute;
-        const prevWasOrch = sameRoute ? inst.lastWasOrch : null;
-        if (!sameRoute) inst.lastWasOrch = null;
         const scopedFind = () => (isFooterLeftVisible(footerLeft, curRoute) ? footerLeft : null);
-        let capState = null;
         try {
           syncModelPicker(inst.rootEl, footerLeft, curPrefs, labels, scopedFind, settingsLabels);
           if (inst.rootEl._modelPicker) inst.rootEl._modelPicker.setBubble(true);
-          capState = decorateModelCapsule(inst.rootEl, footerLeft);
+          decorateModelCapsule(inst.rootEl, footerLeft);
         } catch (err) { console.warn('[agy-studio/picker] sync failed:', err); }
-        if (capState) {
-          maybeNotifyMidConvoOrchSwitch({ curCid, curPath, isSide, isProjectDetail, sameRoute, prevWasOrch, capState, footerLeft });
-          inst.lastWasOrch = capState.isOrch;
-        }
         inst.dirty = false;
         inst.visibleVerified = true;
         inst.lastTrigger = trigger;
@@ -697,7 +659,6 @@ export function createCapsulePickerRuntime({
     if (disposed) return;
     disposed = true;
     offStudioPrefs?.();
-    notifiedMidOrchCids.clear();
     teardownAll();
     elementById(NATIVE_STYLE_ID)?.remove();
   }

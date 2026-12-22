@@ -1212,3 +1212,32 @@ test('boardResult parses toolResponse, nested MCP/host wrappers, and swarm note 
   deepEqual(state().observedSwarmVerdict, { worker: agent, seq: 8, verdict: 'APPROVE', roundSeq: 2 });
   equal(clearGateState({ cid, dir: cwd, verdict: 'APPROVE' }, opts).baselineAdvanced, true);
 });
+
+test('resolvePaths falls back to host plugin_data/maga-opus-gate when PLUGIN_DATA is unset', async () => {
+  const { resolvePaths } = await import('../../studio/plugin/maga-opus-gate/hooks/lib/quota-probe.mjs');
+  const tempRoot = fixtureDir('opus-gate-paths-');
+  const prevPluginData = process.env.PLUGIN_DATA;
+  const prevStateDir = process.env.ANTI_CLAUDE_STATE_DIR;
+  try {
+    delete process.env.PLUGIN_DATA;
+    delete process.env.ANTI_CLAUDE_STATE_DIR;
+    const hostPluginDir = join(tempRoot, 'plugin_data', 'maga-opus-gate');
+    const legacyFallback = join(tempRoot, 'anti-claude', 'opus-gate-data');
+    equal(resolvePaths({ antigravityDir: tempRoot }).pluginDataDir, legacyFallback);
+
+    fs.mkdirSync(hostPluginDir, { recursive: true });
+    equal(resolvePaths({ antigravityDir: tempRoot }).pluginDataDir, hostPluginDir);
+
+    const isolatedState = join(tempRoot, 'isolated-state');
+    equal(resolvePaths({ antigravityDir: tempRoot, stateDir: isolatedState }).pluginDataDir, join(isolatedState, 'opus-gate-data'));
+
+    process.env.PLUGIN_DATA = join(tempRoot, 'env-plugin-data');
+    equal(resolvePaths({ antigravityDir: tempRoot }).pluginDataDir, process.env.PLUGIN_DATA);
+  } finally {
+    if (prevPluginData === undefined) delete process.env.PLUGIN_DATA;
+    else process.env.PLUGIN_DATA = prevPluginData;
+    if (prevStateDir === undefined) delete process.env.ANTI_CLAUDE_STATE_DIR;
+    else process.env.ANTI_CLAUDE_STATE_DIR = prevStateDir;
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});

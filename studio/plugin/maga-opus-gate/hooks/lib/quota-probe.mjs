@@ -195,18 +195,25 @@ export function evaluateQuotaPolicy(prefs, quota, opts = {}) {
 }
 
 export function resolvePaths(opts = {}) {
+  const antigravityDir = opts.antigravityDir || path.join(os.homedir(), '.gemini', 'antigravity');
   const stateDir =
     opts.stateDir || process.env.ANTI_CLAUDE_STATE_DIR ||
-    path.join(os.homedir(), '.gemini', 'antigravity', 'anti-claude');
+    path.join(antigravityDir, 'anti-claude');
   const conversationsDir =
     opts.conversationsDir || process.env.ANTI_CLAUDE_CONVERSATIONS_DIR ||
-    path.join(os.homedir(), '.gemini', 'antigravity', 'conversations');
+    path.join(antigravityDir, 'conversations');
+  const explicitStateDir = Boolean(opts.stateDir || process.env.ANTI_CLAUDE_STATE_DIR);
+  const hostPluginDataDir = path.join(antigravityDir, 'plugin_data', 'maga-opus-gate');
+  const defaultPluginDataDir =
+    !explicitStateDir && fs.existsSync(hostPluginDataDir)
+      ? hostPluginDataDir
+      : path.join(stateDir, 'opus-gate-data');
   return {
     stateDir, conversationsDir,
     prefsFile: opts.studioPrefsFile || path.join(stateDir, 'studio-prefs.json'),
     quotaFile: opts.quotaStateFile || path.join(stateDir, 'quota-state.json'),
     proposalsDir: opts.proposalsDir || path.join(stateDir, 'opus-gate-proposals'),
-    pluginDataDir: opts.pluginDataDir || process.env.PLUGIN_DATA || path.join(stateDir, 'opus-gate-data'),
+    pluginDataDir: opts.pluginDataDir || process.env.PLUGIN_DATA || defaultPluginDataDir,
   };
 }
 

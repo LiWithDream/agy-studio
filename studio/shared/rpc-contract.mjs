@@ -112,6 +112,8 @@ export const RPC_CONTRACT = Object.freeze({
   'automation.browserSlots.list': action(5000),
   'automation.browserSlots.save': action(6000),
   'automation.browserSlots.delete': action(6000),
+  'automation.browserRuntime.status': action(5000),
+  'automation.browserRuntime.install': action(120000),
   'automation.browser.migrate': action(15000),
   'automation.plugins.sync': action(10000),
   'automation.computer.setup': action(15000),

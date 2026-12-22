@@ -1,5 +1,5 @@
 /**
- * Canonical Automation Broker RPC Domain (`automation.*`, 13 actions).
+ * Canonical Automation Broker RPC Domain (`automation.*`, 15 actions).
  * Registered in `core/daemon/rpc/dispatch.mjs` with full `assertContractParity()` compliance.
  */
 import fs from 'node:fs';
@@ -11,6 +11,10 @@ import { isPathInsideDir } from '../../../shared/platform-paths.mjs';
 import { getDefaultAutomationBroker } from '../../services/automation/index.mjs';
 import { createExtensionRegistry } from '../../services/automation/browser/extension.mjs';
 import { createSlotManager } from '../../services/automation/browser/slots.mjs';
+import {
+  getRuntimeStatus,
+  installRuntimeBinary,
+} from '../../services/automation/browser/runtime-binaries.mjs';
 import {
   PINNED_CUA_DRIVER_VERSION,
   resolveStudioCuaPaths,
@@ -36,6 +40,8 @@ export const AUTOMATION_RPC_ACTIONS = Object.freeze([
   'automation.browserSlots.list',
   'automation.browserSlots.save',
   'automation.browserSlots.delete',
+  'automation.browserRuntime.status',
+  'automation.browserRuntime.install',
   'automation.browser.migrate',
   'automation.plugins.sync',
   'automation.computer.setup',
@@ -74,6 +80,18 @@ function getSlotManager(ctx) {
     fsImpl: ctx.fsImpl,
     platform: ctx.platform,
   });
+}
+
+function toPersistedSlot(s) {
+  return {
+    id: s.id,
+    alias: s.alias,
+    proxyServer: s.proxyServer,
+    proxyRequired: s.proxyRequired,
+    ...(s.mode !== undefined ? { mode: s.mode } : {}),
+    ...(s.engine !== undefined ? { engine: s.engine } : {}),
+    ...(s.idleTimeoutMs !== undefined ? { idleTimeoutMs: s.idleTimeoutMs } : {}),
+  };
 }
 
 async function persistPrefsPatch(ctx, patch, opts = {}) {
@@ -211,19 +229,15 @@ export async function handleAutomationRpc(action, payload = {}, opts = {}) {
         alias: input.alias,
         proxyServer: input.proxyServer,
         proxyRequired: Boolean(input.proxyRequired),
+        ...(input.mode !== undefined ? { mode: input.mode } : {}),
+        ...(input.engine !== undefined ? { engine: input.engine } : {}),
+        ...(input.idleTimeoutMs !== undefined ? { idleTimeoutMs: input.idleTimeoutMs } : {}),
       });
       if (!res?.ok) return res;
       const slots = slotMgr.listSlots();
       await persistPrefsPatch(
         ctx,
-        {
-          browserSlots: slots.map((s) => ({
-            id: s.id,
-            alias: s.alias,
-            proxyServer: s.proxyServer,
-            proxyRequired: s.proxyRequired,
-          })),
-        },
+        { browserSlots: slots.map(toPersistedSlot) },
         opts,
       );
       return { ...res, slots };
@@ -240,6 +254,7 @@ export async function handleAutomationRpc(action, payload = {}, opts = {}) {
         return { ok: false, code: 'invalid_slot_id', message: 'Slot path escapes slotsRoot' };
       }
       slotMgr.stopSlot(id);
+      await slotMgr.waitForSlotStopped?.(id);
       const existed = ctx.fsImpl.existsSync(targetDir);
       if (existed) {
         ctx.fsImpl.rmSync(targetDir, { recursive: true, force: true });
@@ -247,17 +262,31 @@ export async function handleAutomationRpc(action, payload = {}, opts = {}) {
       const slots = slotMgr.listSlots();
       await persistPrefsPatch(
         ctx,
-        {
-          browserSlots: slots.map((s) => ({
-            id: s.id,
-            alias: s.alias,
-            proxyServer: s.proxyServer,
-            proxyRequired: s.proxyRequired,
-          })),
-        },
+        { browserSlots: slots.map(toPersistedSlot) },
         opts,
       );
       return { ok: true, id, deleted: existed, slots };
+    }
+
+    case 'automation.browserRuntime.status': {
+      return getRuntimeStatus({
+        stateDir: ctx.stateDir,
+        platform: ctx.platform,
+        fsImpl: ctx.fsImpl,
+      });
+    }
+
+    case 'automation.browserRuntime.install': {
+      const engine = typeof input.engine === 'string'
+        ? input.engine.trim()
+        : (typeof input.runtime === 'string' ? input.runtime.trim() : '');
+      return installRuntimeBinary({
+        engine,
+        stateDir: ctx.stateDir,
+        platform: ctx.platform,
+        fsImpl: ctx.fsImpl,
+        force: Boolean(input.force),
+      });
     }
 
     case 'automation.browser.migrate': {

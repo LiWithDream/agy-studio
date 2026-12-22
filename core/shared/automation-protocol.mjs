@@ -85,6 +85,7 @@ export const BROWSER_TOOL_NAMES = Object.freeze([
   'browser_file',
   'browser_console',
   'browser_network',
+  'browser_batch',
 ]);
 
 export const COMPUTER_TOOL_NAMES = Object.freeze([

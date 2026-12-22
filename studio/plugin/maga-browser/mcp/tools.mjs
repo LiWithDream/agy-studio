@@ -1,5 +1,5 @@
 /**
- * 12 RE2-safe MCP tool definitions and argument validators for `maga-browser`.
+ * 13 RE2-safe MCP tool definitions and argument validators for `maga-browser`.
  * 100% self-contained and domain-neutral (Law 2 & Law 3).
  */
 export const BROWSER_TOOL_NAMES = Object.freeze([
@@ -15,6 +15,7 @@ export const BROWSER_TOOL_NAMES = Object.freeze([
   'browser_file',
   'browser_console',
   'browser_network',
+  'browser_batch',
 ]);
 
 // Strictly RE2-compatible patterns (no lookarounds or backreferences).
@@ -136,9 +137,111 @@ export const MCP_TOOLS = Object.freeze([
     limit: { type: 'integer', minimum: 1, maximum: 200, description: 'Maximum entries to return.' },
     since: { type: 'integer', minimum: 0, description: 'Only include events with ts >= since.' },
   }, ['tabId']),
+  makeTool('browser_batch', 'Execute 1..8 sequential semantic browser steps on the same tab with fail-fast policy checks.', {
+    ...TARGET_PROPS,
+    ...TAB_ID_PROP,
+    steps: {
+      type: 'array',
+      minItems: 1,
+      maxItems: 8,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          op: { type: 'string', enum: ['click', 'fill', 'key', 'scroll', 'wait', 'observe'] },
+          ref: { type: 'string', pattern: SEMANTIC_REF_PATTERN, maxLength: 160 },
+          button: { type: 'string', enum: ['left', 'right', 'middle'] },
+          value: { type: 'string', maxLength: 8192 },
+          key: { type: 'string', pattern: KEY_PATTERN, maxLength: 64 },
+          x: { type: 'number' },
+          y: { type: 'number' },
+          deltaX: { type: 'number' },
+          deltaY: { type: 'number' },
+          ms: { type: 'integer', minimum: 0, maximum: 10000 },
+          cursor: { type: 'string', pattern: CURSOR_PATTERN, maxLength: 160 },
+          maxBytes: { type: 'integer', minimum: 1024, maximum: 49152 },
+        },
+        required: ['op'],
+      },
+      description: 'Ordered semantic browser steps to execute sequentially (1..8).',
+    },
+    finalObserve: { type: 'boolean', description: 'Append a semantic snapshot after all steps succeed (default true).' },
+    timeoutMs: { type: 'integer', minimum: 1000, maximum: 30000, description: 'Total wall-clock timeout for the batch in ms.' },
+  }, ['tabId', 'steps']),
 ]);
 
 const TOOL_MAP = new Map(MCP_TOOLS.map((t) => [t.name, t]));
+const BATCH_ALLOWED_OPS = new Set(['click', 'fill', 'key', 'scroll', 'wait', 'observe']);
+const BATCH_STEP_ALLOWED_KEYS = new Set([
+  'op', 'ref', 'button', 'value', 'key', 'x', 'y', 'deltaX', 'deltaY', 'ms', 'cursor', 'maxBytes',
+]);
+const MOUSE_BUTTONS = new Set(['left', 'right', 'middle']);
+
+function validateBatchArgs(args) {
+  if (args.finalObserve !== undefined && typeof args.finalObserve !== 'boolean') {
+    return { ok: false, error: 'finalObserve must be a boolean' };
+  }
+  if (args.timeoutMs !== undefined && (!Number.isInteger(args.timeoutMs) || args.timeoutMs < 1000 || args.timeoutMs > 30000)) {
+    return { ok: false, error: 'timeoutMs must be an integer between 1000 and 30000' };
+  }
+  if (!Array.isArray(args.steps) || args.steps.length < 1 || args.steps.length > 8) {
+    return { ok: false, error: 'steps must be an array of 1..8 step objects' };
+  }
+  for (let i = 0; i < args.steps.length; i += 1) {
+    const step = args.steps[i];
+    if (!step || typeof step !== 'object' || Array.isArray(step)) {
+      return { ok: false, error: `steps[${i}] must be a plain object` };
+    }
+    for (const k of Object.keys(step)) {
+      if (!BATCH_STEP_ALLOWED_KEYS.has(k)) {
+        return { ok: false, error: `Unexpected argument '${k}' in steps[${i}]` };
+      }
+    }
+    if (typeof step.op !== 'string' || !BATCH_ALLOWED_OPS.has(step.op)) {
+      return { ok: false, error: `Invalid op in steps[${i}]` };
+    }
+    if (step.ref !== undefined && (typeof step.ref !== 'string' || step.ref.length > 160 || !SEMANTIC_REF_RE.test(step.ref))) {
+      return { ok: false, error: `steps[${i}].ref must match @r<rev>:<idx>` };
+    }
+    if (step.button !== undefined && (typeof step.button !== 'string' || !MOUSE_BUTTONS.has(step.button))) {
+      return { ok: false, error: `steps[${i}].button must be left, right, or middle` };
+    }
+    if (step.value !== undefined && (typeof step.value !== 'string' || step.value.length > 8192)) {
+      return { ok: false, error: `steps[${i}].value must be a string up to 8192 chars` };
+    }
+    if (step.key !== undefined && (typeof step.key !== 'string' || !KEY_RE.test(step.key))) {
+      return { ok: false, error: `Invalid key in steps[${i}]` };
+    }
+    for (const numField of ['x', 'y', 'deltaX', 'deltaY']) {
+      if (step[numField] !== undefined && (typeof step[numField] !== 'number' || !Number.isFinite(step[numField]))) {
+        return { ok: false, error: `steps[${i}].${numField} must be a finite number` };
+      }
+    }
+    if (step.ms !== undefined && (!Number.isInteger(step.ms) || step.ms < 0 || step.ms > 10000)) {
+      return { ok: false, error: `steps[${i}].ms must be an integer between 0 and 10000` };
+    }
+    if (step.cursor !== undefined && (typeof step.cursor !== 'string' || step.cursor.length > 160 || !CURSOR_RE.test(step.cursor))) {
+      return { ok: false, error: `steps[${i}].cursor must match c:<offset>:<rev>` };
+    }
+    if (step.maxBytes !== undefined && (!Number.isInteger(step.maxBytes) || step.maxBytes < 1024 || step.maxBytes > 49152)) {
+      return { ok: false, error: `steps[${i}].maxBytes must be an integer between 1024 and 49152` };
+    }
+
+    if (step.op === 'click' && step.ref === undefined) {
+      return { ok: false, error: `steps[${i}] (click) requires ref` };
+    }
+    if (step.op === 'fill' && (step.ref === undefined || step.value === undefined)) {
+      return { ok: false, error: `steps[${i}] (fill) requires ref and value` };
+    }
+    if (step.op === 'key' && step.key === undefined) {
+      return { ok: false, error: `steps[${i}] (key) requires key` };
+    }
+    if (step.op === 'wait' && step.ms === undefined) {
+      return { ok: false, error: `steps[${i}] (wait) requires ms` };
+    }
+  }
+  return { ok: true };
+}
 
 export function validateBrowserToolArgs(name, rawArgs = {}) {
   const spec = TOOL_MAP.get(name);
@@ -194,6 +297,10 @@ export function validateBrowserToolArgs(name, rawArgs = {}) {
   }
   if (name === 'browser_tabs' && args.action === 'close' && !Number.isInteger(args.tabId)) {
     return { ok: false, error: 'tabId is required when closing a tab' };
+  }
+  if (name === 'browser_batch') {
+    const batchCheck = validateBatchArgs(args);
+    if (!batchCheck.ok) return batchCheck;
   }
 
   const { taskId, taskGen, leaseId, approvalId, ...operationArgs } = args;

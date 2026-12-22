@@ -176,7 +176,7 @@ function createFakeChromeApi() {
 test('MV3 manifest has exact permissions, deterministic RSA key ID, and global revoke hotkey', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(REPO, 'studio/browser-extension/manifest.json'), 'utf8'));
   assert.equal(manifest.manifest_version, 3);
-  assert.deepEqual(manifest.permissions, ['alarms', 'debugger', 'nativeMessaging', 'storage']);
+  assert.deepEqual(manifest.permissions, ['alarms', 'debugger', 'nativeMessaging', 'storage', 'tabGroups']);
   assert.equal(manifest.commands.revoke_automation.global, true);
   assert.equal(manifest.commands.revoke_automation.suggested_key.default, 'Ctrl+Shift+9');
 
@@ -765,7 +765,7 @@ test('Shared browser CDP adapter verifies click/fill outcomes and surfaces typed
   assert.equal(filled.outcome, RESULT_OUTCOMES.VERIFIED);
 });
 
-test('maga-browser MCP plugin has all 12 RE2-safe tools, forwards via injected IPC client, and stays domain-neutral', async () => {
+test('maga-browser MCP plugin has all 13 RE2-safe tools, forwards via injected IPC client, and stays domain-neutral', async () => {
   assert.deepEqual(MCP_TOOLS.map((t) => t.name), [...BROWSER_TOOL_NAMES]);
 
   // Verify zero RE2-incompatible lookarounds or backreferences in all schema patterns.
@@ -807,7 +807,7 @@ test('maga-browser MCP plugin has all 12 RE2-safe tools, forwards via injected I
   });
 
   const listRes = await server.dispatchJsonRpcMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
-  assert.equal(listRes.result.tools.length, 12);
+  assert.equal(listRes.result.tools.length, 13);
 
   const callRes = await server.dispatchJsonRpcMessage({
     jsonrpc: '2.0',

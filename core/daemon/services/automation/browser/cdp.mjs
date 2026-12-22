@@ -730,6 +730,19 @@ export function createBrowserAdapter({
   const scopeStates = new Map();
   const inFlightByTask = new Map();
 
+  slotManager?.onSlotStopped?.((slotId) => {
+    const client = slotClients.get(slotId);
+    if (client) {
+      try { client.close?.(); } catch {}
+      slotClients.delete(slotId);
+    }
+    slotHandleMaps.delete(slotId);
+    const prefix = `slot:${slotId}:`;
+    for (const key of Array.from(scopeStates.keys())) {
+      if (key.startsWith(prefix)) scopeStates.delete(key);
+    }
+  });
+
   function getCustomSlotHandleMap(slotId) {
     if (!slotHandleMaps.has(slotId)) {
       slotHandleMaps.set(slotId, createSlotTabHandleMap());
@@ -772,12 +785,13 @@ export function createBrowserAdapter({
         slotClients.set(args.slotId, createdClient);
       }
       const client = slotClients.get(args.slotId);
+      slotManager.touchSlot?.(args.slotId);
       const customHandles = client.isDefaultTransport ? null : getCustomSlotHandleMap(args.slotId);
       return {
         ok: true,
         kind: 'slot',
         slotId: args.slotId,
-        capabilities: client.capabilities || DEFAULT_SLOT_CAPABILITIES,
+        capabilities: launch.capabilities || client.capabilities || DEFAULT_SLOT_CAPABILITIES,
         sendCdp: async (tabId, method, params) => {
           if (signal?.aborted) return revokedResult(signal);
           const resolvedTab = customHandles ? (customHandles.resolveTargetId(tabId) ?? tabId) : tabId;
@@ -1035,8 +1049,11 @@ export function createBrowserAdapter({
         scope.refMap = { ...scope.refMap, ...snap.refMap };
         const { refMap: _omit, ...publicSnapshot } = snap;
         let screenshotPath = null;
+        if (args.screenshot && (transport.capabilities?.visualRender === false || !transport.capabilities?.backgroundCapture)) {
+          return fail(RESULT_OUTCOMES.REFUSED, ERROR_CODES.CAPABILITY_UNAVAILABLE, 'Screenshot capture capability unavailable');
+        }
         const hasCanvas = !args.cursor && hasCanvasInAxNodes(ax.data?.nodes, snap.items);
-        if (hasCanvas && transport.capabilities?.backgroundCapture !== false) {
+        if (hasCanvas && transport.capabilities?.visualRender !== false && transport.capabilities?.backgroundCapture !== false) {
           if (!liveUrl) {
             if (signal?.aborted) return revokedResult(signal);
             const docRes = await transport.sendCdp(tabId, 'DOM.getDocument', { depth: 0 }, nextRev);
@@ -1239,6 +1256,24 @@ export function createBrowserAdapter({
         return { ok: true, outcome: RESULT_OUTCOMES.VERIFIED, tabId, ref: args.ref, fileCount: files.length };
       }
 
+      case 'screenshot': {
+        const transport = await resolveTransport(args, signal, transportOpts);
+        if (signal?.aborted) return revokedResult(signal);
+        if (!transport.ok) return transport;
+        if (transport.capabilities?.visualRender === false || !transport.capabilities?.backgroundCapture) {
+          return fail(RESULT_OUTCOMES.REFUSED, ERROR_CODES.CAPABILITY_UNAVAILABLE, 'Screenshot capture capability unavailable');
+        }
+        const tabId = args.tabId;
+        const scope = getScopeState(getScopeKey({ ...args, tabId }));
+        const shot = await transport.sendCdp(tabId, 'Page.captureScreenshot', { format: args.format || 'png' }, scope.docRev);
+        if (signal?.aborted) return revokedResult(signal);
+        if (!shot?.ok) return shot;
+        const screenshotPath = typeof shot.data?.data === 'string' && shot.data.data.length > 0
+          ? writeCanvasCapture(captureDir, tabId, shot.data.data, now)
+          : null;
+        return { ok: true, outcome: RESULT_OUTCOMES.VERIFIED, tabId, ...(screenshotPath ? { screenshotPath } : {}) };
+      }
+
       case 'console':
       case 'network': {
         const transport = await resolveTransport(args, signal, transportOpts);
@@ -1287,6 +1322,8 @@ export function createBrowserAdapter({
     }
     set.add(entry);
 
+    const busySlotId = args?.slotId || null;
+    if (busySlotId) slotManager?.setSlotBusy?.(busySlotId, true);
     const runPromise = (async () => {
       try {
         const result = await runOperation(operation, args, {
@@ -1307,6 +1344,7 @@ export function createBrowserAdapter({
         }
         throw err;
       } finally {
+        if (busySlotId) slotManager?.setSlotBusy?.(busySlotId, false);
         if (extSignal) {
           try { extSignal.removeEventListener('abort', onExtAbort); } catch {}
         }
@@ -1373,7 +1411,7 @@ export function createBrowserAdapter({
     return out;
   }
 
-  async function inspectTarget(operation, args = {}, { signal = null, taskId = null } = {}) {
+  async function inspectTarget(operation, args = {}, { signal = null, taskId = null, liveDomProbe = true } = {}) {
     const op = typeof operation === 'string' && operation.startsWith('browser_')
       ? operation.slice('browser_'.length)
       : String(operation || '');
@@ -1403,11 +1441,11 @@ export function createBrowserAdapter({
       if (node.attributes) out.attributes = { ...node.attributes };
 
       const backendId = node.backendDOMNodeId ?? node.nodeId;
-      if (backendId !== undefined && !out.inputType) {
+      if (liveDomProbe && backendId !== undefined && !out.inputType) {
         const transport = await resolveTransport(args, signal, { taskId });
-        if (!transport?.ok) return { _unresolved: true, failure: transport };
+        if (!transport?.ok) return { _unresolved: true, probeFailed: true, failure: transport };
         const desc = await transport.sendCdp(tabId, 'DOM.describeNode', { backendNodeId: backendId }, scope.docRev);
-        if (!desc?.ok) return { _unresolved: true, failure: desc };
+        if (!desc?.ok) return { _unresolved: true, probeFailed: true, failure: desc };
         const attrs = parseDomAttrArray(desc.data?.node?.attributes ?? desc.data?.attributes);
         if (attrs.type) out.inputType = attrs.type.toLowerCase();
         if (attrs.autocomplete) out.autocomplete = attrs.autocomplete.toLowerCase();

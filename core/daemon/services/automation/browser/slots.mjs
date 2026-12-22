@@ -20,24 +20,20 @@ import {
   normalizePathForCompare,
   resolveRealPathBestEffort,
 } from '../../../../shared/platform-paths.mjs';
+import { createSlotIdleReaper, killProcessTree } from './idle-reaper.mjs';
+import { launchLightpandaSlot } from './lightpanda.mjs';
+import {
+  DEFAULT_CHROME_CANDIDATES,
+  DEFAULT_IDLE_TIMEOUT_MS,
+  DEFAULT_SLOT_ENGINE,
+  DEFAULT_SLOT_MODE,
+  normalizeIdleTimeoutMs,
+  normalizeSlotEngine,
+  normalizeSlotMode,
+  resolveSlotLaunchPlan,
+} from './runtime-binaries.mjs';
 
-export const DEFAULT_CHROME_CANDIDATES = Object.freeze({
-  darwin: [
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary',
-    '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  ],
-  win32: [
-    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-  ],
-  linux: [
-    '/usr/bin/google-chrome',
-    '/usr/bin/google-chrome-stable',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-  ],
-});
+export { DEFAULT_CHROME_CANDIDATES };
 
 const RESERVED_SLOT_IDS = new Set(['personal', 'default', 'system']);
 const execFileAsyncDefault = promisify(execFile);
@@ -470,13 +466,36 @@ export function createSlotManager({
   execFileImpl = execFile,
   fsImpl = fs,
   platform = process.platform,
+  arch = process.arch,
+  env = process.env,
+  fetchImpl = globalThis.fetch,
+  allocatePort,
+  idleCheckIntervalMs = 15_000,
   now = () => Date.now(),
 } = {}) {
   const rootDir = path.resolve(slotsRoot || path.join(appDataDir || '.', 'browser-slots'));
   const running = new Map();
+  const stopping = new Map();
+  const stopListeners = new Set();
   const effectiveInspectPidPort = typeof inspectPidPort === 'function'
     ? inspectPidPort
     : createDefaultInspectPidPort({ execFileImpl, platform, fsImpl });
+  const reaper = createSlotIdleReaper({
+    onEvict: async (slotId) => {
+      stopSlot(slotId, 'idle_timeout');
+      if (stopping.has(slotId)) {
+        try { await stopping.get(slotId); } catch {}
+      }
+    },
+    checkIntervalMs: idleCheckIntervalMs,
+    now,
+  });
+
+  function notifySlotStopped(slotId, reason = 'stopped') {
+    for (const fn of stopListeners) {
+      try { fn(slotId, reason); } catch {}
+    }
+  }
 
   function getSlotDir(slotId) {
     if (!isSafeAutomationId(slotId) || RESERVED_SLOT_IDS.has(slotId.toLowerCase())) {
@@ -491,7 +510,23 @@ export function createSlotManager({
     return readJsonSafe(path.join(slotDir, 'slot.json'), null, fsImpl);
   }
 
-  function createSlot({ id, alias = '', proxyServer = '', proxyRequired = false } = {}) {
+  function slotConfigMatches(record, meta) {
+    if (!record || !meta) return false;
+    return String(record.proxyServer || '') === String(meta.proxyServer || '')
+      && Boolean(record.proxyRequired) === Boolean(meta.proxyRequired)
+      && normalizeSlotMode(record.mode) === normalizeSlotMode(meta.mode)
+      && normalizeSlotEngine(record.engine) === normalizeSlotEngine(meta.engine);
+  }
+
+  function createSlot({
+    id,
+    alias = '',
+    proxyServer = '',
+    proxyRequired = false,
+    mode = DEFAULT_SLOT_MODE,
+    engine = DEFAULT_SLOT_ENGINE,
+    idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS,
+  } = {}) {
     if (!SAFE_ID_RE.test(String(id || '')) || RESERVED_SLOT_IDS.has(String(id || '').toLowerCase())) {
       return { ok: false, code: 'invalid_slot_id', message: `Invalid or reserved slot ID: ${String(id || '')}` };
     }
@@ -508,9 +543,15 @@ export function createSlotManager({
       alias: String(alias || id).trim().slice(0, 64),
       proxyServer: String(proxyServer || '').trim(),
       proxyRequired: Boolean(proxyRequired),
+      mode: normalizeSlotMode(mode),
+      engine: normalizeSlotEngine(engine),
+      idleTimeoutMs: normalizeIdleTimeoutMs(idleTimeoutMs),
       createdAt: readSlotMeta(slotDir)?.createdAt || now(),
     };
     writeJsonAtomic(path.join(slotDir, 'slot.json'), meta, { fsImpl });
+    if (running.has(id) && !slotConfigMatches(running.get(id), meta)) {
+      stopSlot(id, 'config_changed');
+    }
     return { ok: true, slot: meta, slotDir };
   }
 
@@ -536,18 +577,38 @@ export function createSlotManager({
     try { fsImpl.rmSync(lockPath, { force: true }); } catch {}
   }
 
-  function buildChromeArgs({ slotDir, proxyServer }) {
+  function buildChromeArgs({ slotDir, proxyServer, headless = false }) {
     const args = [
       `--user-data-dir=${slotDir}`,
       '--remote-debugging-port=0',
       '--no-first-run',
       '--no-default-browser-check',
     ];
+    if (headless) {
+      args.push('--headless=new', '--disable-gpu');
+    }
     if (proxyServer) {
       args.push(`--proxy-server=${proxyServer}`);
     }
     args.push('about:blank');
     return args;
+  }
+
+  function resolveLaunchPlan(meta) {
+    const plan = resolveSlotLaunchPlan({
+      meta,
+      chromeBinary,
+      stateDir: appDataDir,
+      platform,
+      arch,
+      env,
+      fsImpl,
+      resolveSystemChrome: () => resolveChromeBinary({ chromeBinary, platform, fsImpl }),
+    });
+    if (!plan.ok && plan.code === 'capability_unavailable') {
+      return { ...plan, code: ERROR_CODES.CAPABILITY_UNAVAILABLE };
+    }
+    return plan;
   }
 
   async function launchSlot(slotId, { timeoutMs = 5000, pollIntervalMs = 20, signal = null } = {}) {
@@ -567,9 +628,21 @@ export function createSlotManager({
     if (!meta) {
       return { ok: false, code: 'slot_not_found', message: `Named slot '${slotId}' does not exist` };
     }
+    if (stopping.has(slotId)) {
+      try { await stopping.get(slotId); } catch {}
+      if (signal?.aborted) return makeSlotAbortedResult(signal);
+    }
     if (running.has(slotId)) {
       if (signal?.aborted) return makeSlotAbortedResult(signal);
-      return { ok: true, alreadyRunning: true, ...running.get(slotId) };
+      if (slotConfigMatches(running.get(slotId), meta)) {
+        reaper.touch(slotId);
+        return { ok: true, alreadyRunning: true, ...running.get(slotId) };
+      }
+      stopSlot(slotId, 'config_changed');
+      if (stopping.has(slotId)) {
+        try { await stopping.get(slotId); } catch {}
+        if (signal?.aborted) return makeSlotAbortedResult(signal);
+      }
     }
 
     if (meta.proxyRequired) {
@@ -593,10 +666,8 @@ export function createSlotManager({
     }
 
     if (signal?.aborted) return makeSlotAbortedResult(signal);
-    const exePath = resolveChromeBinary({ chromeBinary, platform, fsImpl });
-    if (!exePath) {
-      return { ok: false, code: ERROR_CODES.CAPABILITY_UNAVAILABLE, message: 'Chrome executable not found' };
-    }
+    const plan = resolveLaunchPlan(meta);
+    if (!plan.ok) return plan;
 
     if (signal?.aborted) return makeSlotAbortedResult(signal);
     const lock = acquireSlotLock(slotDir, slotId);
@@ -607,8 +678,61 @@ export function createSlotManager({
       return makeSlotAbortedResult(signal);
     }
 
+    const idleTimeoutMs = normalizeIdleTimeoutMs(meta.idleTimeoutMs);
+    if (plan.resolvedEngine === 'lightpanda') {
+      if (meta.proxyRequired || meta.proxyServer) {
+        releaseSlotLock(lock.lockPath);
+        return {
+          ok: false,
+          code: ERROR_CODES.PROXY_UNAVAILABLE,
+          message: 'Lightpanda engine does not support proxy-configured slots; use chrome-headless-shell or chrome',
+        };
+      }
+      const lpRes = await launchLightpandaSlot({
+        slotId,
+        alias: meta.alias,
+        slotDir,
+        exePath: plan.exePath,
+        spawnImpl,
+        inspectPidPort: effectiveInspectPidPort,
+        fsImpl,
+        platform,
+        now,
+        timeoutMs,
+        pollIntervalMs,
+        signal,
+        fetchImpl,
+        ...(allocatePort ? { allocatePort } : {}),
+      });
+      if (!lpRes.ok) {
+        releaseSlotLock(lock.lockPath);
+        return lpRes;
+      }
+      const record = {
+        ...lpRes,
+        lockPath: lock.lockPath,
+        proxyServer: meta.proxyServer,
+        proxyRequired: meta.proxyRequired,
+        mode: normalizeSlotMode(meta.mode),
+        engine: normalizeSlotEngine(meta.engine),
+        fallbackReason: plan.fallbackReason,
+      };
+      running.set(slotId, record);
+      reaper.register(slotId, { idleTimeoutMs });
+      record.child?.once?.('exit', () => {
+        if (running.get(slotId) === record) {
+          running.delete(slotId);
+          reaper.unregister(slotId);
+          releaseSlotLock(lock.lockPath);
+          notifySlotStopped(slotId, 'process_exit');
+        }
+      });
+      return { ok: true, ...record };
+    }
+
+    const exePath = plan.exePath;
     const launchStartedAt = now();
-    const args = buildChromeArgs({ slotDir, proxyServer: meta.proxyServer });
+    const args = buildChromeArgs({ slotDir, proxyServer: meta.proxyServer, headless: plan.headlessFlag });
     let child;
     try {
       child = spawnImpl(exePath, args, {
@@ -679,25 +803,52 @@ export function createSlotManager({
       child,
       proxyServer: meta.proxyServer,
       proxyRequired: meta.proxyRequired,
+      mode: normalizeSlotMode(meta.mode),
+      engine: normalizeSlotEngine(meta.engine),
+      resolvedEngine: plan.resolvedEngine,
+      fallbackReason: plan.fallbackReason,
       startedAt: now(),
     };
     running.set(slotId, record);
+    reaper.register(slotId, { idleTimeoutMs });
     child.once?.('exit', () => {
       if (running.get(slotId) === record) {
         running.delete(slotId);
+        reaper.unregister(slotId);
         releaseSlotLock(lock.lockPath);
+        notifySlotStopped(slotId, 'process_exit');
       }
     });
 
     return { ok: true, ...record };
   }
 
-  function stopSlot(slotId) {
+  function stopSlot(slotId, reason = 'stopped') {
     const record = running.get(slotId);
     if (!record) return false;
     running.delete(slotId);
-    try { record.child?.kill?.('SIGTERM'); } catch {}
-    releaseSlotLock(record.lockPath);
+    reaper.unregister(slotId);
+    notifySlotStopped(slotId, reason);
+
+    const hasRealPid = Number.isInteger(Number(record.pid)) && Number(record.pid) > 0;
+    const isMockChild = Boolean(record.child && typeof record.child.pid === 'number' && typeof record.child.kill === 'function' && record.child.stdin === undefined && record.child.stdout === undefined);
+    if (!hasRealPid || isMockChild) {
+      try { record.child?.kill?.('SIGTERM'); } catch {}
+      releaseSlotLock(record.lockPath);
+      return true;
+    }
+
+    const cleanupPromise = (async () => {
+      try {
+        await killProcessTree(record.pid, { platform, execFileImpl });
+      } catch {
+        try { record.child?.kill?.('SIGTERM'); } catch {}
+      } finally {
+        releaseSlotLock(record.lockPath);
+        if (stopping.get(slotId) === cleanupPromise) stopping.delete(slotId);
+      }
+    })();
+    stopping.set(slotId, cleanupPromise);
     return true;
   }
 
@@ -715,17 +866,30 @@ export function createSlotManager({
       const meta = readSlotMeta(slotDir);
       if (!meta) continue;
       const active = running.get(meta.id) || null;
+      const idleState = reaper.getState(meta.id);
       out.push({
         id: meta.id,
         alias: meta.alias,
         proxyServer: meta.proxyServer,
         proxyRequired: Boolean(meta.proxyRequired),
+        mode: normalizeSlotMode(meta.mode),
+        engine: normalizeSlotEngine(meta.engine),
+        idleTimeoutMs: normalizeIdleTimeoutMs(meta.idleTimeoutMs),
         running: Boolean(active),
         pid: active?.pid || null,
         wsUrl: active?.wsUrl || null,
+        resolvedEngine: active?.resolvedEngine || null,
+        fallbackReason: active?.fallbackReason || null,
+        lastActivityAt: idleState?.lastActivityAt || null,
       });
     }
     return out;
+  }
+
+  function onSlotStopped(fn) {
+    if (typeof fn !== 'function') return () => {};
+    stopListeners.add(fn);
+    return () => { stopListeners.delete(fn); };
   }
 
   return {
@@ -735,7 +899,13 @@ export function createSlotManager({
     launchSlot,
     ensureSlotRunning: launchSlot,
     stopSlot,
+    waitForSlotStopped: (slotId) => stopping.get(slotId) || Promise.resolve(),
     listSlots,
+    onSlotStopped,
+    touchSlot: (slotId) => reaper.touch(slotId),
+    setSlotBusy: (slotId, busy) => reaper.markBusy(slotId, busy ? 1 : -1),
+    sweepIdleSlots: () => reaper.sweepNow(),
+    dispose: () => reaper.dispose(),
     getRunningSlot: (slotId) => running.get(slotId) || null,
   };
 }

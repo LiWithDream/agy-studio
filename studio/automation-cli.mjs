@@ -2,6 +2,8 @@
  * AGY Studio Automation CLI & Explicit Reversible Migration Services.
  * Supports:
  *   node studio/cli.mjs browser setup [--dry-run] [--extension-id <id>] [--enable-plugin]
+ *   node studio/cli.mjs browser runtime status
+ *   node studio/cli.mjs browser runtime install <headless-shell|lightpanda>
  *   node studio/cli.mjs browser migrate [--apply] [--rollback <backupDir>]
  *   node studio/cli.mjs computer setup [--apply] [--mode bounded] [--allow-app <app>] [--doctor]
  *   node studio/cli.mjs automation status
@@ -33,6 +35,10 @@ import { readJsonSafe, writeAtomicUtf8, writeJsonAtomic } from '../core/shared/f
 import { isPathInsideDir } from '../core/shared/platform-paths.mjs';
 import { createExtensionRegistry } from '../core/daemon/services/automation/browser/extension.mjs';
 import { createSlotManager } from '../core/daemon/services/automation/browser/slots.mjs';
+import {
+  getRuntimeStatus,
+  installRuntimeBinary,
+} from '../core/daemon/services/automation/browser/runtime-binaries.mjs';
 import {
   PINNED_CUA_DRIVER_RELEASE,
   PINNED_CUA_DRIVER_VERSION,
@@ -627,6 +633,22 @@ async function runComputerPermissions({
   return { ok: true, command: 'computer permissions', appBinaryPath: paths.appBinaryPath, permissions };
 }
 
+const RUNTIME_ENGINE_ALIASES = Object.freeze({
+  'headless-shell': 'chrome-headless-shell',
+  'chrome-headless-shell': 'chrome-headless-shell',
+  lightpanda: 'lightpanda',
+});
+
+function resolveRuntimeTarget(args = []) {
+  for (let i = 0; i < args.length; i += 1) {
+    const token = args[i];
+    if (token === '--state-dir' || token === '--home-dir') { i += 1; continue; }
+    if (token.startsWith('--')) continue;
+    return token;
+  }
+  return '';
+}
+
 export async function handleBrowserCommand(subArgs = [], opts = {}) {
   const [sub = 'setup', ...rest] = subArgs;
   if (sub === 'setup') {
@@ -668,7 +690,41 @@ export async function handleBrowserCommand(subArgs = [], opts = {}) {
       ...opts,
     });
   }
-  throw new Error(`Unknown browser subcommand: ${sub}\nUse: setup | pair | unpair | migrate`);
+  if (sub === 'runtime') {
+    const [action = 'status', ...runtimeRest] = rest;
+    const stateDir = flagValue(runtimeRest, '--state-dir', true) || opts.stateDir || STATE_DIR;
+    const platform = opts.platform || process.platform;
+    if (action === 'status') {
+      const status = await getRuntimeStatus({
+        stateDir,
+        platform,
+        ...(opts.fsImpl ? { fsImpl: opts.fsImpl } : {}),
+      });
+      return { ok: true, command: 'browser runtime status', ...status };
+    }
+    if (action === 'install') {
+      const rawTarget = resolveRuntimeTarget(runtimeRest);
+      const engine = RUNTIME_ENGINE_ALIASES[String(rawTarget || '').trim().toLowerCase()];
+      if (!engine) {
+        return {
+          ok: false,
+          command: 'browser runtime install',
+          error: 'invalid_runtime_engine',
+          message: 'Specify runtime engine: headless-shell | chrome-headless-shell | lightpanda',
+        };
+      }
+      const res = await installRuntimeBinary({
+        engine,
+        stateDir,
+        platform,
+        force: runtimeRest.includes('--force'),
+        ...(opts.fsImpl ? { fsImpl: opts.fsImpl } : {}),
+      });
+      return { command: 'browser runtime install', engine, ...res };
+    }
+    throw new Error(`Unknown browser runtime subcommand: ${action}\nUse: status | install <headless-shell|lightpanda>`);
+  }
+  throw new Error(`Unknown browser subcommand: ${sub}\nUse: setup | pair | unpair | migrate | runtime`);
 }
 
 export async function handleComputerCommand(subArgs = [], opts = {}) {

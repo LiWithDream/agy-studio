@@ -2,7 +2,7 @@
  * Automation Broker — Unified Control Plane Composer.
  * Orchestrates grants, policy classification, digest-bound approvals,
  * priority stop/takeover, transient preview hub, authenticated IPC,
- * and all 12 browser + 11 computer tool operations.
+ * and all 13 browser + 11 computer tool operations.
  * L2 Daemon module: pure Node built-ins + L1/L2 modules only.
  */
 import crypto from 'node:crypto';
@@ -18,6 +18,7 @@ import {
   normalizeCapabilities,
 } from '../../../shared/automation-protocol.mjs';
 import { createApprovalStore } from './approvals.mjs';
+import { executeBrowserBatch } from './browser/batch.mjs';
 import { createGrantStore, normalizeOrigin } from './grants.mjs';
 import { createAutomationIpcServer } from './ipc.mjs';
 import { classifyAction } from './policy.mjs';
@@ -299,6 +300,36 @@ export function createAutomationBroker({
     if (!resolved.ok) return resolved.response;
     let task = resolved.task;
 
+    if (operation === 'browser_batch') {
+      const batchTarget = buildTarget(target, args);
+      try {
+        return await executeBrowserBatch({
+          args,
+          baseRequest: {
+            taskId: task.taskId,
+            taskGen: task.taskGen,
+            leaseId,
+            target,
+            docRev,
+            approvalId: effectiveApprovalId,
+            requestId,
+          },
+          executeSingleStep: (req) => executeOperation(req),
+          now,
+        });
+      } finally {
+        if (isEphemeralTask && batchTarget.tabKey) {
+          const cur = grants.getTask(task.taskId);
+          if (cur?.state === TASK_STATES.AWAITING_APPROVAL) {
+            ephemeralLeaseByTask.set(task.taskId, batchTarget.tabKey);
+          } else {
+            ephemeralLeaseByTask.delete(task.taskId);
+            grants.releaseTabLease(batchTarget.tabKey, task.taskId);
+          }
+        }
+      }
+    }
+
     const resolvedTarget = buildTarget(target, args);
     const effectiveDocRev = String(docRev || resolvedTarget.docRev || args.docRev || '');
     trackNavigationAndInvalidate(task.taskId, resolvedTarget, effectiveDocRev);
@@ -318,7 +349,6 @@ export function createAutomationBroker({
       let targetForPolicy = resolvedTarget;
       if (
         tier === 'browser'
-        && autoApproveBrowserAmber
         && operation !== 'browser_open'
         && typeof browserAdapter?.inspectTarget === 'function'
       ) {
@@ -326,6 +356,7 @@ export function createAutomationBroker({
         const inspected = await browserAdapter.inspectTarget(operation, args, {
           taskId: task.taskId,
           signal: ac.signal,
+          liveDomProbe: autoApproveBrowserAmber || operation === 'browser_fill',
         });
         const afterInspect = grants.getTask(task.taskId);
         if (ac.signal.aborted || !afterInspect || afterInspect.state === TASK_STATES.REVOKED) {
@@ -350,7 +381,7 @@ export function createAutomationBroker({
           }
         }
         task = afterInspect;
-        if (inspected?._unresolved) {
+        if (inspected?._unresolved && (autoApproveBrowserAmber || inspected.probeFailed)) {
           return inspected.failure || fail(RESULT_OUTCOMES.STALE, ERROR_CODES.TARGET_STALE, {
             taskId: task.taskId,
             taskGen: task.taskGen,

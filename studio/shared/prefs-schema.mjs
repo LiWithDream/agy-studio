@@ -492,6 +492,10 @@ export function sanitizeCodexRelayAllowedRepos(raw, fallback = DEFAULT_STUDIO_PR
 
 const AUTOMATION_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
 const RESERVED_BROWSER_SLOT_IDS = new Set(['personal', 'default', 'system']);
+const BROWSER_SLOT_MODES = new Set(['headless', 'headed']);
+const BROWSER_SLOT_ENGINES = new Set(['auto', 'chrome-headless-shell', 'chrome', 'lightpanda']);
+const DEFAULT_BROWSER_SLOT_IDLE_TIMEOUT_MS = 300_000;
+const MAX_BROWSER_SLOT_IDLE_TIMEOUT_MS = 3_600_000;
 
 function sanitizeAutomationStr(raw, maxLen = 128) {
   if (typeof raw !== 'string') return '';
@@ -532,11 +536,24 @@ export function sanitizeBrowserSlots(raw, fallback = DEFAULT_STUDIO_PREFS.browse
     const id = sanitizeAutomationStr(item.id, 128);
     if (!AUTOMATION_ID_RE.test(id) || RESERVED_BROWSER_SLOT_IDS.has(id.toLowerCase()) || seen.has(id)) continue;
     seen.add(id);
+    const rawMode = typeof item.mode === 'string' ? item.mode.trim().toLowerCase() : '';
+    const mode = BROWSER_SLOT_MODES.has(rawMode) ? rawMode : 'headless';
+    const rawEngine = typeof item.engine === 'string' ? item.engine.trim().toLowerCase() : '';
+    const engine = BROWSER_SLOT_ENGINES.has(rawEngine) ? rawEngine : 'auto';
+    const rawTimeout = typeof item.idleTimeoutMs === 'number'
+      ? item.idleTimeoutMs
+      : (typeof item.idleTimeoutMs === 'string' && item.idleTimeoutMs.trim() !== '' ? Number(item.idleTimeoutMs) : NaN);
+    const idleTimeoutMs = Number.isFinite(rawTimeout)
+      ? Math.max(0, Math.min(MAX_BROWSER_SLOT_IDLE_TIMEOUT_MS, Math.round(rawTimeout)))
+      : DEFAULT_BROWSER_SLOT_IDLE_TIMEOUT_MS;
     out.push({
       id,
       alias: sanitizeAutomationStr(item.alias || id, 64),
       proxyServer: sanitizeAutomationStr(item.proxyServer, 256),
       proxyRequired: Boolean(item.proxyRequired),
+      mode,
+      engine,
+      idleTimeoutMs,
     });
     if (out.length >= 32) break;
   }

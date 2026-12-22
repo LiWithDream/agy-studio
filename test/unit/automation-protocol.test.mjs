@@ -21,7 +21,8 @@ import {
 } from '../../core/shared/automation-ipc.mjs';
 
 test('automation-protocol validates envelopes, budgets, and deterministic approval digests', () => {
-  assert.equal(BROWSER_TOOL_NAMES.length, 12);
+  assert.equal(BROWSER_TOOL_NAMES.length, 13);
+  assert.ok(BROWSER_TOOL_NAMES.includes('browser_batch'));
   assert.equal(COMPUTER_TOOL_NAMES.length, 11);
 
   const okReq = validateAutomationEnvelope({

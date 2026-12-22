@@ -58,10 +58,10 @@ async function withTempDir(prefix, fn) {
   }
 }
 
-describe('automation contracts, prefs schema & 13 canonical RPC handlers', () => {
-  it('enforces assertContractParity() and registers all 13 automation.* RPC actions', () => {
+describe('automation contracts, prefs schema & 15 canonical RPC handlers', () => {
+  it('enforces assertContractParity() and registers all 15 automation.* RPC actions', () => {
     assert.doesNotThrow(() => assertContractParity());
-    assert.equal(AUTOMATION_RPC_ACTIONS.length, 13);
+    assert.equal(AUTOMATION_RPC_ACTIONS.length, 15);
     for (const action of AUTOMATION_RPC_ACTIONS) {
       assert.ok(Object.hasOwn(RPC_CONTRACT, action), `Missing RPC_CONTRACT entry: ${action}`);
       assert.ok(Number.isInteger(RPC_CONTRACT[action].timeoutMs) && RPC_CONTRACT[action].timeoutMs > 0);

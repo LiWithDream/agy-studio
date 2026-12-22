@@ -8,7 +8,8 @@
     "alarms",
     "debugger",
     "nativeMessaging",
-    "storage"
+    "storage",
+    "tabGroups"
   ],
   "background": {
     "service_worker": "background.js",

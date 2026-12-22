@@ -104,6 +104,7 @@ export function createExtensionController({
   const attachedTabs = new Set();
   const brokerDetachingTabs = new Set();
   const ownedTabs = new Set();
+  const taskTabGroups = new Map();
   const cancelledRequests = new Set();
   const activeRequests = new Map();
   const repliedRequests = new Set();
@@ -253,11 +254,43 @@ export function createExtensionController({
     }
   }
 
+  async function assignTabToAgyGroup(tab, { active = false } = {}) {
+    if (!Number.isInteger(tab?.id) || typeof chromeApi?.tabs?.group !== 'function') return null;
+    try {
+      const winId = Number.isInteger(tab?.windowId) ? tab.windowId : 'default';
+      const existingGroupId = taskTabGroups.get(winId);
+      let groupId;
+      if (Number.isInteger(existingGroupId)) {
+        try {
+          groupId = await chromeApi.tabs.group({ groupId: existingGroupId, tabIds: [tab.id] });
+        } catch {
+          taskTabGroups.delete(winId);
+          groupId = await chromeApi.tabs.group({ tabIds: [tab.id] });
+        }
+      } else {
+        groupId = await chromeApi.tabs.group({ tabIds: [tab.id] });
+      }
+      if (!Number.isInteger(groupId)) return null;
+      taskTabGroups.set(winId, groupId);
+      if (typeof chromeApi?.tabGroups?.update === 'function') {
+        try {
+          await chromeApi.tabGroups.update(groupId, { title: 'AGY', color: 'blue', collapsed: !active });
+        } catch {
+          // Ignore non-fatal tabGroups styling failures.
+        }
+      }
+      return groupId;
+    } catch {
+      return null;
+    }
+  }
+
   async function detachAllTabs({ brokerInitiated = true } = {}) {
     const ids = [...attachedTabs];
     for (const tabId of ids) {
       await detachTab(tabId, { brokerInitiated });
     }
+    taskTabGroups.clear();
   }
 
   async function ensureAttached(tabId) {
@@ -400,10 +433,16 @@ export function createExtensionController({
               return;
             }
             if (Number.isInteger(created?.id)) ownedTabs.add(created.id);
+            const groupId = await assignTabToAgyGroup(created, { active: Boolean(args.active) });
             sendResult(requestId, {
               ok: true,
               outcome: 'verified',
-              data: { tabId: created?.id, url: created?.url || url, owned: true },
+              data: {
+                tabId: created?.id,
+                url: created?.url || url,
+                owned: true,
+                ...(Number.isInteger(groupId) ? { groupId } : {}),
+              },
             });
             return;
           }
@@ -424,6 +463,7 @@ export function createExtensionController({
             }
             await chromeApi.tabs.remove(tabId);
             ownedTabs.delete(tabId);
+            if (ownedTabs.size === 0) taskTabGroups.clear();
             if (requestId && cancelledRequests.has(requestId)) {
               sendRevokedResult(requestId, activeState.cancelReason || 'cancelled');
               return;

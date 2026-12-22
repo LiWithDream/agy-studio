@@ -502,6 +502,13 @@ export const iconRecentCopy = (doc = null) =>
     { 'stroke-width': '1.4' }, '0 0 16 16', doc
   );
 
+export const iconCloud = (size = 12, doc = null) =>
+  strokeSvg(
+    size,
+    ['M4.5 11.75h7.25a2.5 2.5 0 0 0 .35-4.97 3.75 3.75 0 0 0-7.24-.88A2.75 2.75 0 0 0 4.5 11.75Z'],
+    { class: 'ag-sb-env-cloud-icon', 'stroke-width': '1.4' }, '0 0 16 16', doc
+  );
+
 export function iconPendingGlyph(subkind, doc = null) {
   if (subkind === 'terminal') {
     return strokeSvg(

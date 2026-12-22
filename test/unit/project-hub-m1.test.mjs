@@ -274,6 +274,32 @@ test('AC4 dropdown hides for one online machine and preserves an unresolved or o
   assert.equal(find('#ag-sb-env-bar'), null);
 });
 
+test('AC4 cloud option shows without machine dot when exposed, selects env:cloud cleanly and refreshes immediately', t => {
+  const locations = [
+    { id: 'local', kind: 'machine', label: 'This computer', availability: 'online' },
+    { id: 'cloud', kind: 'cloud', label: 'Remote' },
+  ];
+  const { find, controls, sync } = desktop(t, { [cid('home', 1)]: chat('Ignored', waiting) }, { locations, i18n: true });
+  const trigger = find('.ag-sb-env-trigger');
+  assert.ok(trigger, 'shows selector when local + cloud are available');
+  trigger.click();
+  const cloudBtn = find('[data-env="env:cloud"]');
+  assert.ok(cloudBtn);
+  assert.equal(cloudBtn.querySelector('.ag-machine-dot'), null);
+  assert.ok(cloudBtn.querySelector('.ag-sb-env-cloud-icon'));
+  assert.match(cloudBtn.textContent, /云端/);
+  cloudBtn.click();
+  assert.deepEqual(controls.filterBy, ['pinned', 'env:cloud']);
+  assert.equal(find('.ag-sb-env-trigger .ag-sb-env-name').textContent, '云端');
+  assert.equal(find('.ag-sb-env-trigger .ag-machine-dot'), null);
+  assert.ok(find('.ag-sb-env-trigger .ag-sb-env-cloud-icon'));
+  find('.ag-sb-env-trigger').click();
+  find('[data-env=""]').click();
+  sync();
+  assert.deepEqual(controls.filterBy, ['pinned']);
+  assert.equal(find('.ag-sb-env-trigger .ag-sb-env-name').textContent, '全部');
+});
+
 test('AC4 online menu is idempotent, shows background approvals and closes on Escape or outside click', t => {
   const { window, doc, find, controls, calls, sync } = desktop(t, { [cid('home', 1)]: chat('Deploy', waiting) });
   const trigger = find('.ag-sb-env-trigger'), menu = find('.ag-sb-env-menu');

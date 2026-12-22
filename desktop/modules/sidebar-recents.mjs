@@ -1,6 +1,6 @@
 /** Native sidebar bindings, environment filters, collapsed folder badges and compact Recents. */
 import {
-  bindEvent, consumeAction, dropAttr, elementById, eventGroup, findAll, findOne, h, nearest,
+  bindEvent, consumeAction, dropAttr, elementById, eventGroup, findAll, findOne, h, iconCloud, nearest,
   pageElement, pageElements, readAttr, rectOf, setAttr, setChildren, stopEvent, ATTR_ARIA_EXPANDED,
   ATTR_SIDEBAR_SECTION_DROP_ID, SEL_BG_SIDEBAR, SEL_BUTTON_PROJECT_HEADER, SEL_CONVERSATION_LIST_SIDEBAR,
   SEL_SIDEBAR_SECTION_DROP_ID, UI_AG_CLAUDE_RECENT_SECTION,
@@ -26,6 +26,7 @@ import { createSubchatUi } from './sidebar/subchat-ui.mjs';
 const envBarId = 'ag-sb-env-bar';
 const owned = { 'data-maga-own': '1', 'data-ag-i18n-ignore': '1' };
 const isMachine = loc => loc && (!loc.kind || loc.kind === 'machine') && /^(local|rc~.+)$/.test(loc.id);
+const isCloudLocation = loc => Boolean(loc && loc.kind === 'cloud' && loc.id === 'cloud');
 const isSummaryPinned = (id, sum, state) => sum?.annotations?.pinned || hasIndexKey(sidebarKeys(indexesOf(state)?.pinned), id);
 
 function* ancestors(element, depth = 36) {
@@ -53,14 +54,26 @@ function resolveProjectHeaderGroupId(btn) {
 
 const isPaginationExpandedLabel = label => /^show less$|^收起$/i.test(String(label || '').trim());
 
-function readMachineList(source) {
+function extractRawLocations(source) {
   if (!source || typeof source !== 'object') return null;
-  const raw = Array.isArray(source) ? source
-    : Array.isArray(source.locations) ? source.locations
-    : Array.isArray(source.state) ? source.state
-    : Array.isArray(source.state?.locations) ? source.state.locations
-    : null;
+  if (Array.isArray(source)) return source;
+  if (Array.isArray(source.locations)) return source.locations;
+  if (Array.isArray(source.state)) return source.state;
+  if (Array.isArray(source.state?.locations)) return source.state.locations;
+  return null;
+}
+
+function readMachineList(source) {
+  const raw = extractRawLocations(source);
   return raw && raw.some(isMachine) ? raw.filter(isMachine) : null;
+}
+
+function hasCloudInLocations(native) {
+  const fromProvider = native?.locationsProvider
+    ? extractRawLocations(native.locationsProvider.getState?.() ?? native.locationsProvider.state)
+    : null;
+  if (fromProvider?.some(isCloudLocation)) return true;
+  return Boolean(native?.hasCloud);
 }
 
 function findControlsInSubtree(root, limit = 80) {
@@ -97,6 +110,10 @@ function readSidebarControls(force = false) {
     if (!result.locations) {
       const machines = readMachineList(value);
       if (machines) result.locations = machines;
+    }
+    if (!result.hasCloud) {
+      const raw = extractRawLocations(value);
+      if (raw?.some(isCloudLocation)) result.hasCloud = true;
     }
   }
   function inspectDeep(value) {
@@ -240,7 +257,7 @@ export function createSidebarRecentsModule(rt) {
   const disposePinnedDrag = bindPinnedDrag(rt, {
     findSidebarBindings, attachConversationDragTransfer,
   });
-  let cache, stopWatchingSidebar, stopHeaderClickWatch, nativeSidebar, unsubscribe, sidebarSyncTimer, envSignature, bgDirty = false;
+  let cache, stopWatchingSidebar, stopHeaderClickWatch, nativeSidebar, unsubscribe, sidebarSyncTimer, envRefreshTimer = 0, controlsDirty = false, envSignature, bgDirty = false;
   let recentExpanded = false, recentItems = new Map(), dragEnd = 0, lastActiveId = '';
   const expandedPaginationGroups = new Set(), recentlyResetPagination = new Map();
   const RESET_COOLDOWN_MS = 400;
@@ -299,14 +316,15 @@ export function createSidebarRecentsModule(rt) {
     if (!elementById(envBarId)?.contains(event.target)) closeEnvironmentMenu();
   }
 
-  function syncEnvironmentBar(host, controls, machines = []) {
+  function syncEnvironmentBar(host, controls, machines = [], hasCloud = false) {
     let bar = elementById(envBarId);
     const active = controls ? activeEnvironments(controls) : [];
     const online = machines.filter(m => m.online);
     const selected = m => active.includes('env:' + m.id);
+    const cloudSelected = hasCloud && active.includes('env:cloud');
     // Keep a way back to All while the native provider is still resolving a filter.
-    const unresolved = active.some(key => !online.some(m => key === 'env:' + m.id));
-    if (!host?.parentElement || !controls || (online.length < 2 && !unresolved)) {
+    const unresolved = active.some(key => !(key === 'env:cloud' && hasCloud) && !online.some(m => key === 'env:' + m.id));
+    if (!host?.parentElement || !controls || (online.length + (hasCloud ? 1 : 0) < 2 && !unresolved)) {
       bar?.remove();
       return;
     }
@@ -315,30 +333,48 @@ export function createSidebarRecentsModule(rt) {
       envSignature = '';
     }
     mountBeforeHost(bar, host, host);
-    const signature = JSON.stringify([FEAT.i18n, active, online.map(m => [m.id, m.label, m.counts.waiting])]);
+    const signature = JSON.stringify([FEAT.i18n, active, hasCloud, online.map(m => [m.id, m.label, m.counts.waiting])]);
     if (signature === envSignature) return;
     envSignature = signature;
     const open = Boolean(findOne(bar, '.ag-sb-env-trigger[aria-expanded="true"]'));
     const all = L('全部', 'All');
+    const cloudLabel = L('云端', 'Cloud');
     const current = online.find(selected);
     const title = unresolved ? L('切换终端', 'Switch terminal')
-      : active.length > 1 ? L('多台终端', 'Multiple terminals') : current ? machineLabel(current, L) : all;
+      : active.length > 1 ? L('多台终端', 'Multiple terminals')
+      : cloudSelected ? cloudLabel
+      : current ? machineLabel(current, L) : all;
     const alert = () => h('span', { className: 'ag-machine-dot is-waiting', 'aria-label': L('待处理', 'Pending') });
     const name = label => h('span', { className: 'ag-proj-truncate ag-sb-env-name' }, label);
+    const selectEnv = key => {
+      closeEnvironmentMenu(true);
+      chooseEnvironment(key);
+      controlsCache = null;
+      controlsDirty = true;
+      syncSidebarEnhancements();
+      clearTimeout(envRefreshTimer);
+      envRefreshTimer = later(() => {
+        envRefreshTimer = 0;
+        if (rtState.disposed) return;
+        controlsCache = null;
+        controlsDirty = true;
+        syncSidebarEnhancements();
+      }, 120);
+    };
     const option = machine => {
       const key = machine ? 'env:' + machine.id : '';
       const checked = machine ? selected(machine) : !active.length;
       return h('button', {
         type: 'button', 'data-env': key, 'aria-pressed': checked, title: machine?.label || all,
-        onClick() {
-          closeEnvironmentMenu(true);
-          chooseEnvironment(key);
-          scheduleSidebarSync();
-        },
+        onClick() { selectEnv(key); },
       }, machine && machineDot(machine), name(machine ? machineLabel(machine, L) : all),
       machine?.counts.waiting > 0 && alert(), checked && '✓');
     };
-    const menu = h('div', { className: 'ag-sb-env-menu' }, option(null), online.map(option));
+    const cloudOption = () => h('button', {
+      type: 'button', 'data-env': 'env:cloud', 'aria-pressed': cloudSelected, title: cloudLabel,
+      onClick() { selectEnv('env:cloud'); },
+    }, iconCloud(12), name(cloudLabel), cloudSelected && '✓');
+    const menu = h('div', { className: 'ag-sb-env-menu' }, option(null), online.map(option), hasCloud && cloudOption());
     menu.hidden = !open;
     const trigger = h('button', {
       type: 'button', className: 'ag-sb-env-trigger', 'aria-expanded': String(open), title,
@@ -346,7 +382,7 @@ export function createSidebarRecentsModule(rt) {
         menu.hidden = !menu.hidden;
         setAttr(trigger, 'aria-expanded', !menu.hidden);
       },
-    }, current && machineDot(current), name(title),
+    }, cloudSelected ? iconCloud(12) : current && machineDot(current), name(title),
     active.length > 0 && online.some(m => !selected(m) && m.counts.waiting > 0) && alert(), '▾');
     setAttr(bar, 'aria-label', L('终端筛选', 'Filter by terminal'));
     setChildren(bar, trigger, menu);
@@ -659,10 +695,11 @@ export function createSidebarRecentsModule(rt) {
     const bindings = findSidebarBindings(), state = bindings?.store.getState();
     subscribe(bindings?.store);
     const { host } = getSidebarListHost(nativeSidebar);
-    const native = readSidebarControls();
+    const native = readSidebarControls(controlsDirty);
+    controlsDirty = false;
     const activity = rt.projects?.syncProjectActivity?.(state, native, bgDirty);
     bgDirty = false;
-    syncEnvironmentBar(host, native.controls, activity?.environments);
+    syncEnvironmentBar(host, native.controls, activity?.environments, hasCloudInLocations(native));
     const activeId = getActiveCascadeId(), statuses = new Map(), candidates = [], list = [];
     const focused = document.hasFocus?.() ?? true;
     if (FEAT.folderStatus || FEAT.recentSection || rtState.projectsViewOpen) {
@@ -732,7 +769,7 @@ export function createSidebarRecentsModule(rt) {
   elementById(UI_AG_CLAUDE_RECENT_SECTION)?.remove();
   function dispose() {
     stopWatchingSidebar?.(); stopHeaderClickWatch?.(); stopHeaderClickWatch = null;
-    clearTimeout(sidebarSyncTimer); subscribe(null); disposePinnedDrag(); events.stop();
+    clearTimeout(sidebarSyncTimer); clearTimeout(envRefreshTimer); envRefreshTimer = 0; controlsDirty = false; subscribe(null); disposePinnedDrag(); events.stop();
     bgStatusClient.dispose(); syncFolderStatusBadges(null); syncSidebarRowStatuses(null);
     expandedPaginationGroups.clear(); recentlyResetPagination.clear();
     elementById(envBarId)?.remove(); subchatUi.dispose(); removeRecentSection(); menu.dispose();

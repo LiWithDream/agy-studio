@@ -37,6 +37,7 @@ export {
 export { findGitRootsNoSpawn } from './git-paths.mjs';
 export { transcriptPaths } from './transcript.mjs';
 export { readLocalHistoryBrief } from './history-brief.mjs';
+export * from './subchat-store.mjs';
 export { requestHistory } from './history-ipc.mjs';
 export { historyWorkspace } from './history-scope.mjs';
 export { touchPluginPulse, withFileLock } from './fs-atomic.mjs';`,

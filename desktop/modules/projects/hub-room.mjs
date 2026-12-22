@@ -27,7 +27,7 @@ export function createProjectRoomView({
   L = zh => zh, formatAge = sec => shortAge(sec, L), onBack, onSwitchProject, onOpenChat, onStartNewChat,
   onOpenDir, onOpenGuidelines, onOpenProjectMenu, onMutateChat, onRowsChanged, defaultModel, modelApi, formatShortHomePath,
 } = {}) {
-  const drafts = new Map();
+  const drafts = new Map(), expandedSubchats = new Set();
   let current;
 
   function environmentCard(local) {
@@ -249,17 +249,23 @@ export function createProjectRoomView({
     input.select();
   }
 
-  function chatRow([id, label, kind, pinned, age, editable]) {
+  function chatRow([id, label, kind, pinned, age, editable, kids = [], expanded = false], onToggle) {
     const title = h('span', { className: 'ag-pd-title ag-proj-truncate', title: label }, label);
     const open = () => onOpenChat?.(id);
-    return h('div', {
+    const toggle = kids.length > 0 && button((expanded ? '▾ ' : '▸ ') + kids.length, event => {
+      event.stopPropagation();
+      if (expandedSubchats.has(id)) expandedSubchats.delete(id);
+      else expandedSubchats.add(id);
+      onToggle?.();
+    }, { className: 'ag-pd-sub-toggle', 'aria-expanded': String(expanded) });
+    const row = h('div', {
       className: 'ag-pd-chat-row ag-ledger-entry', 'data-cid': id, 'data-editable': editable ? 'true' : null, tabindex: 0,
       onClick: open, onKeydown(event) {
         if (event.target === event.currentTarget && event.key === 'Enter') open();
       },
     },
     h('span', { className: 'ag-pd-dot', 'data-status': kind }),
-    pinned && iconRecentPin(), title,
+    toggle, pinned && iconRecentPin(), title,
     h('span', { className: 'ag-pd-chat-meta' },
       h('span', { className: 'ag-pd-chat-usage', 'data-ag-pd-chat-usage': id, hidden: true }),
       h('time', null, age)),
@@ -268,6 +274,15 @@ export function createProjectRoomView({
         () => onMutateChat?.(id, { pinned: !pinned }), { 'data-action': 'pin' }),
       button(L('重命名', 'Rename'), () => rename(id, title), { 'data-action': 'rename' }),
       button(L('归档', 'Archive'), () => onMutateChat?.(id, { archived: true }), { 'data-action': 'archive' })));
+    if (!expanded || !kids.length) return [row];
+    return [row, h('div', { className: 'ag-pd-sub-list', 'data-parent-cid': id },
+      kids.map(([kid, kTitle, kKind, kAge]) => h('div', {
+        className: 'ag-pd-sub-row', 'data-cid': kid, tabindex: 0,
+        onClick: () => onOpenChat?.(kid),
+        onKeydown(event) { if (event.target === event.currentTarget && event.key === 'Enter') onOpenChat?.(kid); },
+      }, h('span', { className: 'ag-pd-dot', 'data-status': kKind }),
+      h('span', { className: 'ag-pd-title ag-proj-truncate', title: kTitle }, kTitle),
+      kAge && h('time', { className: 'ag-pd-sub-age' }, kAge))))];
   }
 
   function conversations(local) {
@@ -290,13 +305,18 @@ export function createProjectRoomView({
     function draw() {
       const query = search.value.trim().toLowerCase();
       const visible = chats.filter(chat => matches(chat, filter) && (chat.title || '').toLowerCase().includes(query));
-      const entries = visible.map(chat => [
-        cid(chat), chat.title, status(chat), !!chat.pinned, formatAge(chat.lastSec),
-        !!local && !chat.isRemote && !chat.readOnly && !chat.remoteHostId && !isRemoteProjectId(cid(chat)),
-      ]);
+      const entries = visible.map(chat => {
+        const id = cid(chat);
+        const kids = (chat.children || []).map(c => [cid(c), c.title || cid(c), status(c), c.lastSec ? formatAge(c.lastSec) : '']);
+        return [
+          id, chat.title, status(chat), !!chat.pinned, formatAge(chat.lastSec),
+          !!local && !chat.isRemote && !chat.readOnly && !chat.remoteHostId && !isRemoteProjectId(id),
+          kids, kids.length > 0 && expandedSubchats.has(id),
+        ];
+      });
       const signature = JSON.stringify([filter, query, entries]);
       if (signature !== rowsKey) {
-        setChildren(rows, entries.map(chatRow),
+        setChildren(rows, entries.flatMap(entry => chatRow(entry, draw)),
           !visible.length && h('p', { className: 'ag-proj-empty' }, L('暂无对话', 'No chats')));
         rowsKey = signature;
       }
@@ -364,6 +384,6 @@ export function createProjectRoomView({
 
   function syncModel(model) { current?.picker?.sync(model); }
   function leave() { current?.rules?.unsubscribe(); current?.picker?.close?.(); current = null; }
-  function dispose() { leave(); drafts.clear(); }
+  function dispose() { leave(); drafts.clear(); expandedSubchats.clear(); }
   return { render, syncModel, leave, dispose };
 }

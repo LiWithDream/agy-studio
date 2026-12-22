@@ -154,9 +154,11 @@ function restoreRowTitle(row) {
   dropAttr(row, 'data-ag-orig-row-title');
 }
 
-export function syncSidebarRowStatuses(bindings, statuses, L, { environments = null, activeEnvKeys = [] } = {}) {
+export function syncSidebarRowStatuses(bindings, statuses, L, {
+  environments = null, activeEnvKeys = [], subchatTreesByParent = null, subchatParentByChild = null,
+} = {}) {
   if (!bindings?.sidebar) {
-    pageElements('.ag-row-status-glyph[data-maga-own="1"], .ag-standalone-host[data-maga-own="1"]').forEach(el => el.remove());
+    pageElements('.ag-row-status-glyph[data-maga-own="1"], .ag-standalone-host[data-maga-own="1"], .ag-row-subchat-pill[data-maga-own="1"]').forEach(el => el.remove());
     pageElements('.agy-row-status[data-ag-row-status]').forEach(slot => {
       dropAttr(slot, 'data-ag-row-status');
       dropAttr(slot, 'data-ag-row-subkind');
@@ -165,6 +167,7 @@ export function syncSidebarRowStatuses(bindings, statuses, L, { environments = n
     pageElements('[data-testid="conversation-row-sidebar"][data-ag-compact-standalone="1"]').forEach(row => {
       dropAttr(row, 'data-ag-compact-standalone');
     });
+    pageElements('[data-testid="conversation-row-sidebar"][data-ag-subchat-child]').forEach(row => dropAttr(row, 'data-ag-subchat-child'));
     pageElements('[data-testid="conversation-row-sidebar"][data-ag-row-tip]').forEach(restoreRowTitle);
     return;
   }
@@ -186,8 +189,23 @@ export function syncSidebarRowStatuses(bindings, statuses, L, { environments = n
     const isMachineOnlySub = Boolean(subSpan && !findOne(subSpan, 'svg') && subSpan.classList?.contains('text-muted-foreground'));
     if (isMachineOnlySub) setAttr(row, 'data-ag-compact-standalone', '1');
     else dropAttr(row, 'data-ag-compact-standalone');
+    if (cid && subchatParentByChild?.has(cid)) setAttr(row, 'data-ag-subchat-child', '1');
+    else dropAttr(row, 'data-ag-subchat-child');
 
     if (!slot) continue;
+    const subTree = cid ? subchatTreesByParent?.get(cid) : null;
+    let subPill = findOne(slot, ':scope > .ag-row-subchat-pill[data-maga-own="1"]');
+    if (subTree?.counts?.total > 0) {
+      if (!subPill) {
+        subPill = h('span', { className: 'ag-row-subchat-pill', 'data-maga-own': '1', 'data-ag-i18n-ignore': '1' });
+        slot.appendChild(subPill);
+      }
+      const txt = String(subTree.counts.total);
+      if (subPill.textContent !== txt) subPill.textContent = txt;
+      const activeKind = subTree.counts.pending > 0 ? 'pending' : subTree.counts.running > 0 ? 'running' : '';
+      if (activeKind) setAttr(subPill, 'data-active-kind', activeKind);
+      else dropAttr(subPill, 'data-active-kind');
+    } else subPill?.remove();
     let hostTag = findOne(slot, ':scope > .ag-standalone-host[data-maga-own="1"]');
     const parsedRemote = parseRemoteConversationRef(cid);
     const remoteHostId = parsedRemote?.hostId || '';

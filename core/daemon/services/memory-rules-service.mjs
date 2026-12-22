@@ -26,11 +26,12 @@ import { isPluginInstalled, syncManagedPlugin, verifyPluginHookNodeRuntime } fro
 
 export const ANCHORS_PLUGIN_NAME = 'maga-anchors';
 const ANCHORS_REQUIRED_FILES = [
+  'bin/subchat.mjs',
   'plugin.json', 'hooks.json', 'mcp_config.json', 'mcp/anchors-mcp-server.mjs', 'hooks/anchor-guard.mjs',
   'hooks/lib/anchor-paths.mjs', 'hooks/lib/core.gen.mjs', 'hooks/lib/reanchor.mjs', 'hooks/lib/rule-guard.mjs',
 ];
 const ANCHORS_PLUGIN_FILES = [...ANCHORS_REQUIRED_FILES, 'rules/AGENTS.md', 'skills/anchors/SKILL.md'];
-const ANCHORS_EXECUTABLE_FILES = new Set(['hooks/anchor-guard.mjs', 'mcp/anchors-mcp-server.mjs']);
+const ANCHORS_EXECUTABLE_FILES = new Set(['hooks/anchor-guard.mjs', 'mcp/anchors-mcp-server.mjs', 'bin/subchat.mjs']);
 const TOPIC_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const LOOPBACK_LS_RE = /^(?:127\.0\.0\.1|localhost):\d+$/i;
 const ORCHESTRATOR_MODEL_RE = /^(?:orchestrator(?:\s*\(([^)]+)\))?|gemini-pro-coordinator|gemini-pro-orchestrator(?:-(.+))?)$/i;

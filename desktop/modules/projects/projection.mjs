@@ -1,6 +1,7 @@
 /** Project and conversation identity is scoped to a machine. Only local paths are join keys. */
 import { asList, decodeFileUri, indexesOf, summariesOf, summaryEntries, trimText } from '../../core/env.mjs';
 import { canonicalInstanceKey } from '../../../studio/shared/project-hub-schema.mjs';
+import { resolveSubchatParentId } from '../../../studio/shared/subchat-tree.mjs';
 import { conversationWorkspaceUris } from '../../core/runtime-ctx.mjs';
 import {
   isRemoteConversationRef, parseRemoteConversationRef, REMOTE_HOST_ID_RE, REMOTE_READONLY_CAPABILITIES,
@@ -134,10 +135,11 @@ function linkChildren(nodes, byParent) {
     }
   }
   for (const node of nodes.values()) {
-    const id = node.sum.trajectoryMetadata?.parentConversationId || node.sum.parentConversationId || node.sum.parentId;
+    const nativeId = node.sum.trajectoryMetadata?.parentConversationId || node.sum.parentConversationId || node.sum.parentId;
+    const id = nativeId || resolveSubchatParentId(node.id, node.sum);
     if (id && sameConversationMachine(node.id, id)) {
       node.parent = nodes.get(id);
-      node.orphan = !node.parent;
+      if (nativeId) node.orphan = !node.parent;
     }
   }
   const order = [];

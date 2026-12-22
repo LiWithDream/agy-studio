@@ -21,6 +21,7 @@ import {
 } from './sidebar-dnd.mjs';
 import { bindPinnedDrag } from './sidebar/pinned-drag.mjs';
 import { createSidebarRecentRowMenu } from './sidebar/recent-row-menu.mjs';
+import { createSubchatUi } from './sidebar/subchat-ui.mjs';
 
 const envBarId = 'ag-sb-env-bar';
 const owned = { 'data-maga-own': '1', 'data-ag-i18n-ignore': '1' };
@@ -244,10 +245,15 @@ export function createSidebarRecentsModule(rt) {
   const expandedPaginationGroups = new Set(), recentlyResetPagination = new Map();
   const RESET_COOLDOWN_MS = 400;
   rtState.recentCollapsed = Boolean(CFG_UI_STATE.recentCollapsed);
+  rtState.subchatSectionCollapsed = Boolean(CFG_UI_STATE.subchatSectionCollapsed);
   const getSidebarActionsCtx = bindings => bindings?.actionsCtx || cache?.actionsCtx;
+  const subchatUi = createSubchatUi(rt, {
+    findSidebarBindings, navigateSidebarConversation, mutateRecentConversationAnnotation,
+    scheduleSidebarSync, mountBeforeHost,
+  });
   const menu = createSidebarRecentRowMenu(rt, {
     findSidebarBindings, getSidebarActionsCtx, openProjectsView: id => rt.projects?.openProjectsView(id),
-    mutateRecentConversationAnnotation, deleteRecentConversation, syncSidebarEnhancements,
+    mutateRecentConversationAnnotation, deleteRecentConversation, syncSidebarEnhancements, subchatUi,
   });
   const { getRecentRenamingId, closeRecentRowMenu, openRecentRowMenu } = menu;
   const bgStatusClient = createBgTaskStatusClient({
@@ -695,11 +701,15 @@ export function createSidebarRecentsModule(rt) {
     bgStatusClient.syncCandidates(candidates);
     syncNativePaginationReset(nativeSidebar);
     syncFolderStatusBadges(FEAT.folderStatus && bindings, statuses, L, ancestors);
+    const subchat = subchatUi.buildTrees(state, statuses, activeId, bindings);
+    const recentsList = subchat.parentByChild.size ? list.filter(it => !subchat.parentByChild.has(it.id)) : list;
     const activeEnvKeys = native.controls ? activeEnvironments(native.controls) : [];
     syncSidebarRowStatuses(FEAT.folderStatus && bindings, statuses, L, {
       environments: activity?.environments, activeEnvKeys,
+      subchatTreesByParent: subchat.treeByParent, subchatParentByChild: subchat.parentByChild,
     });
-    syncRecentSection(list, activeId, host);
+    syncRecentSection(recentsList, activeId, host);
+    subchatUi.syncSidebarSection({ trees: subchat.trees, activeId, host, bindings });
     rt.projects?.syncConvProjectTopbar?.();
   }
 
@@ -710,23 +720,12 @@ export function createSidebarRecentsModule(rt) {
   events.start();
   elementById(UI_AG_CLAUDE_RECENT_SECTION)?.remove();
   function dispose() {
-    stopWatchingSidebar?.();
-    stopHeaderClickWatch?.();
-    stopHeaderClickWatch = null;
-    clearTimeout(sidebarSyncTimer);
-    subscribe(null);
-    disposePinnedDrag();
-    events.stop();
-    bgStatusClient.dispose();
-    syncFolderStatusBadges(null);
-    syncSidebarRowStatuses(null);
-    expandedPaginationGroups.clear();
-    recentlyResetPagination.clear();
-    elementById(envBarId)?.remove();
-    removeRecentSection();
-    menu.dispose();
-    cache = null;
-    controlsCache = null;
+    stopWatchingSidebar?.(); stopHeaderClickWatch?.(); stopHeaderClickWatch = null;
+    clearTimeout(sidebarSyncTimer); subscribe(null); disposePinnedDrag(); events.stop();
+    bgStatusClient.dispose(); syncFolderStatusBadges(null); syncSidebarRowStatuses(null);
+    expandedPaginationGroups.clear(); recentlyResetPagination.clear();
+    elementById(envBarId)?.remove(); subchatUi.dispose(); removeRecentSection(); menu.dispose();
+    cache = controlsCache = null;
   }
 
   return {
@@ -734,6 +733,6 @@ export function createSidebarRecentsModule(rt) {
     extractDroppedContextMentions, protoSeconds, isSummaryPinned, isSidebarVisibleSummary, findSidebarBindings,
     getSidebarListHost, navigateSidebarConversation, closeRecentRowMenu, syncRecentSection, scheduleSidebarSync,
     classifySidebarConversation, pickDominantRunningSubkind, openRecentRowMenu, mutateRecentConversationAnnotation,
-    readSidebarControls, activeEnvironments, dispose,
+    readSidebarControls, activeEnvironments, subchatUi, dispose,
   };
 }

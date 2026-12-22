@@ -186,6 +186,18 @@ function codeRequests(source, inline) {
   return requests;
 }
 
+function subchatRequest(args) {
+  let model;
+  for (let i = 1; i < args.length; i++) {
+    const token = args[i];
+    if (token !== '--model' && !token.startsWith('--model=')) continue;
+    if (model !== undefined) return MISSING;
+    model = (token === '--model' ? args[++i] : token.slice(8))?.trim();
+    if (!model || !SAFE_MODEL_ID_RE.test(model)) return MISSING;
+  }
+  return model ? { models: [model] } : { syncedExecutor: true };
+}
+
 function collectRequests(cmdLine, cwd, inline = true, depth = 0) {
   if (depth > 6) return [MISSING];
   const requests = [];
@@ -223,6 +235,11 @@ function collectRequests(cmdLine, cwd, inline = true, depth = 0) {
         if (/^(?:-X|-W|-r|--require|--import|--loader|--input-type|-ExecutionPolicy|-WindowStyle)$/i.test(arg)) tokens.shift();
         else if (!arg.startsWith('-')) { file = arg; break; }
       }
+    }
+    if (file && tokens[0] === 'spawn' && (node || file === entry) &&
+        /(?:^|[\\/])maga-anchors[\\/]bin[\\/]subchat\.mjs$/i.test(path.resolve(cwd || '.', file))) {
+      requests.push(subchatRequest(tokens));
+      continue;
     }
     if (!code && /\.(?:py|mjs|js|cjs|ps1|sh)$/i.test(file)) {
       code = readScript(file, cwd);
@@ -285,7 +302,8 @@ export function checkCreateConversationGuard(cmdLine, opts = {}) {
   if (!requests.length) return null;
   const expectedExecutor = readSyncedExecutorModel(opts);
   for (const request of requests) {
-    const verdict = evaluateCreateConvPayload(request, expectedExecutor, requests.length === 1);
+    const payload = request.syncedExecutor ? { models: [expectedExecutor] } : request;
+    const verdict = evaluateCreateConvPayload(payload, expectedExecutor, requests.length === 1);
     if (verdict) return verdict;
   }
   return null;

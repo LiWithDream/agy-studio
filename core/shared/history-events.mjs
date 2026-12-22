@@ -88,7 +88,7 @@ export function parseHistoryLine(line, { offset = 0, full = false } = {}) {
     const text = ask.replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, '').trim();
     // A handoff may contain quoted user requests. Do not promote the wrapper
     // or its untrusted excerpts to the latest user goal.
-    handoffId = text.match(/^#\s*Milestone Continuation\s*\(conversation:\/\/([A-Za-z0-9_-]+)[,)]/i)?.[1];
+    handoffId = text.match(/^#\s*(?:Milestone Continuation\s*\(|Sub-chat Task\s*\(parent:\s*)conversation:\/\/([A-Za-z0-9_-]+)[,)]/i)?.[1];
     if (!text || handoffId || /^(?:The following is a <SYSTEM_MESSAGE>|\/compact\b)/i.test(text)) kind = 'system';
     if (!full) body = text;
   }

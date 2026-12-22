@@ -13,7 +13,7 @@ export function createSidebarRecentRowMenu(rt, deps = {}) {
   const { FEAT, L, state: rtState, frame } = rt;
   const {
     icons = {}, findSidebarBindings, getSidebarActionsCtx, openProjectsView, mutateRecentConversationAnnotation,
-    deleteRecentConversation, syncSidebarEnhancements,
+    deleteRecentConversation, syncSidebarEnhancements, subchatUi,
   } = deps;
   const {
     RECENT_PIN_SVG = iconRecentPin, RECENT_FOLDER_SVG = iconRecentFolder, RECENT_RENAME_SVG = iconRecentRename,
@@ -124,6 +124,13 @@ export function createSidebarRecentRowMenu(rt, deps = {}) {
           });
           return;
         }
+        if (act === 'subchat-detach' || act === 'subchat-link') {
+          const rect = { left: cur.x, bottom: cur.y };
+          closeRecentRowMenu();
+          if (act === 'subchat-detach') subchatUi?.linkChats?.('', '', [{ id: cur.id, title: cur.title, projectId: cur.projectId }], bindings);
+          else subchatUi?.openMenu?.(rect, { mode: 'pick-parent', childItem: cur });
+          return;
+        }
         if (act === 'archive') {
           closeRecentRowMenu();
           mutateRecentConversationAnnotation(cur.id, { archived: true }, bindings);
@@ -165,6 +172,7 @@ export function createSidebarRecentRowMenu(rt, deps = {}) {
               classDiv(h, 'ag-rm-sep', doc),
             ]
           : [];
+    const subchatParentId = subchatUi?.getParentId?.(st.id) || '';
     const delLabel = st.confirmDelete ? L('确认删除？', 'Confirm delete?') : L('删除', 'Delete');
     setChildren(
       menu,
@@ -172,6 +180,9 @@ export function createSidebarRecentRowMenu(rt, deps = {}) {
       mkItem('pin', RECENT_PIN_SVG, L('置顶对话', 'Pin'), { disabled: !canMutate }),
       mkItem('rename', RECENT_RENAME_SVG, L('重命名', 'Rename'), { disabled: !canMutate }),
       mkItem('copy-id', RECENT_COPY_SVG, L('复制对话 ID', 'Copy Conversation ID'), { title: st.id }),
+      subchatUi && (subchatParentId
+        ? mkItem('subchat-detach', '⎇', L('解除子对话从属', 'Detach from parent'), { disabled: !canMutate })
+        : mkItem('subchat-link', '⎇', L('归入主对话…', 'Link to parent…'), { disabled: !canMutate })),
       mkItem('archive', RECENT_ARCHIVE_SVG, L('归档', 'Archive'), { disabled: !canMutate }),
       classDiv(h, 'ag-rm-sep', doc),
       mkItem('delete', RECENT_TRASH_SVG, delLabel, {

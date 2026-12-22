@@ -575,7 +575,7 @@ function pickBooleans(raw, keys) {
 export function sanitizeUiPrefsPatch(raw = {}) {
   const patch = {
     uiModules: pickBooleans(raw?.uiModules, UI_MODULE_KEYS),
-    uiState: pickBooleans(raw?.uiState, ['recentCollapsed']),
+    uiState: pickBooleans(raw?.uiState, ['recentCollapsed', 'subchatSectionCollapsed']),
   };
   const scale = String(raw?.cjkFontScale ?? '').trim().replace(/%$/, '');
   if (VALID_CJK_SCALES.has(scale)) patch.cjkFontScale = scale;

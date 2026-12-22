@@ -32,7 +32,7 @@ function safeDecodeSegment(raw) { try { return decodeURIComponent(raw); } catch 
 export function createConvProjectTopbar(ctx) {
   const {
     FEAT, L, FILE_MANAGER_ZH, FILE_MANAGER_EN, rtState, pState, later, getActiveCascadeId, decodeFileUriToPath, formatShortHomePath, resolveProjectsStoreAndBindings, collectNativeProjects, openProjectsView,
-    startNewChatInProject, showProjectsFloatingNotice, worktreeUi, governanceUi, fetchProjectWorkspaceStatus,
+    startNewChatInProject, showProjectsFloatingNotice, worktreeUi, governanceUi, fetchProjectWorkspaceStatus, getSubchatUi, navigateSidebarConversation,
   } = ctx;
   let menuOpen = false, menuDocBound = false, lastSig = '';
   let lastTopbarCid = '';
@@ -319,6 +319,7 @@ export function createConvProjectTopbar(ctx) {
   function removeBar() {
     closeMenu();
     worktreeUi?.closeWorktreeMenu?.();
+    getSubchatUi?.()?.closeMenu?.();
     clearHiddenNativeProjCrumbs();
     lastSig = '';
     lastTopbarCid = '';
@@ -345,6 +346,18 @@ export function createConvProjectTopbar(ctx) {
         menuOpen = true;
         writeAttr(btn, ATTR_ARIA_EXPANDED, 'true');
         renderSwitcherMenu(project, allProjects);
+      }
+      return;
+    }
+    if (act === 'subchat-parent' || act === 'subchat-menu') {
+      const subchatUi = getSubchatUi?.();
+      if (!subchatUi || !curCid) return;
+      closeMenu(); worktreeUi?.closeWorktreeMenu?.();
+      if (act === 'subchat-parent') {
+        const pid = subchatUi.getParentId?.(curCid);
+        if (pid) { subchatUi.closeMenu?.(); navigateSidebarConversation?.(pid, resolveProjectsStoreAndBindings().bindings); }
+      } else {
+        subchatUi.openMenu(rectOf(btn), { mode: 'manage', curCid, parentCid: subchatUi.getParentId?.(curCid) || curCid, projectId: project.id });
       }
       return;
     }
@@ -400,6 +413,7 @@ export function createConvProjectTopbar(ctx) {
       lastTopbarCid = curCid;
       closeMenu();
       worktreeUi?.closeWorktreeMenu?.();
+      getSubchatUi?.()?.closeMenu?.();
     }
     if (project.dirPath) { maybeWarmProjectContext(project.dirPath); maybeWarmGovernanceStatus(project.dirPath); }
     const ctxData = project.dirPath ? pState.projectsContextMap[project.dirPath] : null;
@@ -427,7 +441,13 @@ export function createConvProjectTopbar(ctx) {
     const hasCollision = Boolean((wtDisplay?.collisionCids?.length > 0) || verifyCols.length > 0);
     const isVerifyReady = Boolean(wtDisplay && wtDisplay.verifyReady && !hasCollision);
     const isLinkedWt = Boolean(wtDisplay && wtDisplay.isWorktree);
-    const sig = `${FEAT.i18n ? 'zh' : 'en'}|${project.id}|${project.name}|${project.isRemote ? 1 : 0}|${allProjects.length}|${branch ? 1 : 0}|${gitBadgeText}|${effectiveDirPath}|${wtCount}|${isProtectedOnMain ? 1 : 0}|${hasCollision ? 1 : 0}|${isVerifyReady ? 1 : 0}|${isLinkedWt ? 1 : 0}|${isDraft ? 1 : 0}|${hasNativeConvCrumb ? 1 : 0}|${govChip.sig}`;
+    const subchatUi = !isDraft && curCid ? getSubchatUi?.() : null;
+    const subParentId = subchatUi?.getParentId?.(curCid) || '';
+    const subTree = subchatUi ? subchatUi.getTree?.(subParentId || curCid) : null;
+    const subChild = subParentId && subTree ? subTree.children.find((c) => c.id === curCid) : null;
+    const subBusy = Boolean(subTree && ((subTree.counts?.running || 0) + (subTree.counts?.pending || 0) > 0));
+    const subSig = subchatUi ? `${subParentId}|${subTree?.counts?.total || 0}|${subBusy ? 1 : 0}|${subChild?.track || ''}` : '';
+    const sig = `${FEAT.i18n ? 'zh' : 'en'}|${project.id}|${project.name}|${project.isRemote ? 1 : 0}|${allProjects.length}|${branch ? 1 : 0}|${gitBadgeText}|${effectiveDirPath}|${wtCount}|${isProtectedOnMain ? 1 : 0}|${hasCollision ? 1 : 0}|${isVerifyReady ? 1 : 0}|${isLinkedWt ? 1 : 0}|${isDraft ? 1 : 0}|${hasNativeConvCrumb ? 1 : 0}|${govChip.sig}|${subSig}`;
     if (sig === lastSig) return;
     lastSig = sig;
     writeAttr(bar, ATTR_ARIA_LABEL, L('当前对话所属项目', 'Conversation project'));
@@ -477,6 +497,13 @@ export function createConvProjectTopbar(ctx) {
         )
       : null;
 
+    const subchatNodes = !subchatUi ? [] : subParentId
+      ? [actionButton(h, { doc, className: 'ag-cpb-subchat-back', 'data-ag-cpb-act': 'subchat-parent', title: L('返回主对话', 'Back to parent chat') }, L('← 主对话', '← Parent')),
+         actionButton(h, { doc, className: 'ag-cpb-subchat-btn', 'data-ag-cpb-act': 'subchat-menu', title: L('切换或管理子对话', 'Switch or manage sub-chats') }, `${subChild?.track ? `${subChild.track} · ` : ''}${subTree?.counts?.total || 1} ▾`)]
+      : subTree
+        ? [actionButton(h, { doc, className: 'ag-cpb-subchat-btn', 'data-ag-cpb-act': 'subchat-menu', ...(subBusy ? { 'data-busy': 'true' } : {}), title: L('管理子对话', 'Manage sub-chats') }, `⎇ ${L('子对话', 'Sub-chats')} ${subTree.counts.total}`, subBusy && h('span', { doc, className: 'ag-cpb-dot', 'aria-hidden': 'true' }))]
+        : [actionButton(h, { doc, className: 'ag-cpb-subchat-btn ag-cpb-subchat-empty', 'data-ag-cpb-act': 'subchat-menu', title: L('纳管子对话', 'Adopt sub-chats') }, `⎇ ${L('子对话', 'Sub-chats')}`)];
+
     setChildren(
       bar,
       classDiv(h, 'ag-cpb-proj-capsule', doc,
@@ -491,6 +518,7 @@ export function createConvProjectTopbar(ctx) {
         actionButton(h, { doc, className: 'ag-cpb-new', 'data-ag-cpb-act': 'new-chat', title: L(`在「${project.name}」中新建对话`, `New conversation in ${project.name}`) },
           iconCpbPlus(doc), classSpan(h, 'ag-cpb-new-label', doc, L('新对话', 'New chat'))
         ),
+      ...subchatNodes,
       govChip.show &&
         actionButton(h, { doc, className: 'ag-cpb-gov', 'data-ag-cpb-act': 'open-governance', 'data-kind': govChip.kind || 'init', title: govChip.title || '' },
           classSpan(h, 'ag-cpb-gov-lbl', doc, govChip.label || '')

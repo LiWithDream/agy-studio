@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { HISTORY_SUMMARIES } from '../../../studio/host/contracts.mjs';
 import { getSafeCid } from '../../shared/cid.mjs';
+import { loadSubchatRelations } from '../../shared/subchat-store.mjs';
 import { redactSensitiveText } from '../../shared/redact.mjs';
 import { getDatabaseSync, inspectSqliteFiles, withReadOnlySqlite } from '../../shared/sqlite.mjs';
 import { historySource, parseHistoryLine, reconcileCommands } from '../../shared/history-events.mjs';
@@ -147,6 +148,7 @@ export class HistoryIndexStore {
   next = 0;
 
   constructor({ stateDir, brainDir, summariesDbPath, refreshCooldownMs = 5000 }) {
+    this.stateDir = stateDir;
     this.brainDir = brainDir;
     this.refreshCooldownMs = refreshCooldownMs;
     this.summariesDbPath = summariesDbPath ?? path.join(path.dirname(brainDir), 'conversation_summaries.db');
@@ -188,6 +190,7 @@ export class HistoryIndexStore {
     } catch {
       return;
     }
+    const relations = loadSubchatRelations({ stateDir: this.stateDir });
     transaction(db, () => {
       const existing = new Map(db.prepare('SELECT * FROM sessions').all().map(row => [row.cid, row]));
       const save = db.prepare(`INSERT INTO sessions VALUES(?,?,?,?,?) ON CONFLICT(cid) DO UPDATE SET
@@ -201,7 +204,8 @@ export class HistoryIndexStore {
         if (!cid || cid !== row.conversation_id) continue;
         const uris = workspaceJson(row.workspace_uris);
         const title = redactSensitiveText(row.title).slice(0, 500);
-        const parent = getSafeCid(row.parent_conversation_id);
+        const rel = relations[cid];
+        const parent = getSafeCid(row.parent_conversation_id) || (!rel?.unlinked ? getSafeCid(rel?.parentCid) : '');
         const ts = Number(row.last_modified_time) || Date.parse(row.last_modified_time) || 0;
         const prev = existing.get(cid);
         existing.delete(cid);

@@ -23,3 +23,21 @@ defineRpc('conversation.backgroundTasks.get', {
     return collectBackgroundTaskStates(payload, conversationOptions(callerEntry));
   },
 });
+defineRpc('conversation.subchat.list', {
+  handler: async (payload, callerEntry) => {
+    const { listSubchatRelations } = await import('../../services/subchat-service.mjs');
+    return listSubchatRelations(payload, conversationOptions(callerEntry));
+  },
+});
+defineRpc('conversation.subchat.link', {
+  handler: async (payload, callerEntry) => {
+    const { linkSubchatRelations } = await import('../../services/subchat-service.mjs');
+    return linkSubchatRelations(payload, conversationOptions(callerEntry));
+  },
+});
+defineRpc('conversation.subchat.collect', {
+  handler: async (payload, callerEntry) => {
+    const { collectSubchatBriefs } = await import('../../services/subchat-service.mjs');
+    return collectSubchatBriefs(payload, conversationOptions(callerEntry));
+  },
+});

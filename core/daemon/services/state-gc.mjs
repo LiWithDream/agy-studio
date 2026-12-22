@@ -24,6 +24,8 @@ export const STATE_REGISTRY = Object.freeze([
   def('auto-compact-requests', 'dir', 'core/daemon/services/auto-compact-service.mjs', 'auto-compact-requests@1'),
   def('cascade-leases', 'dir', 'core/daemon/cascade-lease.mjs', 'cascade-leases@1'),
   def('conv-worktrees', 'dir', 'core/daemon/worktrees.mjs', 'conv-worktrees@1'),
+  def('conv-relations.json', 'file', 'core/shared/subchat-store.mjs', 'conv-relations@1'),
+  def('conv-relations.json.lock', 'file', 'core/shared/subchat-store.mjs', 'conv-relations-lock@1'),
   def('daemon-options.json', 'file', 'core/daemon/env.mjs', 'daemon-options@1'),
   def('daemon.log', 'file', 'core/daemon/env.mjs', 'daemon-log@1'),
   def('daemon.pid', 'file', 'core/daemon/pid.mjs', 'daemon-pid@1'),

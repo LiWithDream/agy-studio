@@ -60,6 +60,7 @@ export function createProjectsModule(rt, modelApi = rt.modelApi) {
   const convTopbar = createConvProjectTopbar({
     ...ctx, decodeFileUriToPath, formatShortHomePath, resolveProjectsStoreAndBindings, collectNativeProjects,
     openProjectsView, startNewChatInProject, showProjectsFloatingNotice, worktreeUi,
+    getSubchatUi: () => rt.sidebarRecents?.subchatUi,
     // The conversation bar already resolves a local project and passes its path.
     fetchProjectWorkspaceStatus: (dirPath, opts) => fetchProjectWorkspaceStatus({ dirPath }, pState, opts),
   });

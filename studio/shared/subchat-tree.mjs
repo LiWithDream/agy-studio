@@ -92,6 +92,47 @@ export function extractSubchatTrackBadge(title, tags = []) {
   return token.slice(0, 16);
 }
 
+export function stripSubchatTrackTitle(title, track = '') {
+  const text = typeof title === 'string' ? title.trim() : '';
+  const tok = typeof track === 'string' ? track.trim() : '';
+  if (!text || !tok) return text;
+  const escaped = tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const m = text.match(new RegExp(`^\\[${escaped}(?:\\s+([^\\]]*))?\\]\\s*(.*)$`));
+  if (!m) return text;
+  const rest = (m[1] || '').trim();
+  const tail = (m[2] || '').trim();
+  if (rest && tail) return `${rest} · ${tail}`;
+  return tail || rest || text;
+}
+
+export function detectSubchatSeriesPrefix(title) {
+  const text = typeof title === 'string' ? title.trim() : '';
+  const m = text.match(/^(\[[A-Za-z0-9_\u4e00-\u9fa5]{2,20}[-_])/);
+  return m ? m[1] : '';
+}
+
+export function detectProjectSeriesGroups(items, { parentCid = '', projectId = '', parentByChild = null } = {}) {
+  const cands = matchBatchSubchatCandidates(items, { parentCid, projectId, query: '', parentByChild });
+  const groups = new Map();
+  for (const item of cands) {
+    if (parentByChild?.has(item.id)) continue;
+    const prefix = detectSubchatSeriesPrefix(item.title);
+    if (!prefix) continue;
+    const key = prefix.toLowerCase();
+    let entry = groups.get(key);
+    if (!entry) {
+      entry = { prefix, items: [], latest: 0 };
+      groups.set(key, entry);
+    }
+    entry.items.push(item);
+    if (item.updatedAt > entry.latest) entry.latest = item.updatedAt;
+  }
+  return [...groups.values()]
+    .filter((g) => g.items.length >= 2)
+    .sort((a, b) => b.items.length - a.items.length || b.latest - a.latest)
+    .map((g) => ({ prefix: g.prefix, count: g.items.length, items: g.items }));
+}
+
 function readRelation(relationMap, id) {
   if (!relationMap || !id) return null;
   if (typeof relationMap.get === 'function') return relationMap.get(id) || null;

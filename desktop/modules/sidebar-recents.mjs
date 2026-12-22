@@ -249,7 +249,7 @@ export function createSidebarRecentsModule(rt) {
   const getSidebarActionsCtx = bindings => bindings?.actionsCtx || cache?.actionsCtx;
   const subchatUi = createSubchatUi(rt, {
     findSidebarBindings, navigateSidebarConversation, mutateRecentConversationAnnotation,
-    scheduleSidebarSync, mountBeforeHost,
+    scheduleSidebarSync, mountBeforeHost, isSidebarVisibleSummary, readSidebarListControl,
   });
   const menu = createSidebarRecentRowMenu(rt, {
     findSidebarBindings, getSidebarActionsCtx, openProjectsView: id => rt.projects?.openProjectsView(id),
@@ -709,7 +709,11 @@ export function createSidebarRecentsModule(rt) {
       subchatTreesByParent: subchat.treeByParent, subchatParentByChild: subchat.parentByChild,
     });
     syncRecentSection(recentsList, activeId, host);
-    subchatUi.syncSidebarSection({ trees: subchat.trees, activeId, host, bindings });
+    const { visibleParentIds } = subchatUi.syncNativeRows({
+      sidebar: nativeSidebar, trees: subchat.trees, treeByParent: subchat.treeByParent,
+      parentByChild: subchat.parentByChild, activeId, bindings,
+    });
+    subchatUi.syncSidebarSection({ trees: subchat.trees, activeId, host, bindings, visibleParentIds });
     rt.projects?.syncConvProjectTopbar?.();
   }
 

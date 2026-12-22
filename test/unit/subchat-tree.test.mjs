@@ -3,11 +3,14 @@ import test from 'node:test';
 import {
   buildSubchatTags,
   buildSubchatTrees,
+  detectProjectSeriesGroups,
+  detectSubchatSeriesPrefix,
   extractSubchatTrackBadge,
   formatSubchatDigestPrompt,
   matchBatchSubchatCandidates,
   parseSubchatTags,
   resolveSubchatParentId,
+  stripSubchatTrackTitle,
 } from '../../studio/shared/subchat-tree.mjs';
 
 test('parseSubchatTags and buildSubchatTags preserve unrelated tags and handle unlink override', () => {
@@ -104,4 +107,29 @@ test('formatSubchatDigestPrompt produces concise markdown summary with conversat
   assert.match(md, /conversation:\/\/child-a-0001/);
   assert.match(md, /feat\/pei27-a/);
   assert.match(md, /src\/scene\.ts/);
+});
+
+test('stripSubchatTrackTitle, detectSubchatSeriesPrefix, and detectProjectSeriesGroups handle bracket series', () => {
+  assert.equal(stripSubchatTrackTitle('[Pei27-E 主角定制] 戚无咎真人', 'Pei27-E'), '主角定制 · 戚无咎真人');
+  assert.equal(stripSubchatTrackTitle('[Pei27-E] 戚无咎真人', 'Pei27-E'), '戚无咎真人');
+  assert.equal(stripSubchatTrackTitle('Regular Title', 'Pei27-E'), 'Regular Title');
+  assert.equal(detectSubchatSeriesPrefix('[Pei27-E 主角定制] 戚无咎真人'), '[Pei27-');
+  assert.equal(detectSubchatSeriesPrefix('Demo Boss Fight Optimization'), '');
+
+  const items = [
+    { id: 'parent-0001', title: 'Demo Boss Fight Optimization · 续', projectId: 'proj-1', updatedAt: 200 },
+    { id: 'child-a-0001', title: '[Pei27-A 室外场景] 山道', projectId: 'proj-1', updatedAt: 100 },
+    { id: 'child-b-0002', title: '[Pei27-B 多游资产] 动作', projectId: 'proj-1', updatedAt: 150 },
+    { id: 'child-c-0003', title: '[Pei27-C 核心战斗] 拼刀', projectId: 'proj-1', updatedAt: 120 },
+    { id: 'other-1000', title: '[Other-1] Single', projectId: 'proj-1', updatedAt: 190 },
+  ];
+  const groups = detectProjectSeriesGroups(items, {
+    parentCid: 'parent-0001',
+    projectId: 'proj-1',
+    parentByChild: new Map([['child-c-0003', 'parent-other']]),
+  });
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].prefix, '[Pei27-');
+  assert.equal(groups[0].count, 2);
+  assert.deepEqual(groups[0].items.map((x) => x.id), ['child-b-0002', 'child-a-0001']);
 });

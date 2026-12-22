@@ -4,9 +4,10 @@ import { JSDOM } from 'jsdom';
 import { syncSidebarRowStatuses } from '../../desktop/modules/projects/workspace-ui.mjs';
 import { buildSummariesProjectIndex } from '../../desktop/modules/projects/projection.mjs';
 import { createProjectRoomView } from '../../desktop/modules/projects/hub-room.mjs';
+import { createSubchatUi } from '../../desktop/modules/sidebar/subchat-ui.mjs';
 
 function withDom(t, html = '') {
-  const { window } = new JSDOM(`<!doctype html><body>${html}</body>`);
+  const { window } = new JSDOM(`<!doctype html><body>${html}</body>`, { url: 'http://localhost/' });
   const prevDoc = globalThis.document;
   const prevWin = globalThis.window;
   globalThis.document = window.document;
@@ -146,4 +147,90 @@ test('hub-room expands/collapses subchat child rows on toggle click and invokes 
   expandedToggle.click();
   assert.equal(el.querySelectorAll('.ag-pd-sub-row').length, 0);
   assert.equal(el.querySelector('.ag-pd-sub-toggle').textContent, '▸ 2');
+});
+
+test('createSubchatUi renders inline collapsible drawer on native parent row, collapses child wrapper, and filters subagents in menu', (t) => {
+  const win = withDom(t, `
+    <div data-testid="conversation-list-sidebar">
+      <div data-sidebar-section-id="proj-1" data-sidebar-row-id="parent-0001">
+        <div data-testid="conversation-row-sidebar" data-cascade-id="parent-0001">
+          <div class="title-wrap"><span class="truncate">Demo Boss Fight</span></div>
+          <div class="agy-row-actions"></div>
+          <div class="agy-row-status"></div>
+        </div>
+      </div>
+      <div data-sidebar-section-id="proj-1" data-sidebar-row-id="child-a-0001">
+        <div data-testid="conversation-row-sidebar" data-cascade-id="child-a-0001">
+          <div class="title-wrap"><span class="truncate">[Pei27-A 室外场景] 山道</span></div>
+          <div class="agy-row-actions"></div>
+          <div class="agy-row-status"></div>
+        </div>
+      </div>
+    </div>
+  `);
+  const prevStorage = globalThis.localStorage;
+  globalThis.localStorage = win.localStorage;
+  t.after(() => {
+    if (prevStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prevStorage;
+  });
+
+  const sidebar = document.querySelector('[data-testid="conversation-list-sidebar"]');
+  const summaries = new Map([
+    ['parent-0001', { annotations: { title: 'Demo Boss Fight' }, trajectoryMetadata: { projectId: 'proj-1' }, lastModifiedTime: { seconds: 200 } }],
+    ['child-a-0001', { annotations: { title: '[Pei27-A 室外场景] 山道', tags: ['subchat:parent:parent-0001'] }, trajectoryMetadata: { projectId: 'proj-1' }, lastModifiedTime: { seconds: 210 } }],
+    ['child-b-0002', { annotations: { title: '[Pei27-B 多游资产] 动作' }, trajectoryMetadata: { projectId: 'proj-1' }, lastModifiedTime: { seconds: 190 } }],
+    ['child-c-0003', { annotations: { title: '[Pei27-C 核心战斗] 拼刀' }, trajectoryMetadata: { projectId: 'proj-1' }, lastModifiedTime: { seconds: 185 } }],
+    ['hidden-sub-1', { annotations: {}, trajectoryMetadata: { projectId: 'proj-1', parentConversationId: 'parent-0001' } }],
+  ]);
+  const state = { trajectorySummaries: { summaries } };
+  const rt = { FEAT: { i18n: true }, L: (zh) => zh, studioCssReady: true, state: { disposed: false } };
+  const navigated = [];
+  let syncCalls = 0;
+  const ui = createSubchatUi(rt, {
+    findSidebarBindings: () => ({ sidebar, store: { getState: () => state }, projectLabels: new Map([['proj-1', '霜刃录开发']]) }),
+    navigateSidebarConversation: (id) => navigated.push(id),
+    scheduleSidebarSync: () => { syncCalls += 1; },
+    isSidebarVisibleSummary: (id, sum) => !sum?.trajectoryMetadata?.parentConversationId,
+  });
+
+  try {
+
+  const runSync = () => {
+    const built = ui.buildTrees(state, new Map(), 'parent-0001', { projectLabels: new Map([['proj-1', '霜刃录开发']]) });
+    return ui.syncNativeRows({ sidebar, ...built, activeId: 'parent-0001', bindings: { sidebar, store: { getState: () => state } } });
+  };
+
+  const { visibleParentIds } = runSync();
+  assert.equal(visibleParentIds.has('parent-0001'), true);
+  const parentWrap = sidebar.querySelector('[data-sidebar-row-id="parent-0001"]');
+  const childWrap = sidebar.querySelector('[data-sidebar-row-id="child-a-0001"]');
+  assert.equal(childWrap.getAttribute('data-ag-subchat-collapsed-row'), '1');
+  assert.ok(parentWrap.querySelector('.ag-row-subchat-act[data-maga-own="1"]'));
+  const toggle = parentWrap.querySelector('.ag-row-subchat-toggle[data-maga-own="1"]');
+  assert.ok(toggle);
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(parentWrap.querySelector('.ag-inline-subchat-drawer'), null);
+
+  // Expand inline drawer and click child
+  toggle.click();
+  assert.ok(syncCalls > 0);
+  runSync();
+  const drawer = parentWrap.querySelector('.ag-inline-subchat-drawer[data-maga-own="1"]');
+  assert.ok(drawer);
+  assert.equal(drawer.querySelectorAll('.ag-inline-subchat-row').length, 1);
+  assert.match(drawer.textContent, /Pei27-A/);
+  assert.match(drawer.textContent, /室外场景 · 山道/);
+  drawer.querySelector('.ag-subchat-child-main').click();
+  assert.deepEqual(navigated, ['child-a-0001']);
+
+  // Open unified menu on parent -> filters out hidden-sub-1 and surfaces [Pei27- series quick-adopt
+  ui.openMenu({ left: 20, bottom: 40 }, { curCid: 'parent-0001', projectId: 'proj-1' });
+  const menu = document.getElementById('agy-subchat-menu');
+  assert.ok(menu);
+  assert.doesNotMatch(menu.textContent, /hidden-sub-1/);
+  assert.match(menu.textContent, /\+ 一键纳管 \[Pei27-\* \(2\)/);
+  } finally {
+    ui.dispose();
+  }
 });

@@ -583,6 +583,9 @@ export function createSlotManager({
       '--remote-debugging-port=0',
       '--no-first-run',
       '--no-default-browser-check',
+      '--disable-background-timer-throttling',
+      '--disable-backgrounding-occluded-windows',
+      '--disable-renderer-backgrounding',
     ];
     if (headless) {
       args.push('--headless=new', '--disable-gpu');

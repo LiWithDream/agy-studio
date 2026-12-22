@@ -356,7 +356,9 @@ export function createAutomationBroker({
         const inspected = await browserAdapter.inspectTarget(operation, args, {
           taskId: task.taskId,
           signal: ac.signal,
-          liveDomProbe: autoApproveBrowserAmber || operation === 'browser_fill',
+          liveDomProbe: autoApproveBrowserAmber
+            || operation === 'browser_fill'
+            || (operation === 'browser_key' && typeof args.text === 'string' && args.text.length > 0),
         });
         const afterInspect = grants.getTask(task.taskId);
         if (ac.signal.aborted || !afterInspect || afterInspect.state === TASK_STATES.REVOKED) {
@@ -461,6 +463,16 @@ export function createAutomationBroker({
         }
         if (afterTask.state === TASK_STATES.PAUSED_TAKEOVER || afterTask.taskGen !== startGen) {
           return fail(RESULT_OUTCOMES.STALE, ERROR_CODES.USER_TAKEOVER_PAUSED, { taskId: task.taskId, taskGen: afterTask.taskGen });
+        }
+        if (adapterResult?.outcome === RESULT_OUTCOMES.TAKEOVER_REQUIRED) {
+          const takeoverReason = String(adapterResult.reason || 'sensitive_target_focused');
+          const paused = await stopController.pauseTakeover(task.taskId, takeoverReason);
+          return fail(RESULT_OUTCOMES.TAKEOVER_REQUIRED, ERROR_CODES.USER_TAKEOVER_PAUSED, {
+            taskId: task.taskId,
+            taskGen: paused.taskGen ?? afterTask.taskGen,
+            reason: takeoverReason,
+            requiresBlackout: true,
+          });
         }
         if (adapterResult?.previewFrame) preview.publishFrame(task.taskId, adapterResult.previewFrame);
         if (adapterResult?.docRev || adapterResult?.origin) {

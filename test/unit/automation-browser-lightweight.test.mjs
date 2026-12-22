@@ -19,6 +19,7 @@ import {
   verifyLightpandaOwnership,
 } from '../../core/daemon/services/automation/browser/lightpanda.mjs';
 import { handleAutomationRpc } from '../../core/daemon/rpc/domains/automation.mjs';
+import { buildCdpTextSequence } from '../../core/daemon/services/automation/browser/key-events.mjs';
 import { createSlotManager } from '../../core/daemon/services/automation/browser/slots.mjs';
 import { createBrowserAdapter } from '../../core/daemon/services/automation/browser/cdp.mjs';
 import { createAutomationBroker } from '../../core/daemon/services/automation/broker.mjs';
@@ -566,4 +567,235 @@ test('P0 browserSlots.delete awaits waitForSlotStopped before rmSync', async () 
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('P0/P2 patches: anti-throttling Chrome args, browser_key text validation, CDP sequence, and RED focused password guard', async () => {
+  // 1. T1 slot launch includes all 3 Chromium background anti-throttling flags
+  const dir = makeTmpDir();
+  const capturedArgs = [];
+  try {
+    const fakeChrome = path.join(dir, 'chrome');
+    fs.writeFileSync(fakeChrome, '#!/bin/sh\n', { mode: 0o755 });
+    const mgr = createSlotManager({
+      appDataDir: dir,
+      chromeBinary: fakeChrome,
+      spawnImpl: (_exe, args) => {
+        capturedArgs.push(...args);
+        const slotDir = path.join(dir, 'browser-slots', 'throttle-1');
+        fs.writeFileSync(path.join(slotDir, 'DevToolsActivePort'), '19333\n/devtools/browser/test\n');
+        return { pid: 88123, kill: () => {}, once: () => {} };
+      },
+      inspectPidPort: async ({ pid, port, slotDir }) => ({
+        pid,
+        ownsPort: port === 19333,
+        executablePath: fakeChrome,
+        userDataDir: slotDir,
+      }),
+    });
+    mgr.createSlot({ id: 'throttle-1', mode: 'headed' });
+    const res = await mgr.launchSlot('throttle-1');
+    assert.equal(res.ok, true);
+    assert.ok(capturedArgs.includes('--disable-background-timer-throttling'));
+    assert.ok(capturedArgs.includes('--disable-backgrounding-occluded-windows'));
+    assert.ok(capturedArgs.includes('--disable-renderer-backgrounding'));
+    mgr.stopSlot('throttle-1');
+    mgr.dispose();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 2. browser_key schema enforces mutual exclusivity of key vs text & 1024-char cap
+  assert.equal(validateBrowserToolArgs('browser_key', { tabId: 1 }).ok, false);
+  assert.equal(validateBrowserToolArgs('browser_key', { tabId: 1, key: 'Enter', text: 'hi' }).ok, false);
+  assert.equal(validateBrowserToolArgs('browser_key', { tabId: 1, text: 'a'.repeat(1025) }).ok, false);
+  assert.equal(validateBrowserToolArgs('browser_key', { tabId: 1, text: 'echo "hi!"\n' }).ok, true);
+
+  // 3. buildCdpTextSequence encodes ASCII, shifted symbols, Enter/Tab via dispatchKeyEvent & non-ASCII via insertText
+  const seq = buildCdpTextSequence('a!\t\n中');
+  assert.ok(seq.some((c) => c.method === 'Input.dispatchKeyEvent' && c.params.key === 'a' && c.params.code === 'KeyA'));
+  assert.ok(seq.some((c) => c.method === 'Input.dispatchKeyEvent' && c.params.key === '!' && c.params.code === 'Digit1' && c.params.modifiers === 8));
+  assert.ok(seq.some((c) => c.method === 'Input.dispatchKeyEvent' && c.params.key === 'Tab'));
+  assert.ok(seq.some((c) => c.method === 'Input.dispatchKeyEvent' && c.params.key === 'Enter'));
+  assert.ok(seq.some((c) => c.method === 'Input.insertText' && c.params.text === '中'));
+
+  // 4. browser_key({ text }) blocks focused password input with RED takeover even in manual approval mode (zero Runtime.evaluate!)
+  const sentMethods = [];
+  let focusedType = 'password';
+  let currentUrl = 'https://vnc.example.test/console';
+  const keyAdapter = createBrowserAdapter({
+    slotManager: {
+      async launchSlot() { return { ok: true, id: 's-key', wsUrl: 'ws://127.0.0.1:19222' }; },
+      onSlotStopped() {},
+      touchSlot() {},
+      setSlotBusy() {},
+    },
+    createSlotCdpClient: async () => ({
+      isDefaultTransport: true,
+      async tabOp() { return { ok: true, data: { tabId: 1 } }; },
+      async sendCdp({ method, params }) {
+        sentMethods.push({ method, params });
+        // Simulate Tab shifting focus from username -> password, or compose -> Send button
+        if (method === 'Input.dispatchKeyEvent' && params?.type === 'keyUp' && params?.key === 'Tab') {
+          if (focusedType === 'username') focusedType = 'password';
+          else if (focusedType === 'compose') focusedType = 'send_button';
+        }
+        if (method === 'Accessibility.getFullAXTree') {
+          const roleVal = focusedType === 'canvas' ? 'canvas' : (focusedType === 'send_button' ? 'button' : 'textbox');
+          const nameVal = focusedType === 'canvas'
+            ? 'noVNC'
+            : (focusedType === 'username' ? 'Username' : (focusedType === 'compose' ? 'Message' : (focusedType === 'send_button' ? 'Send' : '密码')));
+          return {
+            ok: true,
+            data: {
+              nodes: [
+                {
+                  nodeId: '1',
+                  role: { value: 'RootWebArea' },
+                  name: { value: 'Console' },
+                  properties: [{ name: 'url', value: { value: currentUrl } }],
+                },
+                {
+                  nodeId: '20',
+                  backendDOMNodeId: 20,
+                  role: { value: roleVal },
+                  name: { value: nameVal },
+                  properties: [{ name: 'focused', value: { value: true } }],
+                },
+              ],
+            },
+          };
+        }
+        if (method === 'DOM.describeNode') {
+          const typeVal = focusedType === 'password' ? 'password' : 'text';
+          return {
+            ok: true,
+            data: { node: { attributes: focusedType === 'canvas' ? ['role', 'application'] : ['type', typeVal] } },
+          };
+        }
+        return { ok: true, data: {} };
+      },
+      close() {},
+    }),
+  });
+  const keyBroker = createAutomationBroker({
+    stateDir: makeTmpDir(),
+    enableIpc: false,
+    autoApproveBrowserAmber: false,
+    browserAdapter: {
+      inspectTarget: (op, args, ctx) => keyAdapter.inspectTarget(op, args, ctx),
+      execute: (op, args, ctx) => keyAdapter.execute(op.startsWith('browser_') ? op.slice(8) : op, args, ctx),
+    },
+  });
+
+  const redKey = await keyBroker.executeOperation({
+    operation: 'browser_key',
+    arguments: { slotId: 's-key', tabId: 1, text: 'secret123' },
+  });
+  assert.equal(redKey.ok, false);
+  assert.equal(redKey.outcome, RESULT_OUTCOMES.TAKEOVER_REQUIRED);
+  assert.equal(sentMethods.some((m) => m.method === 'Input.dispatchKeyEvent'), false);
+  assert.equal(sentMethods.some((m) => m.method === 'Runtime.evaluate'), false);
+
+  // 5. Focused Canvas (noVNC) allows browser_key({ text }) and dispatches native key events without echoing raw text
+  focusedType = 'canvas';
+  sentMethods.length = 0;
+  const autoKeyBroker = createAutomationBroker({
+    stateDir: makeTmpDir(),
+    enableIpc: false,
+    autoApproveBrowserAmber: true,
+    browserAdapter: {
+      inspectTarget: (op, args, ctx) => keyAdapter.inspectTarget(op, args, ctx),
+      execute: (op, args, ctx) => keyAdapter.execute(op.startsWith('browser_') ? op.slice(8) : op, args, ctx),
+    },
+  });
+  const okKey = await autoKeyBroker.executeOperation({
+    operation: 'browser_key',
+    arguments: { slotId: 's-key', tabId: 1, text: 'ls -la\n' },
+  });
+  assert.equal(okKey.ok, true);
+  assert.equal(okKey.outcome, RESULT_OUTCOMES.VERIFIED);
+  assert.equal(okKey.data?.typedLength, 7);
+  assert.equal(okKey.data?.text, undefined);
+  assert.ok(sentMethods.filter((m) => m.method === 'Input.dispatchKeyEvent').length >= 14);
+
+  // 6. Mid-text Tab shifting focus from username -> password MUST pause task (PAUSED_TAKEOVER), return ok:false, and block subsequent ops
+  focusedType = 'username';
+  sentMethods.length = 0;
+  const tabTask = autoKeyBroker.grants.createTask({ taskId: 'task-tab-shift', tier: 'browser' }).task;
+  const tabShiftRes = await autoKeyBroker.executeOperation({
+    operation: 'browser_key',
+    taskId: tabTask.taskId,
+    taskGen: tabTask.taskGen,
+    arguments: { slotId: 's-key', tabId: 1, text: 'alice\tsecret' },
+  });
+  assert.equal(tabShiftRes.ok, false);
+  assert.equal(tabShiftRes.outcome, RESULT_OUTCOMES.TAKEOVER_REQUIRED);
+  assert.equal(tabShiftRes.requiresBlackout, true);
+  assert.equal(autoKeyBroker.grants.getTask(tabTask.taskId)?.state, 'PAUSED_TAKEOVER');
+  assert.equal(
+    sentMethods.some((m) => m.method === 'Input.dispatchKeyEvent' && m.params?.key === 's'),
+    false,
+    'Characters after Tab into password field must never be dispatched',
+  );
+  const blockedFollowup = await autoKeyBroker.executeOperation({
+    operation: 'browser_key',
+    taskId: tabTask.taskId,
+    taskGen: tabTask.taskGen,
+    arguments: { slotId: 's-key', tabId: 1, key: 'Enter' },
+  });
+  assert.equal(blockedFollowup.ok, false);
+
+  // 7. Page redirected to protected payment host (PayPal) after observing ordinary site MUST trigger RED via live RootWebArea URL
+  focusedType = 'username';
+  currentUrl = 'https://example.com/start';
+  await autoKeyBroker.executeOperation({ operation: 'browser_observe', arguments: { slotId: 's-key', tabId: 2 } });
+  currentUrl = 'https://www.paypal.com/signin';
+  sentMethods.length = 0;
+  const paypalRes = await autoKeyBroker.executeOperation({
+    operation: 'browser_key',
+    arguments: { slotId: 's-key', tabId: 2, text: 'alice@example.com' },
+  });
+  assert.equal(paypalRes.ok, false);
+  assert.equal(paypalRes.outcome, RESULT_OUTCOMES.TAKEOVER_REQUIRED);
+  assert.equal(sentMethods.some((m) => m.method === 'Input.dispatchKeyEvent'), false);
+
+  // 8. Cached scope.url MUST NOT be trusted if fresh AX response omits live URL (fail-closed TARGET_STALE)
+  focusedType = 'username';
+  currentUrl = 'https://example.com/start';
+  await autoKeyBroker.executeOperation({ operation: 'browser_observe', arguments: { slotId: 's-key', tabId: 3 } });
+  currentUrl = '';
+  sentMethods.length = 0;
+  const missingUrlRes = await autoKeyBroker.executeOperation({
+    operation: 'browser_key',
+    arguments: { slotId: 's-key', tabId: 3, text: 'hello' },
+  });
+  assert.equal(missingUrlRes.ok, false);
+  assert.equal(missingUrlRes.outcome, RESULT_OUTCOMES.STALE);
+  assert.equal(missingUrlRes.code || missingUrlRes.errorCode, ERROR_CODES.TARGET_STALE);
+  assert.equal(sentMethods.some((m) => m.method === 'Input.dispatchKeyEvent'), false);
+
+  // 9. Mid-text Tab shifting focus to AMBER_CONSEQUENTIAL "Send" button MUST halt before dispatching Enter
+  focusedType = 'compose';
+  currentUrl = 'https://example.com/compose';
+  sentMethods.length = 0;
+  const tabSendRes = await autoKeyBroker.executeOperation({
+    operation: 'browser_key',
+    arguments: { slotId: 's-key', tabId: 4, text: 'x\t\n' },
+  });
+  assert.equal(tabSendRes.outcome, RESULT_OUTCOMES.STALE);
+  assert.equal(sentMethods.some((m) => m.method === 'Input.dispatchKeyEvent' && m.params?.key === 'Enter'), false);
+
+  // 10. Mid-text Enter with trailing characters stops right after Enter so next call re-inspects post-submit DOM
+  focusedType = 'username';
+  currentUrl = 'https://example.com/step1';
+  sentMethods.length = 0;
+  const midEnterRes = await autoKeyBroker.executeOperation({
+    operation: 'browser_key',
+    arguments: { slotId: 's-key', tabId: 5, text: 'alice\nsecret' },
+  });
+  assert.equal(midEnterRes.ok, true);
+  assert.equal(midEnterRes.data?.stoppedAt, 'enter');
+  assert.equal(midEnterRes.data?.typedLength, 6);
+  assert.equal(midEnterRes.data?.remainingChars, 6);
+  assert.equal(sentMethods.some((m) => m.method === 'Input.dispatchKeyEvent' && m.params?.key === 's'), false);
 });

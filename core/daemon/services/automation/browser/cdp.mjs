@@ -15,6 +15,11 @@ import {
 } from '../../../../shared/automation-protocol.mjs';
 import { classifyAction } from '../policy.mjs';
 import { createDiagnosticsStore } from './diagnostics.mjs';
+import {
+  MAX_KEY_TEXT_LENGTH,
+  buildCdpKeyEvents,
+  buildCdpTextSequence,
+} from './key-events.mjs';
 import { buildSemanticSnapshot, parseSemanticRef } from './semantic.mjs';
 
 function fail(outcome, code, message, extra = {}) {
@@ -430,134 +435,6 @@ export function createDefaultSlotCdpClient(wsUrlOrLaunch, {
     close,
     isClosed: () => closed,
   };
-}
-
-const NAMED_CDP_KEYS = Object.freeze({
-  enter: { key: 'Enter', code: 'Enter', vk: 13, text: '\r' },
-  return: { key: 'Enter', code: 'Enter', vk: 13, text: '\r' },
-  tab: { key: 'Tab', code: 'Tab', vk: 9 },
-  escape: { key: 'Escape', code: 'Escape', vk: 27 },
-  esc: { key: 'Escape', code: 'Escape', vk: 27 },
-  backspace: { key: 'Backspace', code: 'Backspace', vk: 8 },
-  delete: { key: 'Delete', code: 'Delete', vk: 46 },
-  del: { key: 'Delete', code: 'Delete', vk: 46 },
-  space: { key: ' ', code: 'Space', vk: 32, text: ' ' },
-  arrowup: { key: 'ArrowUp', code: 'ArrowUp', vk: 38 },
-  arrowdown: { key: 'ArrowDown', code: 'ArrowDown', vk: 40 },
-  arrowleft: { key: 'ArrowLeft', code: 'ArrowLeft', vk: 37 },
-  arrowright: { key: 'ArrowRight', code: 'ArrowRight', vk: 39 },
-  home: { key: 'Home', code: 'Home', vk: 36 },
-  end: { key: 'End', code: 'End', vk: 35 },
-  pageup: { key: 'PageUp', code: 'PageUp', vk: 33 },
-  pagedown: { key: 'PageDown', code: 'PageDown', vk: 34 },
-});
-
-const MODIFIER_SPECS = Object.freeze({
-  alt: { bit: 1, key: 'Alt', code: 'AltLeft', vk: 18 },
-  option: { bit: 1, key: 'Alt', code: 'AltLeft', vk: 18 },
-  ctrl: { bit: 2, key: 'Control', code: 'ControlLeft', vk: 17 },
-  control: { bit: 2, key: 'Control', code: 'ControlLeft', vk: 17 },
-  meta: { bit: 4, key: 'Meta', code: 'MetaLeft', vk: 91 },
-  cmd: { bit: 4, key: 'Meta', code: 'MetaLeft', vk: 91 },
-  command: { bit: 4, key: 'Meta', code: 'MetaLeft', vk: 91 },
-  shift: { bit: 8, key: 'Shift', code: 'ShiftLeft', vk: 16 },
-});
-
-function resolveMainKeySpec(token) {
-  if (token === ' ') return NAMED_CDP_KEYS.space;
-  const lower = token.toLowerCase();
-  if (NAMED_CDP_KEYS[lower]) return NAMED_CDP_KEYS[lower];
-  if (/^[a-zA-Z]$/.test(token)) {
-    const upper = token.toUpperCase();
-    return {
-      key: token,
-      code: `Key${upper}`,
-      vk: upper.charCodeAt(0),
-      text: token,
-      impliedShift: token !== lower,
-    };
-  }
-  if (/^[0-9]$/.test(token)) {
-    return { key: token, code: `Digit${token}`, vk: token.charCodeAt(0), text: token };
-  }
-  return { key: token };
-}
-
-function buildCdpKeyEvents(rawKey) {
-  const input = String(rawKey || '');
-  const tokens = input === ' ' ? [' '] : input.split('+').map((p) => p.trim()).filter(Boolean);
-  if (tokens.length === 0) {
-    return [{ type: 'keyDown', key: input }, { type: 'keyUp', key: input }];
-  }
-  const mods = [];
-  const seenBits = new Set();
-  const mainToken = tokens[tokens.length - 1];
-  for (let i = 0; i < tokens.length - 1; i += 1) {
-    const mod = MODIFIER_SPECS[tokens[i].toLowerCase()];
-    if (mod && !seenBits.has(mod.bit)) {
-      seenBits.add(mod.bit);
-      mods.push(mod);
-    }
-  }
-  const spec = resolveMainKeySpec(mainToken);
-  if (spec.impliedShift && !seenBits.has(8)) {
-    seenBits.add(8);
-    mods.push(MODIFIER_SPECS.shift);
-  }
-  let modifiersMask = 0;
-  for (const m of mods) modifiersMask |= m.bit;
-  const hasNonShiftMod = (modifiersMask & (1 | 2 | 4)) !== 0;
-  const shiftHeld = (modifiersMask & 8) !== 0;
-  const effectiveKey = /^[a-zA-Z]$/.test(mainToken)
-    ? (shiftHeld ? mainToken.toUpperCase() : mainToken.toLowerCase())
-    : spec.key;
-  const effectiveText = /^[a-zA-Z]$/.test(mainToken)
-    ? effectiveKey
-    : spec.text;
-
-  const events = [];
-  let runningMask = 0;
-  for (const m of mods) {
-    runningMask |= m.bit;
-    events.push({
-      type: 'rawKeyDown',
-      key: m.key,
-      code: m.code,
-      windowsVirtualKeyCode: m.vk,
-      nativeVirtualKeyCode: m.vk,
-      modifiers: runningMask,
-    });
-  }
-  const downEvt = {
-    type: hasNonShiftMod ? 'rawKeyDown' : 'keyDown',
-    key: effectiveKey,
-    ...(spec.code ? { code: spec.code } : {}),
-    ...(spec.vk ? { windowsVirtualKeyCode: spec.vk, nativeVirtualKeyCode: spec.vk } : {}),
-    ...(modifiersMask ? { modifiers: modifiersMask } : {}),
-    ...(!hasNonShiftMod && effectiveText ? { text: effectiveText, unmodifiedText: effectiveText } : {}),
-  };
-  const upEvt = {
-    type: 'keyUp',
-    key: effectiveKey,
-    ...(spec.code ? { code: spec.code } : {}),
-    ...(spec.vk ? { windowsVirtualKeyCode: spec.vk, nativeVirtualKeyCode: spec.vk } : {}),
-    ...(modifiersMask ? { modifiers: modifiersMask } : {}),
-  };
-  events.push(downEvt, upEvt);
-
-  for (let i = mods.length - 1; i >= 0; i -= 1) {
-    const m = mods[i];
-    runningMask &= ~m.bit;
-    events.push({
-      type: 'keyUp',
-      key: m.key,
-      code: m.code,
-      windowsVirtualKeyCode: m.vk,
-      nativeVirtualKeyCode: m.vk,
-      modifiers: runningMask,
-    });
-  }
-  return events;
 }
 
 function extractRootWebAreaMeta(nodes) {
@@ -1199,6 +1076,60 @@ export function createBrowserAdapter({
         if (signal?.aborted) return revokedResult(signal);
         if (!transport.ok) return transport;
         const tabId = args.tabId;
+        if (typeof args.text === 'string' && args.text.length > 0) {
+          if (args.text.length > MAX_KEY_TEXT_LENGTH) {
+            return fail(RESULT_OUTCOMES.REFUSED, ERROR_CODES.PAYLOAD_TOO_LARGE, `text exceeds ${MAX_KEY_TEXT_LENGTH} chars`);
+          }
+          const scope = scopeStates.get(getScopeKey({ ...args, tabId }));
+          const seq = buildCdpTextSequence(args.text);
+          let typedChars = 0;
+          for (let i = 0; i < seq.length; i += 1) {
+            const step = seq[i];
+            if (signal?.aborted) return revokedResult(signal);
+            const res = await transport.sendCdp(tabId, step.method, step.params);
+            if (signal?.aborted) return revokedResult(signal);
+            if (!res?.ok) return res;
+            const isCharEnd = step.method === 'Input.insertText'
+              || (step.method === 'Input.dispatchKeyEvent' && step.params?.type === 'keyUp' && step.params?.key !== 'Shift');
+            if (isCharEnd) typedChars += 1;
+            const hasMore = i < seq.length - 1;
+            if (hasMore && step.method === 'Input.dispatchKeyEvent' && step.params?.type === 'keyUp' && step.params?.key === 'Enter') {
+              return {
+                ok: true,
+                outcome: RESULT_OUTCOMES.VERIFIED,
+                tabId,
+                typedLength: typedChars,
+                stoppedAt: 'enter',
+                remainingChars: Math.max(0, args.text.replace(/\r\n?/g, '\n').length - typedChars),
+              };
+            }
+            if (hasMore && step.method === 'Input.dispatchKeyEvent' && step.params?.type === 'keyUp' && step.params?.key === 'Tab') {
+              const recheck = await probeFocusedTarget(transport, tabId, scope, signal);
+              if (signal?.aborted) return revokedResult(signal);
+              if (recheck?._unresolved) {
+                return recheck.failure || fail(RESULT_OUTCOMES.STALE, ERROR_CODES.TARGET_STALE, 'Unable to verify focused target after focus change');
+              }
+              const cls = classifyAction({ tier: 'browser', operation: 'browser_key', args, target: recheck || {} });
+              if (cls.refused || cls.blocked) {
+                return fail(RESULT_OUTCOMES.REFUSED, cls.errorCode || ERROR_CODES.POLICY_BLOCKED, cls.message || 'Text input refused after focus shift', { reason: cls.reason, typedLength: typedChars });
+              }
+              if (cls.cls === APPROVAL_CLASSES.RED) {
+                return fail(RESULT_OUTCOMES.TAKEOVER_REQUIRED, ERROR_CODES.USER_TAKEOVER_PAUSED, 'Sensitive target focused mid-input; manual takeover required', {
+                  reason: cls.reason,
+                  requiresBlackout: true,
+                  typedLength: typedChars,
+                });
+              }
+              if (cls.cls === APPROVAL_CLASSES.AMBER_CONSEQUENTIAL) {
+                return fail(RESULT_OUTCOMES.STALE, ERROR_CODES.TARGET_STALE, 'Focus shifted to consequential target mid-input; re-observe and approve before continuing', {
+                  reason: cls.reason,
+                  typedLength: typedChars,
+                });
+              }
+            }
+          }
+          return { ok: true, outcome: RESULT_OUTCOMES.VERIFIED, tabId, typedLength: args.text.length };
+        }
         const key = String(args.key || '');
         const events = buildCdpKeyEvents(key);
         for (const evt of events) {
@@ -1411,6 +1342,46 @@ export function createBrowserAdapter({
     return out;
   }
 
+  async function probeFocusedTarget(transport, tabId, scope, signal = null) {
+    const ax = await transport.sendCdp(tabId, 'Accessibility.getFullAXTree', {}, scope?.docRev || '');
+    if (signal?.aborted) return { _unresolved: true, probeFailed: true, failure: revokedResult(signal) };
+    if (!ax?.ok) return { _unresolved: true, probeFailed: true, failure: ax };
+    const rawNodes = Array.isArray(ax.data?.nodes) ? ax.data.nodes : [];
+    const rootMeta = extractRootWebAreaMeta(rawNodes);
+    const liveUrl = String(ax.data?.url || rootMeta.url || '').trim();
+    const liveTitle = String(ax.data?.title || rootMeta.title || '').trim();
+    if (!liveUrl) {
+      return {
+        _unresolved: true,
+        probeFailed: true,
+        failure: fail(RESULT_OUTCOMES.STALE, ERROR_CODES.TARGET_STALE, 'Unable to verify current page URL before text input'),
+      };
+    }
+    const out = { url: liveUrl, ...(liveTitle ? { windowTitle: liveTitle } : {}) };
+    const focused = rawNodes.find((n) => Array.isArray(n?.properties)
+      && n.properties.some((p) => p?.name === 'focused' && p?.value?.value === true));
+    if (focused) {
+      const roleVal = String(focused.role?.value ?? focused.role ?? '').trim();
+      const nameVal = String(focused.name?.value ?? focused.name ?? '').trim();
+      if (roleVal) out.role = roleVal;
+      if (nameVal) out.label = nameVal;
+      const axType = focused.properties.find((p) => p?.name === 'type')?.value?.value;
+      if (axType) out.inputType = String(axType).toLowerCase();
+      if (focused.backendDOMNodeId !== undefined && !out.inputType) {
+        const desc = await transport.sendCdp(tabId, 'DOM.describeNode', { backendNodeId: focused.backendDOMNodeId }, scope?.docRev || '');
+        if (!desc?.ok) return { _unresolved: true, probeFailed: true, failure: desc };
+        const attrs = parseDomAttrArray(desc.data?.node?.attributes ?? desc.data?.attributes);
+        if (attrs.type) out.inputType = attrs.type.toLowerCase();
+        if (attrs.autocomplete) out.autocomplete = attrs.autocomplete.toLowerCase();
+        if (attrs.name && !out.fieldName) out.fieldName = attrs.name.slice(0, 120);
+        if (attrs['data-maga-own'] !== undefined) {
+          out.attributes = { ...(out.attributes || {}), 'data-maga-own': attrs['data-maga-own'] };
+        }
+      }
+    }
+    return out;
+  }
+
   async function inspectTarget(operation, args = {}, { signal = null, taskId = null, liveDomProbe = true } = {}) {
     const op = typeof operation === 'string' && operation.startsWith('browser_')
       ? operation.slice('browser_'.length)
@@ -1419,6 +1390,19 @@ export function createBrowserAdapter({
     if (tabId === undefined || tabId === null) return null;
     const scope = scopeStates.get(getScopeKey({ ...args, tabId }));
     const needsRefCheck = (op === 'click' || op === 'fill' || op === 'file') && typeof args.ref === 'string' && args.ref.length > 0;
+    const needsFocusedKeyTextCheck = op === 'key' && typeof args.text === 'string' && args.text.length > 0;
+    if (needsFocusedKeyTextCheck) {
+      if (!liveDomProbe) {
+        const out = {
+          ...(scope?.url ? { url: scope.url } : {}),
+          ...(scope?.title ? { windowTitle: scope.title } : {}),
+        };
+        return Object.keys(out).length ? out : null;
+      }
+      const transport = await resolveTransport(args, signal, { taskId });
+      if (!transport?.ok) return { _unresolved: true, probeFailed: true, failure: transport };
+      return await probeFocusedTarget(transport, tabId, scope, signal);
+    }
     if (!scope) {
       return needsRefCheck
         ? { _unresolved: true, failure: fail(RESULT_OUTCOMES.STALE, ERROR_CODES.TARGET_STALE, 'No active observation for tab') }

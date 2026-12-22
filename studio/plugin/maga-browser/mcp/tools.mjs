@@ -94,11 +94,12 @@ export const MCP_TOOLS = Object.freeze([
     ref: { type: 'string', pattern: SEMANTIC_REF_PATTERN, maxLength: 160, description: 'Versioned semantic ref (@r<rev>:<idx>).' },
     value: { type: 'string', maxLength: 8192, description: 'Text to enter into the input.' },
   }, ['tabId', 'ref', 'value']),
-  makeTool('browser_key', 'Dispatch a keyboard key press to the target tab.', {
+  makeTool('browser_key', 'Dispatch a keyboard key press or literal text sequence via native CDP key events.', {
     ...TARGET_PROPS,
     ...TAB_ID_PROP,
-    key: { type: 'string', pattern: KEY_PATTERN, maxLength: 64, description: 'Key name (e.g. Enter, Escape, Tab).' },
-  }, ['tabId', 'key']),
+    key: { type: 'string', pattern: KEY_PATTERN, maxLength: 64, description: 'Key name or chord (e.g. Enter, Escape, Tab, Control+c); mutually exclusive with text.' },
+    text: { type: 'string', minLength: 1, maxLength: 1024, description: 'Literal text string to type via native CDP key events (1..1024 chars); mutually exclusive with key.' },
+  }, ['tabId']),
   makeTool('browser_scroll', 'Scroll a target tab by delta coordinates.', {
     ...TARGET_PROPS,
     ...TAB_ID_PROP,
@@ -153,6 +154,7 @@ export const MCP_TOOLS = Object.freeze([
           button: { type: 'string', enum: ['left', 'right', 'middle'] },
           value: { type: 'string', maxLength: 8192 },
           key: { type: 'string', pattern: KEY_PATTERN, maxLength: 64 },
+          text: { type: 'string', minLength: 1, maxLength: 1024 },
           x: { type: 'number' },
           y: { type: 'number' },
           deltaX: { type: 'number' },
@@ -173,7 +175,7 @@ export const MCP_TOOLS = Object.freeze([
 const TOOL_MAP = new Map(MCP_TOOLS.map((t) => [t.name, t]));
 const BATCH_ALLOWED_OPS = new Set(['click', 'fill', 'key', 'scroll', 'wait', 'observe']);
 const BATCH_STEP_ALLOWED_KEYS = new Set([
-  'op', 'ref', 'button', 'value', 'key', 'x', 'y', 'deltaX', 'deltaY', 'ms', 'cursor', 'maxBytes',
+  'op', 'ref', 'button', 'value', 'key', 'text', 'x', 'y', 'deltaX', 'deltaY', 'ms', 'cursor', 'maxBytes',
 ]);
 const MOUSE_BUTTONS = new Set(['left', 'right', 'middle']);
 
@@ -212,6 +214,9 @@ function validateBatchArgs(args) {
     if (step.key !== undefined && (typeof step.key !== 'string' || !KEY_RE.test(step.key))) {
       return { ok: false, error: `Invalid key in steps[${i}]` };
     }
+    if (step.text !== undefined && (typeof step.text !== 'string' || step.text.length < 1 || step.text.length > 1024)) {
+      return { ok: false, error: `steps[${i}].text must be a string of 1..1024 chars` };
+    }
     for (const numField of ['x', 'y', 'deltaX', 'deltaY']) {
       if (step[numField] !== undefined && (typeof step[numField] !== 'number' || !Number.isFinite(step[numField]))) {
         return { ok: false, error: `steps[${i}].${numField} must be a finite number` };
@@ -233,8 +238,12 @@ function validateBatchArgs(args) {
     if (step.op === 'fill' && (step.ref === undefined || step.value === undefined)) {
       return { ok: false, error: `steps[${i}] (fill) requires ref and value` };
     }
-    if (step.op === 'key' && step.key === undefined) {
-      return { ok: false, error: `steps[${i}] (key) requires key` };
+    if (step.op === 'key') {
+      const hasKey = step.key !== undefined;
+      const hasText = step.text !== undefined;
+      if (hasKey === hasText) {
+        return { ok: false, error: `steps[${i}] (key) requires exactly one of key or text` };
+      }
     }
     if (step.op === 'wait' && step.ms === undefined) {
       return { ok: false, error: `steps[${i}] (wait) requires ms` };
@@ -286,6 +295,16 @@ export function validateBrowserToolArgs(name, rawArgs = {}) {
   }
   if (args.key !== undefined && (typeof args.key !== 'string' || !KEY_RE.test(args.key))) {
     return { ok: false, error: 'Invalid key name' };
+  }
+  if (args.text !== undefined && (typeof args.text !== 'string' || args.text.length < 1 || args.text.length > 1024)) {
+    return { ok: false, error: 'text must be a string of 1..1024 chars' };
+  }
+  if (name === 'browser_key') {
+    const hasKey = args.key !== undefined;
+    const hasText = args.text !== undefined;
+    if (hasKey === hasText) {
+      return { ok: false, error: 'browser_key requires exactly one of key or text' };
+    }
   }
   if (args.files !== undefined) {
     if (!Array.isArray(args.files) || args.files.length < 1 || args.files.length > 20) {

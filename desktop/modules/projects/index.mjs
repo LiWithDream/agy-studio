@@ -22,6 +22,8 @@ import { createConvProjectTopbar } from './conv-topbar.mjs';
 import { createWorktreeUiController } from './worktree-ui.mjs';
 import { createHandoffLaunchHelper, verifyResourceSelectorScope } from './handoff-launch.mjs';
 import { createProjectDocModal } from './doc-editor-modal.mjs';
+import { EVENT_PROJECT_REMOTE_UPDATED, createMaintenanceAutoArchiver, runMaintenanceLaunch } from '../../../studio/shared/project-remote-pr.mjs';
+import { buildLockFromSelection, resolveSyncedExecutorModel } from '../session-model-lock.mjs';
 
 const owned = { [ATTR_MAGA_OWN]: '1', [ATTR_AG_I18N_IGNORE]: '1' };
 const toastId = 'ag-projects-float-toast';
@@ -45,17 +47,50 @@ export function createProjectsModule(rt, modelApi = rt.modelApi) {
     docModal.open(project, target, onUpdated);
   }
 
+  function refreshProjectRemoteCache(dirPath, force = true) {
+    if (!dirPath) return;
+    if (force) delete pState.projectsRemoteStatusMap[dirPath];
+    dispatchWindowCustomEvent(EVENT_PROJECT_REMOTE_UPDATED, { dirPath, force });
+  }
+
+  async function mutateChatAnnotation(cid, patch) {
+    const ok = await ctx.mutateRecentConversationAnnotation(cid, patch, ctx.findSidebarBindings());
+    if (ok) refreshProjectsViewIfOpen();
+    else showProjectsFloatingNotice(L('无法更新对话', 'Could not update chat'));
+    return ok;
+  }
+
+  const maintArchiver = createMaintenanceAutoArchiver({
+    rpc: desktopRpc,
+    onArchive: (cid) => mutateChatAnnotation(cid, { archived: true }),
+    onRefreshRemote: (dirPath, force) => refreshProjectRemoteCache(dirPath, force),
+    showNotice: showProjectsFloatingNotice,
+    L,
+  });
+
+  const launchMaintenanceAction = (args = {}) => runMaintenanceLaunch({
+    ...args,
+    isReadOnly: isReadOnlyProject(args.project),
+    modelApi,
+    studioPrefs: rt.studioPrefs,
+    handoffLaunch,
+    resolveSyncedExecutor: resolveSyncedExecutorModel,
+    buildLock: buildLockFromSelection,
+    setLock: (payload) => rpcReady() && desktopRpc.studio.modelState.setLock(payload),
+    trackAutoArchive: (entry) => maintArchiver.track(entry),
+    showNotice: showProjectsFloatingNotice,
+    L,
+  });
+
   const workspace = createProjectWorkspaceUi(ctx, {
     openConversationFromProject, startNewChatInProject, openProjectActionMenu, formatProjectTimeAgo, formatShortHomePath,
     triggerNativeNewProject, closeProjectsView, showProjectsFloatingNotice, notifyViewChange,
     studioPrefs: () => rt.studioPrefs,
     onOpenDir: openProjectInstructionsModal,
     onOpenGuidelines: openProjectDocModal,
-    async onMutateChat(cid, patch) {
-      const ok = await ctx.mutateRecentConversationAnnotation(cid, patch, ctx.findSidebarBindings());
-      if (ok) refreshProjectsViewIfOpen();
-      else showProjectsFloatingNotice(L('无法更新对话', 'Could not update chat'));
-    },
+    onMutateChat: mutateChatAnnotation,
+    onLaunchMaint: launchMaintenanceAction,
+    onOpenUrl: (url) => rpcReady() && url && desktopRpc.host.url.open({ url }),
   });
   const convTopbar = createConvProjectTopbar({
     ...ctx, decodeFileUriToPath, formatShortHomePath, resolveProjectsStoreAndBindings, collectNativeProjects,
@@ -182,6 +217,7 @@ export function createProjectsModule(rt, modelApi = rt.modelApi) {
     state ??= resolveProjectsStoreAndBindings().store?.getState?.();
     const snapshot = workspace.read(state, locations, force);
     updateSentinel(snapshot, native?.controls, Boolean(summariesOf(state)));
+    maintArchiver.tick(snapshot, getActiveCascadeId());
     updateNav();
     if (rtState.projectsViewOpen) workspace.refresh();
     return snapshot;

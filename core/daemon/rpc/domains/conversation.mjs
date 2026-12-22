@@ -41,3 +41,9 @@ defineRpc('conversation.subchat.collect', {
     return collectSubchatBriefs(payload, conversationOptions(callerEntry));
   },
 });
+defineRpc('conversation.maintOutcome.get', {
+  handler: async (payload, callerEntry) => {
+    const { getMaintenanceChatOutcome } = await import('../../services/git-remote-pr-service.mjs');
+    return getMaintenanceChatOutcome(payload, conversationOptions(callerEntry));
+  },
+});

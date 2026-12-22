@@ -18,6 +18,7 @@ import { isReadOnlyProject, projectMultideviceState } from './projection.mjs';
 import { buildHubDecisions } from './hub-decision-strip.mjs';
 import { buildLogicalProjects, portfolioSnapshot, renderHubPortfolio, sortPortfolio, showLinkPopover } from './hub-portfolio.mjs';
 import { createProjectRoomView } from './hub-room.mjs';
+import { hydratePortfolioRemoteBadges } from './remote-pr-ui.mjs';
 import { parseRemoteConversationRef } from '../../../remote/shared/protocol.mjs';
 
 export function fetchProjectWorkspaceStatus(project, pState, { force = false } = {}) {
@@ -527,6 +528,7 @@ export function createProjectWorkspaceUi(ctx, actions) {
     modelApi: ctx.modelApi, L, formatAge: actions.formatProjectTimeAgo, onBack: back, onSwitchProject: openRoom, onOpenProjectMenu,
     onOpenChat: actions.openConversationFromProject, onStartNewChat: actions.startNewChatInProject,
     onOpenDir: actions.onOpenDir, onOpenGuidelines: actions.onOpenGuidelines, onMutateChat: actions.onMutateChat,
+    pState, onLaunchMaint: actions.onLaunchMaint, onOpenUrl: actions.onOpenUrl,
   });
 
   function onUsageUpdated(event) {
@@ -617,6 +619,7 @@ export function createProjectWorkspaceUi(ctx, actions) {
       },
     });
     setChildren(body, showroom);
+    hydratePortfolioRemoteBadges(body, portfolio.coreProjects, { pState, L });
   }
 
   function mount(host, projectId, translate = false) {

@@ -302,14 +302,15 @@ test('Cockpit filters cards and opens a remote read-only Room without local RPCs
     equal(view.dataset.open, 'false');
     equal(view.isConnected, false);
     deepEqual(dispatches, []);
-    deepEqual(rpcCalls.filter(c => c.action !== 'studio.inbox.get'), []);
+    deepEqual(rpcCalls.filter(c => c.action !== 'studio.inbox.get' && c.action !== 'git.remoteStatus.get'), []);
+    deepEqual(rpcCalls.filter(c => c.action === 'git.remoteStatus.get'), [{ action: 'git.remoteStatus.get', payload: { dirPath: '/tmp/maga', mode: 'light' } }]);
     mod.dispose();
 
     const localProject = { id: 'proj-maga', dirPath: '/tmp/maga' };
     const result = await fetchProjectWorkspaceStatus(localProject, cache);
     equal(result.git.branch, 'main');
     equal(fetchProjectWorkspaceStatus(localProject, cache), result);
-    deepEqual(rpcCalls.filter(c => c.action !== 'studio.inbox.get'), [{ action: 'project.workspace.read', payload: { dirPath: '/tmp/maga', worktreePath: '', force: false } }]);
+    deepEqual(rpcCalls.filter(c => c.action !== 'studio.inbox.get' && c.action !== 'git.remoteStatus.get'), [{ action: 'project.workspace.read', payload: { dirPath: '/tmp/maga', worktreePath: '', force: false } }]);
   } finally {
     for (const k of keys) {
       const desc = prev.get(k);

@@ -4,6 +4,7 @@ import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
 import { createProjectModelMenu } from './model-menu.mjs';
 import { isManualChat, isReadOnlyProject, isRemoteProjectId } from './projection.mjs';
 import { shortAge } from './hub-decision-strip.mjs';
+import { createProjectRemotePrCard } from './remote-pr-ui.mjs';
 
 const button = (label, onClick, attrs = {}) => h('button', { type: 'button', onClick, ...attrs }, label);
 function status(chat) {
@@ -26,6 +27,7 @@ function instructionsPreview(text) {
 export function createProjectRoomView({
   L = zh => zh, formatAge = sec => shortAge(sec, L), onBack, onSwitchProject, onOpenChat, onStartNewChat,
   onOpenDir, onOpenGuidelines, onOpenProjectMenu, onMutateChat, onRowsChanged, defaultModel, modelApi, formatShortHomePath,
+  pState, onLaunchMaint, onOpenUrl,
 } = {}) {
   const drafts = new Map(), expandedSubchats = new Set();
   let current;
@@ -352,12 +354,15 @@ export function createProjectRoomView({
       const list = conversations(local);
       const picker = local && (modelEffortPicker === false ? createProjectModelMenu(modelApi, L) : capsuleAnchor());
       const slot = local && h('div', { id: 'agy-pd-usage-slot' });
+      const remoteCard = local && createProjectRemotePrCard({
+        dirPath: local.dirPath, project: local, L, pState, onLaunchMaint, onOpenUrl,
+      });
       const rules = local && rulesCard(local.dirPath);
       const el = h('div', { className: 'ag-hub-room' }, h('header'),
         h('div', { className: 'ag-pd-columns', 'data-single': local ? null : 'true' },
           h('div', { className: 'ag-pd-main' }, local && composer(local, picker), list.el),
-          local && h('aside', { className: 'ag-pd-side' }, environmentCard(local), slot, rules.el)));
-      current = { key, el, slot, list, picker, rules };
+          local && h('aside', { className: 'ag-pd-side' }, environmentCard(local), remoteCard.el, slot, rules.el)));
+      current = { key, el, slot, list, picker, rules, remoteCard };
     }
     const { el, slot, list } = current;
     current.local = local;
@@ -369,6 +374,7 @@ export function createProjectRoomView({
       current.headerKey = headerKey;
     }
     if (slot) {
+      current.remoteCard?.refresh();
       current.rules.refresh();
       syncModel(model);
       const ids = local.usageChatIds || project.usageChatIds || project.chats.map(cid);
@@ -383,7 +389,12 @@ export function createProjectRoomView({
   }
 
   function syncModel(model) { current?.picker?.sync(model); }
-  function leave() { current?.rules?.unsubscribe(); current?.picker?.close?.(); current = null; }
+  function leave() {
+    current?.remoteCard?.dispose?.();
+    current?.rules?.unsubscribe();
+    current?.picker?.close?.();
+    current = null;
+  }
   function dispose() { leave(); drafts.clear(); expandedSubchats.clear(); }
   return { render, syncModel, leave, dispose };
 }

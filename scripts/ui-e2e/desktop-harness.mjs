@@ -675,12 +675,34 @@ window.__agProjectCall=async function(rawAction,payload={}){
     }
     case 'studio.fastIo.sync':return{ok:true,installed:payload?.enabled!==false};
     case 'conversation.resumeState.get':return structuredClone(F.resumeState);
+    case 'conversation.maintOutcome.get':return{ok:true,cascadeId:payload?.cascadeId||F.cid,status:'clean',reason:'marker_clean'};
     case 'conversation.backgroundTasks.get':return{ok:true,tasks:[]};
     case 'conversation.subagentMetrics.get':{const stale=payload?.cascadeId==='sub-5';return{ok:true,hasData:true,modelName:'Claude Opus 5.5',effort:'High',contextTokens:128000,maxContextTokens:200000,pct:64,tps:38,ttft:1.4,llmRunning:!stale,running:true,activeBgCount:2,state:stale?'stale':'running',bgTasks:[{toolName:'run_command',detail:'npm run test:invariants',elapsedMs:95000,silentMs:stale?240000:12000,effectiveStaleMs:180000,isStale:stale}]};}
     case 'git.worktreeBindings.get':return{ok:true,entries:structuredClone(convWorktreeBindings)};
     case 'git.worktreeBinding.set':if(payload?.cid)convWorktreeBindings[payload.cid]={...payload};return{ok:true,entries:convWorktreeBindings};
     case 'git.worktree.list':return{ok:true,mainDirPath:F.primaryDir,worktrees:F.worktrees};
     case 'git.landingStatus.get':return structuredClone(F.landingStatus);
+    case 'git.remoteStatus.get':{
+      const dir=String(payload?.dirPath||F.primaryDir);
+      const isMain=dir===F.primaryDir;
+      return{
+        ok:true,dirPath:dir,mainDirPath:dir,hasGit:true,hasRemote:isMain,branch:isMain?'dev':'main',
+        remoteUrl:isMain?'https://github.com/LiWithDream/agy-studio':'',
+        remoteLabel:isMain?'LiWithDream/agy-studio':'',
+        githubRepo:isMain?'LiWithDream/agy-studio':'',
+        dirtyCount:0,ahead:0,behind:isMain&&F.profile!=='empty'?3:0,
+        incomingCommits:isMain&&F.profile!=='empty'&&payload?.mode!=='light'?[
+          {hash:'6e3364e2',author:'LiWithDream',subject:'feat(workflow): tri-model rigor and guardrails',relTime:'2 hours ago'},
+          {hash:'eac00c95',author:'LiWithDream',subject:'feat(anchors): scope rule approval to global rules',relTime:'4 hours ago'},
+        ]:[],
+        staleRemote:false,probeError:'',
+        prs:isMain&&F.profile!=='empty'?[
+          {number:14,title:'fix(remote): improve mobile composer stability',author:'contributor',headRefName:'fix/mobile-composer',baseRefName:'dev',isDraft:false,reviewDecision:'REVIEW_REQUIRED',updatedAt:'2026-12-22T01:00:00Z',url:'https://github.com/LiWithDream/agy-studio/pull/14'},
+        ]:[],
+        openPrCount:isMain&&F.profile!=='empty'?1:0,
+        prsAvailable:isMain,prReason:isMain?'':'no_remote',fetchedAt:Date.now(),
+      };
+    }
     case 'git.policy.get':return{ok:true,...structuredClone(gitPolicyState)};
     case 'git.policy.set':{
       if(payload?.defaultMode)gitPolicyState.policy.defaultMode=payload.defaultMode;

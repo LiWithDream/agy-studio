@@ -176,7 +176,7 @@ test('AC3 AC5 usage sorts existing cards on arrival and hydrates local detail wi
   assert.equal(cards()[1], first);
   click(localCard);
   await settle();
-  assert.ok(find('.ag-pd-side > .ag-pd-env-card + #agy-pd-usage-slot #agy-pd-usage-card .ag-ov-card-body'));
+  assert.ok(find('.ag-pd-side > .ag-pd-env-card + .ag-pd-remote-card + #agy-pd-usage-slot #agy-pd-usage-card .ag-ov-card-body'));
   assert.ok(find('#agy-pd-usage-slot + .ag-pd-rules-card'));
   assert.deepEqual(requests('studio.guidelines.get'), [{ repoRoot: '/repo' }]);
   assert.match(find('.ag-pd-rules-card').textContent, /AGENTS\.md尚未配置，点击创建.*项目记忆.*legacy\.mdSaved note/);

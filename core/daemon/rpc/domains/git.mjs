@@ -1,7 +1,7 @@
 import { readGitCommitDetailAsync } from '../../project-workspace.mjs';
 import { handleWorktreeRpc } from '../../worktrees.mjs';
 import { handleGitWorkflowRpc } from '../../services/git-workflow-service.mjs';
-import { conversationOptions, defineRpc, defineServiceRpc } from '../registry.mjs';
+import { conversationOptions, defineLazyService, defineRpc, defineServiceRpc } from '../registry.mjs';
 
 defineRpc('git.commit.read', { handler: ({ dirPath, hash }) => readGitCommitDetailAsync(dirPath, hash) });
 
@@ -38,3 +38,5 @@ defineRpc('git.landingStatus.get', {
     return getTopbarVerifyLandStatus(payload, conversationOptions(callerEntry));
   },
 });
+
+defineLazyService(['git.remoteStatus.get'], () => import('../../services/git-remote-pr-service.mjs'), 'handleGitRemotePrRpc');

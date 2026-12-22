@@ -246,7 +246,10 @@ function projectCard(lp, room, L, formatAge, actions) {
     trigger),
   h('div', { className: 'ag-hub-card-status' }, status && h('span', {
     className: 'ag-proj-status', 'data-status': lp.waitingCount ? 'waiting' : lp.runningCount ? 'running' : 'report',
-  }, status)),
+  }, status),
+  !lp.readOnly && project.dirPath && h('span', {
+    className: 'ag-proj-remote-badges', 'data-ag-proj-remote-dir': project.dirPath, hidden: true,
+  })),
   h('div', { className: 'ag-proj-truncate', title: lp.latest?.title }, lp.latest?.title),
   h('div', { className: 'ag-hub-card-footer' },
     [lp.lastSec && formatAge(lp.lastSec), lp.chats.length + L(' 个对话', lp.chats.length === 1 ? ' chat' : ' chats')]

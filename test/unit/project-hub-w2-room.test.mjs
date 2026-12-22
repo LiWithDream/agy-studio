@@ -53,7 +53,7 @@ test('AC6 breadcrumb switches online projects, forwards utilities and keeps a lo
   const el = render(project);
   assert.ok(find('.ag-pd-header #agy-pd-hero-usage').hidden);
   assert.ok(find('.ag-pd-columns > .ag-pd-main > .ag-pd-composer-wrap + section .ag-pd-rows'));
-  assert.ok(find('.ag-pd-columns > .ag-pd-side > .ag-pd-env-card + #agy-pd-usage-slot + .ag-pd-rules-card'));
+  assert.ok(find('.ag-pd-columns > .ag-pd-side > .ag-pd-env-card + .ag-pd-remote-card + #agy-pd-usage-slot + .ag-pd-rules-card'));
   assert.equal(find('.ag-pd-columns').hasAttribute('data-single'), false);
   for (const row of el.querySelectorAll('.ag-pd-main .ag-pd-chat-row')) {
     assert.equal(row.dataset.editable, 'true');
@@ -142,8 +142,11 @@ test('Rules card shows a clean preview and every scoped document, opens guidelin
   render(project);
   render(project);
   await settle();
-  assert.deepEqual(calls, [
+  assert.deepEqual(calls.filter(([name]) => name !== 'git.remoteStatus.get'), [
     ['studio.guidelines.get', { repoRoot: '/repo' }], ['project.context.read', { dirPath: '/main' }],
+  ]);
+  assert.deepEqual(calls.filter(([name]) => name === 'git.remoteStatus.get'), [
+    ['git.remoteStatus.get', { dirPath: '/repo', mode: 'full', force: false }],
   ]);
   const card = find('.ag-pd-rules-card');
   assert.match(card.textContent, /项目文档与记忆.*编辑.*AGENTS\.md64 行/);
@@ -166,11 +169,11 @@ test('Rules card shows a clean preview and every scoped document, opens guidelin
   groups[0].open = false;
   now += 14999;
   render(project);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.filter(([name]) => name !== 'git.remoteStatus.get').length, 2);
   now += 1;
   render(project);
   await settle();
-  assert.equal(calls.length, 4);
+  assert.equal(calls.filter(([name]) => name !== 'git.remoteStatus.get').length, 4);
   assert.equal(find('.ag-pd-rules-card'), card);
   assert.equal(find('.ag-pd-doc-group').open, false);
 });
@@ -180,7 +183,9 @@ test('Rules card ignores late responses across re-entry and skips remote or miss
   const first = Promise.withResolvers(), calls = [];
   window.__agProjectCall = (name, payload) => {
     calls.push([name, payload]);
-    return calls.length === 1 ? first.promise : { ok: true, rootAgents: { exists: false } };
+    if (name !== 'studio.guidelines.get') return { ok: true, hasGit: true, hasRemote: false };
+    const guideCalls = calls.filter(([n]) => n === 'studio.guidelines.get').length;
+    return guideCalls === 1 ? first.promise : { ok: true, rootAgents: { exists: false } };
   };
   render(project);
   render(remote);
@@ -188,7 +193,7 @@ test('Rules card ignores late responses across re-entry and skips remote or miss
   await settle();
   first.resolve({ ok: true, rootAgents: { exists: true, lineCount: 42 } });
   await settle();
-  assert.deepEqual(calls, Array(2).fill(['studio.guidelines.get', { repoRoot: '/repo' }]));
+  assert.deepEqual(calls.filter(([name]) => name === 'studio.guidelines.get'), Array(2).fill(['studio.guidelines.get', { repoRoot: '/repo' }]));
   assert.equal(find('.ag-pd-rules-preview').textContent, '尚未配置，点击创建');
   assert.equal(find('.ag-pd-pending, .ag-pd-doc-count'), null);
   assert.deepEqual([...find('.ag-pd-rules-card').querySelectorAll('.ag-pd-doc-group summary')].map(s => s.textContent), ['项目记忆']);

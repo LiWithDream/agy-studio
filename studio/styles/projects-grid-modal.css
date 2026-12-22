@@ -616,11 +616,6 @@ html[data-ag-projects-open="true"] body button[data-testid="toggle-aux-sidebar"]
 #ag-claude-projects-view .ag-pd-remote-toggle input[type="checkbox"] {
   margin: 0; accent-color: var(--agy-accent); cursor: pointer; flex: none;
 }
-#ag-claude-projects-view .ag-pd-remote-model-tag {
-  flex: none; max-width: 48%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  padding: 1px 7px; border-radius: 999px; font-size: 11px;
-  color: var(--agy-caption); background: var(--agy-item-hover);
-}
 #ag-claude-projects-view .ag-pd-env-row {
   display: flex; align-items: center; gap: 7px; padding: 4px 5px; font-size: 12.5px;
 }

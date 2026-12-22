@@ -17,8 +17,7 @@ export function createProjectRemotePrCard({
   const autoCheck = h('input', { type: 'checkbox', checked: readAutoArchivePref(), onChange: () => writeAutoArchivePref(autoCheck.checked) });
   const head = h('div', { className: 'ag-pd-remote-head' }, h('span', null, L('远端与 PR', 'Remote & PRs')), headActions);
   const foot = h('div', { className: 'ag-pd-remote-foot' },
-    h('label', { className: 'ag-pd-remote-toggle' }, autoCheck, h('span', null, L('顺利完成后自动归档', 'Auto-archive when clean'))),
-    h('span', { className: 'ag-pd-remote-model-tag' }, L('工程模型 · Neon', 'Eng model · Neon')));
+    h('label', { className: 'ag-pd-remote-toggle' }, autoCheck, h('span', null, L('顺利完成后自动归档', 'Auto-archive when clean'))));
   const el = h('section', { className: 'ag-pd-remote-card' }, head, foot);
   let loading = false, launching = false, disposed = false, lastData = null, generation = 0, localRefreshAt = 0;
 

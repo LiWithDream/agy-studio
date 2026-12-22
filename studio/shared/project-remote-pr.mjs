@@ -3,6 +3,8 @@
  * status normalizer, and conditional auto-archiver state machine (L0: zero DOM/node:*).
  */
 
+import { parseNewChatModelPref, sanitizeNewChatModelPref } from './prefs-schema.mjs';
+
 export const MAINT_CLEAN_MARKER = '[AGY-MAINT:CLEAN]';
 export const EVENT_PROJECT_REMOTE_UPDATED = 'agy:project-remote-updated';
 
@@ -12,8 +14,12 @@ const MAX_WATCHES = 24;
 const WATCH_TTL_MS = 24 * 3600e3;
 const MISSING_CHAT_TTL_MS = 10 * 60e3;
 const EXCLUDED_MODEL_RE = /opus|carbon/i;
-const FLAGSHIP_MODEL_RE = /hydrogen|ultra|\bpro\b|sonnet|gpt-5/i;
+const FLAGSHIP_MODEL_RE = /neon|carbon|opus|ultra|\bpro\b|gpt-5/i;
 const HIGH_EFFORT_RE = /^(?:xhigh|extra\s*high|max)$/i;
+const EFFORT_NORM_MAP = {
+  off: 'Off', minimal: 'Minimal', low: 'Low', med: 'Medium', medium: 'Medium',
+  high: 'High', xhigh: 'XHigh', extra: 'XHigh', 'extra-high': 'XHigh', 'extra high': 'XHigh', max: 'Max',
+};
 
 function getDefaultStorage() {
   try { return typeof window !== 'undefined' ? window.localStorage : null; } catch { return null; }
@@ -42,34 +48,131 @@ function parseEffort(opt, modelApi) {
   return raw === 'xhigh' || raw === 'extrahigh' ? 'XHigh' : raw[0].toUpperCase() + raw.slice(1);
 }
 
-export function pickMaintenanceModelOption(api, modelApi, studioPrefs, kind = 'sync', resolveSyncedExecutor = null) {
+function isUsableModelOpt(o) {
+  return Boolean(o && !o.disabled && !o.isDisabled && o.isAvailable !== false && String(o.label || '').trim());
+}
+
+function normLabelMatch(raw) {
+  return String(raw || '').trim().replace(/\s+/g, ' ')
+    .replace(/编排器\s*\(([^)]+)\)/g, 'Orchestrator ($1)')
+    .replace(/\(\s*(?:extra\s+high|extra|xhigh)\s*\)/gi, '(XHigh)').toLowerCase();
+}
+
+function extractTokensAndEffort(raw, modelApi) {
+  const text = String(raw || '').trim();
+  if (!text) return { tokens: [], effort: null };
+  const parsed = typeof modelApi?.parseModelLabelEffort === 'function' ? modelApi.parseModelLabelEffort(text) : null;
+  let base = String(parsed?.baseName || text).trim();
+  let effKey = String(parsed?.effort || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  let effort = EFFORT_NORM_MAP[effKey] || null;
+  if (!effort) {
+    const m = base.match(/^(.*?)[\s_-]+(extra[\s_-]+high|xhigh|extra|medium|med|minimal|high|low|max|off)$/i);
+    if (m && m[1].trim()) {
+      base = m[1].trim();
+      effort = EFFORT_NORM_MAP[m[2].toLowerCase().replace(/[_]+/g, '-')] || null;
+    }
+  }
+  return { tokens: base.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean), effort };
+}
+
+function findPrefMatch(list, target, modelApi) {
+  const needle = String(target || '').trim();
+  if (!needle || !list.length) return null;
+  const low = needle.toLowerCase();
+  const byId = list.find((o) => String(o.modelId || '').toLowerCase() === low);
+  if (byId) return byId;
+  const byLbl = list.find((o) => String(o.label || '').trim().toLowerCase() === low);
+  if (byLbl) return byLbl;
+  const norm = normLabelMatch(needle);
+  const byNorm = list.find((o) => normLabelMatch(o.label) === norm);
+  if (byNorm) return byNorm;
+  const want = extractTokensAndEffort(needle, modelApi);
+  if (!want.tokens.length) return null;
+  const sameTokens = (a, b) => a.length === b.length && a.every((t, i) => t === b[i]);
+  for (const o of list) {
+    const lp = extractTokensAndEffort(o.label, modelApi);
+    if (sameTokens(lp.tokens, want.tokens) && lp.effort === want.effort) return o;
+    if (o.modelId) {
+      const ip = extractTokensAndEffort(o.modelId, modelApi);
+      if (sameTokens(ip.tokens, want.tokens) && ip.effort === want.effort) return o;
+    }
+  }
+  return null;
+}
+
+export function pickMaintenanceModelTarget(api, modelApi, studioPrefs) {
+  const usableAll = [
+    ...(Array.isArray(api?.modelOptions) ? api.modelOptions : []),
+    ...(Array.isArray(api?.customModels) ? api.customModels : []),
+  ].filter(isUsableModelOpt);
+  if (!usableAll.length) return null;
+
+  const prefsObj = typeof studioPrefs?.get === 'function' ? studioPrefs.get() : studioPrefs;
+  const rawPref = prefsObj && typeof prefsObj === 'object' && 'newChatStandaloneModel' in prefsObj
+    ? sanitizeNewChatModelPref(prefsObj.newChatStandaloneModel, '')
+    : '';
+  const parsedPref = rawPref ? parseNewChatModelPref(rawPref) : { enabled: false, orchestrator: false, target: '' };
+
+  if (parsedPref.enabled) {
+    if (parsedPref.orchestrator) {
+      const orchOpts = usableAll.filter((o) => isOrchOption(o, modelApi));
+      if (orchOpts.length) {
+        const planners = (Array.isArray(api?.orchestratorPlanners) ? api.orchestratorPlanners : []).filter(isUsableModelOpt);
+        if (planners.length && typeof api?.orchestratorPick?.select === 'function') {
+          const rootOpt = isUsableModelOpt(api?.selectedModel) && isOrchOption(api.selectedModel, modelApi)
+            ? api.selectedModel : orchOpts[0];
+          const plannerOpt = parsedPref.target.toLowerCase() === 'default'
+            ? (isUsableModelOpt(api?.orchestratorDefaultPlanner) ? api.orchestratorDefaultPlanner : planners[0])
+            : findPrefMatch(planners, parsedPref.target, modelApi);
+          if (plannerOpt) return { opt: rootOpt, plannerOpt, orchestrator: true };
+        } else {
+          const target = parsedPref.target;
+          let directOrch = target.toLowerCase() === 'default' ? orchOpts[0] : findPrefMatch(orchOpts, target, modelApi);
+          if (!directOrch && target.toLowerCase() !== 'default') {
+            const targetToks = new Set(target.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
+            const generic = new Set(['orchestrator', 'coordinator', 'default', 'low', 'medium', 'high', 'xhigh', 'extra', 'max']);
+            let bestScore = 0;
+            for (const opt of orchOpts) {
+              const tags = [];
+              const paren = String(opt.label || '').match(/\(([^)]+)\)/);
+              if (paren?.[1]) tags.push(paren[1]);
+              const suf = String(opt.modelId || '').match(/^gemini-pro-orchestrator-(.+)$/i);
+              if (suf?.[1]) tags.push(suf[1]);
+              for (const tag of tags) {
+                const toks = tag.toLowerCase().split(/[^a-z0-9]+/).filter((t) => t && !generic.has(t));
+                if (toks.length > bestScore && toks.every((t) => targetToks.has(t))) {
+                  directOrch = opt;
+                  bestScore = toks.length;
+                }
+              }
+            }
+          }
+          if (directOrch) return { opt: directOrch, plannerOpt: null, orchestrator: true };
+        }
+      }
+    } else {
+      const matched = findPrefMatch(usableAll.filter((o) => !isOrchOption(o, modelApi)), parsedPref.target, modelApi);
+      if (matched) return { opt: matched, plannerOpt: null, orchestrator: false };
+    }
+  }
+
   const hay = (o) => `${o.modelId || ''} ${o.label || ''}`;
-  const usable = (Array.isArray(api?.modelOptions) ? api.modelOptions : []).filter((o) =>
-    o && !o.disabled && !o.isDisabled && o.isAvailable !== false &&
+  const usable = usableAll.filter((o) =>
     !isOrchOption(o, modelApi) && !EXCLUDED_MODEL_RE.test(hay(o)) && !HIGH_EFFORT_RE.test(parseEffort(o, modelApi))
   );
   if (!usable.length) return null;
-
-  let execOpt = null;
-  if (typeof resolveSyncedExecutor === 'function') {
-    try {
-      const synced = resolveSyncedExecutor({ hostExecVal: studioPrefs?.getHostPref?.('orchestratorExecutorModel') ?? 0, api, studioPrefs });
-      if (synced?.modelId) {
-        const id = synced.modelId.toLowerCase();
-        const lbl = String(synced.label || '').toLowerCase();
-        execOpt = usable.find((o) => String(o.modelId || '').toLowerCase() === id) ||
-          (lbl && usable.find((o) => String(o.label || '').toLowerCase() === lbl)) || null;
-      }
-    } catch {}
-  }
-
-  const neon = (eff) => usable.find((o) => /neon/i.test(hay(o)) && parseEffort(o, modelApi) === eff) || null;
-  const syncedExec = execOpt || neon('High');
+  const byFam = (famRe, eff) => usable.find((o) => famRe.test(hay(o)) && parseEffort(o, modelApi) === eff) || null;
   const flash = usable.find((o) => /flash/i.test(hay(o))) || null;
   const nonFlagship = usable.find((o) => !FLAGSHIP_MODEL_RE.test(hay(o))) || usable[0] || null;
-  return kind === 'pr'
-    ? (syncedExec || neon('Medium') || neon('Low') || flash || nonFlagship)
-    : (neon('Low') || neon('Medium') || syncedExec || flash || nonFlagship);
+  const opt =
+    byFam(/helium/i, 'High') || byFam(/helium/i, 'Medium') || byFam(/helium/i, 'Low') ||
+    byFam(/hydrogen/i, 'High') || byFam(/hydrogen/i, 'Medium') || byFam(/hydrogen/i, 'Low') ||
+    flash || byFam(/neon/i, 'Low') || byFam(/neon/i, 'Medium') || byFam(/neon/i, 'High') || nonFlagship;
+  return opt ? { opt, plannerOpt: null, orchestrator: false } : null;
+}
+
+export function pickMaintenanceModelOption(api, modelApi, studioPrefs) {
+  return pickMaintenanceModelTarget(api, modelApi, studioPrefs)?.opt || null;
 }
 
 export function formatCommitPreview(item) {
@@ -168,7 +271,7 @@ export function buildRemoteCardModel(raw, L = (zh) => zh) {
 
 export async function runMaintenanceLaunch({
   project, kind = 'sync', status = null, pr = null, autoArchive = true,
-  isReadOnly = false, modelApi, studioPrefs, handoffLaunch, resolveSyncedExecutor,
+  isReadOnly = false, modelApi, studioPrefs, handoffLaunch,
   buildLock, setLock, trackAutoArchive, showNotice, L = (zh) => zh,
 } = {}) {
   if (!project?.dirPath || isReadOnly) {
@@ -184,7 +287,10 @@ export async function runMaintenanceLaunch({
       draftApi?.orchestratorDefaultPlanner || null
     : null;
   const api = modelApi?.discoverModelSelectorApi?.() || draftApi;
-  const maintOpt = pickMaintenanceModelOption(api, modelApi, studioPrefs, kind, resolveSyncedExecutor);
+  const maintTarget = pickMaintenanceModelTarget(api, modelApi, studioPrefs);
+  const maintOpt = maintTarget?.opt || null;
+  const maintPlanner = maintTarget?.plannerOpt || null;
+  const maintIsOrch = Boolean(maintTarget?.orchestrator);
   const prompt = kind === 'pr' ? buildHandlePrPrompt({ project, pr, status }) : buildRemoteSyncPrompt({ project, status });
   const matchToken = kind === 'pr'
     ? `Pull Request #${pr?.number ?? ''}`
@@ -201,7 +307,7 @@ export async function runMaintenanceLaunch({
       beforeSubmit: async () => {
         if (!maintOpt) return;
         const submitApi = modelApi?.discoverModelSelectorApi?.() || modelApi?.buildReduxModelSelectorApi?.() || api;
-        modelApi?.applyModelSelectionOption?.(submitApi, maintOpt, null);
+        modelApi?.applyModelSelectionOption?.(submitApi, maintOpt, maintPlanner);
       },
     });
   } finally {
@@ -216,8 +322,8 @@ export async function runMaintenanceLaunch({
     const newCid = res.newConversationId;
     if (maintOpt) {
       const liveApi = modelApi?.discoverModelSelectorApi?.() || modelApi?.buildReduxModelSelectorApi?.() || api;
-      try { modelApi?.applyModelSelectionOption?.(liveApi, maintOpt, null, newCid); } catch {}
-      const lock = buildLock?.({ opt: maintOpt, isOrchestrator: false, plannerOpt: null, origin: 'conversation' }, 'manual');
+      try { modelApi?.applyModelSelectionOption?.(liveApi, maintOpt, maintPlanner, newCid); } catch {}
+      const lock = buildLock?.({ opt: maintOpt, isOrchestrator: maintIsOrch, plannerOpt: maintPlanner, origin: 'conversation' }, 'manual');
       if (lock && setLock) Promise.resolve(setLock({ cascadeId: newCid, overwrite: true, lock })).catch(() => {});
     }
     if (autoArchive) trackAutoArchive?.({ cid: newCid, dirPath: project.dirPath, projectId: project.id || '', kind });

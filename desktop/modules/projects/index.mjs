@@ -23,7 +23,7 @@ import { createWorktreeUiController } from './worktree-ui.mjs';
 import { createHandoffLaunchHelper, verifyResourceSelectorScope } from './handoff-launch.mjs';
 import { createProjectDocModal } from './doc-editor-modal.mjs';
 import { EVENT_PROJECT_REMOTE_UPDATED, createMaintenanceAutoArchiver, runMaintenanceLaunch } from '../../../studio/shared/project-remote-pr.mjs';
-import { buildLockFromSelection, resolveSyncedExecutorModel } from '../session-model-lock.mjs';
+import { buildLockFromSelection } from '../session-model-lock.mjs';
 
 const owned = { [ATTR_MAGA_OWN]: '1', [ATTR_AG_I18N_IGNORE]: '1' };
 const toastId = 'ag-projects-float-toast';
@@ -74,7 +74,6 @@ export function createProjectsModule(rt, modelApi = rt.modelApi) {
     modelApi,
     studioPrefs: rt.studioPrefs,
     handoffLaunch,
-    resolveSyncedExecutor: resolveSyncedExecutorModel,
     buildLock: buildLockFromSelection,
     setLock: (payload) => rpcReady() && desktopRpc.studio.modelState.setLock(payload),
     trackAutoArchive: (entry) => maintArchiver.track(entry),

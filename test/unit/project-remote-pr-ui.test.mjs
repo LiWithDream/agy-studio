@@ -9,6 +9,7 @@ import {
   buildRemoteSyncPrompt,
   createMaintenanceAutoArchiver,
   pickMaintenanceModelOption,
+  pickMaintenanceModelTarget,
   runMaintenanceLaunch,
 } from '../../studio/shared/project-remote-pr.mjs';
 import {
@@ -41,31 +42,58 @@ function withDom(t, fn) {
   return fn(window, window.document);
 }
 
-test('pickMaintenanceModelOption skips Orchestrator/Opus/Carbon/XHigh and differentiates sync vs pr', () => {
+test('pickMaintenanceModelTarget follows Studio newChatStandaloneModel and falls back to Helium -> Hydrogen -> Neon Low', () => {
+  const orchOpt = { value: 1, modelId: 'gemini-pro-orchestrator', label: 'Orchestrator' };
+  const neonHigh = { value: 5, modelId: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' };
   const opts = [
-    { value: 1, modelId: 'gemini-pro-orchestrator', label: 'Orchestrator' },
+    orchOpt,
     { value: 2, modelId: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' },
     { value: 3, modelId: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)' },
     { value: 4, modelId: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (XHigh)' },
-    { value: 5, modelId: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
-    { value: 6, modelId: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)' },
-    { value: 7, modelId: 'gemini-4-neon-low', label: 'Gemini 4 Neon (Low)' },
+    neonHigh,
+    { value: 6, modelId: 'gemini-4-neon-low', label: 'Gemini 4 Neon (Low)' },
+    { value: 7, modelId: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
+    { value: 8, modelId: 'gemini-helium-medium', label: 'Gemini Helium (Medium)' },
+    { value: 9, modelId: 'gemini-helium-high', label: 'Gemini Helium (High)' },
   ];
-  const api = { modelOptions: opts };
+  const api = {
+    modelOptions: opts,
+    orchestratorPlanners: [neonHigh],
+    orchestratorPick: { select: () => {} },
+  };
   const modelApi = { isOrchestratorModelOpt: (o) => o.modelId === 'gemini-pro-orchestrator' };
-  const resolveExec = () => ({ modelId: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' });
 
-  const syncOpt = pickMaintenanceModelOption(api, modelApi, null, 'sync', resolveExec);
-  assert.equal(syncOpt?.modelId, 'gemini-4-neon-low');
+  assert.equal(
+    pickMaintenanceModelOption(api, modelApi, { get: () => ({ newChatStandaloneModel: 'gemini-helium-high' }) })?.modelId,
+    'gemini-helium-high',
+  );
+  assert.equal(
+    pickMaintenanceModelOption(api, modelApi, { get: () => ({ newChatStandaloneModel: 'Gemini Helium (Medium)' }) })?.modelId,
+    'gemini-helium-medium',
+  );
+  const orchTarget = pickMaintenanceModelTarget(api, modelApi, { get: () => ({ newChatStandaloneModel: 'orchestrator:gemini-4-neon-high' }) });
+  assert.equal(orchTarget?.orchestrator, true);
+  assert.equal(orchTarget?.plannerOpt?.modelId, 'gemini-4-neon-high');
+  const staticOrchApi = {
+    modelOptions: [
+      { value: 21, modelId: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)' },
+      { value: 22, modelId: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
+    ],
+  };
+  const staticOrchTarget = pickMaintenanceModelTarget(staticOrchApi, null, { get: () => ({ newChatStandaloneModel: 'orchestrator:gemini-4-neon-xhigh' }) });
+  assert.equal(staticOrchTarget?.orchestrator, true);
+  assert.equal(staticOrchTarget?.opt?.modelId, 'gemini-pro-orchestrator-neon');
 
-  const prOpt = pickMaintenanceModelOption(api, modelApi, null, 'pr', resolveExec);
-  assert.equal(prOpt?.modelId, 'gemini-4-neon-high');
+  // Empty ("follow host") or unavailable pref falls back to Helium -> Hydrogen -> Neon (Low)
+  assert.equal(pickMaintenanceModelOption(api, modelApi, { get: () => ({ newChatStandaloneModel: '' }) })?.modelId, 'gemini-helium-high');
+  assert.equal(pickMaintenanceModelOption({ modelOptions: opts.slice(0, 7) }, modelApi, null)?.modelId, 'gemini-4-hydrogen-high');
+  assert.equal(pickMaintenanceModelOption({ modelOptions: opts.slice(0, 6) }, modelApi, null)?.modelId, 'gemini-4-neon-low');
 });
 
-test('runMaintenanceLaunch switches to engineering model, locks new cid, and restores previous global draft model', async () => {
+test('runMaintenanceLaunch follows Studio standalone model, locks new cid, and restores previous global draft model', async () => {
   const orchOpt = { value: 90, modelId: 'gemini-pro-orchestrator', label: 'Orchestrator' };
   const carbonPlanner = { value: 11, modelId: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)' };
-  const neonLow = { value: 13, modelId: 'gemini-4-neon-low', label: 'Gemini 4 Neon (Low)' };
+  const heliumHigh = { value: 1556, modelId: 'gemini-helium-high', label: 'Gemini Helium (High)' };
   const applied = [];
   const locks = [];
   const tracked = [];
@@ -75,7 +103,7 @@ test('runMaintenanceLaunch switches to engineering model, locks new cid, and res
     selectedModel: orchOpt,
     orchestratorPick: { model: 11 },
     orchestratorPlanners: [carbonPlanner],
-    modelOptions: [orchOpt, carbonPlanner, neonLow],
+    modelOptions: [orchOpt, carbonPlanner, heliumHigh],
   };
   const modelApi = {
     isOrchestratorModelOpt: (o) => o?.value === 90,
@@ -101,8 +129,9 @@ test('runMaintenanceLaunch switches to engineering model, locks new cid, and res
     status: { branch: 'dev', behind: 15, incomingCommits: [{ hash: '6e3364e2', subject: 'feat: tri-model' }] },
     autoArchive: true,
     modelApi,
+    studioPrefs: { get: () => ({ newChatStandaloneModel: 'gemini-helium-high' }) },
     handoffLaunch,
-    buildLock: (sel) => ({ modelId: sel.opt.modelId, isOrchestrator: false, source: 'manual' }),
+    buildLock: (sel) => ({ modelId: sel.opt.modelId, isOrchestrator: sel.isOrchestrator, source: 'manual' }),
     setLock: (p) => locks.push(p),
     trackAutoArchive: (e) => tracked.push(e),
   });
@@ -111,13 +140,13 @@ test('runMaintenanceLaunch switches to engineering model, locks new cid, and res
   assert.match(capturedPrompt, new RegExp(MAINT_CLEAN_MARKER.replace(/[[\]]/g, '\\$&')));
   assert.match(capturedPrompt, /behind: 15/);
   assert.deepEqual(applied, [
-    { modelId: 'gemini-4-neon-low', plannerId: '', cid: '' },
+    { modelId: 'gemini-helium-high', plannerId: '', cid: '' },
     { modelId: 'gemini-pro-orchestrator', plannerId: 'gemini-4-carbon-high', cid: '' },
-    { modelId: 'gemini-4-neon-low', plannerId: '', cid: '22222222-3333-4444-5555-666666666666' },
+    { modelId: 'gemini-helium-high', plannerId: '', cid: '22222222-3333-4444-5555-666666666666' },
   ]);
   assert.equal(locks.length, 1);
   assert.equal(locks[0].cascadeId, '22222222-3333-4444-5555-666666666666');
-  assert.equal(locks[0].lock.modelId, 'gemini-4-neon-low');
+  assert.equal(locks[0].lock.modelId, 'gemini-helium-high');
   assert.equal(tracked.length, 1);
   assert.equal(tracked[0].cid, '22222222-3333-4444-5555-666666666666');
 
@@ -256,6 +285,7 @@ test('createProjectRemotePrCard and hydratePortfolioRemoteBadges render remote/P
     await card.refresh();
 
     assert.match(card.el.textContent, /远端与 PR.*dev.*落后 15.*6e3364e.*feat: tri-model.*同步远端 \(↓15\).*待处理 PR \(1\).*#12 feat\(remote\): codex.*处理 PR/);
+    assert.equal(card.el.querySelector('.ag-pd-remote-model-tag'), null);
     card.el.querySelector('.ag-pd-remote-primary-btn').click();
     await settle();
     card.el.querySelector('.ag-pd-pr-act-btn').click();

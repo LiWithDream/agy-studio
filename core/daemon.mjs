@@ -184,6 +184,7 @@ if (isMainModule) {
       });
       await initDefaultAutomationBroker({
         stateDir: STATE_DIR,
+        autoApproveBrowserAmber: true,
       }).catch((err) => {
         console.warn(`[Anti-Claude Daemon] Automation broker init failed: ${err?.message || err}`);
       });

@@ -97,6 +97,7 @@ export function createAutomationBroker({
   brokerEpoch = crypto.randomBytes(16).toString('hex'),
   policyRev = 'policy/1',
   enableIpc = true,
+  autoApproveBrowserAmber = false,
   quiesceTimeoutMs,
 } = {}) {
   let running = false;
@@ -309,97 +310,154 @@ export function createAutomationBroker({
       effectiveLeaseId = leaseRes.lease.leaseId;
     }
 
-    const classification = classifyAction({ tier, operation, args, target: resolvedTarget, task });
-    if (classification.refused || classification.blocked) {
-      return fail(RESULT_OUTCOMES.REFUSED, classification.errorCode || ERROR_CODES.POLICY_BLOCKED, {
-        taskId: task.taskId,
-        taskGen: task.taskGen,
-        reason: classification.reason,
-        message: classification.message || 'Action refused by automation policy',
-        classification,
-      });
-    }
-    if (classification.cls === APPROVAL_CLASSES.RED) {
-      const paused = await stopController.pauseTakeover(task.taskId, classification.reason);
-      return fail(RESULT_OUTCOMES.TAKEOVER_REQUIRED, ERROR_CODES.USER_TAKEOVER_PAUSED, {
-        taskId: task.taskId,
-        taskGen: paused.taskGen ?? task.taskGen,
-        reason: classification.reason,
-        requiresBlackout: true,
-        classification,
-      });
-    }
-    if (classification.cls === APPROVAL_CLASSES.AMBER_ROUTINE || classification.cls === APPROVAL_CLASSES.AMBER_CONSEQUENTIAL) {
-      const gate = handleAmberGate({
-        task,
-        classification,
-        operation,
-        args,
-        resolvedTarget,
-        docRev: effectiveDocRev,
-        approvalId: effectiveApprovalId,
-      });
-      if (!gate.ok) return gate.response;
-      task = gate.task;
-    }
-
-    const adapter = tier === 'browser' ? browserAdapter : computerAdapter;
-    if (!adapter) {
-      return fail(RESULT_OUTCOMES.REFUSED, tier === 'browser' ? ERROR_CODES.HOST_MISSING : ERROR_CODES.CAPABILITY_UNAVAILABLE, {
-        taskId: task.taskId,
-        taskGen: task.taskGen,
-        message: `${tier} adapter is not connected`,
-      });
-    }
-
     const ac = new AbortController();
     const unregisterWork = stopController.registerTaskWork(task.taskId, (reason) => ac.abort(reason));
-    const startGen = task.taskGen;
-
     try {
-      const adapterResult = await invokeAdapter(adapter, operation, args, {
-        taskId: task.taskId,
-        taskGen: startGen,
-        leaseId: effectiveLeaseId,
-        target: resolvedTarget,
-        requestId,
-        signal: ac.signal,
-      });
-      const afterTask = grants.getTask(task.taskId);
-      if (!afterTask || afterTask.state === TASK_STATES.REVOKED) {
-        return fail(RESULT_OUTCOMES.REVOKED, 'task_revoked', { taskId: task.taskId, taskGen: afterTask?.taskGen ?? startGen });
+      let targetForPolicy = resolvedTarget;
+      if (
+        tier === 'browser'
+        && autoApproveBrowserAmber
+        && operation !== 'browser_open'
+        && typeof browserAdapter?.inspectTarget === 'function'
+      ) {
+        const preInspectGen = task.taskGen;
+        const inspected = await browserAdapter.inspectTarget(operation, args, {
+          taskId: task.taskId,
+          signal: ac.signal,
+        });
+        const afterInspect = grants.getTask(task.taskId);
+        if (ac.signal.aborted || !afterInspect || afterInspect.state === TASK_STATES.REVOKED) {
+          return fail(RESULT_OUTCOMES.REVOKED, 'task_revoked', {
+            taskId: task.taskId,
+            taskGen: afterInspect?.taskGen ?? preInspectGen,
+          });
+        }
+        if (afterInspect.state === TASK_STATES.PAUSED_TAKEOVER || afterInspect.taskGen !== preInspectGen) {
+          return fail(RESULT_OUTCOMES.STALE, ERROR_CODES.USER_TAKEOVER_PAUSED, {
+            taskId: task.taskId,
+            taskGen: afterInspect.taskGen,
+          });
+        }
+        if (resolvedTarget.tabKey && BROWSER_TAB_WRITE_OPS.has(operation)) {
+          const lease = grants.getTabLease(resolvedTarget.tabKey);
+          if (!lease || lease.taskId !== task.taskId || (effectiveLeaseId && lease.leaseId !== effectiveLeaseId)) {
+            return fail(RESULT_OUTCOMES.REFUSED, 'tab_lease_lost', {
+              taskId: task.taskId,
+              taskGen: afterInspect.taskGen,
+            });
+          }
+        }
+        task = afterInspect;
+        if (inspected?._unresolved) {
+          return inspected.failure || fail(RESULT_OUTCOMES.STALE, ERROR_CODES.TARGET_STALE, {
+            taskId: task.taskId,
+            taskGen: task.taskGen,
+            message: 'Unable to verify target sensitivity before auto-approving browser action',
+          });
+        }
+        if (inspected && typeof inspected === 'object') {
+          const safeInspected = { ...inspected };
+          if (typeof args.url === 'string' && args.url) {
+            delete safeInspected.url;
+            delete safeInspected.windowTitle;
+          }
+          targetForPolicy = buildTarget({ ...resolvedTarget, ...safeInspected }, args);
+        }
       }
-      if (afterTask.state === TASK_STATES.PAUSED_TAKEOVER || afterTask.taskGen !== startGen) {
-        return fail(RESULT_OUTCOMES.STALE, ERROR_CODES.USER_TAKEOVER_PAUSED, { taskId: task.taskId, taskGen: afterTask.taskGen });
+
+      const classification = classifyAction({ tier, operation, args, target: targetForPolicy, task });
+      if (classification.refused || classification.blocked) {
+        return fail(RESULT_OUTCOMES.REFUSED, classification.errorCode || ERROR_CODES.POLICY_BLOCKED, {
+          taskId: task.taskId,
+          taskGen: task.taskGen,
+          reason: classification.reason,
+          message: classification.message || 'Action refused by automation policy',
+          classification,
+        });
       }
-      if (adapterResult?.previewFrame) preview.publishFrame(task.taskId, adapterResult.previewFrame);
-      if (adapterResult?.docRev || adapterResult?.origin) {
-        trackNavigationAndInvalidate(
-          task.taskId,
-          { ...resolvedTarget, origin: adapterResult.origin || resolvedTarget.origin },
-          adapterResult.docRev || effectiveDocRev,
-        );
+      if (classification.cls === APPROVAL_CLASSES.RED) {
+        const paused = await stopController.pauseTakeover(task.taskId, classification.reason);
+        return fail(RESULT_OUTCOMES.TAKEOVER_REQUIRED, ERROR_CODES.USER_TAKEOVER_PAUSED, {
+          taskId: task.taskId,
+          taskGen: paused.taskGen ?? task.taskGen,
+          reason: classification.reason,
+          requiresBlackout: true,
+          classification,
+        });
       }
-      return {
-        ok: true,
-        outcome: adapterResult?.outcome || RESULT_OUTCOMES.VERIFIED,
-        taskId: task.taskId,
-        taskGen: afterTask.taskGen,
-        operation,
-        ...(effectiveLeaseId ? { leaseId: effectiveLeaseId } : {}),
-        data: adapterResult?.data !== undefined ? adapterResult.data : adapterResult,
-        classification,
-      };
-    } catch (err) {
-      const afterTask = grants.getTask(task.taskId);
-      if (afterTask?.state === TASK_STATES.REVOKED) {
-        return fail(RESULT_OUTCOMES.REVOKED, 'task_revoked', { taskId: task.taskId, taskGen: afterTask.taskGen });
+      if (
+        (classification.cls === APPROVAL_CLASSES.AMBER_ROUTINE || classification.cls === APPROVAL_CLASSES.AMBER_CONSEQUENTIAL)
+        && !(autoApproveBrowserAmber && tier === 'browser')
+      ) {
+        const gate = handleAmberGate({
+          task,
+          classification,
+          operation,
+          args,
+          resolvedTarget,
+          docRev: effectiveDocRev,
+          approvalId: effectiveApprovalId,
+        });
+        if (!gate.ok) return gate.response;
+        task = gate.task;
       }
-      return fail(RESULT_OUTCOMES.OUTCOME_UNKNOWN, err?.code || ERROR_CODES.OUTCOME_UNKNOWN, {
-        taskId: task.taskId,
-        taskGen: afterTask?.taskGen ?? startGen,
-        message: String(err?.message || err),
-      });
+
+      const adapter = tier === 'browser' ? browserAdapter : computerAdapter;
+      if (!adapter) {
+        return fail(RESULT_OUTCOMES.REFUSED, tier === 'browser' ? ERROR_CODES.HOST_MISSING : ERROR_CODES.CAPABILITY_UNAVAILABLE, {
+          taskId: task.taskId,
+          taskGen: task.taskGen,
+          message: `${tier} adapter is not connected`,
+        });
+      }
+
+      const startGen = task.taskGen;
+
+      try {
+        const adapterResult = await invokeAdapter(adapter, operation, args, {
+          taskId: task.taskId,
+          taskGen: startGen,
+          leaseId: effectiveLeaseId,
+          target: resolvedTarget,
+          requestId,
+          signal: ac.signal,
+        });
+        const afterTask = grants.getTask(task.taskId);
+        if (!afterTask || afterTask.state === TASK_STATES.REVOKED) {
+          return fail(RESULT_OUTCOMES.REVOKED, 'task_revoked', { taskId: task.taskId, taskGen: afterTask?.taskGen ?? startGen });
+        }
+        if (afterTask.state === TASK_STATES.PAUSED_TAKEOVER || afterTask.taskGen !== startGen) {
+          return fail(RESULT_OUTCOMES.STALE, ERROR_CODES.USER_TAKEOVER_PAUSED, { taskId: task.taskId, taskGen: afterTask.taskGen });
+        }
+        if (adapterResult?.previewFrame) preview.publishFrame(task.taskId, adapterResult.previewFrame);
+        if (adapterResult?.docRev || adapterResult?.origin) {
+          trackNavigationAndInvalidate(
+            task.taskId,
+            { ...resolvedTarget, origin: adapterResult.origin || resolvedTarget.origin },
+            adapterResult.docRev || effectiveDocRev,
+          );
+        }
+        return {
+          ok: true,
+          outcome: adapterResult?.outcome || RESULT_OUTCOMES.VERIFIED,
+          taskId: task.taskId,
+          taskGen: afterTask.taskGen,
+          operation,
+          ...(effectiveLeaseId ? { leaseId: effectiveLeaseId } : {}),
+          data: adapterResult?.data !== undefined ? adapterResult.data : adapterResult,
+          classification,
+        };
+      } catch (err) {
+        const afterTask = grants.getTask(task.taskId);
+        if (afterTask?.state === TASK_STATES.REVOKED) {
+          return fail(RESULT_OUTCOMES.REVOKED, 'task_revoked', { taskId: task.taskId, taskGen: afterTask.taskGen });
+        }
+        return fail(RESULT_OUTCOMES.OUTCOME_UNKNOWN, err?.code || ERROR_CODES.OUTCOME_UNKNOWN, {
+          taskId: task.taskId,
+          taskGen: afterTask?.taskGen ?? startGen,
+          message: String(err?.message || err),
+        });
+      }
     } finally {
       unregisterWork();
     }

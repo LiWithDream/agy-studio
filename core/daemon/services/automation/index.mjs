@@ -155,6 +155,9 @@ export function createComposedBrowserAdapter({
         : operation;
       return raw.execute(op, args, ctx);
     },
+    inspectTarget(operation, args = {}, ctx = {}) {
+      return raw.inspectTarget ? raw.inspectTarget(operation, args, ctx) : null;
+    },
     getCapabilities() {
       const onlineProfiles = extReg.listProfiles().filter((p) => p.online && p.paired);
       if (onlineProfiles.length > 0) {

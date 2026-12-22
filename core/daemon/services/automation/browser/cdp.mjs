@@ -1020,8 +1020,70 @@ export function createBrowserAdapter({
     return { ok: true, quiesced: executionQuiesced, executionQuiesced, cancelledCount: entries.length };
   }
 
+  function parseDomAttrArray(raw) {
+    const out = {};
+    if (Array.isArray(raw)) {
+      for (let i = 0; i + 1 < raw.length; i += 2) {
+        const k = String(raw[i] || '').toLowerCase();
+        if (k) out[k] = String(raw[i + 1] ?? '');
+      }
+    } else if (raw && typeof raw === 'object') {
+      for (const [k, v] of Object.entries(raw)) out[k.toLowerCase()] = String(v ?? '');
+    }
+    return out;
+  }
+
+  async function inspectTarget(operation, args = {}, { signal = null, taskId = null } = {}) {
+    const op = typeof operation === 'string' && operation.startsWith('browser_')
+      ? operation.slice('browser_'.length)
+      : String(operation || '');
+    const tabId = args?.tabId;
+    if (tabId === undefined || tabId === null) return null;
+    const scope = scopeStates.get(getScopeKey({ ...args, tabId }));
+    const needsRefCheck = (op === 'click' || op === 'fill' || op === 'file') && typeof args.ref === 'string' && args.ref.length > 0;
+    if (!scope) {
+      return needsRefCheck
+        ? { _unresolved: true, failure: fail(RESULT_OUTCOMES.STALE, ERROR_CODES.TARGET_STALE, 'No active observation for tab') }
+        : null;
+    }
+    const out = {
+      ...(scope.url ? { url: scope.url } : {}),
+      ...(scope.title ? { windowTitle: scope.title } : {}),
+    };
+    if (needsRefCheck) {
+      const resolvedRef = resolveRefForAction(scope, args.ref);
+      if (!resolvedRef.ok) return { _unresolved: true, failure: resolvedRef };
+      const node = resolvedRef.node;
+      if (node.role) out.role = String(node.role);
+      if (node.name) out.label = String(node.name);
+      if (node.inputType) out.inputType = String(node.inputType);
+      if (node.autocomplete) out.autocomplete = String(node.autocomplete);
+      if (node.placeholder) out.placeholder = String(node.placeholder);
+      if (node.fieldName) out.fieldName = String(node.fieldName);
+      if (node.attributes) out.attributes = { ...node.attributes };
+
+      const backendId = node.backendDOMNodeId ?? node.nodeId;
+      if (backendId !== undefined && !out.inputType) {
+        const transport = await resolveTransport(args, signal, { taskId });
+        if (!transport?.ok) return { _unresolved: true, failure: transport };
+        const desc = await transport.sendCdp(tabId, 'DOM.describeNode', { backendNodeId: backendId }, scope.docRev);
+        if (!desc?.ok) return { _unresolved: true, failure: desc };
+        const attrs = parseDomAttrArray(desc.data?.node?.attributes ?? desc.data?.attributes);
+        if (attrs.type) out.inputType = attrs.type.toLowerCase();
+        if (attrs.autocomplete) out.autocomplete = attrs.autocomplete.toLowerCase();
+        if (attrs.placeholder && !out.placeholder) out.placeholder = attrs.placeholder.slice(0, 120);
+        if (attrs.name && !out.fieldName) out.fieldName = attrs.name.slice(0, 120);
+        if (attrs['data-maga-own'] !== undefined) {
+          out.attributes = { ...(out.attributes || {}), 'data-maga-own': attrs['data-maga-own'] };
+        }
+      }
+    }
+    return Object.keys(out).length ? out : null;
+  }
+
   return {
     execute,
+    inspectTarget,
     diagnosticsStore,
     getScopeKey,
     onRevokeTask,

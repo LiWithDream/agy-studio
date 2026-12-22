@@ -110,10 +110,26 @@ export function normalizeRawNodes(rawNodes = []) {
       return;
     }
 
+    const props = Array.isArray(node.properties) ? node.properties : [];
+    const readAxProp = (key) => {
+      const hit = props.find((p) => p?.name === key);
+      return hit ? readPropValue(hit.value).trim() : '';
+    };
+    const inputType = (readPropValue(node.inputType || node.attributes?.type) || readAxProp('type')).trim().toLowerCase();
+    const autocomplete = (readPropValue(node.autocomplete || node.attributes?.autocomplete) || readAxProp('autocomplete')).trim().toLowerCase();
+    const placeholder = (readPropValue(node.placeholder || node.attributes?.placeholder) || readAxProp('placeholder')).trim().slice(0, 120);
+    const fieldName = (readPropValue(node.fieldName || node.attributes?.name) || '').trim().slice(0, 120);
+    const ownAttr = node.attributes?.['data-maga-own'];
+
     kept.push({
       role,
       name,
       ...(value ? { value } : {}),
+      ...(inputType ? { inputType } : {}),
+      ...(autocomplete ? { autocomplete } : {}),
+      ...(placeholder ? { placeholder } : {}),
+      ...(fieldName ? { fieldName } : {}),
+      ...(ownAttr !== undefined ? { attributes: { 'data-maga-own': String(ownAttr) } } : {}),
       depth: Math.min(depth, 16),
       interactive: INTERACTIVE_ROLES.has(role),
       ...(node.disabled ? { disabled: true } : {}),

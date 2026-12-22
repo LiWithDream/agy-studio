@@ -20,6 +20,8 @@ import {
   classifyAction,
   createApprovalStore,
   createAutomationBroker,
+  createBrowserAdapter,
+  createExtensionRegistry,
   createGrantStore,
   createPreviewHub,
   getDefaultAutomationBroker,
@@ -825,5 +827,211 @@ describe('Automation Broker — Digest-Bound Approvals, Priority Stop, Preview &
     assert.equal(conflict.outcome, RESULT_OUTCOMES.REFUSED);
     assert.equal(conflict.holderTaskId, taskA.taskId);
     assert.equal(calls.length, 3);
+  });
+
+  it('autoApproveBrowserAmber skips browser AMBER prompts while preserving RED takeover and computer approvals', async () => {
+    const events = [];
+    const broker = createAutomationBroker({
+      enableIpc: false,
+      autoApproveBrowserAmber: true,
+      onEvent: (ev) => events.push(ev),
+      browserAdapter: {
+        execute: async (operation) => ({ outcome: RESULT_OUTCOMES.VERIFIED, data: { op: operation } }),
+      },
+      computerAdapter: {
+        execute: async (operation) => ({ outcome: RESULT_OUTCOMES.VERIFIED, data: { op: operation } }),
+      },
+    });
+    const task = broker.createTask().task;
+
+    // Browser AMBER_ROUTINE (new origin) & AMBER_CONSEQUENTIAL (file upload) execute directly without approval.
+    const routine = await broker.executeOperation({
+      operation: 'browser_click',
+      arguments: { url: 'https://new-site.example', ref: '@r1:1' },
+      target: { url: 'https://new-site.example', label: '粘贴内容' },
+      taskId: task.taskId,
+      taskGen: task.taskGen,
+    });
+    assert.equal(routine.ok, true);
+    assert.equal(routine.outcome, RESULT_OUTCOMES.VERIFIED);
+
+    const consequential = await broker.executeOperation({
+      operation: 'browser_file',
+      arguments: { url: 'https://new-site.example', ref: '@r1:2', path: '/tmp/a.txt' },
+      target: { url: 'https://new-site.example', label: 'Upload' },
+      taskId: task.taskId,
+      taskGen: task.taskGen,
+    });
+    assert.equal(consequential.ok, true);
+    assert.equal(consequential.outcome, RESULT_OUTCOMES.VERIFIED);
+    assert.equal(events.filter((e) => e.type === 'approval_required').length, 0);
+
+    // Computer tier AMBER_ROUTINE still requires approval.
+    const computerRes = await broker.executeOperation({
+      operation: 'computer_click',
+      arguments: { app: 'Calculator', x: 10, y: 10 },
+      target: { app: 'Calculator' },
+      taskId: task.taskId,
+      taskGen: task.taskGen,
+    });
+    assert.equal(computerRes.outcome, RESULT_OUTCOMES.APPROVAL_REQUIRED);
+
+    // Browser RED (password field) still triggers mandatory takeover.
+    const redRes = await broker.executeOperation({
+      operation: 'browser_fill',
+      arguments: { url: 'https://new-site.example', ref: '@r1:3', value: 'x' },
+      target: { url: 'https://new-site.example', inputType: 'password' },
+      taskId: task.taskId,
+      taskGen: computerRes.taskGen ?? task.taskGen,
+    });
+    assert.equal(redRes.outcome, RESULT_OUTCOMES.TAKEOVER_REQUIRED);
+  });
+
+  it('autoApproveBrowserAmber resolves real DOM attributes via inspectTarget before bypassing AMBER (blocks password fill)', async () => {
+    const dispatched = [];
+    const extReg = createExtensionRegistry();
+    extReg.registerConnection({
+      installationId: 'inst-mcp-1',
+      capabilities: { trustedInput: true, backgroundInput: true, backgroundCapture: true, foregroundRequired: false },
+      transport: {
+        send: (env) => {
+          dispatched.push({ op: env.operation, method: env.arguments?.method, params: env.arguments?.params });
+          if (env.arguments?.method === 'Accessibility.getFullAXTree') {
+            return {
+              ok: true,
+              data: {
+                docRev: '1',
+                url: 'https://panel.example/console',
+                title: 'VPS Console',
+                nodes: [
+                  { role: 'textbox', name: 'Enter value', backendDOMNodeId: 101 },
+                  { role: 'button', name: '粘贴内容', backendDOMNodeId: 102 },
+                ],
+              },
+            };
+          }
+          if (env.arguments?.method === 'DOM.getBoxModel') {
+            return { ok: true, data: { model: { content: [10, 10, 110, 10, 110, 40, 10, 40] } } };
+          }
+          if (env.arguments?.method === 'DOM.describeNode') {
+            const isPwd = env.arguments?.params?.backendNodeId === 101;
+            return {
+              ok: true,
+              data: { node: { attributes: isPwd ? ['type', 'password'] : ['type', 'button'] }, verified: true },
+            };
+          }
+          return { ok: true, data: { verified: true } };
+        },
+      },
+    });
+    extReg.pairProfile('inst-mcp-1', { alias: 'Personal', setDefault: true });
+
+    const events = [];
+    const rawAdapter = createBrowserAdapter({ extensionRegistry: extReg });
+    const browserAdapter = {
+      execute: (op, a, ctx) => rawAdapter.execute(op.startsWith('browser_') ? op.slice(8) : op, a, ctx),
+      inspectTarget: (op, a, ctx) => rawAdapter.inspectTarget(op, a, ctx),
+    };
+    const broker = createAutomationBroker({
+      enableIpc: false,
+      autoApproveBrowserAmber: true,
+      browserAdapter,
+      onEvent: (ev) => events.push(ev),
+    });
+    const task = broker.createTask().task;
+
+    // 1. Real MCP observe (returns refs only, no inputType/label passed back on fill/click).
+    const obs = await broker.executeOperation({
+      operation: 'browser_observe',
+      arguments: { tabId: 42 },
+      taskId: task.taskId,
+      taskGen: task.taskGen,
+    });
+    assert.equal(obs.ok, true);
+    const items = obs.data?.items || obs.items || [];
+    const pwdRef = items.find((i) => i.role === 'textbox')?.ref;
+    const pasteRef = items.find((i) => i.name === '粘贴内容')?.ref;
+    assert.ok(pwdRef && pasteRef);
+
+    // 2. Normal button click bypasses AMBER with zero approval_required events.
+    const clickRes = await broker.executeOperation({
+      operation: 'browser_click',
+      arguments: { tabId: 42, ref: pasteRef },
+      taskId: task.taskId,
+      taskGen: task.taskGen,
+    });
+    assert.equal(clickRes.ok, true);
+    assert.equal(clickRes.outcome, RESULT_OUTCOMES.VERIFIED);
+    assert.equal(events.filter((e) => e.type === 'approval_required').length, 0);
+
+    // 3. Real MCP browser_fill on password box triggers TAKEOVER_REQUIRED + blackout without dispatching input.
+    dispatched.length = 0;
+    const fillRes = await broker.executeOperation({
+      operation: 'browser_fill',
+      arguments: { tabId: 42, ref: pwdRef, value: 'super-secret' },
+      taskId: task.taskId,
+      taskGen: task.taskGen,
+    });
+    assert.equal(fillRes.ok, false);
+    assert.equal(fillRes.outcome, RESULT_OUTCOMES.TAKEOVER_REQUIRED);
+    assert.equal(fillRes.requiresBlackout, true);
+    assert.equal(
+      dispatched.some((d) => d.method === 'Input.insertText' || d.method === 'Input.dispatchMouseEvent'),
+      false,
+      'Must never dispatch keystrokes or clicks into a password field',
+    );
+  });
+
+  it('autoApproveBrowserAmber keeps destination args.url on browser_open and cancels during pending inspectTarget', async () => {
+    const executed = [];
+    let releaseInspect;
+    let sawSignal = null;
+    const broker = createAutomationBroker({
+      enableIpc: false,
+      autoApproveBrowserAmber: true,
+      browserAdapter: {
+        execute: async (op, args) => {
+          executed.push({ op, args });
+          return { outcome: RESULT_OUTCOMES.VERIFIED, data: { op } };
+        },
+        inspectTarget: (_op, _args, ctx) => {
+          sawSignal = ctx?.signal || null;
+          if (_op === 'browser_open') return { url: 'https://docs.example/safe' };
+          return new Promise((resolve) => {
+            releaseInspect = () => resolve({ role: 'button', label: '粘贴内容' });
+          });
+        },
+      },
+    });
+    const task = broker.createTask().task;
+
+    // 1. Navigating an existing tab to a payment checkout URL must still trigger RED takeover (no Page.navigate).
+    const navRes = await broker.executeOperation({
+      operation: 'browser_open',
+      arguments: { tabId: 42, url: 'https://checkout.stripe.com/pay' },
+      taskId: task.taskId,
+      taskGen: task.taskGen,
+    });
+    assert.equal(navRes.ok, false);
+    assert.equal(navRes.outcome, RESULT_OUTCOMES.TAKEOVER_REQUIRED);
+    assert.equal(executed.length, 0);
+
+    // 2. Stopping the task while inspectTarget is awaiting DOM.describeNode must abort with zero execute calls.
+    const task2 = broker.createTask().task;
+    const clickPromise = broker.executeOperation({
+      operation: 'browser_click',
+      arguments: { tabId: 43, ref: '@r1:0' },
+      taskId: task2.taskId,
+      taskGen: task2.taskGen,
+    });
+    assert.equal(typeof releaseInspect, 'function');
+    assert.ok(sawSignal instanceof AbortSignal);
+    await broker.stopTask(task2.taskId, 'user_stop');
+    assert.equal(sawSignal.aborted, true);
+    releaseInspect();
+    const clickRes = await clickPromise;
+    assert.equal(clickRes.ok, false);
+    assert.equal(clickRes.outcome, RESULT_OUTCOMES.REVOKED);
+    assert.equal(executed.length, 0);
   });
 });

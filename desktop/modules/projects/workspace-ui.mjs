@@ -12,6 +12,7 @@ import {
   linkProjectHubInstances, setProjectHubCategory, unlinkProjectHubGroup,
 } from '../../../studio/shared/project-hub-schema.mjs';
 import { isFreshReportChat } from '../../../studio/shared/project-hub-classifier.mjs';
+import { formatSubchatPillTooltip } from '../../../studio/shared/subchat-tree.mjs';
 import { formatRunningStatusTooltip, pickDominantRunningSubkind, renderRunningGlyphEl } from '../sidebar-status.mjs';
 import { isReadOnlyProject, projectMultideviceState } from './projection.mjs';
 import { buildHubDecisions } from './hub-decision-strip.mjs';
@@ -205,6 +206,7 @@ export function syncSidebarRowStatuses(bindings, statuses, L, {
       const activeKind = subTree.counts.pending > 0 ? 'pending' : subTree.counts.running > 0 ? 'running' : '';
       if (activeKind) setAttr(subPill, 'data-active-kind', activeKind);
       else dropAttr(subPill, 'data-active-kind');
+      setAttr(subPill, 'title', formatSubchatPillTooltip(subTree.counts, L));
     } else subPill?.remove();
     let hostTag = findOne(slot, ':scope > .ag-standalone-host[data-maga-own="1"]');
     const parsedRemote = parseRemoteConversationRef(cid);

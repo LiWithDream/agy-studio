@@ -489,7 +489,8 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#ag-recent-row-menu, #
   display: flex; flex-direction: column; gap: 1px;
 }
 .ag-inline-subchat-row {
-  display: flex; align-items: center; gap: 4px; min-height: 24px; padding: 1px 4px; border-radius: 6px;
+  position: relative; display: flex; align-items: center; gap: 6px; min-height: 24px;
+  padding: 1px 6px; border-radius: 6px;
 }
 .ag-inline-subchat-row:hover, .ag-inline-subchat-row[data-active="true"] { background: var(--agy-row-hover); }
 .ag-inline-subchat-row[data-archived="1"] { opacity: 0.62; }
@@ -500,18 +501,23 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#ag-recent-row-menu, #
 .ag-inline-subchat-row .ag-subchat-child-title {
   flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.ag-inline-subchat-row .ag-subchat-track {
-  font-size: 10px; line-height: 15px; padding: 0 5px; border-radius: 4px;
-  background: var(--agy-accent-soft); color: var(--agy-accent-link); font-weight: 550;
-  max-width: 68px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 0;
+.ag-subchat-meta {
+  display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px;
+  flex-shrink: 0; margin-left: auto; transition: opacity 100ms ease;
+}
+.ag-subchat-age {
+  font-size: 11.5px; line-height: 1; color: var(--agy-sidebar-label); opacity: 0.78;
+  font-variant-numeric: tabular-nums;
 }
 .ag-inline-subchat-row .ag-subchat-archived-tag { font-size: 10px; color: var(--agy-sidebar-label); flex-shrink: 0; }
 .ag-inline-subchat-row .ag-subchat-detach {
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
   width: 18px; height: 18px; padding: 0; border: none; border-radius: 4px;
-  background: transparent; color: var(--agy-sidebar-label); opacity: 0;
+  background: transparent; color: var(--agy-sidebar-label); opacity: 0; pointer-events: none;
   display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; cursor: pointer;
 }
-.ag-inline-subchat-row:is(:hover, :focus-within) .ag-subchat-detach { opacity: 0.85; }
+.ag-inline-subchat-row:is(:hover, :focus-within) .ag-subchat-meta { opacity: 0; }
+.ag-inline-subchat-row:is(:hover, :focus-within) .ag-subchat-detach { opacity: 0.85; pointer-events: auto; }
 .ag-inline-subchat-row .ag-subchat-detach:hover { opacity: 1; background: var(--agy-pill-bg-hover); color: var(--agy-danger); }
 .ag-native-kebab-subchat {
   width: 100%; min-height: 28px; padding: 4px 10px; border: none; border-radius: 6px;

@@ -249,7 +249,7 @@ export function createSidebarRecentsModule(rt) {
   const getSidebarActionsCtx = bindings => bindings?.actionsCtx || cache?.actionsCtx;
   const subchatUi = createSubchatUi(rt, {
     findSidebarBindings, navigateSidebarConversation, mutateRecentConversationAnnotation,
-    scheduleSidebarSync, mountBeforeHost, isSidebarVisibleSummary, readSidebarListControl,
+    scheduleSidebarSync, mountBeforeHost, isSidebarVisibleSummary, readSidebarListControl, classifySidebarConversation,
   });
   const menu = createSidebarRecentRowMenu(rt, {
     findSidebarBindings, getSidebarActionsCtx, openProjectsView: id => rt.projects?.openProjectsView(id),
@@ -695,6 +695,13 @@ export function createSidebarRecentsModule(rt) {
             updatedAt: Math.max(protoSeconds(sum.lastModifiedTime), protoSeconds(sum.createdTime)),
             priority: status?.kind === 'pending' ? 3 : status?.kind === 'running' ? 2 : 1,
           });
+        }
+      }
+      if (activity?.statuses) {
+        for (const [id, st] of activity.statuses.entries()) {
+          if (!st || statuses.has(id)) continue;
+          statuses.set(id, st);
+          if (!isRemoteProjectId(id) && st.needsBgLookup) { const s = summaryGet(state, id); if (s) candidates.push({ id, sig: [protoSeconds(s.lastModifiedTime), s.stepCount, s.backgroundTaskCount].join(':') }); }
         }
       }
     }

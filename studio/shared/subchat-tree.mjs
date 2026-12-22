@@ -111,6 +111,23 @@ export function detectSubchatSeriesPrefix(title) {
   return m ? m[1] : '';
 }
 
+export function formatSubchatAge(updatedAt, nowLabel = 'now') {
+  if (!updatedAt) return '';
+  const diff = Math.max(0, Date.now() / 1000 - updatedAt);
+  if (diff < 60) return nowLabel;
+  if (diff < 3600) return `${Math.floor(diff / 60)}m`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
+  return `${Math.floor(diff / 86400)}d`;
+}
+
+export function formatSubchatPillTooltip(counts, L) {
+  const tr = typeof L === 'function' ? L : (zh) => zh;
+  const parts = [tr(`${counts.total} 个子对话`, `${counts.total} sub-chats`)];
+  if (counts.pending > 0) parts.push(tr(`${counts.pending} 待处理`, `${counts.pending} pending`));
+  if (counts.running > 0) parts.push(tr(`${counts.running} 运行中`, `${counts.running} running`));
+  return parts.join(' · ');
+}
+
 export function detectProjectSeriesGroups(items, { parentCid = '', projectId = '', parentByChild = null } = {}) {
   const cands = matchBatchSubchatCandidates(items, { parentCid, projectId, query: '', parentByChild });
   const groups = new Map();
@@ -319,9 +336,9 @@ export function buildSubchatTrees({ summaries, relationMap = null, statuses = nu
 
     children.sort((a, b) => {
       if (a.archived !== b.archived) return a.archived ? 1 : -1;
+      if (a.track && b.track && a.track !== b.track) return a.track.localeCompare(b.track, undefined, { numeric: true });
       const rankDiff = (STATUS_RANK[b.statusKind] || 0) - (STATUS_RANK[a.statusKind] || 0);
       if (rankDiff) return rankDiff;
-      if (a.track && b.track && a.track !== b.track) return a.track.localeCompare(b.track, undefined, { numeric: true });
       return b.updatedAt - a.updatedAt;
     });
 

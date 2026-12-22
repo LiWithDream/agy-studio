@@ -131,7 +131,7 @@ function linkChildren(nodes, byParent) {
     if (!parent) continue;
     for (const id of children) {
       const child = nodes.get(id);
-      if (child && child.host === parent.host && !child.parent) child.parent = parent;
+      if (child && child.host === parent.host && !child.parent) { child.parent = parent; child.nativeParent = true; }
     }
   }
   for (const node of nodes.values()) {
@@ -139,6 +139,7 @@ function linkChildren(nodes, byParent) {
     const id = nativeId || resolveSubchatParentId(node.id, node.sum);
     if (id && sameConversationMachine(node.id, id)) {
       node.parent = nodes.get(id);
+      node.nativeParent = Boolean(nativeId);
       if (nativeId) node.orphan = !node.parent;
     }
   }
@@ -206,7 +207,7 @@ export function buildSummariesProjectIndex(state, projects, {
     const title = trimText(sum.annotations?.title || sum.summary) || id;
     const lastSec = toEpochSeconds(sum.lastModifiedTime || sum.createdTime);
     const children = node.children || [];
-    const cls = !offlineCache && !parent && classifyConversation?.(id, sum, state, activeCid, windowFocused);
+    const cls = !offlineCache && (!parent || !node.nativeParent) && classifyConversation?.(id, sum, state, activeCid, windowFocused);
     const ownWaiting = !offlineCache && (cls?.kind === 'pending' || cls?.kind === 'waiting' ||
       normalizeSummaryStatus(sum) === 'WAITING');
     const turnActive = isSummaryTurnActive(sum);

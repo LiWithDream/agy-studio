@@ -66,6 +66,7 @@ test('syncSidebarRowStatuses marks subchat children without hiding and renders p
 
 test('buildSummariesProjectIndex links subchat:parent:<cid> tagged chats into parent.children and parentEdges', () => {
   const project = { id: 'proj-1', instanceKey: 'local::proj-1', name: 'Demo', dirPath: '/repo' };
+  const classified = [];
   const state = {
     trajectorySummaries: {
       summaries: {
@@ -80,17 +81,27 @@ test('buildSummariesProjectIndex links subchat:parent:<cid> tagged chats into pa
           lastModifiedTime: 2100,
           annotations: { tags: ['subchat', 'subchat:parent:parent-abc1'] },
         },
+        'native-sub3': {
+          summary: 'Internal Subagent',
+          projectId: 'proj-1',
+          lastModifiedTime: 2200,
+          trajectoryMetadata: { parentConversationId: 'parent-abc1' },
+        },
       },
     },
   };
 
-  const index = buildSummariesProjectIndex(state, [project]);
+  const index = buildSummariesProjectIndex(state, [project], {
+    classifyConversation: (id) => { classified.push(id); return id === 'child-def2' ? { kind: 'running', subkind: 'command' } : null; },
+  });
   const projChats = index.chatsByProject.get(project) || [];
   assert.equal(projChats.length, 1);
   assert.equal(projChats[0].id, 'parent-abc1');
-  assert.equal(projChats[0].children.length, 1);
-  assert.equal(projChats[0].children[0].id, 'child-def2');
-  assert.deepEqual(index.parentEdges, [{ parentId: 'parent-abc1', childId: 'child-def2' }]);
+  assert.equal(projChats[0].children.length, 2);
+  assert.ok(projChats[0].children.some((c) => c.id === 'child-def2' && c.running === true));
+  assert.ok(classified.includes('child-def2'));
+  assert.equal(classified.includes('native-sub3'), false);
+  assert.ok(index.parentEdges.some((e) => e.parentId === 'parent-abc1' && e.childId === 'child-def2'));
 });
 
 test('hub-room expands/collapses subchat child rows on toggle click and invokes onOpenChat(childId)', (t) => {
@@ -197,7 +208,7 @@ test('createSubchatUi renders inline collapsible drawer on native parent row, co
   try {
 
   const runSync = () => {
-    const built = ui.buildTrees(state, new Map(), 'parent-0001', { projectLabels: new Map([['proj-1', '霜刃录开发']]) });
+    const built = ui.buildTrees(state, new Map([['child-a-0001', { kind: 'running', subkind: 'command' }]]), 'parent-0001', { projectLabels: new Map([['proj-1', '霜刃录开发']]) });
     return ui.syncNativeRows({ sidebar, ...built, activeId: 'parent-0001', bindings: { sidebar, store: { getState: () => state } } });
   };
 
@@ -219,8 +230,9 @@ test('createSubchatUi renders inline collapsible drawer on native parent row, co
   const drawer = parentWrap.querySelector('.ag-inline-subchat-drawer[data-maga-own="1"]');
   assert.ok(drawer);
   assert.equal(drawer.querySelectorAll('.ag-inline-subchat-row').length, 1);
-  assert.match(drawer.textContent, /Pei27-A/);
+  assert.equal(drawer.querySelector('.ag-subchat-track'), null);
   assert.match(drawer.textContent, /室外场景 · 山道/);
+  assert.ok(drawer.querySelector('.ag-subchat-meta .ag-row-status-glyph[data-kind="running"][data-subkind="command"]'));
   drawer.querySelector('.ag-subchat-child-main').click();
   assert.deepEqual(navigated, ['child-a-0001']);
 

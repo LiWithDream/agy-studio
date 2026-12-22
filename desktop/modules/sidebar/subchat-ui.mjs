@@ -2,17 +2,17 @@
 import {
   appendNode, dropAttr, elementById, eventGroup, findAll, findOne, h, iconPendingGlyph, nearest, pageElements,
   readAttr, rectOf, setAttr, setChildren, stopEvent, ATTR_AG_I18N_IGNORE, ATTR_ARIA_EXPANDED, ATTR_MAGA_OWN,
-  UI_AG_CLAUDE_RECENT_SECTION, UI_AG_CLAUDE_SUBCHAT_SECTION, UI_AGY_SUBCHAT_MENU,
+  UI_AG_CLAUDE_RECENT_SECTION, UI_AG_CLAUDE_SUBCHAT_SECTION, UI_AG_CLAUDE_UNREAD_DOT, UI_AGY_SUBCHAT_MENU,
 } from '../../core/dom.mjs';
 import { loadJsonSet, saveJson, summariesOf, summaryEntries, summaryGet, trimText } from '../../core/env.mjs';
 import { discoverComposerContextFromInputBox, getMainComposerBox } from '../../core/composer-dom.mjs';
 import { rpcReady } from '../../core/ui-helpers.mjs';
 import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
 import {
-  buildSubchatTags, buildSubchatTrees, detectProjectSeriesGroups, detectSubchatSeriesPrefix,
+  buildSubchatTags, buildSubchatTrees, detectProjectSeriesGroups, detectSubchatSeriesPrefix, formatSubchatAge,
   matchBatchSubchatCandidates, resolveSubchatParentId, stripSubchatTrackTitle,
 } from '../../../studio/shared/subchat-tree.mjs';
-import { renderRunningGlyphEl } from '../sidebar-status.mjs';
+import { formatRunningStatusTooltip, renderRunningGlyphEl } from '../sidebar-status.mjs';
 
 const EXPANDED_KEY = 'ag_subchat_expanded_v1';
 const OWNED = { [ATTR_MAGA_OWN]: '1', [ATTR_AG_I18N_IGNORE]: '1' };
@@ -21,7 +21,7 @@ export function createSubchatUi(rt, deps = {}) {
   const { FEAT, L, state: rtState, persistUiPrefsToDaemon, later } = rt;
   const {
     findSidebarBindings, navigateSidebarConversation, mutateRecentConversationAnnotation,
-    scheduleSidebarSync, mountBeforeHost, isSidebarVisibleSummary, readSidebarListControl,
+    scheduleSidebarSync, mountBeforeHost, isSidebarVisibleSummary, readSidebarListControl, classifySidebarConversation,
   } = deps;
   const expanded = loadJsonSet(EXPANDED_KEY);
   const autoUnpaginated = new Set();
@@ -53,7 +53,18 @@ export function createSubchatUi(rt, deps = {}) {
   }
   function buildTrees(state, statuses, activeId, bindings) {
     lastState = state; lastActiveCid = activeId || ''; refreshRelations(false);
-    return (cached = buildSubchatTrees({ summaries: summariesOf(state), relationMap: relations, statuses, activeCid: activeId, projectLabels: bindings?.projectLabels }));
+    let merged = statuses;
+    if (classifySidebarConversation && state) {
+      const focused = typeof document === 'undefined' || (document.hasFocus?.() ?? true);
+      merged = new Map(statuses || []);
+      for (const [cid, rel] of Object.entries(relations || {})) {
+        if (!rel || rel.unlinked || merged.has(cid)) continue;
+        const sum = summaryGet(state, cid);
+        const cls = sum && !sum.annotations?.archived ? classifySidebarConversation(cid, sum, state, activeId, focused) : null;
+        if (cls) merged.set(cid, cls);
+      }
+    }
+    return (cached = buildSubchatTrees({ summaries: summariesOf(state), relationMap: relations, statuses: merged, activeCid: activeId, projectLabels: bindings?.projectLabels }));
   }
   const getParentId = (cid) => cached.parentByChild.get(cid) || resolveSubchatParentId(cid, summaryGet(lastState, cid), relations) || '';
   const getTree = (parentCid) => cached.treeByParent.get(parentCid) || null;
@@ -94,14 +105,23 @@ export function createSubchatUi(rt, deps = {}) {
     rt.projects?.showProjectsFloatingNotice?.(L('已复制子对话汇总到剪贴板', 'Sub-chat digest copied'));
   }
 
-  const renderGlyph = (kind, subkind) => kind === 'pending' ? h('span', { className: 'ag-subchat-glyph is-pending' }, iconPendingGlyph(subkind || 'bell'))
-    : kind === 'running' ? renderRunningGlyphEl(subkind || 'orbit') : kind === 'unread' ? h('span', { className: 'ag-subchat-dot is-unread' }) : null;
-  const renderChildRow = (c, activeId, bindings, rowCls) => h('div', { className: rowCls, 'data-active': String(c.id === activeId), 'data-archived': c.archived ? '1' : '0' },
-    btn('ag-subchat-child-main', { title: c.title, onClick() { nav(c.id); } },
-      c.track && h('span', { className: 'ag-subchat-track' }, c.track),
-      h('span', { className: 'ag-subchat-child-title' }, stripSubchatTrackTitle(c.title, c.track))),
-    c.archived ? h('span', { className: 'ag-subchat-archived-tag' }, L('已收纳', 'Folded')) : renderGlyph(c.statusKind, c.status?.subkind),
-    btn('ag-subchat-detach', { title: L('解除从属', 'Detach'), onClick(e) { stopEvent(e); linkChats('', '', [c], bindings); } }, '×'));
+  const renderGlyph = (kind, subkind) => kind === 'pending'
+    ? h('span', { className: 'ag-row-status-glyph', 'data-kind': 'pending', 'data-subkind': subkind || 'bell' }, iconPendingGlyph(subkind || 'bell'))
+    : kind === 'running'
+      ? h('span', { className: 'ag-row-status-glyph', 'data-kind': 'running', 'data-subkind': subkind || 'orbit' }, renderRunningGlyphEl(subkind || 'orbit'))
+      : kind === 'unread' ? h('span', { className: UI_AG_CLAUDE_UNREAD_DOT }) : null;
+  const renderChildRow = (c, activeId, bindings, rowCls) => {
+    const age = formatSubchatAge(c.updatedAt, L('刚刚', 'now'));
+    const tip = c.statusKind === 'running' ? `${c.title}\n${formatRunningStatusTooltip(c.status, L)}`
+      : c.statusKind === 'pending' ? `${L('待处理', 'Pending')} · ${c.title}` : c.title;
+    const meta = c.archived ? [h('span', { className: 'ag-subchat-archived-tag' }, L('已收纳', 'Folded'))]
+      : (c.statusKind === 'pending' || c.statusKind === 'running') ? [renderGlyph(c.statusKind, c.status?.subkind)]
+      : [c.statusKind === 'unread' && renderGlyph('unread'), age && h('span', { className: 'ag-subchat-age' }, age)];
+    return h('div', { className: rowCls, 'data-active': String(c.id === activeId), 'data-archived': c.archived ? '1' : '0' },
+      btn('ag-subchat-child-main', { title: tip, onClick() { nav(c.id); } }, h('span', { className: 'ag-subchat-child-title' }, stripSubchatTrackTitle(c.title, c.track))),
+      h('span', { className: 'ag-subchat-meta' }, ...meta),
+      btn('ag-subchat-detach', { title: L('解除从属', 'Detach'), onClick(e) { stopEvent(e); linkChats('', '', [c], bindings); } }, '×'));
+  };
 
   function clearInlineRows() {
     pageElements('.ag-inline-subchat-drawer[data-maga-own="1"], .ag-row-subchat-toggle[data-maga-own="1"], .ag-row-subchat-act[data-maga-own="1"], .ag-native-kebab-subchat[data-maga-own="1"]').forEach((el) => el.remove());
@@ -161,7 +181,7 @@ export function createSubchatUi(rt, deps = {}) {
         let drawer = rowWrap && findOne(rowWrap, ':scope > .ag-inline-subchat-drawer[data-maga-own="1"]');
         if (isOpen && rowWrap) {
           if (!drawer) { drawer = h('div', { className: 'ag-inline-subchat-drawer', ...OWNED }); appendNode(rowWrap, drawer); }
-          const sig = JSON.stringify([FEAT.i18n, activeId, tree.children.map((c) => [c.id, c.title, c.track, c.statusKind, c.status?.subkind, c.archived])]);
+          const sig = JSON.stringify([FEAT.i18n, activeId, Math.floor(Date.now() / 60000), tree.children.map((c) => [c.id, c.title, c.track, c.statusKind, c.status?.subkind, c.archived, c.updatedAt])]);
           if (setAttr(drawer, 'data-ag-sig', sig)) setChildren(drawer, tree.children.map((c) => renderChildRow(c, activeId, bindings, 'ag-inline-subchat-row')));
         } else drawer?.remove();
       } else {
@@ -285,7 +305,7 @@ export function createSubchatUi(rt, deps = {}) {
       };
       syncCands();
       setChildren(menu, tabs,
-        children.length > 0 && h('div', { className: 'ag-subchat-menu-list' }, children.map((c) => h('div', { className: 'ag-subchat-menu-row', 'data-active': String(c.id === curCid) }, btn('ag-subchat-menu-item', { onClick() { nav(c.id); } }, c.track && h('span', { className: 'ag-subchat-track' }, c.track), h('span', null, stripSubchatTrackTitle(c.title, c.track))), btn('ag-subchat-detach', { onClick() { linkChats('', '', [c], bindings); renderMenu(); } }, '×')))),
+        children.length > 0 && h('div', { className: 'ag-subchat-menu-list' }, children.map((c) => h('div', { className: 'ag-subchat-menu-row', 'data-active': String(c.id === curCid) }, btn('ag-subchat-menu-item', { title: c.title, onClick() { nav(c.id); } }, h('span', null, stripSubchatTrackTitle(c.title, c.track))), btn('ag-subchat-detach', { onClick() { linkChats('', '', [c], bindings); renderMenu(); } }, '×')))),
         children.length > 0 && h('div', { className: 'ag-subchat-menu-acts' }, btn('ag-subchat-act-btn', { onClick() { closeMenu(); collectToComposer(parentId, tree); } }, L('一键汇总进展到输入框', 'Collect progress to composer')), foldable > 0 && btn('ag-subchat-act-btn', { onClick() { foldCompleted(tree, bindings); closeMenu(); } }, L(`收纳已完成 (${foldable})`, `Fold completed (${foldable})`))),
         series.length > 0 && h('div', { className: 'ag-subchat-menu-acts' }, series.map((g) => btn('ag-subchat-act-btn is-primary', { onClick() { linkChats(parentId, parentTitle, g.items, bindings); closeMenu(); } }, L(`+ 一键纳管 ${g.prefix}* (${g.count})`, `+ Adopt ${g.prefix}* (${g.count})`)))),
         h('input', { type: 'text', className: 'ag-subchat-search', value: st.query || '', placeholder: L('+ 搜索或点选纳管对话（如 [Pei27-）', '+ Search or pick chats (e.g. [Pei27-)'), onInput(e) { st.query = e.target.value; syncCands(); } }), candBox);

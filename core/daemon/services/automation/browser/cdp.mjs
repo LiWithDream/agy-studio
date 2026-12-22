@@ -4,10 +4,16 @@
  * Verifies background click/fill outcomes and surfaces explicit typed failure codes
  * instead of silently downgrading.
  */
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
+  APPROVAL_CLASSES,
   ERROR_CODES,
   RESULT_OUTCOMES,
 } from '../../../../shared/automation-protocol.mjs';
+import { classifyAction } from '../policy.mjs';
 import { createDiagnosticsStore } from './diagnostics.mjs';
 import { buildSemanticSnapshot, parseSemanticRef } from './semantic.mjs';
 
@@ -426,11 +432,296 @@ export function createDefaultSlotCdpClient(wsUrlOrLaunch, {
   };
 }
 
+const NAMED_CDP_KEYS = Object.freeze({
+  enter: { key: 'Enter', code: 'Enter', vk: 13, text: '\r' },
+  return: { key: 'Enter', code: 'Enter', vk: 13, text: '\r' },
+  tab: { key: 'Tab', code: 'Tab', vk: 9 },
+  escape: { key: 'Escape', code: 'Escape', vk: 27 },
+  esc: { key: 'Escape', code: 'Escape', vk: 27 },
+  backspace: { key: 'Backspace', code: 'Backspace', vk: 8 },
+  delete: { key: 'Delete', code: 'Delete', vk: 46 },
+  del: { key: 'Delete', code: 'Delete', vk: 46 },
+  space: { key: ' ', code: 'Space', vk: 32, text: ' ' },
+  arrowup: { key: 'ArrowUp', code: 'ArrowUp', vk: 38 },
+  arrowdown: { key: 'ArrowDown', code: 'ArrowDown', vk: 40 },
+  arrowleft: { key: 'ArrowLeft', code: 'ArrowLeft', vk: 37 },
+  arrowright: { key: 'ArrowRight', code: 'ArrowRight', vk: 39 },
+  home: { key: 'Home', code: 'Home', vk: 36 },
+  end: { key: 'End', code: 'End', vk: 35 },
+  pageup: { key: 'PageUp', code: 'PageUp', vk: 33 },
+  pagedown: { key: 'PageDown', code: 'PageDown', vk: 34 },
+});
+
+const MODIFIER_SPECS = Object.freeze({
+  alt: { bit: 1, key: 'Alt', code: 'AltLeft', vk: 18 },
+  option: { bit: 1, key: 'Alt', code: 'AltLeft', vk: 18 },
+  ctrl: { bit: 2, key: 'Control', code: 'ControlLeft', vk: 17 },
+  control: { bit: 2, key: 'Control', code: 'ControlLeft', vk: 17 },
+  meta: { bit: 4, key: 'Meta', code: 'MetaLeft', vk: 91 },
+  cmd: { bit: 4, key: 'Meta', code: 'MetaLeft', vk: 91 },
+  command: { bit: 4, key: 'Meta', code: 'MetaLeft', vk: 91 },
+  shift: { bit: 8, key: 'Shift', code: 'ShiftLeft', vk: 16 },
+});
+
+function resolveMainKeySpec(token) {
+  if (token === ' ') return NAMED_CDP_KEYS.space;
+  const lower = token.toLowerCase();
+  if (NAMED_CDP_KEYS[lower]) return NAMED_CDP_KEYS[lower];
+  if (/^[a-zA-Z]$/.test(token)) {
+    const upper = token.toUpperCase();
+    return {
+      key: token,
+      code: `Key${upper}`,
+      vk: upper.charCodeAt(0),
+      text: token,
+      impliedShift: token !== lower,
+    };
+  }
+  if (/^[0-9]$/.test(token)) {
+    return { key: token, code: `Digit${token}`, vk: token.charCodeAt(0), text: token };
+  }
+  return { key: token };
+}
+
+function buildCdpKeyEvents(rawKey) {
+  const input = String(rawKey || '');
+  const tokens = input === ' ' ? [' '] : input.split('+').map((p) => p.trim()).filter(Boolean);
+  if (tokens.length === 0) {
+    return [{ type: 'keyDown', key: input }, { type: 'keyUp', key: input }];
+  }
+  const mods = [];
+  const seenBits = new Set();
+  const mainToken = tokens[tokens.length - 1];
+  for (let i = 0; i < tokens.length - 1; i += 1) {
+    const mod = MODIFIER_SPECS[tokens[i].toLowerCase()];
+    if (mod && !seenBits.has(mod.bit)) {
+      seenBits.add(mod.bit);
+      mods.push(mod);
+    }
+  }
+  const spec = resolveMainKeySpec(mainToken);
+  if (spec.impliedShift && !seenBits.has(8)) {
+    seenBits.add(8);
+    mods.push(MODIFIER_SPECS.shift);
+  }
+  let modifiersMask = 0;
+  for (const m of mods) modifiersMask |= m.bit;
+  const hasNonShiftMod = (modifiersMask & (1 | 2 | 4)) !== 0;
+  const shiftHeld = (modifiersMask & 8) !== 0;
+  const effectiveKey = /^[a-zA-Z]$/.test(mainToken)
+    ? (shiftHeld ? mainToken.toUpperCase() : mainToken.toLowerCase())
+    : spec.key;
+  const effectiveText = /^[a-zA-Z]$/.test(mainToken)
+    ? effectiveKey
+    : spec.text;
+
+  const events = [];
+  let runningMask = 0;
+  for (const m of mods) {
+    runningMask |= m.bit;
+    events.push({
+      type: 'rawKeyDown',
+      key: m.key,
+      code: m.code,
+      windowsVirtualKeyCode: m.vk,
+      nativeVirtualKeyCode: m.vk,
+      modifiers: runningMask,
+    });
+  }
+  const downEvt = {
+    type: hasNonShiftMod ? 'rawKeyDown' : 'keyDown',
+    key: effectiveKey,
+    ...(spec.code ? { code: spec.code } : {}),
+    ...(spec.vk ? { windowsVirtualKeyCode: spec.vk, nativeVirtualKeyCode: spec.vk } : {}),
+    ...(modifiersMask ? { modifiers: modifiersMask } : {}),
+    ...(!hasNonShiftMod && effectiveText ? { text: effectiveText, unmodifiedText: effectiveText } : {}),
+  };
+  const upEvt = {
+    type: 'keyUp',
+    key: effectiveKey,
+    ...(spec.code ? { code: spec.code } : {}),
+    ...(spec.vk ? { windowsVirtualKeyCode: spec.vk, nativeVirtualKeyCode: spec.vk } : {}),
+    ...(modifiersMask ? { modifiers: modifiersMask } : {}),
+  };
+  events.push(downEvt, upEvt);
+
+  for (let i = mods.length - 1; i >= 0; i -= 1) {
+    const m = mods[i];
+    runningMask &= ~m.bit;
+    events.push({
+      type: 'keyUp',
+      key: m.key,
+      code: m.code,
+      windowsVirtualKeyCode: m.vk,
+      nativeVirtualKeyCode: m.vk,
+      modifiers: runningMask,
+    });
+  }
+  return events;
+}
+
+function extractRootWebAreaMeta(nodes) {
+  let url = '';
+  let title = '';
+  if (!Array.isArray(nodes)) return { url, title };
+  for (const node of nodes) {
+    if (node?.ignored) continue;
+    const role = String(node?.role?.value ?? node?.role ?? '').toLowerCase();
+    if (role !== 'rootwebarea') continue;
+    if (!title) {
+      title = String(node?.name?.value ?? node?.name ?? '').trim();
+    }
+    const props = Array.isArray(node?.properties) ? node.properties : [];
+    for (const prop of props) {
+      const name = String(prop?.name || '').toLowerCase();
+      if (name === 'url' || name === 'docurl' || name === 'documenturl') {
+        const val = String(prop?.value?.value ?? prop?.value ?? '').trim();
+        if (val) url = val;
+      }
+    }
+    if (url && title) break;
+  }
+  return { url, title };
+}
+
+function hasCanvasInAxNodes(nodes, items) {
+  if (Array.isArray(items) && items.some((it) => it?.role === 'Canvas')) return true;
+  if (Array.isArray(nodes)) {
+    for (const node of nodes) {
+      if (node?.ignored) continue;
+      const role = String(node?.role?.value ?? node?.role ?? '').toLowerCase();
+      if (role === 'canvas') return true;
+    }
+  }
+  return false;
+}
+
+function parseDomAttrMap(raw) {
+  const out = {};
+  if (Array.isArray(raw)) {
+    for (let i = 0; i + 1 < raw.length; i += 2) {
+      const k = String(raw[i] || '').toLowerCase();
+      if (k) out[k] = String(raw[i + 1] ?? '');
+    }
+  } else if (raw && typeof raw === 'object') {
+    for (const [k, v] of Object.entries(raw)) out[k.toLowerCase()] = String(v ?? '');
+  }
+  return out;
+}
+
+async function isSensitiveForCanvasCapture({ transport, tabId, docRev, verifiedUrl, title, nodes, items, signal }) {
+  // Fail closed when live page URL cannot be confirmed from current CDP state.
+  if (!verifiedUrl || typeof verifiedUrl !== 'string') return true;
+  const pageCls = classifyAction({
+    tier: 'browser',
+    operation: 'browser_observe',
+    target: { url: verifiedUrl, windowTitle: title },
+  });
+  if (pageCls.cls === APPROVAL_CLASSES.RED) return true;
+
+  if (Array.isArray(items)) {
+    for (const it of items) {
+      if (it?.role === 'password' || it?.inputType === 'password' || it?.inputType === 'otp') return true;
+    }
+  }
+  if (!Array.isArray(nodes)) return false;
+
+  const ambiguousInputs = [];
+  for (const node of nodes) {
+    if (node?.ignored) continue;
+    const role = String(node?.role?.value ?? node?.role ?? '').toLowerCase();
+    const label = String(node?.name?.value ?? node?.name ?? '');
+    let inputType = '';
+    let autocomplete = '';
+    const props = Array.isArray(node?.properties) ? node.properties : [];
+    for (const prop of props) {
+      const name = String(prop?.name || '').toLowerCase();
+      const val = String(prop?.value?.value ?? prop?.value ?? '').toLowerCase();
+      if (name === 'type' || name === 'inputtype') inputType = val;
+      if (name === 'autocomplete') autocomplete = val;
+    }
+    if (role === 'password' || role === 'passwordtext') return true;
+    const nodeCls = classifyAction({
+      tier: 'browser',
+      operation: 'browser_fill',
+      target: {
+        url: verifiedUrl,
+        windowTitle: title,
+        role,
+        label,
+        ...(inputType ? { inputType } : {}),
+        ...(autocomplete ? { autocomplete } : {}),
+      },
+    });
+    if (nodeCls.cls === APPROVAL_CLASSES.RED) return true;
+    if ((role === 'textbox' || role === 'searchbox' || role === 'combobox') && !inputType) {
+      ambiguousInputs.push(node);
+    }
+  }
+
+  // Fail closed for ambiguous textbox/input nodes whose type can only be verified via DOM.describeNode.
+  for (const node of ambiguousInputs) {
+    if (signal?.aborted) return true;
+    const backendNodeId = node.backendDOMNodeId ?? node.nodeId;
+    if (backendNodeId === undefined || backendNodeId === null) return true;
+    const desc = await transport.sendCdp(tabId, 'DOM.describeNode', { backendNodeId }, docRev);
+    if (signal?.aborted) return true;
+    if (!desc?.ok) return true;
+    const domNode = desc.data?.node || desc.data || {};
+    const attrs = parseDomAttrMap(domNode.attributes);
+    const domInputType = String(attrs.type || '').toLowerCase();
+    const domAuto = String(attrs.autocomplete || '').toLowerCase();
+    const domLabel = [attrs.name, attrs.id, attrs['aria-label'], attrs.placeholder].filter(Boolean).join(' ');
+    const domCls = classifyAction({
+      tier: 'browser',
+      operation: 'browser_fill',
+      target: {
+        url: verifiedUrl,
+        windowTitle: title,
+        ...(domInputType ? { inputType: domInputType } : {}),
+        ...(domAuto ? { autocomplete: domAuto } : {}),
+        ...(domLabel ? { label: domLabel } : {}),
+      },
+    });
+    if (domCls.cls === APPROVAL_CLASSES.RED) return true;
+  }
+  return false;
+}
+
+function writeCanvasCapture(captureDir, tabId, base64Data, nowFn) {
+  if (!captureDir || !base64Data) return null;
+  try {
+    fs.mkdirSync(captureDir, { recursive: true, mode: 0o700 });
+    const ts = String(Math.max(0, Number(nowFn()) || 0)).padStart(15, '0');
+    const fileName = `canvas-${ts}-${tabId}-${crypto.randomBytes(4).toString('hex')}.png`;
+    const filePath = path.join(captureDir, fileName);
+    fs.writeFileSync(filePath, Buffer.from(base64Data, 'base64'), { mode: 0o600 });
+    const entries = fs.readdirSync(captureDir)
+      .filter((f) => f.startsWith('canvas-') && f.endsWith('.png') && f !== fileName)
+      .map((f) => {
+        let mtimeMs = 0;
+        try { mtimeMs = fs.statSync(path.join(captureDir, f)).mtimeMs; } catch {}
+        return { f, mtimeMs };
+      })
+      .sort((a, b) => a.mtimeMs - b.mtimeMs || a.f.localeCompare(b.f));
+    while (entries.length > 15) {
+      const oldest = entries.shift();
+      if (oldest) {
+        try { fs.unlinkSync(path.join(captureDir, oldest.f)); } catch {}
+      }
+    }
+    return filePath;
+  } catch {
+    return null;
+  }
+}
+
 export function createBrowserAdapter({
   extensionRegistry = null,
   slotManager = null,
   diagnosticsStore = createDiagnosticsStore(),
   createSlotCdpClient = createDefaultSlotCdpClient,
+  captureDir = path.join(os.tmpdir(), 'agy-browser-captures'),
   now = () => Date.now(),
 } = {}) {
   const slotClientFactory = typeof createSlotCdpClient === 'function' ? createSlotCdpClient : createDefaultSlotCdpClient;
@@ -720,9 +1011,12 @@ export function createBrowserAdapter({
           return fail(RESULT_OUTCOMES.REFUSED, ERROR_CODES.TARGET_SUSPENDED, 'Cannot observe suspended tab');
         }
         const nextRev = ax.data?.docRev ? String(ax.data.docRev) : scope.docRev;
+        const rootMeta = extractRootWebAreaMeta(ax.data?.nodes);
+        let liveUrl = String(ax.data?.url || rootMeta.url || '').trim();
+        const liveTitle = String(ax.data?.title || rootMeta.title || '').trim();
         scope.docRev = nextRev;
-        scope.url = String(ax.data?.url || scope.url || '');
-        scope.title = String(ax.data?.title || scope.title || '');
+        if (liveUrl) scope.url = liveUrl;
+        if (liveTitle) scope.title = liveTitle;
         const snap = buildSemanticSnapshot({
           nodes: ax.data?.nodes || [],
           docRev: nextRev,
@@ -740,7 +1034,52 @@ export function createBrowserAdapter({
         }
         scope.refMap = { ...scope.refMap, ...snap.refMap };
         const { refMap: _omit, ...publicSnapshot } = snap;
-        return { ...publicSnapshot, outcome: RESULT_OUTCOMES.VERIFIED, tabId };
+        let screenshotPath = null;
+        const hasCanvas = !args.cursor && hasCanvasInAxNodes(ax.data?.nodes, snap.items);
+        if (hasCanvas && transport.capabilities?.backgroundCapture !== false) {
+          if (!liveUrl) {
+            if (signal?.aborted) return revokedResult(signal);
+            const docRes = await transport.sendCdp(tabId, 'DOM.getDocument', { depth: 0 }, nextRev);
+            if (signal?.aborted) return revokedResult(signal);
+            if (docRes?.ok) {
+              const docUrl = String(
+                docRes.data?.root?.documentURL
+                || docRes.data?.root?.baseURL
+                || docRes.data?.documentURL
+                || ''
+              ).trim();
+              if (docUrl) {
+                liveUrl = docUrl;
+                scope.url = docUrl;
+                publicSnapshot.url = docUrl;
+              }
+            }
+          }
+          const sensitive = await isSensitiveForCanvasCapture({
+            transport,
+            tabId,
+            docRev: nextRev,
+            verifiedUrl: liveUrl,
+            title: liveTitle || scope.title,
+            nodes: ax.data?.nodes,
+            items: snap.items,
+            signal,
+          });
+          if (signal?.aborted) return revokedResult(signal);
+          if (!sensitive) {
+            const shot = await transport.sendCdp(tabId, 'Page.captureScreenshot', { format: 'png' }, nextRev);
+            if (signal?.aborted) return revokedResult(signal);
+            if (shot?.ok && typeof shot.data?.data === 'string' && shot.data.data.length > 0) {
+              screenshotPath = writeCanvasCapture(captureDir, tabId, shot.data.data, now);
+            }
+          }
+        }
+        return {
+          ...publicSnapshot,
+          ...(screenshotPath ? { screenshotPath } : {}),
+          outcome: RESULT_OUTCOMES.VERIFIED,
+          tabId,
+        };
       }
 
       case 'click': {
@@ -844,12 +1183,13 @@ export function createBrowserAdapter({
         if (!transport.ok) return transport;
         const tabId = args.tabId;
         const key = String(args.key || '');
-        const down = await transport.sendCdp(tabId, 'Input.dispatchKeyEvent', { type: 'keyDown', key });
-        if (signal?.aborted) return revokedResult(signal);
-        if (!down?.ok) return down;
-        const up = await transport.sendCdp(tabId, 'Input.dispatchKeyEvent', { type: 'keyUp', key });
-        if (signal?.aborted) return revokedResult(signal);
-        if (!up?.ok) return up;
+        const events = buildCdpKeyEvents(key);
+        for (const evt of events) {
+          if (signal?.aborted) return revokedResult(signal);
+          const res = await transport.sendCdp(tabId, 'Input.dispatchKeyEvent', evt);
+          if (signal?.aborted) return revokedResult(signal);
+          if (!res?.ok) return res;
+        }
         return { ok: true, outcome: RESULT_OUTCOMES.VERIFIED, tabId, key };
       }
 

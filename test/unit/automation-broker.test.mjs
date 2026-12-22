@@ -1098,4 +1098,238 @@ describe('Automation Broker — Digest-Bound Approvals, Priority Stop, Preview &
     assert.equal(req2.outcome, RESULT_OUTCOMES.APPROVAL_REQUIRED);
     assert.notEqual(req2.errorCode, 'tab_lease_conflict');
   });
+
+  it('dispatches full CDP key codes and modifier chords on browser_key', async () => {
+    const sent = [];
+    const extReg = {
+      routeCommand: async ({ method, params }) => {
+        sent.push({ method, params });
+        return { ok: true, data: {} };
+      },
+      resolveProfile: () => ({
+        ok: true,
+        installationId: 'inst-key',
+        connectionGen: 1,
+        capabilities: { backgroundInput: true, backgroundCapture: true },
+      }),
+    };
+    const adapter = createBrowserAdapter({ extensionRegistry: extReg });
+    const enterRes = await adapter.execute('key', { alias: 'Personal Chrome', tabId: 7, key: 'Enter' }, { taskId: 't-k' });
+    assert.equal(enterRes.ok, true);
+    assert.equal(sent.length, 2);
+    assert.equal(sent[0].params.type, 'keyDown');
+    assert.equal(sent[0].params.code, 'Enter');
+    assert.equal(sent[0].params.windowsVirtualKeyCode, 13);
+    assert.equal(sent[0].params.text, '\r');
+    assert.equal(sent[1].params.type, 'keyUp');
+    assert.equal(sent[1].params.text, undefined);
+
+    sent.length = 0;
+    const ctrlCRes = await adapter.execute('key', { alias: 'Personal Chrome', tabId: 7, key: 'Control+c' }, { taskId: 't-k' });
+    assert.equal(ctrlCRes.ok, true);
+    assert.equal(sent.length, 4);
+    assert.equal(sent[0].params.key, 'Control');
+    assert.equal(sent[0].params.modifiers, 2);
+    assert.equal(sent[1].params.type, 'rawKeyDown');
+    assert.equal(sent[1].params.code, 'KeyC');
+    assert.equal(sent[1].params.windowsVirtualKeyCode, 67);
+    assert.equal(sent[1].params.modifiers, 2);
+    assert.equal(sent[1].params.text, undefined);
+    assert.equal(sent[3].params.key, 'Control');
+    assert.equal(sent[3].params.modifiers, 0);
+
+    // Explicit Shift+a must emit uppercase 'A' for key, text, and unmodifiedText.
+    sent.length = 0;
+    const shiftARes = await adapter.execute('key', { alias: 'Personal Chrome', tabId: 7, key: 'Shift+a' }, { taskId: 't-k' });
+    assert.equal(shiftARes.ok, true);
+    assert.equal(sent.length, 4);
+    assert.equal(sent[1].params.type, 'keyDown');
+    assert.equal(sent[1].params.key, 'A');
+    assert.equal(sent[1].params.code, 'KeyA');
+    assert.equal(sent[1].params.text, 'A');
+    assert.equal(sent[1].params.unmodifiedText, 'A');
+    assert.equal(sent[1].params.modifiers, 8);
+    assert.equal(sent[2].params.key, 'A');
+    assert.equal(sent[2].params.text, undefined);
+  });
+
+  it('captures 0600 PNG on Canvas observe across pagination, protects new tabId during pruning, and blocks RED/DOM password surfaces', async () => {
+    const tmpCapture = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cap-test-'));
+    try {
+      const tinyPngB64 = Buffer.from('89504e470d0a1a0a', 'hex').toString('base64');
+      let scenario = 'canvas-paginated';
+      let screenshotCalls = 0;
+      let tick = 1_700_000_000_000;
+      const extReg = {
+        routeCommand: async ({ method, params }) => {
+          if (method === 'Accessibility.getFullAXTree') {
+            if (scenario === 'canvas-paginated') {
+              // Fill page 1 (>1024 bytes) before Canvas so Canvas lands on page 2.
+              const nodes = [{ nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'VNC' } }];
+              for (let i = 0; i < 30; i += 1) {
+                nodes.push({ nodeId: String(i + 2), role: { value: 'StaticText' }, name: { value: `Header item ${i} ${'x'.repeat(40)}` } });
+              }
+              nodes.push({ nodeId: '99', role: { value: 'Canvas' } });
+              return { ok: true, data: { docRev: '1', url: 'https://vnc.example', nodes } };
+            }
+            if (scenario === 'dom-password-textbox') {
+              return {
+                ok: true,
+                data: {
+                  docRev: '2',
+                  url: 'https://app.example/login',
+                  nodes: [
+                    { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Login' } },
+                    { nodeId: '2', role: { value: 'Canvas' } },
+                    { nodeId: '3', backendDOMNodeId: 303, role: { value: 'textbox' }, name: { value: 'Account' } },
+                  ],
+                },
+              };
+            }
+            if (scenario === 'payment-url') {
+              return {
+                ok: true,
+                data: {
+                  docRev: '3',
+                  url: 'https://checkout.stripe.com/c/pay',
+                  nodes: [
+                    { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Pay' } },
+                    { nodeId: '2', role: { value: 'Canvas' } },
+                  ],
+                },
+              };
+            }
+            return {
+              ok: true,
+              data: {
+                docRev: '4',
+                url: 'https://vnc.example',
+                nodes: [
+                  { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'VNC' } },
+                  { nodeId: '2', role: { value: 'Canvas' } },
+                ],
+              },
+            };
+          }
+          if (method === 'DOM.describeNode') {
+            if (params?.backendNodeId === 303) {
+              return { ok: true, data: { node: { nodeName: 'INPUT', attributes: ['type', 'password'] } } };
+            }
+            return { ok: true, data: { node: { nodeName: 'INPUT', attributes: ['type', 'text'] } } };
+          }
+          if (method === 'Page.captureScreenshot') {
+            screenshotCalls += 1;
+            return { ok: true, data: { data: tinyPngB64 } };
+          }
+          return { ok: true, data: {} };
+        },
+        resolveProfile: () => ({
+          ok: true,
+          installationId: 'inst-cap',
+          connectionGen: 1,
+          capabilities: { backgroundCapture: true },
+        }),
+      };
+      const adapter = createBrowserAdapter({ extensionRegistry: extReg, captureDir: tmpCapture, now: () => (tick += 1000) });
+
+      // 1. Canvas on page 2 with tight 1024-byte budget still captures screenshot on first observe.
+      const res1 = await adapter.execute('observe', { alias: 'Personal Chrome', tabId: 8, maxBytes: 1024 }, { taskId: 't-c' });
+      assert.equal(res1.ok, true);
+      assert.equal(res1.truncated, true);
+      assert.equal(screenshotCalls, 1);
+      assert.ok(typeof res1.screenshotPath === 'string' && fs.existsSync(res1.screenshotPath));
+      if (process.platform !== 'win32') {
+        assert.equal(fs.statSync(res1.screenshotPath).mode & 0o777, 0o600);
+      }
+
+      // 2. Real textbox backed by <input type="password"> via DOM.describeNode skips screenshot.
+      scenario = 'dom-password-textbox';
+      const res2 = await adapter.execute('observe', { alias: 'Personal Chrome', tabId: 8 }, { taskId: 't-c' });
+      assert.equal(res2.ok, true);
+      assert.equal(screenshotCalls, 1);
+      assert.equal(res2.screenshotPath, undefined);
+
+      // 3. Payment RED URL skips screenshot.
+      scenario = 'payment-url';
+      const res3 = await adapter.execute('observe', { alias: 'Personal Chrome', tabId: 8 }, { taskId: 't-c' });
+      assert.equal(res3.ok, true);
+      assert.equal(screenshotCalls, 1);
+      assert.equal(res3.screenshotPath, undefined);
+
+      // 4. Directory full with 16 tabId=8 files -> observing smaller tabId=7 keeps the new file.
+      scenario = 'plain-canvas';
+      for (let i = 0; i < 16; i += 1) {
+        const f = path.join(tmpCapture, `canvas-${String(1_600_000_000_000 + i).padStart(15, '0')}-8-old${i}.png`);
+        fs.writeFileSync(f, 'x');
+      }
+      const res4 = await adapter.execute('observe', { alias: 'Personal Chrome', tabId: 7 }, { taskId: 't-c' });
+      assert.equal(res4.ok, true);
+      assert.equal(screenshotCalls, 2);
+      assert.ok(typeof res4.screenshotPath === 'string' && fs.existsSync(res4.screenshotPath));
+      assert.equal(fs.readdirSync(tmpCapture).filter((f) => f.endsWith('.png')).length, 16);
+
+      // 5. Real CDP getFullAXTree returns only { nodes } (no top-level url/title):
+      //    verify RootWebArea url, DOM.getDocument cross-origin checkout detection, and fail-closed on missing URL.
+      let cdpDocUrl = 'https://checkout.stripe.com/c/pay';
+      let cdpDocOk = true;
+      let axNodesOnly = [
+        { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Checkout' }, properties: [{ name: 'url', value: { value: 'https://checkout.stripe.com/pay' } }] },
+        { nodeId: '2', role: { value: 'Canvas' } },
+      ];
+      let realShots = 0;
+      const realExtReg = {
+        routeCommand: async ({ method }) => {
+          if (method === 'Accessibility.getFullAXTree') return { ok: true, data: { nodes: axNodesOnly } };
+          if (method === 'DOM.getDocument') {
+            return cdpDocOk ? { ok: true, data: { root: { documentURL: cdpDocUrl } } } : { ok: false, error: { code: 'failed' } };
+          }
+          if (method === 'Page.captureScreenshot') {
+            realShots += 1;
+            return { ok: true, data: { data: tinyPngB64 } };
+          }
+          return { ok: true, data: {} };
+        },
+        resolveProfile: () => ({
+          ok: true,
+          installationId: 'inst-real-cdp',
+          connectionGen: 1,
+          capabilities: { backgroundCapture: true },
+        }),
+      };
+      const realAdapter = createBrowserAdapter({ extensionRegistry: realExtReg, captureDir: tmpCapture, now: () => (tick += 1000) });
+
+      // 5a. First observe with RootWebArea url = checkout.stripe.com -> skips screenshot.
+      const r5a = await realAdapter.execute('observe', { alias: 'Personal Chrome', tabId: 12 }, { taskId: 't-r' });
+      assert.equal(r5a.ok, true);
+      assert.equal(realShots, 0);
+      assert.equal(r5a.screenshotPath, undefined);
+
+      // 5b. Safe page via DOM.getDocument caches safe.example in scope.url -> captures screenshot.
+      axNodesOnly = [
+        { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'VNC Console' } },
+        { nodeId: '2', role: { value: 'Canvas' } },
+      ];
+      cdpDocUrl = 'https://vnc.example/console';
+      const r5b = await realAdapter.execute('observe', { alias: 'Personal Chrome', tabId: 12 }, { taskId: 't-r' });
+      assert.equal(r5b.ok, true);
+      assert.equal(realShots, 1);
+      assert.ok(typeof r5b.screenshotPath === 'string' && fs.existsSync(r5b.screenshotPath));
+
+      // 5c. Cross-origin jump to checkout.stripe.com with { nodes }-only AX -> DOM.getDocument catches it and skips screenshot.
+      cdpDocUrl = 'https://checkout.stripe.com/c/pay';
+      const r5c = await realAdapter.execute('observe', { alias: 'Personal Chrome', tabId: 12 }, { taskId: 't-r' });
+      assert.equal(r5c.ok, true);
+      assert.equal(realShots, 1);
+      assert.equal(r5c.screenshotPath, undefined);
+
+      // 5d. DOM.getDocument failure with stale safe scope.url -> fails closed (skips screenshot).
+      cdpDocOk = false;
+      const r5d = await realAdapter.execute('observe', { alias: 'Personal Chrome', tabId: 12 }, { taskId: 't-r' });
+      assert.equal(r5d.ok, true);
+      assert.equal(realShots, 1);
+      assert.equal(r5d.screenshotPath, undefined);
+    } finally {
+      fs.rmSync(tmpCapture, { recursive: true, force: true });
+    }
+  });
 });

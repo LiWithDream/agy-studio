@@ -1034,4 +1034,68 @@ describe('Automation Broker — Digest-Bound Approvals, Priority Stop, Preview &
     assert.equal(clickRes.outcome, RESULT_OUTCOMES.REVOKED);
     assert.equal(executed.length, 0);
   });
+
+  it('releases tab writer leases after ephemeral one-shot MCP calls so retries never deadlock on tab_lease_conflict', async () => {
+    let failFirst = true;
+    const broker = createAutomationBroker({
+      enableIpc: false,
+      autoApproveBrowserAmber: true,
+      browserAdapter: {
+        execute: async (op) => ({ outcome: RESULT_OUTCOMES.VERIFIED, data: { op } }),
+        inspectTarget: async () => {
+          if (failFirst) {
+            failFirst = false;
+            return { _unresolved: true, failure: { ok: false, outcome: RESULT_OUTCOMES.STALE, errorCode: ERROR_CODES.TARGET_STALE } };
+          }
+          return { role: 'button', label: '粘贴内容' };
+        },
+      },
+    });
+
+    // First ephemeral call (no taskId) fails stale -> must release its tab lease in finally.
+    const first = await broker.executeOperation({
+      operation: 'browser_click',
+      arguments: { tabId: 91, ref: '@r1:0' },
+    });
+    assert.equal(first.ok, false);
+    assert.equal(first.outcome, RESULT_OUTCOMES.STALE);
+
+    // Second ephemeral call on same tabId must succeed (no tab_lease_conflict).
+    const second = await broker.executeOperation({
+      operation: 'browser_click',
+      arguments: { tabId: 91, ref: '@r1:0' },
+    });
+    assert.equal(second.ok, true);
+    assert.equal(second.outcome, RESULT_OUTCOMES.VERIFIED);
+
+    // Third ephemeral call on same tabId also succeeds.
+    const third = await broker.executeOperation({
+      operation: 'browser_click',
+      arguments: { tabId: 91, ref: '@r1:0' },
+    });
+    assert.equal(third.ok, true);
+    assert.equal(third.outcome, RESULT_OUTCOMES.VERIFIED);
+
+    // Strict mode: ephemeral click -> approval_required -> user denies -> next ephemeral click must not hit tab_lease_conflict.
+    const strictBroker = createAutomationBroker({
+      enableIpc: false,
+      browserAdapter: {
+        execute: async (op) => ({ outcome: RESULT_OUTCOMES.VERIFIED, data: { op } }),
+      },
+    });
+    const req1 = await strictBroker.executeOperation({
+      operation: 'browser_click',
+      arguments: { tabId: 92, ref: '@r1:0', url: 'https://a.example' },
+    });
+    assert.equal(req1.outcome, RESULT_OUTCOMES.APPROVAL_REQUIRED);
+    const denyRes = strictBroker.decideApproval({ approvalId: req1.approvalId, decision: 'deny' });
+    assert.equal(denyRes.ok, true);
+
+    const req2 = await strictBroker.executeOperation({
+      operation: 'browser_click',
+      arguments: { tabId: 92, ref: '@r1:0', url: 'https://a.example' },
+    });
+    assert.equal(req2.outcome, RESULT_OUTCOMES.APPROVAL_REQUIRED);
+    assert.notEqual(req2.errorCode, 'tab_lease_conflict');
+  });
 });

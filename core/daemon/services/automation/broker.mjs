@@ -103,6 +103,7 @@ export function createAutomationBroker({
   let running = false;
   let ipc = null;
   const taskNavState = new Map();
+  const ephemeralLeaseByTask = new Map();
 
   function emitEvent(eventObj) {
     const payload = { timestamp: now(), brokerEpoch, ...eventObj };
@@ -293,6 +294,7 @@ export function createAutomationBroker({
     const rawObj = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {};
     const { approvalId: argApprovalId, ...args } = rawObj;
     const effectiveApprovalId = approvalId || argApprovalId || null;
+    const isEphemeralTask = !taskId;
     const resolved = resolveAndValidateTask(taskId, taskGen, tier);
     if (!resolved.ok) return resolved.response;
     let task = resolved.task;
@@ -460,6 +462,16 @@ export function createAutomationBroker({
       }
     } finally {
       unregisterWork();
+      // Ephemeral one-shot MCP calls cannot pass taskId back, so never leak their tab lease after exit.
+      if (isEphemeralTask && effectiveLeaseId && resolvedTarget.tabKey) {
+        const cur = grants.getTask(task.taskId);
+        if (cur?.state === TASK_STATES.AWAITING_APPROVAL) {
+          ephemeralLeaseByTask.set(task.taskId, resolvedTarget.tabKey);
+        } else {
+          ephemeralLeaseByTask.delete(task.taskId);
+          grants.releaseTabLease(resolvedTarget.tabKey, task.taskId);
+        }
+      }
     }
   }
 
@@ -484,6 +496,13 @@ export function createAutomationBroker({
     if (task && task.state === TASK_STATES.AWAITING_APPROVAL && !approvals.hasPendingApprovals(apr.taskId)) {
       grants.setTaskState(apr.taskId, TASK_STATES.ACTIVE);
     }
+    if (res.decision === 'denied' && ephemeralLeaseByTask.has(apr.taskId) && !approvals.hasPendingApprovals(apr.taskId)) {
+      const tabKey = ephemeralLeaseByTask.get(apr.taskId);
+      ephemeralLeaseByTask.delete(apr.taskId);
+      grants.releaseTabLease(tabKey, apr.taskId);
+    } else if (res.decision === 'approved') {
+      ephemeralLeaseByTask.delete(apr.taskId);
+    }
     emitEvent({
       type: 'approval_decided',
       taskId: apr.taskId,
@@ -501,6 +520,7 @@ export function createAutomationBroker({
       approvals.invalidateTaskApprovals(taskId, 'task_completed');
       preview.clearTask(taskId);
       taskNavState.delete(taskId);
+      ephemeralLeaseByTask.delete(taskId);
       emitEvent({ type: 'task_completed', taskId });
     }
     return res;

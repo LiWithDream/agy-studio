@@ -101,7 +101,7 @@ export const AUTONOMY_PROFILE_PRESETS = Object.freeze({
     fleetVerifyMode: 'off',
   }),
   guarded: Object.freeze({
-    opusGateMode: 'semi',
+    opusGateMode: 'on',
     autoCompactMode: 'semi',
     autoCompactHighWaterPct: 80,
     autoCompactThresholdPct: 80,
@@ -109,7 +109,7 @@ export const AUTONOMY_PROFILE_PRESETS = Object.freeze({
     fleetVerifyMode: 'semi',
   }),
   fleet: Object.freeze({
-    opusGateMode: 'semi',
+    opusGateMode: 'on',
     autoCompactMode: 'auto',
     autoCompactHighWaterPct: 80,
     autoCompactThresholdPct: 80,
@@ -224,7 +224,7 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   sidebarProjectSortMode: 'recent',
   sidebarProjectSortCooldownSec: 300,
   // Review Gate (Opus High / Codex)
-  opusGateMode: 'semi',
+  opusGateMode: 'on',
   opusGateModel: 'opus',
   opusGateMinQuota5hPct: 0,
   opusGateMinQuotaWeeklyPct: 0,
@@ -286,7 +286,7 @@ export const STUDIO_PREFS_ENUMS = {
   overviewUsageDefaultPeriod: new Set(['day', 'week', 'month']),
   quotaDisplayMode: new Set(['used', 'remaining']),
   sidebarProjectSortMode: new Set(['recent', 'fixed', 'name', 'usage']),
-  opusGateMode: new Set(['off', 'semi', 'auto']),
+  opusGateMode: new Set(['off', 'on']),
   opusGateModel: new Set(['opus', 'codex', 'split']),
   autoCompactMode: new Set(['off', 'semi', 'auto']),
   anchorsMode: new Set(['off', 'semi']),
@@ -299,6 +299,15 @@ export const STUDIO_PREFS_ENUMS = {
 };
 
 export const VALID_EFFORT_TIERS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'extra', 'max']);
+
+export function normalizeOpusGateMode(raw, fallback = 'on') {
+  if (raw === false) return 'off';
+  if (raw === true) return 'on';
+  const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (s === 'off') return 'off';
+  if (s === 'on' || s === 'semi' || s === 'auto') return 'on';
+  return fallback === 'off' ? 'off' : 'on';
+}
 
 export function clampInt(val, min, max, fallback) {
   const n = Number(val);
@@ -653,7 +662,7 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
   const ui = sanitizeUiPrefsPatch(src);
 
   const resumeBannerEnabled = boolOr('resumeBannerEnabled', def.resumeBannerEnabled);
-  const opusGateMode = enumOr('opusGateMode', def.opusGateMode);
+  const opusGateMode = normalizeOpusGateMode(src.opusGateMode, normalizeOpusGateMode(def.opusGateMode, 'on'));
   const autoCompactMode = enumOr('autoCompactMode', def.autoCompactMode);
   const autoCompactTriggers = sanitizeAutoCompactTriggers(src.autoCompactTriggers, def);
   const anchorsMode = enumOr('anchorsMode', def.anchorsMode ?? 'semi');

@@ -16,9 +16,9 @@ description: 通过本地 OpenAI Codex CLI 在隔离工作树内执行 `codex_ex
 ## 派发与写入保护
 
 1. 官方端点下，`codex_exec` 自动读取有效的本地配额快照，用 `codexExecMinQuotaPct`（默认 `5%`）防止写到一半耗尽配额。设置为 `0%` 或传 `AGY_CODEX_MIN_QUOTA_PCT=0` 可关闭。无新鲜快照时放行，第三方中继跳过此检查。仅查询实时配额或诊断时调用 `codex_quota`。
-2. `cwd` 传工作树根目录，`owned_files` 非空，只列相对文件路径或以 `/` 结尾的窄目录前缀。新路径不得借符号链接越界。`prompt` 写明任务、`file:line`、可复用函数、验收条件和精确测试命令。
-3. 确定性 Spec-First TDD（已有失败测试）和局部重构用 `reasoning_effort: "medium"`。并发、安全、状态机、歧义或疑难排错用 `"high"`。可选 `low`、`medium`、`high`、`xhigh`、`max`。
-4. 两个执行工具在工作树外提供规范化临时目录，配置 `--add-dir`、`TMPDIR`、`TEMP`、`TMP`、`NODE_DISABLE_COMPILE_CACHE=1` 和 macOS CLT Git 的 `PATH`。要求首次读取一次批量完成。主会话已确认失败则跳过编辑前复跑。编辑后只跑一次针对性验证命令，涉及 `core/shared/` 时另跑 `npm run build:hooks`。在 `verification` 中逐项对应验收条件和测试，通过即停。
+2. `cwd` 传工作树根目录，`owned_files` 非空，只列相对文件路径或以 `/` 结尾的窄目录前缀。新路径不得借符号链接越界。`prompt` 写明任务、按版本绑定的 `Reusable Evidence (Revision-Bound)`（精确 `file:line` 或命令退出码锚点）、可复用函数、验收条件和精确测试命令。
+3. `codex_exec` 与 `codex_resume` 默认使用 `reasoning_effort: "low"`（调用时省略该参数即可，兼顾速度与额度；高强度思考留给 `codex_review`）。仅在确需升级时显式传 `medium`、`high`、`xhigh` 或 `max`。
+4. 两个执行工具在工作树外提供规范化临时目录，配置 `--add-dir`、`TMPDIR`、`TEMP`、`TMP`、`NODE_DISABLE_COMPILE_CACHE=1` 和 macOS CLT Git 的 `PATH`。要求首次读取一次批量完成。主会话已确认失败则跳过编辑前复跑。编辑后只跑一次针对性验证命令，涉及 `core/shared/` 时另跑 `npm run build:hooks`。在 `checks[]` 中逐项填报 `PASS | FAIL | UNVERIFIED` 并对应验收条件与测试，通过即停；若 `checks` 为空或任一项非 `PASS`，`status: "DONE"` 自动降级为 `PARTIAL`。
 
 ## 按需采用跨模型 Spec-First TDD
 

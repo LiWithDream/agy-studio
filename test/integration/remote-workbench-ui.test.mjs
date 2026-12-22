@@ -567,21 +567,13 @@ test('Mobile bundle boot, worktrees, copy, metrics, alerts, native bridge and ba
       hasSelection: true
     });
     match(quotaFooter.textContent, /C 5h 22%/); equal(query(quotaFooter, '.rc-quota-pill')?.getAttribute('data-tone'), 'warn'); match(quotaCtxPop.textContent, /Claude 剩余限额/);
-    match(quotaCtxPop.textContent, /Gemini 剩余限额/); const opusHost = doc.createElement('div'); let reviewTriggered = null;
-    let dismissTriggered = null;
+    match(quotaCtxPop.textContent, /Gemini 剩余限额/); const opusHost = doc.createElement('div');
+    opusHost.appendChild(doc.createElement('span'));
     studioPanelMod2.renderOpusGateBanner(opusHost, {
       opusGate: { proposal: { id: 'p-risk-1', kind: 'risk', recommendedTier: 'high', summary: 'Pre-merge high-risk changes' } }, canWrite: true, online: true,
-      reviewerModel: 'carbon', onReview: (p, m) => { reviewTriggered = { id: p.id, model: m }; }, onDismiss: (p) => { dismissTriggered = p.id; }
     });
-    const revBtn = query(opusHost, '.rc-opus-review-btn'), disBtn = query(opusHost, '.rc-opus-dismiss-btn'); check(revBtn && disBtn); match(revBtn.textContent, /发起 Opus High 审查/);
-    revBtn.click(); disBtn.click(); deepEqual(reviewTriggered, { id: 'p-risk-1', model: 'opus' });
-    equal(dismissTriggered, 'p-risk-1');
-    studioPanelMod2.renderOpusGateBanner(opusHost, {
-      opusGate: { proposal: { id: 'p-risk-2', kind: 'risk', recommendedTier: 'high', summary: 'Codex check' } }, canWrite: true, online: true, reviewerModel: 'codex',
-      onReview: (p, m) => { reviewTriggered = { id: p.id, model: m }; }, onDismiss: () => {}
-    });
-    match(query(opusHost, '.rc-opus-review-btn').textContent, /发起 Codex 审查/); query(opusHost, '.rc-opus-review-btn').click();
-    deepEqual(reviewTriggered, { id: 'p-risk-2', model: 'codex' }); const diskFallbackMod = await import('../../core/daemon/remote/disk-fallback.mjs');
+    equal(opusHost.classList.contains('rc-hidden'), true); equal(opusHost.childNodes.length, 0);
+    const diskFallbackMod = await import('../../core/daemon/remote/disk-fallback.mjs');
     const askQuestions = [
       { question: '选择实现路线？', isMultiSelect: false, options: [{ id: '1', text: '(Recommended) 轻量 Kotlin APK' }, { id: '2', text: '全原生 Compose' }] },
       { question: '附加能力？', isMultiSelect: true, options: [{ id: '1', text: '原生通知' }, { id: '2', text: '分享传图' }] }

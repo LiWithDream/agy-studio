@@ -70,7 +70,6 @@ export const RPC_CONTRACT = Object.freeze({
   'conversation.subchat.collect': action(10000),
   'opus.quota.save': action(),
   'opus.status.get': action(3000),
-  'opus.proposal.dismiss': action(3000),
   'opus.handoff.build': action(6000),
   'opus.boostHandoff.build': action(),
   'opus.plugin.sync': action(),

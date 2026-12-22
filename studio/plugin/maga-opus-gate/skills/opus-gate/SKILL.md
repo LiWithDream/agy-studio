@@ -5,7 +5,7 @@ description: 审查计划、UI、调试过程和代码，由 Claude Opus、Gemin
 
 # AGY Studio 托管插件套件 · 审查门禁（`opus-gate`）
 
-`opusGateModel` 可选 `opus`、`codex` 或 `split`。默认 `opus` 通过 `swarm` 使用 `Claude Opus 5.5 (High)`。`codex` 使用 `maga-codex` 的只读 MCP 工具 `codex_review`。`split` 逐检查点选择审查者，Carbon 仅通过此模式参与。
+`opusGateModel` 可选 `opus`、`codex` 或 `split`。默认 `opus` 通过 `swarm` 使用 `Claude Opus 5.5 (High)`。`codex` 使用 `maga-codex` 的只读 MCP 工具 `codex_review`。`split` 逐检查点选择审查者，Carbon 仅通过此模式参与。`opusGateMode` 仅设 `off | on`：开启后对高风险改动在落盘或收尾（`stop`）前于后台自动触发审查（单任务通常 `0–1` 次），不再使用手动提案胶囊。
 
 ## `split` 路由
 
@@ -46,11 +46,10 @@ node ~/.gemini/config/plugins/maga-opus-gate/hooks/gate-check.mjs --preflight --
 严格按返回 JSON 的 `action` 执行。
 
 - `"skip"` 禁止调用 `swarm`，静默继续。
-- `"propose"` 禁止调用 `swarm`，回复末尾用一行告知用户审查建议已排入底栏 `✦ 请求审查` 胶囊，等待确认。
 - `"run_swarm"` 按 `recommendedModelId` 和 `workerName` 执行下列三步。若 `dispatchTool === "codex_review"`，直接调用对应工具。
 
 1. **按选定模型新建或复用一个审查者**
-   - 禁止添加 `narrator` 或 `monitor`。固定配对 `review-opus` 与 `model: "claude-opus-5-5-high"`、`review-carbon` 与 `model: "gemini-4-carbon-high"`，本轮审查保持配对。
+   - 禁止添加 `narrator` 或 `monitor`。`swarm add` 必须显式传入 `model`：固定配对 `review-opus` 与 `model: "claude-opus-5-5-high"`、`review-carbon` 与 `model: "gemini-4-carbon-high"`，严禁省略 `model` 或本轮中途换配。
    - 仅当已有活跃 `swarm` 时用 `swarm{action: "status"}` 检查。匹配的审查者处于 `waiting` 时用 `post_message` 增量唤醒。若同名审查者已被 `killed`，`swarm add` 会拒绝旧名，加 `-2`、`-3` 等后缀（如 `review-opus-2`）。
    - 否则创建一名审查者，例如 `swarm{action: "add", name: "review-carbon", model: "gemini-4-carbon-high", brief: "..."}`。
    - `plan`、`risk`、`stop`、`ui-review` 和 `review` 省略 `fork`。仅在 `debug` 升级确需多轮失败上下文时传 `fork: "coordinator"`。
@@ -60,20 +59,21 @@ node ~/.gemini/config/plugins/maga-opus-gate/hooks/gate-check.mjs --preflight --
 2. **只读核验并通过 `post_message` 回报**
    - 工单明确禁止编辑或写文件、破坏性 Shell 命令、`npm test`、`node --test` 和 `/tmp` 探测脚本。测试与不变量输出由协调者提供。要求用 `post_message` 发以 `@coordinator [done]` 开头的回执，严禁笼统禁用全部工具。
    - **代码、安全或发布审计**。给出 `Verdict`（`APPROVE`、`REVISE`、`HOLD`）和 `P0`、`P1`、`P2`（`P2` 最多 3 条），附精简 `file:line`、失败场景与最小修复。说明哪项实测可推翻风险最高的外部假设，以及差异之外可能静默失效的宿主或数据契约。桌面 CSS 或胶囊改动须有实机 `probe:host` 或实时截图。用一行 `Friction Check` 指出只增加手续而无实际安全收益的规则。
+   - **工程方案与架构审查（`plan` / `architect`）**。从用户原始诉求逐字提取必达结果，与协调者方案范围逐项对照，拦截静默缩水；核验关键 API、状态与归属不变量（最多抽查 `<= 2` 个精确锚点）；指出最先发生的现实失败路径与最小决定性检查项。严禁套用产品构思的“禁止引用内部不变量”豁免，也不得要求臆测性过度防御。仅当方案依赖未经核实的决定性 API 或状态假设时，按需辅以 `codex_review(mode: "analysis")`。
    - **产品、策略或 UI 构思**。以产品共创者身份大胆提案。首轮列出隐含的历史、发布及兼容假设，交用户确认或删除，禁止引用内部不变量限制构思。提出 `>= 3` 个高用户价值方案，并回答“最有影响力却迟迟不敢做的是什么？”第二轮再评估可行性。
    - **自主或隔夜交付**。按用户优先级或产品积压清单选题，禁止仅因容易机械验证就默认做无行为变化的整理。
 
 3. **热复用、记录裁决与退役**
-   - 首次 `swarm add` 后下一轮才有 `post_message`、`read_board` 和 `swarm_wait`。用返回的 `open_board` 原行结束回合，等待 `@coordinator` 消息唤醒。收到 `@coordinator [done]` 后简述裁决和采纳或暂缓的 `P0`、`P1` 事项。
+   - 首次 `swarm add` 后下一轮才有 `post_message`、`read_board` 和 `swarm_wait`。用返回的 `open_board` 原行结束回合，等待 `@coordinator` 消息唤醒。收到 `@coordinator [done]` 后用 `read_board` 读取并记录来自审查者本体的真实入站裁决，简述裁决和采纳或暂缓的 `P0`、`P1` 事项。
    - 同一波次或 PR 内，遇 `HOLD` 或 `REVISE` 严禁 `kill` 当前 `review-opus` 或 `review-carbon`。保持 `waiting`（消耗 0 令牌），仅用 `post_message` 发送精简修复增量。波次边界转入无关波次或 PR 时退役 `review-carbon`，避免带入 `130k–200k` 过期上下文。
-   - `swarm{action: "kill"}` 只清除活跃跟踪，不能通过门禁或推进 `lastAudited*` 基线。必须显式记录 `--clear --verdict`。
+   - `swarm{action: "kill"}` 只清除活跃跟踪，不能通过门禁或推进 `lastAudited*` 基线。必须显式记录 `--clear --verdict`。`analysis` 模式的 `ALIGN` 仅用于方案对齐，绝不推进代码基线。
    - 对 `review-opus*`、`review-carbon*` 记录未通过裁决，基线保持不动。`clearGateState` 跨热复用累计 `review-carbon*` 的连续 `REVISE`，达到 `>= 2` 次触发 Opus 仲裁。`PostToolUse` 已自动消费的 `codex_review` 裁决禁止再用 `--clear --verdict REVISE` 重复计数。
 
      ```bash
      node ~/.gemini/config/plugins/maga-opus-gate/hooks/gate-check.mjs --clear --cid "<Conversation ID>" --dir "<active worktree path>" --verdict <REVISE|HOLD|CHALLENGE>
      ```
 
-   - 仅当任务所有检查点确已通过并结束时，用 `swarm{action: "kill", name: "<active-worker-name>"}` 退役审查者，并明确记录通过裁决。只有 `APPROVE` 或 `ALIGN` 才推进基线。
+   - 仅当任务所有检查点确已通过并结束时，用 `swarm{action: "kill", name: "<active-worker-name>"}` 退役审查者，并明确记录通过裁决。`--clear --verdict APPROVE` 仅在已通过 `read_board` 观测到审查者真实入站 `APPROVE` 回执时方可消费并推进代码基线。
 
      ```bash
      node ~/.gemini/config/plugins/maga-opus-gate/hooks/gate-check.mjs --clear --cid "<Conversation ID>" --dir "<active worktree path>" --verdict APPROVE

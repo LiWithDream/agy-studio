@@ -67,7 +67,7 @@ test('Autonomy Profile presets: solo/guarded/fleet map cleanly, preserve user op
   assert.equal('opusGateModel' in soloPatch, false, 'switching profile never clobbers chosen reviewer model');
   assert.equal('autoCompactHighWaterPct' in soloPatch, false);
   const fleetFromZero = buildAutonomyProfilePatch('fleet', { ...defSanitized, autoCompactHighWaterPct: 0, autoCompactHighWaterTokens: 0 });
-  checkFields(fleetFromZero, { autonomyProfile: 'fleet', opusGateMode: 'semi', autoCompactMode: 'auto', fleetVerifyMode: 'auto' });
+  checkFields(fleetFromZero, { autonomyProfile: 'fleet', opusGateMode: 'on', autoCompactMode: 'auto', fleetVerifyMode: 'auto' });
   assert.deepEqual(fleetFromZero.autoCompactTriggers, { longTimer: true, modelRequest: false, highWater: true });
   assert.equal(fleetFromZero.autoCompactHighWaterPct, 80); assert.equal(fleetFromZero.autoCompactHighWaterTokens, 300000);
   const fleetFromCustom75 = buildAutonomyProfilePatch('fleet', { ...defSanitized, autoCompactHighWaterPct: 75, autoCompactHighWaterTokens: 250000 });
@@ -84,9 +84,9 @@ test('v3 autonomy profiles and explicit overrides round-trip through studio-pref
     const loaded = loadStudioPrefs({ stateDir }); assert.equal(loaded.schemaVersion, 3);
     assert.equal(loaded.autonomyProfile, profile); assert.deepEqual(diffAutonomyProfileOverrides(loaded), []);
   }
-  saveStudioPrefs({ opusGateMode: 'auto', opusGateModel: 'split' }, { stateDir });
+  saveStudioPrefs({ opusGateMode: 'off', opusGateModel: 'split' }, { stateDir });
   saveStudioPrefs({ motionLevel: 'reduced' }, { stateDir }); const current = loadStudioPrefs({ stateDir });
-  checkFields(current, { autonomyProfile: 'fleet', opusGateModel: 'split', opusGateMode: 'auto' });
+  checkFields(current, { autonomyProfile: 'fleet', opusGateModel: 'split', opusGateMode: 'off' });
   assert.deepEqual(resolveAutonomyProfileState(current).overriddenKeys, ['opusGateMode']);
 });
 
@@ -103,12 +103,12 @@ test('resolveAutonomyPillViewModel enforces strict priority order, custom dot me
     review: { proposal: { kind: 'risk', reason: 'diff' }, defaultModel: 'opus' }, compact: { available: true, request: { id: 'ac1', ctxPct: 60 }, ctxPct: 60 },
     handoff: { enabled: true, compactionCount: 3, recommended: true }
   });
-  checkFields(vmRes, { state: 'resume', visible: true, tone: 'warn', canDismiss: true, dismissTarget: 'resume', readyActionCount: 3 });
+  checkFields(vmRes, { state: 'resume', visible: true, tone: 'warn', canDismiss: true, dismissTarget: 'resume', readyActionCount: 2 });
   const vmProp = resolveAutonomyPillViewModel({
     cid: 'c1', prefs: basePrefs, isZh: false, review: { proposal: { kind: 'plan', reason: 'Plan ready', quotaBlocked: false, model: 'carbon' }, defaultModel: 'carbon' },
     compact: { available: true, request: { id: 'ac1', ctxPct: 58 }, ctxPct: 58 }, handoff: { enabled: true, compactionCount: 3, recommended: true }
   });
-  checkFields(vmProp, { state: 'review', reviewerModel: 'opus', dismissTarget: 'review' });
+  checkFields(vmProp, { state: 'compact', dismissTarget: 'compact', readyActionCount: 1 });
   const vmAc = resolveAutonomyPillViewModel({
     cid: 'c1', prefs: basePrefs, isZh: true, isBusy: true, isHandoffBusy: false, compact: { available: true, request: { id: 'ac1', ctxPct: 64 }, ctxPct: 64 },
     handoff: { enabled: true, compactionCount: 3, recommended: true }
@@ -193,8 +193,6 @@ test('Unified #agy-autonomy-pill DOM invariants, direct-click actions, dismiss f
     assert.equal(pill.getAttribute('data-state'), 'resume'); pill.querySelector('.agy-auto-main').click();
     assert.deepEqual(actionLog[0], ['resume', 'conv-auto-ui-1', 7]);
     assert.equal(document.getElementById('agy-autonomy-menu'), null); rt.sync();
-    assert.equal(pill.getAttribute('data-state'), 'review'); pill.querySelector('.agy-auto-dismiss').click();
-    assert.deepEqual(actionLog[1], ['dismiss-review', 'conv-auto-ui-1', 'sha-exact-42']);
     assert.equal(pill.getAttribute('data-state'), 'compact');
     const footer = document.querySelector('.agy-composer-footer');
     const rightGroup = footer.querySelector('.right-group');
@@ -207,8 +205,8 @@ test('Unified #agy-autonomy-pill DOM invariants, direct-click actions, dismiss f
     };
     footerRt.sync();
     assert.equal(footer.getAttribute('data-agy-dock-tier'), 'tight', 'footer-unified steps down tier to prevent Row-1 overlap');
-    pill.querySelector('.agy-auto-main').click(); assert.deepEqual(actionLog[2], ['compact', 'conv-auto-ui-1', 'ac-9']);
-    pill.querySelector('.agy-auto-dismiss').click(); assert.deepEqual(actionLog[3], ['dismiss-compact', 'conv-auto-ui-1', 'ac-9']);
+    pill.querySelector('.agy-auto-main').click(); assert.deepEqual(actionLog[1], ['compact', 'conv-auto-ui-1', 'ac-9']);
+    pill.querySelector('.agy-auto-dismiss').click(); assert.deepEqual(actionLog[2], ['dismiss-compact', 'conv-auto-ui-1', 'ac-9']);
     assert.equal(pill.hidden, true, 'idle state hides pill completely');
     assert.equal(pill.getAttribute('data-state'), 'idle');
   } finally { footerRt.dispose(); rt.dispose(); studioPrefs.dispose(); }
@@ -377,8 +375,8 @@ test('Anti-flicker regressions: zero MagaKernel idle flush loop, zero idle DOM f
       assert.equal(drawer.querySelector('[data-ms-action="reset-autonomy-profile"]'), null);
       assert.equal(drawer.querySelectorAll('.agy-ms-cat[data-ms-nav]').length, 7);
       drawer.querySelector('[data-ms-nav="automation"]').click();
-      drawer.querySelector('[data-ms-seg-key="opusGateMode"][data-ms-seg-val="semi"]').click();
-      await new Promise(r => setTimeout(r, 20)); assert.equal(studioPrefs.get().opusGateMode, 'semi');
+      drawer.querySelector('[data-ms-seg-key="opusGateMode"][data-ms-seg-val="on"]').click();
+      await new Promise(r => setTimeout(r, 20)); assert.equal(studioPrefs.get().opusGateMode, 'on');
       assert.ok(rpcCalls.some(c => c.action === 'opus.plugin.sync'), 'enabling opusGateMode via Studio Settings must sync managed plugin');
     } finally { delete window.__agyStudio; settingsRt.dispose(); }
   } finally { kernel.dispose(); studioPrefs.dispose(); }

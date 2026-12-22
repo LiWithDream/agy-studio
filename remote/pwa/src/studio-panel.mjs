@@ -188,38 +188,10 @@ export function isReviewPoolBlocked(_modelKey, _quota, _prop, _studioPrefs) {
   return false;
 }
 
-export function renderOpusGateBanner(container, { opusGate, canWrite = false, online = true, busy = false, reviewerModel = 'opus', studioPrefs = null, quota = null, onReview = null, onDismiss } = {}) {
+export function renderOpusGateBanner(container) {
   if (!container) return;
   clearNode(container);
-  const prop = opusGate?.proposal;
-  if (!prop || !prop.id || studioPrefs?.opusGateMode === 'off') return setHidden(container, true);
-  setHidden(container, false);
-
-  const cfgRaw = String(studioPrefs?.opusGateModel || reviewerModel || 'opus').trim().toLowerCase();
-  const selectedModel = resolveConcreteReviewModel(cfgRaw === 'codex' || cfgRaw === 'split' ? cfgRaw : 'opus', prop);
-  const labelOf = (m) => (m === 'codex' ? 'Codex' : m === 'carbon' ? 'Carbon High' : 'Opus High');
-  const primaryLabel = labelOf(selectedModel);
-  const blockCodexAlt = selectedModel === 'carbon' || prop?.authorOverride === 'codex_authored' || prop?.codexAuthored === true;
-  const altModel = selectedModel === 'opus' ? (blockCodexAlt ? '' : 'codex') : 'opus';
-  const primaryBlocked = isReviewPoolBlocked(selectedModel, quota, prop, studioPrefs);
-  const warnText = !primaryBlocked ? ''
-    : selectedModel === 'codex' ? 'Codex 配额已耗尽，已暂停自动拉起（仍可手动发起或改用 Opus High）'
-    : selectedModel === 'carbon' ? 'Gemini 配额低于熔断水位，已暂停自动拉起（仍可手动发起或改用 Opus High）'
-    : 'Claude 配额低于熔断水位，已暂停自动拉起（仍可手动发起）';
-
-  const actions = !canWrite ? [] : [
-    onReview ? btnSm('is-primary rc-opus-review-btn', busy ? '处理中…' : `发起 ${primaryLabel} 审查`, () => onReview?.(prop, selectedModel), { disabled: busy || !online }) : null,
-    onReview && altModel ? btnSm('rc-opus-alt-btn', busy ? '处理中…' : `改用 ${labelOf(altModel)}`, () => onReview?.(prop, altModel), { disabled: busy || !online }) : null,
-    btnSm('rc-opus-dismiss-btn', busy ? '处理中…' : '忽略', () => onDismiss?.(prop), { disabled: busy }),
-  ].filter(Boolean);
-
-  appendNodes(
-    container,
-    div('rc-studio-card-head', span('', `✦ ${formatOpusKindLabel(prop.kind || prop.trigger)}`), pill(primaryLabel, primaryBlocked ? 'danger' : 'info')),
-    div('rc-convo-meta', formatOpusReason(prop.reason || prop.summary)),
-    warnText ? div('rc-convo-meta', warnText) : null,
-    actions.length ? div('rc-dock-group', ...actions) : null
-  );
+  return setHidden(container, true);
 }
 
 function splitLabelValue(raw, fallbackLabel = '') {

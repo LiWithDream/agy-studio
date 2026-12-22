@@ -30,6 +30,7 @@ const { bindSettingsRootEvents, loadCodexStatusIfNeeded } = await import('../../
 const { renderL1, renderL2Automation, renderL2Models, renderL3Codex } = await import('../../desktop/modules/settings/views.mjs');
 const { REVIEWER_META, createOpusGatePillRuntime, normalizeReviewerModel } = await import('../../desktop/modules/opus-gate-pill.mjs');
 const { createAutonomyPillRuntime, resolveAutonomyPillViewModel } = await import('../../desktop/modules/autonomy-pill.mjs');
+const { DEFAULT_EXEC_SCHEMA_PATH, buildCodexExecPrompt, validateExecPayload } = await import('../../studio/plugin/maga-codex/mcp/lib/codex-exec.mjs');
 
 function makeTempWorkspace(t, prefix = 'codex-wiring-') {
   const root = makeTempDir(prefix, t); const stateDir = path.join(root, 'state'); const pluginsDir = path.join(root, 'plugins'); const srcPluginDir = path.join(root, 'src-maga-codex');
@@ -182,7 +183,7 @@ test('prefs-schema, install-manifest, and remote studio-bridge handle codex fiel
   const remoteSplitPrefs = readRemoteStudioPrefs({ studioPrefsFile: dirs.studioPrefsFile }); assert.equal(remoteSplitPrefs.opusGateModel, 'split');
 });
 
-test('quota-probe, gate-check, and opus-gate-service route opusGateModel=codex to codex_review at zero remaining quota', async t => {
+test('quota-probe, gate-check, and opus-gate-service keep explicit Codex routing and fail open at zero quota on Stop', async t => {
   const dirs = makeTempWorkspace(t, 'codex-gate-'); const spec = resolveReviewerSpec('codex');
   assert.deepEqual(spec, { key: 'codex', modelId: 'codex-cli', workerName: 'codex_review', label: 'Codex CLI (Read-Only)', pool: 'codex' });
   assert.equal(isSelfOrHigherModel('codex', 'Claude Opus 5.5 (High)'), false); assert.equal(isSelfOrHigherModel('codex', 'Gemini 4 Carbon (High)'), false);
@@ -197,7 +198,7 @@ test('quota-probe, gate-check, and opus-gate-service route opusGateModel=codex t
   const hookOpts = { stateDir: dirs.stateDir, studioPrefsFile: dirs.studioPrefsFile, quotaStateFile: dirs.quotaStateFile, proposalsDir: dirs.proposalsDir, pluginDataDir: dirs.pluginDataDir, now: 500_000 };
   const pre = evaluatePreflight({ kind: 'risk', model: 'Claude Opus 5.5 (High)', reason: 'Cross-family Codex verification', cid: 'conv_codex_pre_1' }, hookOpts);
   checkFields(pre, { pool5hPct: 0, poolWeeklyPct: 0, useFallback: false, downgradedReason: undefined });
-  checkFields(pre, { action: 'run_swarm', reviewerModel: 'codex', workerName: 'codex_review', quotaPool: 'codex', dispatchTool: 'codex_review' }); assert.match(pre.dispatchGuidance || '', /codex_review/);
+  checkFields(pre, { action: 'run_swarm', mode: 'on', reviewerModel: 'codex', workerName: 'codex_review', quotaPool: 'codex', dispatchTool: 'codex_review' }); assert.match(pre.dispatchGuidance || '', /codex_review/);
   assert.doesNotMatch(pre.dispatchGuidance || '', /swarm add/); const complexPlan = `# Refactor\n${'- step item\n'.repeat(8)}${'x'.repeat(1300)}`;
   const planGate = evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: 'conv_codex_plan_1', modelName: 'Claude Opus 5.5 (High)', toolCall: { name: 'exit_plan_mode', args: { plan: complexPlan } } }, hookOpts);
   assert.equal(planGate.decision, 'allow');
@@ -208,7 +209,8 @@ test('quota-probe, gate-check, and opus-gate-service route opusGateModel=codex t
     toolCall: { name: 'edit_file', args: { Path: path.join(dirs.root, 'core', 'daemon', 'services', 'codex-service.mjs') } }
   }, hookOpts);
   const stopGate = evaluateHookEvent({ hookEventName: 'Stop', conversationId: 'conv_codex_stop_1', modelName: 'Claude Opus 5.5 (High)', terminationReason: 'NO_TOOL_CALL' }, { ...hookOpts, gitSummary: { changedFiles: 1, changedLines: 40, gitHighRisk: ['core/daemon/services/codex-service.mjs'], diffHash: 'codex_h1' } });
-  assert.equal(stopGate.decision, 'continue'); assert.match(stopGate.reason, /codex_review/); assert.doesNotMatch(stopGate.reason, /invoke `swarm`/);
+  assert.deepEqual(stopGate, {});
+  assert.equal(fs.existsSync(path.join(dirs.proposalsDir, 'conv_codex_stop_1.json')), false);
   const status = getOpusGateStatus({ cascadeId: 'conv_codex_status_1' }, { studioPrefs: loadedPrefs, pluginsDir: dirs.pluginsDir, quotaStateFile: dirs.quotaStateFile, proposalsDir: dirs.proposalsDir, now: 500_000 });
   assert.equal(status.ok, true);
   checkFields(status.budgetAdvice, { effectiveModel: 'codex', quotaBlocked: false, useFallback: false });
@@ -256,9 +258,9 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
   assert.equal(vm.reviewerModel, 'codex'); assert.equal(vm.label, 'Codex Reviewing');
   const vmSplitCodex = resolveAutonomyPillViewModel({
     cid: 'c2', isZh: false, prefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'split' },
-    review: { configuredModel: 'split', defaultModel: 'opus', proposal: { kind: 'risk', reviewerModel: 'codex', model: 'codex', reason: 'High-risk diff' } }
+    review: { configuredModel: 'split', defaultModel: 'opus', boostAvailable: true, proposal: { kind: 'risk', reviewerModel: 'codex', model: 'codex', reason: 'High-risk diff', recommendBoost: true } }
   });
-  assert.equal(vmSplitCodex.reviewerModel, 'codex'); const cid = 'conv_codex_dom_1';
+  assert.equal(vmSplitCodex.state, 'boost'); assert.equal(vmSplitCodex.reviewerModel, 'codex'); const cid = 'conv_codex_dom_1';
   const dom = new JSDOM(`<!doctype html><html data-ag-ux-lang="en-US"><body> <div id="antigravity.agentSidePanelInputBox"> <div data-lexical-editor="true"></div> <div class="agy-composer-footer"><div class="left-group"></div><div class="right-group"></div></div>
     </div> </body></html>`, { url: `http://127.0.0.1/c/${cid}` });
   withDomGlobals(t, { window: dom.window });
@@ -357,7 +359,10 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
         }
         return { ok: true };
       };
-      pillRuntime.sync(); await tick(); await tick(); autonomy.sync(); assert.equal(document.getElementById('agy-autonomy-pill')?.getAttribute('data-reviewer-model'), 'codex');
+      pillRuntime.sync(); await tick(); await tick(); autonomy.sync();
+      const sig = pillRuntime.getSignal(cid);
+      checkFields(sig, { configuredModel: 'codex', defaultModel: 'codex', proposal: null });
+      assert.equal(document.getElementById('agy-autonomy-pill'), null);
     } finally { autonomy.dispose(); pillRuntime.dispose(); studioPrefs.dispose(); }
   } finally { dom.window.close(); }
 });
@@ -469,4 +474,39 @@ test('Audit hardening: OAuth cancellation, config write rollback, inline/dotted 
   fs.writeFileSync(cfgPath, 'model_providers = { myrelay = { broken_entry } }\n', 'utf8');
   const badInlineRes = await saveCodexConfig({ authMode: 'api_key', providerId: 'myrelay', baseUrl: 'https://new.root/v1' }, paths); assert.equal(badInlineRes.ok, false);
   assert.equal(badInlineRes.error, 'unsupported_inline_provider_toml'); assert.equal(readConfig(), 'model_providers = { myrelay = { broken_entry } }\n'); assert.equal(classifyAuthFile(apiKeySlotPath), 'api_key');
+});
+
+test('buildCodexExecPrompt enforces anti-contagion constraints while preserving honest PARTIAL rule', () => {
+  const initialPrompt = buildCodexExecPrompt('Fix parser edge case in src/parser.mjs', ['src/parser.mjs']);
+  const resumePrompt = buildCodexExecPrompt('Apply requested follow-up fix', ['src/parser.mjs'], { isResume: true, sessionId: '019d_routing_resume_01' });
+  for (const [label, prompt] of [['initial', initialPrompt], ['resume', resumePrompt]]) {
+    assert.match(prompt, /summary[\s\S]{0,80}(?:1\s*[-–to]+\s*2|one\s+to\s+two|at\s+most\s+2|(?:<=?|≤)\s*2)[\s\S]{0,40}sentences?/i, `${label} summary cap`);
+    assert.match(prompt, /factual/i, `${label} factual`);
+    assert.match(prompt, /verification[\s\S]{0,120}commands?[\s\S]{0,80}(?:pass\s*\/\s*fail|pass(?:ed)?\s*(?:and|\/)\s*fail|counts?)/i, `${label} verification counts`);
+    assert.match(prompt, /(?:risks_or_notes[\s\S]{0,100}(?:<=?|≤|at\s+most|max(?:imum)?|up\s+to)\s*3|(?:<=?|≤|at\s+most|max(?:imum)?|up\s+to)\s*3[\s\S]{0,60}risks_or_notes)/i, `${label} notes cap`);
+    assert.match(prompt, /(?:no|never|do\s+not|don't|avoid|omit|ban|forbid|without)[\s\S]{0,120}(?:defensive\s+disclaimer|disclaimer)/i, `${label} no disclaimers`);
+    assert.match(prompt, /status[:\s"]*"?PARTIAL"?/i, `${label} PARTIAL rule`);
+    assert.match(prompt, /never\s+report\s+`?"DONE"`?|unrun\s+required\s+checks/i, `${label} forbid fake DONE`);
+  }
+  assert.match(resumePrompt, /019d_routing_resume_01/);
+});
+
+test('exec checks reject malformed rows and downgrade incomplete DONE to PARTIAL', () => {
+  const schema = JSON.parse(fs.readFileSync(DEFAULT_EXEC_SCHEMA_PATH, 'utf8')).properties.checks.items;
+  assert.equal(schema.additionalProperties, false);
+  assert.deepEqual(schema.required, ['id', 'status', 'evidence']);
+  assert.deepEqual(schema.properties.status.enum, ['PASS', 'FAIL', 'UNVERIFIED']);
+  const base = { status: 'DONE', summary: 'Ready', files_modified: [], commands_run: [], verification: 'ok', risks_or_notes: ['existing'] };
+  const pass = { id: 'AC1', status: 'PASS', evidence: 'test 1 passed' };
+  assert.equal(validateExecPayload(base).valid, false);
+  for (const checks of [null, [null], [{ ...pass, extra: true }], [{ ...pass, status: 'OK' }], [{ id: '1', status: 'PASS' }]]) {
+    assert.equal(validateExecPayload({ ...base, checks }).valid, false);
+  }
+  for (const checks of [[], [pass, { ...pass, status: 'FAIL' }], [{ ...pass, status: 'UNVERIFIED' }], [{ ...pass, evidence: '  ' }]]) {
+    const { value } = validateExecPayload({ ...base, checks });
+    assert.equal(value.status, 'PARTIAL');
+    assert.deepEqual(value.risks_or_notes, ['existing', 'Downgraded DONE to PARTIAL: incomplete or unverified checks']);
+  }
+  assert.deepEqual(validateExecPayload({ ...base, checks: [pass] }).value, { ...base, checks: [pass] });
+  assert.match(buildCodexExecPrompt('Do work'), /checks.*id, status, evidence.*PASS, FAIL, or UNVERIFIED/);
 });

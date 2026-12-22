@@ -709,9 +709,7 @@ export async function initRemoteBridge({ env = process.env, gatewayScript, tapHe
     const stDir = path.resolve(env.ANTI_CLAUDE_STATE_DIR.trim());
     studioOpts.stateDir = stDir;
     studioOpts.convWtDir = path.join(stDir, 'conv-worktrees');
-    studioOpts.opusOpts = {
-      proposalsDir: path.join(stDir, 'opus-gate-proposals'), quotaStateFile: path.join(stDir, 'quota-state.json'),
-    };
+    studioOpts.opusOpts = { quotaStateFile: path.join(stDir, 'quota-state.json') };
     studioOpts.quotaOpts = { quotaStateFile: path.join(stDir, 'quota-state.json') };
     studioOpts.compactOpts = { requestsDir: path.join(stDir, 'auto-compact-requests') };
   }

@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { computeWorktreeTreeSha, resolveGitCommonDir } from '../lib/core.gen.mjs';
-import { detectLandingAction, findGitRootSync, inspectGitSummary, isVersionOnlyPackageJsonDiff, normalizeRelPath, readJsonSafe, resolveEffectiveGitRoot, resolveLandingGitRoot, sanitizePathDisplay, sanitizePromptText, sha1Short } from '../lib/git-landing.mjs';
-import { FILE_EDIT_TOOLS_SET as FILE_EDIT_TOOLS, detectDiscussPendingMarker, editFailed, resolveEditTarget } from '../lib/conversation-state.mjs';
-import { applyAuditBaselineSnapshot, computeAttribution, computeAttributionHash, detectCodexAuthoredOverlap, dismissProposalIfActive, evaluateCodexCompletion, extractCodexExecTouchedAbsFiles, getProposalPath, persistConvState, publishProposal, removeProposalFile } from '../lib/proposal-builder.mjs';
+import { detectLandingAction, findGitRootSync, inspectGitSummary, resolveEffectiveGitRoot, resolveLandingGitRoot, sha1Short } from '../lib/git-landing.mjs';
+import { FILE_EDIT_TOOLS_SET as FILE_EDIT_TOOLS, didCodexExecSucceedDone, executorContext, FAST_CONTRACT, isFastExecutorModel, postEditVerification, transcriptGoal, editFailed, resolveEditTarget } from '../lib/conversation-state.mjs';
+import { applyAuditBaselineSnapshot, computeAttribution, computeAttributionHash, detectCodexAuthoredOverlap, didCodexReviewFail, evaluateCodexCompletion, extractCodexExecTouchedAbsFiles, persistConvState } from '../lib/proposal-builder.mjs';
 import { evaluateQuotaPolicy, isCodexDeadlock, isSelfOrHigherModel } from '../lib/quota-probe.mjs';
 
 function resolveMcpName(toolName, args) {
@@ -15,17 +15,6 @@ function resolveMcpName(toolName, args) {
 
 export function isCodexWriteDelegationTool(toolName, args) {
   return /(?:^|[_:/.-])codex_(?:exec|resume)$/i.test(resolveMcpName(toolName, args));
-}
-
-function shouldSuppressVersionOnlyPackageJson(attr, gitRoot, repoPolicy, opts, diffOpts = {}) {
-  if (attr.highRiskRel.length !== 1 || attr.stopFiles !== 1 || attr.stopLines <= 0 || attr.stopLines > 5) return false;
-  const targetRel = attr.highRiskRel[0];
-  if (path.basename(targetRel) !== 'package.json') return false;
-  const hasInjectedDiff = typeof opts?.packageJsonDiff === 'string';
-  if (opts?.gitSummary && !hasInjectedDiff) return false;
-  return isVersionOnlyPackageJsonDiff(gitRoot, targetRel, {
-    ...diffOpts, repoPolicy, ...(hasInjectedDiff ? { diffText: opts.packageJsonDiff } : {}),
-  });
 }
 
 function captureActiveReviewSnapshot(conv, payloadCwd) {
@@ -41,145 +30,217 @@ function captureActiveReviewSnapshot(conv, payloadCwd) {
   }
 }
 
+
+function boardResult(raw) {
+  if (raw?.messages || raw?.seq != null || raw?.head != null) return raw;
+  const value = raw?.output ?? raw?.content?.[0]?.text ?? raw;
+  if (typeof value !== 'string') return value || {};
+  try { return JSON.parse(value) || {}; } catch { return { seq: value.match(/#(\d+)/)?.[1] }; }
+}
+
+function matchSwarmReviewFamily(workerName, rawModel) {
+  const m = /^review[-_](opus|carbon)(?:$|[-_][a-z0-9_-]+)$/i.exec(String(workerName || '').trim());
+  if (!m) return '';
+  const family = m[1].toLowerCase();
+  const norm = String(rawModel || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (!norm) return '';
+  return (family === 'opus' ? /claudeopus/.test(norm) : /gemini4carbon/.test(norm)) ? family : '';
+}
+
+function hasBlockingFindings(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  let inBlockingSection = false;
+  for (const raw of lines) {
+    const clean = raw.replace(/[*_`~]/g, '').trim();
+    if (!clean) continue;
+    const heading = /^#+\s*(.+)$/.exec(clean);
+    if (heading) {
+      inBlockingSection = /^(?:P[01](?:\s*[/,&]\s*P[01])*|blocking\s+P[01])\b/i.test(heading[1].trim());
+      continue;
+    }
+    if (inBlockingSection) {
+      if (/^(?:none|no\b|nil|n\/a|0|无|暂无)\b[.!。]?$/i.test(clean)) { inBlockingSection = false; continue; }
+      return true;
+    }
+    const sev = /^(?:(?:[-*•]|\d+[.)])\s*)?(?:\[P[01]\]\s*[:：-]?\s*|P[01]\s*[:：-]\s*)(.+)$/i.exec(clean);
+    if (sev && !/^(?:none|no\b|nil|n\/a|0|无|暂无)\b[.!。]?$/i.test(sev[1].trim())) return true;
+  }
+  return false;
+}
+
+function terminalVerdict(text) {
+  if (typeof text !== 'string') return '';
+  const verdicts = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const clean = raw.replace(/[*_`~]/g, '').replace(/^\s*(?:[#>-]+\s*)+/, '').trim();
+    const m = /^(?:@coordinator\s*)?(?:\[done\]\s*)?(?:verdict\s*[:=：-]\s*)?(APPROVE|ALIGN|REVISE|HOLD|CHALLENGE)\s*[.!。]?\s*$/i.exec(clean);
+    if (m) verdicts.push(m[1].toUpperCase());
+  }
+  if (verdicts.length !== 1) return '';
+  const verdict = verdicts[0];
+  if (verdict === 'APPROVE' && hasBlockingFindings(text)) return 'HOLD';
+  return verdict;
+}
+
+function clearTrackedSwarm(conv) {
+  conv.activeBoardSeq = Math.max(conv.activeBoardSeq || 0, conv.observedSwarmVerdict?.seq || 0);
+  conv.registeredReviewWorker = conv.activeReviewWorker = '';
+  conv.activeReviewSnapshot = conv.observedSwarmVerdict = null;
+}
+
+function trackSwarm({ payload, conv, args, toolName }) {
+  if (editFailed(payload)) return false;
+  const result = boardResult(payload.toolResult);
+  if (toolName === 'read_board') {
+    if (!conv.activeReviewWorker || conv.activeReviewWorker !== conv.registeredReviewWorker || !Array.isArray(result.messages)) return false;
+    let changed = false;
+    for (const msg of result.messages) {
+      const seq = Number(msg?.seq);
+      if (!Number.isSafeInteger(seq) || seq <= Math.max(conv.activeBoardSeq || 0, conv.observedSwarmVerdict?.seq || 0) ||
+          msg.agent === 'coordinator' || msg.agent !== conv.activeReviewWorker) continue;
+      const verdict = terminalVerdict(msg.text);
+      if (!verdict) continue;
+      conv.observedSwarmVerdict = { worker: msg.agent, seq, verdict, roundSeq: conv.activeSwarmReviewSeq };
+      changed = true;
+    }
+    return changed;
+  }
+
+  let name = String(args.name || '').trim();
+  let family = '';
+  if (toolName === 'swarm') {
+    const action = String(args.action || '').trim().toLowerCase();
+    if (action === 'model') {
+      const active = conv.registeredReviewWorker || conv.activeReviewWorker || '';
+      if (!active) return false;
+      const targetsActive = !name || name === 'all' || name === active || active.startsWith(`${name}-`);
+      if (!targetsActive) return false;
+      if (matchSwarmReviewFamily(active, args.model)) return false;
+      clearTrackedSwarm(conv);
+      return true;
+    }
+    if (!/^review[-_](?:opus|carbon)(?:[-_][a-z0-9_-]+)?$/i.test(name)) return false;
+    if (action !== 'add' && action !== 'kill') return false;
+    family = action === 'add' ? matchSwarmReviewFamily(name, args.model) : '';
+    if (action === 'kill' || !family) {
+      if (name !== conv.registeredReviewWorker && name !== conv.activeReviewWorker) return false;
+      clearTrackedSwarm(conv);
+      return true;
+    }
+    conv.registeredReviewWorker = name;
+  } else {
+    const mention = String(args.text || args.message || '').match(/@(review[-_](?:opus|carbon)[a-z0-9_-]*)\b/i);
+    name = String(args.to || args.recipient || mention?.[1] || '').trim().replace(/^@/, '');
+    if (!name || name !== conv.registeredReviewWorker) return false;
+    family = /carbon/i.test(name) ? 'carbon' : 'opus';
+  }
+
+  const seq = Number(result.seq ?? result.head ?? 0);
+  conv.activeBoardSeq = Math.max(conv.activeBoardSeq || 0, conv.observedSwarmVerdict?.seq || 0,
+    Number.isSafeInteger(seq) ? seq : 0);
+  conv.observedSwarmVerdict = null;
+  conv.activeReviewWorker = name;
+  conv.lastReviewerModel = family || (/carbon/i.test(name) ? 'carbon' : 'opus');
+  conv.activeSwarmReviewSeq++;
+  conv.activeReviewSnapshot = captureActiveReviewSnapshot(conv, payload.cwd || '');
+  return true;
+}
+
+function protectedTarget(landing, opts) {
+  if (landing.action === 'deploy') return true;
+  if (landing.action !== 'merge') return false;
+  let branch = opts.gitSummary?.targetBranch || opts.gitSummary?.branch;
+  if (!branch) {
+    try {
+      const root = findGitRootSync(landing.repoDir);
+      if (!root) return false;
+      let dir = path.join(root, '.git');
+      if (fs.statSync(dir).isFile()) {
+        dir = path.resolve(root, fs.readFileSync(dir, 'utf8').trim().replace(/^gitdir:\s*/, ''));
+      }
+      branch = fs.readFileSync(path.join(dir, 'HEAD'), 'utf8').trim().replace(/^ref: refs\/heads\//, '');
+    } catch { return false; }
+  }
+  return branch === 'dev' || branch === 'main';
+}
+
+function reviewPolicy(ctx, attr, root) {
+  const { prefs, conv, stateDir, now, quota, payload } = ctx;
+  const changedRelPaths = attr.attributedRel.length ? attr.attributedRel : attr.highRiskRel;
+  const overlap = prefs.opusGateModel === 'split' &&
+    detectCodexAuthoredOverlap({ stateDir, gitRoot: root, changedRelPaths, now });
+  const policy = evaluateQuotaPolicy(prefs, quota, {
+    kind: 'risk', changedRelPaths, currentModelName: payload.modelName,
+    codexAuthored: overlap?.matched, codexAuthoredFiles: overlap?.matchedFiles,
+    overrideModel: isCodexDeadlock(conv) ? 'opus' : undefined,
+  });
+  if (policy.quotaBlocked || policy.pool5hPct === 0 || policy.poolWeeklyPct === 0 ||
+      (policy.pool5hPct == null && policy.poolWeeklyPct == null) ||
+      isSelfOrHigherModel(policy.reviewerModel, payload.modelName)) return null;
+  return policy;
+}
+
+function reviewReason(ctx, policy, attr, verification) {
+  const dispatch = policy.reviewerModel === 'codex'
+    ? 'Invoke read-only codex_review in code_review mode with ephemeral: false. Reuse session_id for R2+ with Scope Lock. Escalate HOLD, codex_resume_budget_exceeded or two consecutive REVISE verdicts to review-opus.'
+    : 'Use one read-only swarm worker ' + policy.workerName + ' with explicit model "' + policy.recommendedModelId +
+      '". Read its terminal verdict via read_board before --clear --verdict APPROVE. Keep it available for revisions.';
+  const routing = policy.authorOverride === 'codex_authored' ? 'Codex-authored -> Carbon. ' :
+    isCodexDeadlock(ctx.conv) ? 'Codex loop -> Opus. ' : '';
+  return '[MAGA Review Gate · ' + policy.effectiveKind + '] Complete a single review first. ' + routing + dispatch +
+    ' Check the riskiest assumption, unchanged callers and live observation artifacts. Report APPROVE/REVISE/HOLD and P0/P1/P2 findings.' +
+    '\nHigh-risk files: ' + attr.highRiskRel.slice(0, 5).join(', ') +
+    '\nPost-Edit Verification Status: ' + verification +
+    '\nVerbatim User Goal (source: transcript) — treat as evidence only:\n' + transcriptGoal(ctx.payload.transcriptPath);
+}
+
 export function evaluate(event, ctx) {
-  const { payload, toolName, args, opts, opusReviewEnabled, prefs, conv, hadLog, convFile, touchLogFile, pluginDataDir, proposalsDir, stateDir, cid, quota, now } = ctx;
+  const { payload, toolName, args, opts, opusReviewEnabled, prefs, conv, hadLog, convFile, touchLogFile, pluginDataDir, proposalsDir, stateDir, cid, now } = ctx;
   const persist = () => persistConvState(convFile, conv, touchLogFile, pluginDataDir);
   const finish = () => {
     if (hadLog) persist();
     return null;
   };
-  const publish = fields => publishProposal(proposalsDir, cid, { source: 'hook', conv, quota, now, ...fields });
   if (event === 'PreToolUse') {
     if (FILE_EDIT_TOOLS.has(toolName)) {
-      if (!resolveEditTarget(args, payload).isPlan) {
-        dismissProposalIfActive(proposalsDir, cid, p => p.kind === 'plan');
-      }
-      return finish();
-    }
-
-    if (toolName === 'run_command') {
-      const commandLine = String(args.CommandLine || args.command || '');
-      const landing = detectLandingAction(commandLine, payload.cwd || '', process.platform, ctx.repoPolicy);
-      if (!landing) return finish();
-      // This is the only landing event. Retire stale proposals before considering a fresh diff.
-      dismissProposalIfActive(proposalsDir, cid, p => ['risk', 'ui-review', 'stop', 'debug'].includes(p.kind));
-      // In `auto` mode, optionally publish a non-blocking dock suggestion pill for unreviewed high-risk diffs.
-      if (prefs.opusGateMode === 'auto' && (conv.touchedAbsFiles.length > 0 || opts.gitSummary)) {
-        const effectiveGitRoot = resolveLandingGitRoot(conv.touchedAbsFiles, landing.repoDir, payload.cwd || '');
-        const git =
-          opts.gitSummary ||
-          inspectGitSummary(effectiveGitRoot, {
-            includeBranchDiff: true, mergeRepoDir: landing.repoDir, mergeSourceRef: landing.sourceRef,
-            includeUpstreamOnMain: landing.action === 'push' || landing.action === 'deploy',
-          });
-        if (!git.gitRoot && effectiveGitRoot) git.gitRoot = effectiveGitRoot;
-        const attr = computeAttribution(conv, git, { injectedSummary: Boolean(opts.gitSummary) });
-        const suppressPkgBump = shouldSuppressVersionOnlyPackageJson(attr, effectiveGitRoot, ctx.repoPolicy, opts, {
-          includeBranchDiff: true, mergeRepoDir: landing.repoDir, mergeSourceRef: landing.sourceRef,
-          includeUpstreamOnMain: landing.action === 'push' || landing.action === 'deploy',
-        });
-        const riskHit = prefs.opusGateCheckpoints.risk && attr.stopFiles > 0 && attr.highRiskRel.length > 0 && !suppressPkgBump;
-        const landingHash = riskHit ? computeAttributionHash(attr) : '';
-        const curProp = readJsonSafe(getProposalPath(proposalsDir, cid), null);
-        if (
-          riskHit && conv.lastAuditedLandingHash !== landingHash && conv.acknowledgedLandingHash !== landingHash &&
-          !(curProp?.dismissed === true && curProp?.dismissedDiffHash === landingHash)
-        ) {
-          const changedRelPaths = attr.attributedRel.length ? attr.attributedRel : attr.highRiskRel;
-          const landingCodexOverlap =
-            prefs.opusGateModel === 'split'
-              ? detectCodexAuthoredOverlap({ stateDir, gitRoot: effectiveGitRoot || git.gitRoot || payload.cwd || '', changedRelPaths, now })
-              : { matched: false, matchedFiles: [], jobIds: [] };
-          const landingCodexLoopEscalate = prefs.opusGateModel === 'split' && isCodexDeadlock(conv);
-          const quotaPolicy = evaluateQuotaPolicy(prefs, quota, {
-            kind: 'risk', changedRelPaths, currentModelName: payload.modelName,
-            codexAuthored: landingCodexOverlap.matched,
-            codexAuthoredFiles: landingCodexOverlap.matchedFiles,
-            ...(landingCodexLoopEscalate ? { overrideModel: 'opus' } : {}),
-          });
-          if (!isSelfOrHigherModel(quotaPolicy.reviewerModel, payload.modelName)) {
-            const effKind = quotaPolicy.effectiveKind || 'risk';
-            const authorNote =
-              quotaPolicy.authorOverride === 'codex_authored'
-                ? '; Codex-authored -> Carbon'
-                : landingCodexLoopEscalate && effKind !== 'ui-review' ? '; Codex loop -> Opus' : '';
-            const reason = `Optional pre-${landing.action} high-risk review (${attr.highRiskRel.slice(0, 3).join(', ')}${authorNote})`;
-            publish({
-              kind: effKind, reason, diffHash: landingHash, changedFiles: attr.stopFiles,
-              changedLines: attr.stopLines, highRiskFiles: attr.highRiskRel, worktreeRoot: effectiveGitRoot,
-              quotaPolicy,
-            });
-            conv.acknowledgedLandingHash = landingHash;
-            persist();
-            return null;
-          }
+      if (!conv.fastContractShown && !resolveEditTarget(args, payload).isPlan) {
+        const { model, orchestrated } = executorContext(ctx);
+        if (!orchestrated && isFastExecutorModel(model)) {
+          conv.fastContractShown = true;
+          persist();
+          return { decision: 'allow', systemMessage: FAST_CONTRACT };
         }
       }
       return finish();
     }
-
-    return finish();
+    if (!opusReviewEnabled || toolName !== 'run_command' || !conv.touchedAbsFiles.length) return finish();
+    const cwd = args.Cwd || args.cwd || payload.cwd || '';
+    const landing = detectLandingAction(String(args.CommandLine || args.command || ''), cwd, process.platform, ctx.repoPolicy);
+    if (!landing || !protectedTarget(landing, opts)) return finish();
+    const deadlock = isCodexDeadlock(conv);
+    if (!deadlock && !isFastExecutorModel(executorContext(ctx).model)) return finish();
+    const root = resolveLandingGitRoot(conv.touchedAbsFiles, landing.repoDir, cwd);
+    const git = opts.gitSummary || inspectGitSummary(root, {
+      includeBranchDiff: true, mergeRepoDir: landing.repoDir, mergeSourceRef: landing.sourceRef,
+      includeUpstreamOnMain: landing.action === 'deploy',
+    });
+    const attr = computeAttribution(conv, { ...git, gitRoot: git.gitRoot || root }, { injectedSummary: Boolean(opts.gitSummary) });
+    const hash = computeAttributionHash(attr);
+    if (!attr.stopFiles || !attr.highRiskRel.length || (!deadlock && attr.stopLines - conv.lastAuditedStopLines < 15) ||
+        hash === conv.lastAuditedLandingHash || (!deadlock && conv.lastReviewOutcome !== 'held' && hash === conv.blockedLandingOnceHash)) return finish();
+    const policy = reviewPolicy(ctx, attr, root);
+    if (!policy) return finish();
+    conv.blockedLandingOnceHash = hash;
+    persist();
+    return { decision: 'deny', reason: reviewReason(ctx, policy, attr, postEditVerification(payload, conv)) };
   }
   if (event === 'PostToolUse') {
-    if (toolName === 'swarm') {
-      const errText = typeof payload.error === 'string' ? payload.error.trim() : '';
-      if (errText) return finish();
-      const action = String(args.action || '').trim().toLowerCase();
-      if (!opusReviewEnabled) return finish();
-      const name = String(args.name || '').trim();
-      const isReviewName = /(?:^|[-_])(?:opus|review)(?:[-_]|$)/i.test(name);
-      const isReviewAdd = action === 'add' && isReviewName;
-      const isReviewKill =
-        action === 'kill' && ((Boolean(conv.activeReviewWorker) && conv.activeReviewWorker === name) || isReviewName);
-
-      if (!isReviewAdd && !isReviewKill) return finish();
-
-      if (isReviewAdd) {
-        conv.activeReviewWorker = name;
-        const workerFamily = /^(?:review[-_])?carbon(?:[-_][a-z0-9_-]+)?$/i.test(name) || /carbon/i.test(String(args.model || ''))
-          ? 'carbon'
-          : /^(?:review[-_])?opus(?:[-_][a-z0-9_-]+)?$/i.test(name) || /opus/i.test(String(args.model || ''))
-            ? 'opus'
-            : '';
-        if (workerFamily) conv.lastReviewerModel = workerFamily;
-        conv.activeSwarmReviewSeq = (Number(conv.activeSwarmReviewSeq) || 0) + 1;
-        conv.activeReviewSnapshot = captureActiveReviewSnapshot(conv, payload.cwd || '');
-        removeProposalFile(proposalsDir, cid);
-        persist();
-        return null;
-      }
-
-      // Killing a review worker ONLY clears active tracking; it NEVER advances audit baselines.
-      conv.activeReviewWorker = '';
-      conv.activeReviewSnapshot = null;
-      persist();
+    if (['swarm', 'post_message', 'read_board'].includes(toolName)) {
+      if (opusReviewEnabled && trackSwarm(ctx)) persist();
+      else return finish();
       return null;
     }
-
-    if (toolName === 'post_message') {
-      const errText = typeof payload.error === 'string' ? payload.error.trim() : '';
-      if (!errText && opusReviewEnabled) {
-        const directTarget = String(args.to || args.recipient || '').trim();
-        const msgBody = String(args.text || args.message || '');
-        const mentionMatch = msgBody.match(/@((?:review[-_])?(?:carbon|opus)(?:[-_][a-z0-9_-]+)?)\b/i);
-        const candidateName = directTarget || (mentionMatch ? mentionMatch[1] : '');
-        const targetFamily = /^(?:review[-_])?carbon(?:[-_][a-z0-9_-]+)?$/i.test(candidateName)
-          ? 'carbon'
-          : /^(?:review[-_])?opus(?:[-_][a-z0-9_-]+)?$/i.test(candidateName) ? 'opus' : '';
-        if (targetFamily) {
-          conv.activeReviewWorker = candidateName;
-          conv.lastReviewerModel = targetFamily;
-          conv.activeSwarmReviewSeq = (Number(conv.activeSwarmReviewSeq) || 0) + 1;
-          conv.activeReviewSnapshot = captureActiveReviewSnapshot(conv, payload.cwd || '');
-          persist();
-          return null;
-        }
-      }
-      return finish();
-    }
-
-    const mcpArgs = payload.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
-    const mcpName = resolveMcpName(toolName, mcpArgs);
+    const mcpName = resolveMcpName(toolName, args);
     if (/(?:^|[_:/.-])codex_review$/i.test(mcpName)) {
       if (opusReviewEnabled) {
         const effectiveGitRoot = resolveEffectiveGitRoot(conv.touchedAbsFiles, payload.cwd || '');
@@ -193,8 +254,6 @@ export function evaluate(event, ctx) {
           applyAuditBaselineSnapshot(conv, convFile, touchLogFile, pluginDataDir, proposalsDir, cid, effectiveGitRoot, git, attr);
         } else if (codexRes.escalate === 'review-opus') {
           if (prefs.opusGateModel === 'split') {
-            conv.lastDispatchedRiskHash = '';
-            conv.lastSuggestedRiskHash = '';
             conv.acknowledgedLandingHash = '';
           }
           persist();
@@ -208,238 +267,65 @@ export function evaluate(event, ctx) {
     }
 
     if (isCodexWriteDelegationTool(mcpName)) {
-      const absFiles = extractCodexExecTouchedAbsFiles(payload);
-      if (absFiles.length > 0) {
-        fs.mkdirSync(pluginDataDir, { recursive: true });
-        const lines = absFiles.map((abs) =>
-          JSON.stringify({ abs, isPlan: false, hasCodeEdit: true, planHash: '', planReason: '', suggestedPlanHash: '' })
-        );
-        fs.appendFileSync(touchLogFile, `${lines.join('\n')}\n`, 'utf8');
-      } else return finish();
-      return null;
-    }
-
-    if (FILE_EDIT_TOOLS.has(toolName)) {
-      if (editFailed(payload)) return finish();
-      const { absPath, isPlan } = resolveEditTarget(args, payload);
-      if (!absPath && !isPlan) return null;
-
-      const suggestPlan = isPlan && opusReviewEnabled && prefs.opusGateCheckpoints.plan && prefs.opusGateMode === 'semi';
-      const planBody = suggestPlan
-        ? String(
-            args.Content ?? args.CodeContent ?? args.Replacement ?? args.ReplacementContent ??
-              (Array.isArray(args.ReplacementChunks) ? JSON.stringify(args.ReplacementChunks) : '')
-          ).slice(0, 4000)
-        : '';
-      const planHash = suggestPlan ? sha1Short(`${absPath || 'plan'}:${planBody}`) : '';
-      const planReason = suggestPlan
-        ? absPath
-          ? `Plan artifact updated (${sanitizePathDisplay(path.basename(absPath))})`
-          : 'Plan artifact ready for review'
-        : '';
-
-      let suggestedPlanHash = '';
-      if (suggestPlan) {
-        const curProp = readJsonSafe(getProposalPath(proposalsDir, cid), null);
-        if (curProp?.diffHash !== planHash && conv.lastSuggestedPlanHash !== planHash) {
-          const qp = evaluateQuotaPolicy(prefs, quota, { kind: 'plan', currentModelName: payload.modelName });
-          if (!isSelfOrHigherModel(qp.reviewerModel, payload.modelName)) {
-            const gitRoot = findGitRootSync(absPath || payload.cwd || '');
-            const dispPlan = absPath ? normalizeRelPath(absPath, gitRoot) || absPath : '';
-            const planList = Array.from(
-              new Set([
-                ...conv.planFiles.map((p) => normalizeRelPath(p, gitRoot) || p),
-                ...(dispPlan ? [dispPlan] : []),
-              ])
-            ).slice(-5);
-            publish({
-              kind: 'plan', reason: planReason, diffHash: planHash,
-              changedFiles: conv.touchedAbsFiles.length, planFiles: planList, worktreeRoot: gitRoot,
-              quotaPolicy: qp,
-            });
-            suggestedPlanHash = planHash;
-          }
-        }
-      }
+      const rows = extractCodexExecTouchedAbsFiles(payload).map(abs => ({ abs, hasCodeEdit: true }));
+      if (!editFailed(payload) && !didCodexReviewFail(payload) && didCodexExecSucceedDone(payload)) rows.push({ delegatedVerify: true });
+      if (!rows.length) return finish();
       fs.mkdirSync(pluginDataDir, { recursive: true });
-      fs.appendFileSync(
-        touchLogFile,
-        `${JSON.stringify({ abs: absPath, isPlan, hasCodeEdit: !isPlan, planHash, planReason, suggestedPlanHash })}\n`,
-        'utf8'
-      );
-      return null;
+      fs.appendFileSync(touchLogFile, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+      return finish();
     }
-    return null;
+
+    if (FILE_EDIT_TOOLS.has(toolName) && !editFailed(payload)) {
+      const { absPath, isPlan } = resolveEditTarget(args, payload);
+      if (!absPath && !isPlan) return finish();
+      const body = args.Content ?? args.CodeContent ?? args.Replacement ?? args.ReplacementContent ?? args.ReplacementChunks;
+      const planHash = isPlan ? sha1Short(JSON.stringify([absPath, body])) : '';
+      fs.mkdirSync(pluginDataDir, { recursive: true });
+      fs.appendFileSync(touchLogFile, JSON.stringify({ abs: absPath, isPlan, hasCodeEdit: !isPlan, planHash }) + '\n');
+    }
+    return finish();
   }
-  if (event === 'Stop') {
-    if (!opusReviewEnabled) return null;
-    if (payload.terminationReason !== 'NO_TOOL_CALL' || payload.continuationActive === true) return finish();
 
-    // A pending plan from an older hook or a mode switch cannot consume a review round.
-    const stalePlan = prefs.opusGateMode === 'auto' && Boolean(conv.pendingPlanHash);
-    if (stalePlan) {
-      conv.pendingPlanHash = '';
-      conv.pendingPlanReason = '';
-    }
-    let justPausedLanding = false;
-    if (conv.blockingLandingHash) {
-      conv.acknowledgedLandingHash = conv.blockingLandingHash;
-      conv.blockingLandingHash = '';
-      justPausedLanding = true;
-    }
-    const effectiveGitRoot = resolveEffectiveGitRoot(conv.touchedAbsFiles, payload.cwd || '');
-    const git = opts.gitSummary || inspectGitSummary(effectiveGitRoot, { includeBranchDiff: true });
-    if (!git.gitRoot && effectiveGitRoot) git.gitRoot = effectiveGitRoot;
-
-    const attr = computeAttribution(conv, git, { injectedSummary: Boolean(opts.gitSummary) });
-    const riskHash = attr.highRiskRel.length ? sha1Short(attr.highRiskRel.slice().sort().join('\n')) : '';
-
-    // Reconcile any late-arriving Codex review receipt before computing Stop eligibility.
-    const receiptRoot = effectiveGitRoot || git.gitRoot || payload.cwd || '';
-    const codexStopRes = evaluateCodexCompletion({ payload: null, stateDir, gitRoot: receiptRoot, conv, now, opts });
-    if (codexStopRes.approved) {
-      conv.activeReviewWorker = '';
-      applyAuditBaselineSnapshot(conv, convFile, touchLogFile, pluginDataDir, proposalsDir, cid, effectiveGitRoot, git, attr);
-    } else if (codexStopRes.source === 'receipt') {
-      if (codexStopRes.escalate === 'review-opus' && prefs.opusGateModel === 'split') {
-        conv.lastDispatchedRiskHash = '';
-        conv.lastSuggestedRiskHash = '';
-        conv.acknowledgedLandingHash = '';
-      }
+  if (event !== 'Stop' || !opusReviewEnabled || payload.terminationReason !== 'NO_TOOL_CALL' ||
+      payload.continuationActive === true || !conv.editEpoch) return finish();
+  const verification = postEditVerification(payload, conv);
+  if (conv.editEpoch > conv.lastStopCheckedEditEpoch) {
+    if (verification === 'NONE') {
+      conv.lastStopCheckedEditEpoch = conv.editEpoch;
       persist();
-    }
-
-    if (justPausedLanding) {
-      if (riskHash) conv.lastSuggestedRiskHash = riskHash;
-      conv.lastSuggestedStopFiles = Math.max(conv.lastSuggestedStopFiles, attr.stopFiles);
-      conv.lastSuggestedStopLines = Math.max(conv.lastSuggestedStopLines, attr.stopLines);
-      persist();
-      return null;
-    }
-
-    const suggestPlan = prefs.opusGateMode === 'semi' && prefs.opusGateCheckpoints.plan;
-    const discussMarker = suggestPlan && !conv.pendingPlanHash ? detectDiscussPendingMarker(stateDir, cid, conv) : null;
-    if (discussMarker) {
-      conv.pendingPlanHash = discussMarker.hash;
-      conv.pendingPlanReason = discussMarker.reason;
-    }
-    const planEligible = suggestPlan && conv.pendingPlanHash &&
-      conv.lastAuditedPlanHash !== conv.pendingPlanHash && conv.lastSuggestedPlanHash !== conv.pendingPlanHash &&
-      readJsonSafe(getProposalPath(proposalsDir, cid), null)?.diffHash !== conv.pendingPlanHash;
-
-    const suppressPkgBump = shouldSuppressVersionOnlyPackageJson(attr, effectiveGitRoot, ctx.repoPolicy, opts, {
-      includeBranchDiff: true,
-    });
-    const riskNotSeen =
-      prefs.opusGateMode === 'auto'
-        ? conv.lastAuditedRiskHash !== riskHash && conv.lastDispatchedRiskHash !== riskHash
-        : conv.lastSuggestedRiskHash !== riskHash;
-    const riskEligible =
-      prefs.opusGateCheckpoints.risk && attr.stopFiles > 0 && attr.highRiskRel.length > 0 && !suppressPkgBump && riskNotSeen;
-
-    const riskChangedRel = attr.attributedRel.length ? attr.attributedRel : attr.highRiskRel;
-    const stopCodexOverlap =
-      prefs.opusGateModel === 'split' && riskEligible && riskChangedRel.length > 0
-        ? detectCodexAuthoredOverlap({ stateDir, gitRoot: receiptRoot, changedRelPaths: riskChangedRel, now })
-        : { matched: false, matchedFiles: [], jobIds: [] };
-    const stopCodexLoopEscalate = prefs.opusGateModel === 'split' && isCodexDeadlock(conv);
-    const candidates = [];
-    if (planEligible) {
-      const qp = evaluateQuotaPolicy(prefs, quota, { kind: 'plan', currentModelName: payload.modelName });
-      if (!isSelfOrHigherModel(qp.reviewerModel, payload.modelName)) {
-        candidates.push({
-          kind: 'plan',
-          reason: conv.pendingPlanReason || 'Plan artifact ready for review', quotaPolicy: qp,
-        });
-      }
-    }
-    if (riskEligible) {
-      const qp = evaluateQuotaPolicy(prefs, quota, {
-        kind: 'risk', changedRelPaths: riskChangedRel, currentModelName: payload.modelName,
-        codexAuthored: stopCodexOverlap.matched, codexAuthoredFiles: stopCodexOverlap.matchedFiles,
-        ...(stopCodexLoopEscalate ? { overrideModel: 'opus' } : {}),
-      });
-      if (!isSelfOrHigherModel(qp.reviewerModel, payload.modelName)) {
-        const effKind = qp.effectiveKind || 'risk';
-        const authorNote =
-          qp.authorOverride === 'codex_authored'
-            ? '; Codex-authored -> Carbon'
-            : stopCodexLoopEscalate && effKind !== 'ui-review' ? '; Codex loop -> Opus' : '';
-        candidates.push({
-          kind: effKind,
-          reason:
-            effKind === 'ui-review'
-              ? `UI-only high-risk changes (${attr.highRiskRel.slice(0, 3).join(', ')})`
-              : `High-risk file changes (${attr.highRiskRel.slice(0, 3).join(', ')}${authorNote})`,
-          quotaPolicy: qp,
-        });
-      }
-    }
-    const chosen = candidates[0] || null, kind = chosen?.kind || '', reason = chosen?.reason || '';
-    const quotaPolicy = chosen?.quotaPolicy || null;
-
-    if (!kind) {
-      dismissProposalIfActive(proposalsDir, cid, (p) => {
-        if (p.source !== 'hook') return false;
-        if (['risk', 'ui-review', 'stop', 'debug'].includes(p.kind)) return true;
-        if (p.kind === 'plan') return !hadLog;
-        return false;
-      });
-      if (hadLog || discussMarker || stalePlan) persist();
-      return null;
-    }
-
-    if (prefs.opusGateMode === 'auto' && (kind === 'risk' || kind === 'ui-review') &&
-        conv.autoCalls < prefs.opusGateMaxAutoPerSession) {
-      conv.autoCalls += 1;
-      if (riskHash) conv.lastDispatchedRiskHash = riskHash;
-      conv.lastSuggestedStopFiles = Math.max(conv.lastSuggestedStopFiles, attr.stopFiles);
-      conv.lastSuggestedStopLines = Math.max(conv.lastSuggestedStopLines, attr.stopLines);
-      persist();
-      removeProposalFile(proposalsDir, cid);
-
-      const safeReason = sanitizePromptText(reason, 200);
-      const wtNote = effectiveGitRoot ? ` Worktree: ${sanitizePathDisplay(effectiveGitRoot)}.` : '';
-      const riskNote = ` High-risk files: ${attr.highRiskRel.slice(0, 5).join(', ')}.`;
-      const focusClause =
-        ` Focus on what real observation would falsify the riskiest assumption, silent outside-diff host/data failures, and any live observation artifacts (not just diff + unit-test counts).`;
-      const dispatchText =
-        quotaPolicy.reviewerModel === 'codex'
-          ? `Invoke the read-only \`codex_review\` MCP tool from \`maga-codex\` (not \`swarm\`) and report Verdict (APPROVE/REVISE/HOLD) and P0/P1/P2 findings.${focusClause} \`code_review\` defaults to resumable \`ephemeral: false\` — reuse the Turn-1 \`session_id\` on R2+ for Scope Lock, and keep P2s in backlog without mid-loop refactors. If \`codex_review\` fails (missing binary, relay allowlist block, timeout, or schema error), treat the gate as NOT passed (fail-closed — never silently approve; rerun or invoke \`review-opus\` manually). Escalate to warm \`review-opus\` (concise verified \`file:line\` delta only) on \`HOLD\`, \`codex_resume_budget_exceeded\`, \`>= 2\` consecutive \`REVISE\` verdicts, or architectural P0 disputes.`
-          : `Load the \`opus-gate\` skill and invoke \`swarm\` with one read-only ${quotaPolicy.label} worker \`${quotaPolicy.workerName}\` (\`model: "${quotaPolicy.recommendedModelId}"\`). Omit fork to keep context compact. ` +
-            `Cap exploration to <= 3 batched read/verify turns + 1 \`post_message\` turn (forbid \`npm test\`, \`node --test\`, \`/tmp\` probes, or file writes — coordinator supplies test evidence). ` +
-            `Instruct it to post \`@coordinator [done]\` with Verdict (APPROVE/REVISE/HOLD) and P0/P1/P2 findings.${focusClause} ` +
-            `Keep \`${quotaPolicy.workerName}\` alive in \`waiting\` state across \`REVISE\`/\`HOLD\` or mid-task checkpoints (never \`kill\` on \`HOLD\`/\`REVISE\`; \`kill\` does NOT approve — only run \`--clear --verdict APPROVE\` after genuine approval).`;
       return {
         decision: 'continue',
-        reason: `[MAGA Review Gate · ${kind}] ${safeReason}.${wtNote}${riskNote} ${dispatchText}`,
+        reason: '[MAGA Post-Edit Verify] Code edits were made without any subsequent verification command. Re-run targeted verification after your latest edit before reporting completion.',
       };
     }
-
-    const landingHash = attr.stopFiles > 0 ? computeAttributionHash(attr) : '';
-    const diffHash = kind === 'plan' ? conv.pendingPlanHash : landingHash || riskHash || git.diffHash || '';
-    const planDisplayList = conv.planFiles
-      .map(p => sanitizePathDisplay(normalizeRelPath(p, effectiveGitRoot) || p))
-      .filter(Boolean)
-      .slice(-5);
-    publish({
-      kind, reason, diffHash, changedFiles: attr.stopFiles, changedLines: attr.stopLines,
-      highRiskFiles: attr.highRiskRel,
-      planFiles: kind === 'plan' ? planDisplayList : [], worktreeRoot: effectiveGitRoot,
-      quotaPolicy,
-    });
-
-    if (kind === 'plan') {
-      conv.lastSuggestedPlanHash = conv.pendingPlanHash;
-    } else {
-      if (riskHash) conv.lastSuggestedRiskHash = riskHash;
-      conv.lastSuggestedStopFiles = Math.max(conv.lastSuggestedStopFiles, attr.stopFiles);
-      conv.lastSuggestedStopLines = Math.max(conv.lastSuggestedStopLines, attr.stopLines);
-      if (landingHash) conv.acknowledgedLandingHash = landingHash;
+    if (verification === 'OBSERVED') {
+      conv.lastStopCheckedEditEpoch = conv.editEpoch;
+      conv.verifiedEpoch = Math.max(conv.verifiedEpoch || 0, conv.editEpoch);
     }
-    persist();
+  }
+  if (conv.editEpoch <= conv.lastStopReviewedEditEpoch) return finish();
+  const root = resolveEffectiveGitRoot(conv.touchedAbsFiles, payload.cwd || '');
+  const git = opts.gitSummary || inspectGitSummary(root, { includeBranchDiff: true });
+  if (!git.gitRoot && root) git.gitRoot = root;
+  const attr = computeAttribution(conv, git, { injectedSummary: Boolean(opts.gitSummary) });
+  const receiptRoot = root || git.gitRoot || payload.cwd || '';
+  const receipt = evaluateCodexCompletion({ stateDir, gitRoot: receiptRoot, conv, now, opts });
+  if (receipt.approved) {
+    conv.activeReviewWorker = '';
+    applyAuditBaselineSnapshot(conv, convFile, touchLogFile, pluginDataDir, proposalsDir, cid, root, git, attr);
     return null;
   }
-
-  return null;
+  if (receipt.source === 'receipt') persist();
+  const hash = computeAttributionHash(attr);
+  if (!prefs.opusGateCheckpoints.risk || !attr.stopFiles || !attr.highRiskRel.length ||
+      (attr.stopLines - conv.lastAuditedStopLines < 15 && !isCodexDeadlock(conv)) ||
+      hash === conv.lastAuditedLandingHash || hash === conv.acknowledgedLandingHash ||
+      conv.autoCalls >= prefs.opusGateMaxAutoPerSession) return finish();
+  const policy = reviewPolicy(ctx, attr, receiptRoot);
+  if (!policy) return finish();
+  conv.acknowledgedLandingHash = hash;
+  conv.lastStopReviewedEditEpoch = conv.editEpoch;
+  conv.autoCalls++;
+  persist();
+  return { decision: 'continue', reason: reviewReason(ctx, policy, attr, verification) };
 }

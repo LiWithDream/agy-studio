@@ -633,7 +633,7 @@ export async function runCodexReview(params = {}, opts = {}) {
   if (registry.size >= maxConcurrent) return { ok: false, error: 'codex_concurrency_limit', message: `Maximum concurrent Codex reviews reached (${registry.size}/${maxConcurrent}).`, active_jobs: registry.size, max_concurrent_jobs: maxConcurrent };
   if (!probeCodexBinary({ ...opts, codexBin }).available) return { ok: false, error: 'codex_binary_missing', message: `Codex CLI binary '${codexBin}' is not available.`, repo_access: access };
 
-  const rawEffort = sanitizeEffortToken(params.reasoning_effort || config.model_reasoning_effort || DEFAULT_REASONING_EFFORT, DEFAULT_REASONING_EFFORT);
+  const rawEffort = sanitizeEffortToken(params.reasoning_effort || DEFAULT_REASONING_EFFORT, DEFAULT_REASONING_EFFORT);
   const effort = VALID_EFFORTS.has(rawEffort) ? rawEffort : DEFAULT_REASONING_EFFORT;
   const timeoutMs = resolveEffectiveTimeoutMs(params.timeout_sec, opts), jobId = opts.jobId || `cdx-${crypto.randomBytes(6).toString('hex')}`;
   const startedAt = nowFn(), schemaPath = resolveReviewSchemaPath(reviewMode, opts);

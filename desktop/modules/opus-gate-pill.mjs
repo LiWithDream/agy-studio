@@ -1,15 +1,14 @@
 /**
  * Headless MAGA Review Gate Controller:
- * - Single-observer MagaKernel citizen supplying active review status, pending proposals,
- *   and live per-pool quota state to `#agy-autonomy-pill` (Opus High, Carbon & Codex CLI).
+ * - Single-observer MagaKernel citizen supplying active review status and live per-pool quota state
+ *   to `#agy-autonomy-pill` (Opus High, Carbon & Codex CLI).
  */
 import {
   formatSmallTokenCount, findLiveTrajectoryStore, getActiveRouteCid, isComposerRunning, isConversationBusy, isZhUi, L,
   asList, isArray, isCallable, isString, lowerText, readText, trimText,
 } from '../core/env.mjs';
 import {
-  createDismissedStore, createGenerationRpcGuard, createTimerBag, extractWorkspaceRootFromSummary, findAgentHandleSubmit,
-  findComposerSendButton, getMainComposerBox, insertComposerText, isComposerEditorEmpty,
+  createGenerationRpcGuard, createTimerBag, extractWorkspaceRootFromSummary, getMainComposerBox,
 } from '../core/composer-dom.mjs';
 import { bindWindowEvent, createSignalEmitter, dispatchWindowCustomEvent, rpcReady } from '../core/ui-helpers.mjs';
 import { desktopRpc } from '../../studio/shared/rpc-client.mjs';
@@ -111,30 +110,11 @@ export function computeReviewerPoolState(modelKey, quotaState = null, prop = nul
   };
 }
 
-const KIND_COPY = {
-  debug: ['连续报错排障', 'Debug Escalation'], risk: ['高风险变更', 'High-Risk Diff'], stop: ['收尾终审', 'Final Audit'],
-  plan: ['方案定型', 'Plan Review'],
-};
-
-const ACT_ZH = { merge: '合并', push: '推送', deploy: '部署' };
-const REASON_ZH_RULES = [
-  [/^Pre-(merge|push|deploy) high-risk changes \((.+)\)$/i, (m) => `${ACT_ZH[m[1].toLowerCase()] || m[1]}前涉及高风险文件：${m[2]}`],
-  [/^Pre-(merge|push|deploy) review \((\d+) files?, (\d+) lines?\)$/i, (m) => `${ACT_ZH[m[1].toLowerCase()] || m[1]}前待审 · ${m[2]} 个文件，约 ${m[3]} 行`],
-  [/^Plan artifact pending review before coding \((.+)\)$/i, (m) => `方案文档待确认：${m[1]}`],
-  [/^Substantial workspace diff \((\d+) files?, (\d+) lines?\)$/i, (m) => `工作区较大改动 · ${m[1]} 个文件，约 ${m[2]} 行`],
-  [/^High-risk file changes \((.+)\)$/i, (m) => `涉及高风险文件：${m[1]}`],
-  [/^Consecutive command failures \((\d+)\)$/i, (m) => `命令连续失败 ${m[1]} 次`],
-  [/^Plan finalized via exit_plan_mode$/i, () => '执行计划已定型'],
-  [/^Plan artifact updated \((.+)\)$/i, (m) => `方案文档已更新：${m[1]}`],
-  [/^Plan artifact ready for review$/i, () => '方案已就绪'],
-];
-
 export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagentOpen, onStateChange, onManualTrigger } = {}) {
   let disposed = false, prevCid = '', prevBusy = null;
   let lastQuotaState = null;
   const statusGuard = createGenerationRpcGuard({ maxSize: 48 });
   const timers = createTimerBag(() => disposed);
-  const dismissed = createDismissedStore('agy_studio_opus_gate_dismissed_v1', 120);
   let boostBriefCache = { key: '', cid: '', brief: '', loading: false, error: '', ts: 0 };
   let manualTriggerHandler = isCallable(onManualTrigger) ? onManualTrigger : null;
 
@@ -143,29 +123,22 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
 
   const fmtCompactTok = n => formatSmallTokenCount(n, '');
 
-  const getMode = () => {
-    const m = studioPrefs?.get?.()?.opusGateMode;
-    return m === 'off' || m === 'semi' || m === 'auto' ? m : 'semi';
-  };
+  const getMode = () => (studioPrefs?.get?.()?.opusGateMode === 'off' ? 'off' : 'on');
   const isEnabled = () => getMode() !== 'off';
   const getCfgModel = () => {
     const s = lowerText(studioPrefs?.get?.()?.opusGateModel);
     return s === 'codex' || s === 'split' ? s : 'opus';
   };
   const getDefaultReviewerModel = () => normalizeReviewerModel(studioPrefs?.get?.()?.opusGateModel, 'opus');
-  const proposalKey = (cid, prop) => (cid && prop ? `${cid}:${prop.kind || 'review'}:${prop.diffHash || prop.ts || 0}` : '');
 
   function computeSignalSig(sig) {
     if (!sig) return '';
-    const ar = sig.activeReview, prop = sig.proposal, qs = sig.quotaState;
+    const ar = sig.activeReview, qs = sig.quotaState;
     const arSig = ar ? `${ar.id}|${ar.model}|${ar.calls}|${ar.outTok}|${ar.linkedOpen ? 1 : 0}` : '';
-    const propSig = prop
-      ? `${prop.key}|${prop.kind}|${prop.recommendBoost ? 1 : 0}|${prop.quotaBlocked ? 1 : 0}|${prop.quotaText}|${prop.model}|${prop.authorOverride || ''}|${prop.gemini5hPct ?? ''}/${prop.geminiWeeklyPct ?? ''}`
-      : '';
     const qSig = qs
       ? `${qs.claude?.fiveHourRemainingPct ?? ''}/${qs.claude?.weeklyRemainingPct ?? ''}|${qs.gemini?.fiveHourRemainingPct ?? ''}/${qs.gemini?.weeklyRemainingPct ?? ''}|${qs.codex?.fiveHourRemainingPct ?? ''}/${qs.codex?.weeklyRemainingPct ?? ''}`
       : '';
-    return `${sig.enabled ? 1 : 0}|${sig.mode}|${sig.cid}|${sig.configuredModel || sig.defaultModel}|${sig.defaultModel}|${sig.boostAvailable ? 1 : 0}|${arSig}|${propSig}|${qSig}|${isZhUi() ? 'zh' : 'en'}`;
+    return `${sig.enabled ? 1 : 0}|${sig.mode}|${sig.cid}|${sig.configuredModel || sig.defaultModel}|${sig.defaultModel}|${sig.boostAvailable ? 1 : 0}|${arSig}|${qSig}|${isZhUi() ? 'zh' : 'en'}`;
   }
 
   const { emit: emitChange, syncSig } = createSignalEmitter({
@@ -175,21 +148,6 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
   function resolveActiveDirPath() {
     const cid = getActiveRouteCid();
     return cid ? extractWorkspaceRootFromSummary(findLiveTrajectoryStore()?.getState?.()?.trajectorySummaries?.summaries?.[cid]) : '';
-  }
-
-  function submitPromptIntoBox(box, promptText) {
-    const prompt = trimText(promptText);
-    if (!box || !prompt) return false;
-    const handleSubmit = findAgentHandleSubmit(box);
-    if (handleSubmit) {
-      try {
-        Promise.resolve(handleSubmit([{ chunk: { case: 'text', value: prompt } }], [], () => {})).catch(() => {});
-        return true;
-      } catch {}
-    }
-    if (!insertComposerText(box, prompt)) return false;
-    timers.after(() => findComposerSendButton(box)?.click(), 60);
-    return true;
   }
 
   function findActiveReviewChild(cid = getActiveRouteCid()) {
@@ -217,16 +175,6 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
     return null;
   }
 
-  const kindLabel = (kind) => L(...(KIND_COPY[kind] || ['手动把关', 'On-Demand Check']));
-
-  function formatReason(rawReason) {
-    const raw = trimText(rawReason);
-    if (!raw) return L('对当前工作区发起只读审查', 'Run a focused read-only review');
-    if (!isZhUi()) return raw;
-    for (const [re, fmt] of REASON_ZH_RULES) { const m = raw.match(re); if (m) return fmt(m); }
-    return raw;
-  }
-
   function computeLivePoolState(modelKey, quotaState = getCachedEntry(getActiveRouteCid())?.data?.quotaState || lastQuotaState || null, prop = null) {
     return computeReviewerPoolState(modelKey, quotaState, prop, studioPrefs?.get?.() || {}, isZhUi());
   }
@@ -234,69 +182,13 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
   const dispatchDecisionStateChanged = (action, cid = '') =>
     dispatchWindowCustomEvent('agy:decision-state-changed', { source: 'opus-gate-pill', action, cid: cid || '' });
 
-  function dismissCurrent(cid = getActiveRouteCid(), propArg = null) {
-    const cacheKey = cacheKeyForCid(cid), curEntry = statusGuard.get(cacheKey);
-    const prop = propArg || curEntry?.data?.proposal || null;
-    if (!cid || !prop) return false;
-    const key = proposalKey(cid, prop), hadDismissed = Boolean(key && dismissed.has(key));
-    if (key) dismissed.mark(key);
-    const prevProposal = curEntry?.data?.proposal || null;
-    statusGuard.patch(cacheKey, (cur) => (cur.data ? { ...cur, data: { ...cur.data, proposal: null } } : null));
-    if (rpcReady()) {
-      const diffHash = isString(prop?.diffHash) ? prop.diffHash : '';
-      const ts = Number(prop?.ts || prop?.createdAt || 0);
-      desktopRpc.opus.proposal .dismiss({ cascadeId: cid, diffHash, ts, strictCas: Boolean(diffHash || ts > 0) })
-        .then((res) => {
-          if (disposed) return;
-          if (!res?.ok) {
-            if (key && !hadDismissed) { dismissed.delete(key); dismissed.persist(); }
-            statusGuard.patch(cacheKey, (cur) => (cur.data && !cur.data.proposal && prevProposal ? { ...cur, data: { ...cur.data, proposal: prevProposal } } : null));
-            emitChange(true);
-            fetchStatus(cid, { force: true });
-            return;
-          }
-          if (res.matched === false && res.currentPresent) fetchStatus(cid, { force: true });
-          dispatchDecisionStateChanged('dismiss-review', cid);
-        });
-    } else { dispatchDecisionStateChanged('dismiss-review', cid); }
-    emitChange();
-    return true;
-  }
-
-  async function runReview(kind = 'review', modelOverride = null) {
-    const cid = getActiveRouteCid(), curProp = getCachedEntry(cid)?.data?.proposal || null;
-    const box = getMainComposerBox();
-    if (!box || !rpcReady()) return false;
-    const configuredModel = getCfgModel(), concreteOverride = normConcrete(modelOverride);
-    const sameKindProp = curProp && (!kind || kind === 'review' || kind === curProp.kind) ? curProp : null;
-    let resolvedModel =
-      concreteOverride ||
-      (configuredModel === 'split'
-        ? resolveProposalReviewerModel('split', curProp, kind && kind !== 'review' ? kind : '')
-        : getDefaultReviewerModel());
-    if (configuredModel === 'split' && resolvedModel === 'codex' && isCodexAuthoredProp(sameKindProp)) {
-      resolvedModel = 'carbon';
-    }
-    const res = await desktopRpc.opus.handoff.build({
-      cascadeId: cid, dirPath: resolveActiveDirPath(), kind: kind || curProp?.kind || 'review',
-      model: resolvedModel,
-      ...(sameKindProp?.authorOverride === KEY_CODEX_AUTHORED ? { authorOverride: KEY_CODEX_AUTHORED } : {}),
-    });
-    if (disposed || !res?.ok || !res.swarmPrompt) return false;
-    const ok = submitPromptIntoBox(box, res.swarmPrompt);
-    if (ok && cid) { if (curProp) dismissCurrent(cid, curProp); else dispatchDecisionStateChanged('run-review', cid); }
-    return ok;
-  }
-
   async function fetchBoostBrief(cid = getActiveRouteCid(), { force = false } = {}) {
     if (disposed || !cid || !rpcReady()) return null;
-    const curProp = getCachedEntry(cid)?.data?.proposal || null;
-    const cacheKey = `${cid}:${curProp?.diffHash || curProp?.ts || 0}`;
+    const cacheKey = `${cid}:boost`;
     if (!force && boostBriefCache.key === cacheKey && (boostBriefCache.loading || boostBriefCache.brief)) return boostBriefCache;
     boostBriefCache = { key: cacheKey, cid, brief: '', loading: true, error: '', ts: Date.now() };
     const res = await desktopRpc.opus.boostHandoff.build({
-      cascadeId: cid, dirPath: resolveActiveDirPath(), errorSig: curProp?.errorSig || curProp?.lastErrorSig || '',
-      errorSigCount: curProp?.errorSigCount || curProp?.consecutiveErrors || 0,
+      cascadeId: cid, dirPath: resolveActiveDirPath(), errorSig: '', errorSigCount: 0,
     });
     if (disposed || boostBriefCache.key !== cacheKey) return null;
     boostBriefCache = { key: cacheKey, cid, brief: res?.ok && res.brief ? res.brief : '', loading: false, error: '', ts: Date.now() };
@@ -307,10 +199,9 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
   async function runBoost(cidArg = getActiveRouteCid(), customBrief = '') {
     const cid = cidArg || getActiveRouteCid(), box = getMainComposerBox();
     if (!cid || !box || !hasNativeBoostSlashCommand(box)) return false;
-    const curProp = getCachedEntry(cid)?.data?.proposal || null;
     let brief = trimText(customBrief);
     if (!brief) {
-      const cacheKey = `${cid}:${curProp?.diffHash || curProp?.ts || 0}`;
+      const cacheKey = `${cid}:boost`;
       if (boostBriefCache.key === cacheKey && boostBriefCache.brief) brief = boostBriefCache.brief;
       else if (rpcReady()) {
         const res = await desktopRpc.opus.boostHandoff.build({ cascadeId: cid, dirPath: resolveActiveDirPath() });
@@ -318,9 +209,9 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
         if (res?.ok && res.brief) brief = res.brief;
       }
     }
-    if (!brief) brief = `Investigate and fix this persistent failure: ${curProp?.errorSig || curProp?.lastErrorSig || curProp?.reason || 'persistent failure'}`;
+    if (!brief) brief = 'Investigate and fix this persistent failure';
     const ok = dispatchNativeBoostSlash(box, brief);
-    if (ok) { if (curProp) dismissCurrent(cid, curProp); else dispatchDecisionStateChanged('run-boost', cid); }
+    if (ok) dispatchDecisionStateChanged('run-boost', cid);
     return ok;
   }
 
@@ -361,34 +252,16 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
     const configuredModel = getCfgModel(), defaultModel = getDefaultReviewerModel();
     const entry = cid ? getCachedEntry(cid) : null;
     const quotaState = entry?.data?.quotaState || lastQuotaState;
-    const box = plan ? plan.box : getMainComposerBox(), rawProp = cid ? entry?.data?.proposal || null : null;
+    const box = plan ? plan.box : getMainComposerBox();
     const base = {
       enabled, mode, cid, configuredModel, defaultModel, boostAvailable: hasNativeBoostSlashCommand(box),
       activeReview: null, proposal: null, boostBrief: null, quotaState,
-      computePoolState: (modelKey) => computeLivePoolState(modelKey, quotaState, rawProp),
+      computePoolState: (modelKey) => computeLivePoolState(modelKey, quotaState, null),
     };
     if (!cid) return base;
-    const activeReview = findActiveReviewChild(cid), running = plan ? plan.running : isComposerRunning();
-    const busy = plan && plan.busy !== undefined ? Boolean(plan.busy || running) : isConversationBusy(cid, { isRunning: running });
-    const editorEmpty = plan ? plan.editorEmpty : isComposerEditorEmpty(box);
-    let proposal = null;
-    if (enabled && !activeReview && !busy && editorEmpty && rawProp && !rawProp.dismissed) {
-      const key = proposalKey(cid, rawProp);
-      if (!dismissed.has(key)) {
-        const propModel = resolveProposalReviewerModel(configuredModel, rawProp);
-        const live = computeLivePoolState(propModel, quotaState, rawProp);
-        const kLbl = kindLabel(rawProp.kind);
-        proposal = {
-          ...rawProp,
-          key, kindLabel: kLbl, formattedReason: formatReason(rawProp.reason), quotaPool: live.spec.pool,
-          quotaBlocked: live.quotaBlocked, quotaText: live.quotaText, reviewerModel: propModel, model: propModel,
-          alternateReviewerModel: resolveAlternateReviewerModel(propModel, rawProp),
-          tip: `${kLbl}: ${rawProp.reason || ''} · ${live.spec.shortLabel} · ${live.quotaText}`,
-        };
-      }
-    }
-    const briefKey = proposal ? `${cid}:${proposal.diffHash || proposal.ts || 0}` : '';
-    return { ...base, activeReview, proposal, boostBrief: briefKey && boostBriefCache.key === briefKey ? boostBriefCache : null };
+    const activeReview = findActiveReviewChild(cid);
+    const briefKey = `${cid}:boost`;
+    return { ...base, activeReview, proposal: null, boostBrief: boostBriefCache.key === briefKey ? boostBriefCache : null };
   }
 
   const offStudioPrefs = studioPrefs?.subscribe?.(() => { if (!disposed) emitChange(); });
@@ -401,7 +274,6 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
     return {
       enabled: isEnabled(), cid, box, running,
       busy: snapshot ? Boolean(snapshot.isBusy || running) : isConversationBusy(cid, { isRunning: running }),
-      editorEmpty: cid ? isComposerEditorEmpty(box) : true,
     };
   }
 
@@ -448,6 +320,6 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
   }
 
   return {
-    topics: ['composer', 'route', 'prefs', 'metrics', 'subagent'], read, write, sync, dispose, getSignal, fetchStatus, fetchBoostBrief, runBoost, runReview, dismissProposal: dismissCurrent, openActiveReview, setManualTriggerHandler,
+    topics: ['composer', 'route', 'prefs', 'metrics', 'subagent'], read, write, sync, dispose, getSignal, fetchStatus, fetchBoostBrief, runBoost, openActiveReview, setManualTriggerHandler,
   };
 }

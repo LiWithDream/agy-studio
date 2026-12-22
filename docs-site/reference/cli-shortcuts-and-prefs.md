@@ -82,8 +82,8 @@ All tables below are automatically synced from `package.json`, CLI entrypoints, 
 | Preset | Review Gate (`opusGateMode`) | Auto-Compact (`autoCompactMode`) | Triggers (`autoCompactTriggers`) | Settle Verify (`fleetVerifyMode`) |
 | :--- | :--- | :--- | :--- | :--- |
 | `solo` | `off` | `semi` | `longTimer` | `off` |
-| `guarded` | `semi` | `semi` | `longTimer, modelRequest` | `semi` |
-| `fleet` | `semi` | `auto` | `longTimer, modelRequest, highWater` | `auto` |
+| `guarded` | `on` | `semi` | `longTimer, highWater` | `semi` |
+| `fleet` | `on` | `auto` | `longTimer, highWater` | `auto` |
 
 ### Studio Preferences v3 (`studio-prefs.json`)
 
@@ -100,6 +100,8 @@ All tables below are automatically synced from `package.json`, CLI entrypoints, 
 | `customizeModelList` | `false` | `boolean` |
 | `hiddenModels` | `[]` | `array` |
 | `defaultTierByFamily` | `{"Gemini 4 Neon":"high"}` | `object` |
+| `newChatProjectModel` | `orchestrator:gemini-4-neon-xhigh` | `string` |
+| `newChatStandaloneModel` | `gemini-4-hydrogen-high` | `string` |
 | `effortTheme` | `auto` | `auto` · `gemini` · `claude` · `codex` |
 | `geminiTheme` | `physical` | `physical` · `ribbon` · `nebula` |
 | `claudeTheme` | `matrix` | `matrix` · `bars` · `spark` |
@@ -119,33 +121,38 @@ All tables below are automatically synced from `package.json`, CLI entrypoints, 
 | `overviewUsageDefaultPeriod` | `day` | `day` · `week` · `month` |
 | `quotaDisplayMode` | `used` | `used` · `remaining` |
 | `subagentFooterEnabled` | `true` | `boolean` |
-| `sidebarProjectCapEnabled` | `true` | `boolean` |
 | `sidebarProjectMaxPerProject` | `4` | `number` |
 | `sidebarProjectMaxTotal` | `8` | `number` |
 | `sidebarProjectSortMode` | `recent` | `recent` · `fixed` · `name` · `usage` |
 | `sidebarProjectSortCooldownSec` | `300` | `number` |
-| `opusGateMode` | `semi` | `off` · `semi` · `auto` |
+| `opusGateMode` | `on` | `off` · `on` |
 | `opusGateModel` | `opus` | `opus` · `codex` · `split` |
-| `opusGateMinQuota5hPct` | `20` | `number` |
-| `opusGateMinQuotaWeeklyPct` | `15` | `number` |
+| `opusGateMinQuota5hPct` | `0` | `number` |
+| `opusGateMinQuotaWeeklyPct` | `0` | `number` |
 | `opusGateMaxAutoPerSession` | `2` | `number` |
-| `opusGateCheckpoints` | `{"plan":true,"risk":true,"debug":true,"stop":true}` | `object` |
+| `opusGateCheckpoints` | `{"plan":true,"risk":true,"stop":true}` | `object` |
 | `codexPluginEnabled` | `false` | `boolean` |
 | `codexExecEnabled` | `false` | `boolean` |
 | `codexExecMinQuotaPct` | `5` | `number` |
 | `codexRelayAllowedRepos` | `[]` | `array` |
+| `browserPluginEnabled` | `false` | `boolean` |
+| `computerUsePluginEnabled` | `false` | `boolean` |
+| `browserProfiles` | `[]` | `array` |
+| `browserDefaultProfileId` | `` | `string` |
+| `browserSlots` | `[]` | `array` |
+| `cuaRuntime` | `{"mode":"bounded","allowedApps":[]}` | `object` |
 | `autoCompactMode` | `semi` | `off` · `semi` · `auto` |
-| `autoCompactThresholdPct` | `50` | `number` |
-| `autoCompactMinWaitSec` | `300` | `number` |
-| `autoCompactHighWaterPct` | `0` | `number` |
+| `autoCompactThresholdPct` | `80` | `number` |
+| `autoCompactMinWaitSec` | `360` | `number` |
+| `autoCompactHighWaterPct` | `80` | `number` |
 | `autoCompactHighWaterTokens` | `0` | `number` |
-| `autoCompactEosLeakGuard` | `true` | `boolean` |
-| `autoCompactTriggers` | `{"longTimer":true,"modelRequest":true,"highWater":false}` | `object` |
+| `autoCompactTriggers` | `{"longTimer":true,"modelRequest":false,"highWater":true}` | `object` |
 | `anchorsMode` | `semi` | `off` · `semi` |
 | `conversationMemoryEnabled` | `true` | `boolean` |
 | `fleetDelegationEnabled` | `true` | `boolean` |
 | `fastIoRulesEnabled` | `true` | `boolean` |
 | `fleetVerifyMode` | `semi` | `off` · `semi` · `auto` |
+| `commandGuardMode` | `catastrophic` | `off` · `catastrophic` · `strict` |
 | `motionLevel` | `full` | `full` · `reduced` · `off` |
 | `appearanceWallpaper` | `none` | `none` · `wp-01` · `wp-02` · `wp-03` · `wp-04` · `wp-05` · `wp-06` · `wp-07` · `wp-08` · `wp-09` · `wp-10` · `custom` |
 | `appearanceWallpaperOpacity` | `35` | `number` |
@@ -156,6 +163,7 @@ All tables below are automatically synced from `package.json`, CLI entrypoints, 
 | `uiModules` | `{"i18n":false,"claudeUxStepUnfold":false,"claudeUxCodeFold":true,"claudeUxHideSidebarProjects":false,"claudeUxContextRing":true,"claudeUxProjects":true,"claudeUxCustomizations":true,"metrics":true,"composerWaxSeal":false,"deadlockHealer":true,"coldBootHealer":true,"zoomShortcuts":true,"customCss":true,"customJs":true,"claudeUxCollapseAnimation":true,"claudeUxRunningTimer":true,"claudeUxInlineUndo":true,"claudeUxFolderStatus":true,"claudeUxRecentSection":false,"claudeUxOverviewPanel":true}` | `object` |
 | `cjkFontScale` | `95` | `string` |
 | `uiState` | `{}` | `object` |
+| `projectHub` | `{"v":1,"rev":0,"groups":[],"categories":[],"synthesis":{"provider":"disabled","baseUrl":"","model":""}}` | `object` |
 | `installEpoch` | `` | `string` |
 <!-- END GENERATED:PREFS -->
 

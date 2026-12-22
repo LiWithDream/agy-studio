@@ -109,7 +109,7 @@ test('Hook source exclusion: opus-gate & anchor-guard skip subagents for reviews
   const preflightChild = evaluatePreflight({ kind: 'stop', cid: cidChildByRoot, reason: 'check' }, gateOpts); assert.equal(preflightChild.action, 'skip');
   assert.equal(preflightChild.reason, 'subagent_conversation'); assert.equal(fs.existsSync(path.join(proposalsDir, `${cidChildByRoot}.json`)), false);
   evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidRoot, cwd: repoDir, toolCall: { name: 'write_file', args: { Path: path.join(repoDir, 'implementation_plan.md'), Content: '# Root Plan\n' } } }, gateOpts);
-  assert.equal(fs.existsSync(path.join(proposalsDir, `${cidRoot}.json`)), true, 'root chat must still publish proposal');
+  assert.equal(fs.existsSync(path.join(proposalsDir, `${cidRoot}.json`)), false, 'retired proposal files must not be written');
   const anchorOpts = { stateDir, conversationsDir, brainDir, pluginDataDir: anchorDataDir, opusProposalsDir: proposalsDir, lang: 'zh' };
   for (let i = 0; i < 4; i += 1) {
     evaluateAnchorHookEvent({ hookEventName: 'PostToolUse', conversationId: cidChildByParent, cwd: repoDir, toolCall: { name: 'run_command', args: { CommandLine: 'npm test' } }, error: 'Command exited with code 1' }, anchorOpts);
@@ -133,16 +133,14 @@ test('Daemon defense-in-depth: inbox & getOpusGateStatus suppress finished/legac
   createConvDb(conversationsDir, cidRoot, { parentId: '', rootId: cidRoot }); createConvDb(conversationsDir, cidLegacySubOffList, { parentId: cidRoot, rootId: cidRoot });
   createConvDb(conversationsDir, cidSubVerdict, { parentId: cidRoot, rootId: cidRoot }); assert.equal(isSubagentConversationFromDb(cidRoot, { conversationsDir }), false);
   assert.equal(isSubagentConversationFromDb(cidLegacySubOffList, { conversationsDir }), true);
-  for (const [cid, reason] of [[cidRoot, 'Root chat ready for review'], [cidFinishedSubInList, 'Finished subagent proposal in live list'], [cidLegacySubOffList, 'Legacy subagent proposal omitted from live list']]) {
-    fs.writeFileSync(path.join(proposalsDir, `${cid}.json`), JSON.stringify({ kind: 'stop', reason, diffHash: `dh-${cid.slice(0, 8)}`, ts: now - 30_000, dismissed: false }), 'utf8');
-  }
+  fs.writeFileSync(path.join(pluginDataDir, `${cidRoot}.json`), JSON.stringify({ lastVerdict: 'REVISE', lastAuditedAt: now - 30_000, lastReviewerModel: 'opus' }), 'utf8');
   fs.writeFileSync(path.join(pluginDataDir, `${cidSubVerdict}.json`), JSON.stringify({ lastVerdict: 'HOLD', lastAuditedAt: now - 60_000, lastReviewerModel: 'opus' }), 'utf8');
-  const rootStatus = getOpusGateStatus({ cascadeId: cidRoot }, { stateDir, proposalsDir, conversationsDir, now });
-  assert.ok(rootStatus.proposal, 'root conversation proposal must stay visible');
-  const subStatusByDb = getOpusGateStatus({ cascadeId: cidLegacySubOffList }, { stateDir, proposalsDir, conversationsDir, now });
-  assert.equal(subStatusByDb.proposal, null, 'subagent proposal must be suppressed by DB check');
-  const subStatusByHint = getOpusGateStatus({ cascadeId: cidFinishedSubInList, parentConversationId: cidRoot }, { stateDir, proposalsDir, conversationsDir, now });
-  assert.equal(subStatusByHint.proposal, null, 'subagent proposal must be suppressed by parentConversationId hint');
+  const rootStatus = getOpusGateStatus({ cascadeId: cidRoot }, { stateDir, conversationsDir, now });
+  assert.equal(rootStatus.proposal, null, 'retired proposal field stays null');
+  const subStatusByDb = getOpusGateStatus({ cascadeId: cidLegacySubOffList }, { stateDir, conversationsDir, now });
+  assert.equal(subStatusByDb.proposal, null, 'subagent proposal stays null');
+  const subStatusByHint = getOpusGateStatus({ cascadeId: cidFinishedSubInList, parentConversationId: cidRoot }, { stateDir, conversationsDir, now });
+  assert.equal(subStatusByHint.proposal, null, 'subagent proposal stays null');
   const liveConversations = [
     { id: cidRoot, title: 'Main Coordinator', status: 'IDLE', lastModifiedTime: now - 5000, waitingSteps: [] },
     { id: cidOtherRoot, title: 'Other Active Parent', status: 'RUNNING', lastModifiedTime: now - 2000, waitingSteps: [] },

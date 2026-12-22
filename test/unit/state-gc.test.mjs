@@ -53,6 +53,8 @@ test('STATE_REGISTRY has unique names, existing owners, valid metadata, and zero
   assert.equal(byName.get('rule-snapshots')?.status, 'active');
   assert.equal(byName.has('ui-prefs.json'), false);
   assert.equal(byName.get('studio-prefs.json')?.status, 'active');
+  assert.equal(byName.get('opus-gate-proposals')?.status, 'retired', 'opus-gate-proposals must be retired in STATE_REGISTRY');
+  assert.equal(byName.get('opus-gate-proposals')?.removeIn, '2.9.0');
   for (const retiredName of [
     'opus-gate-state.json',
     'lineage-charter',
@@ -95,6 +97,7 @@ test('archives retired entries reversibly into .archive/<YYYY-MM-DD>/ while leav
     const res = runReversibleStartupStateGc({ stateDir, now: FIXED_NOW });
     assert.equal(res.ok, true);
     assert.deepEqual(res.skipped, [
+      'opus-gate-proposals',
       'handoff-lineage.json',
       'lineage-v4',
       'anchors-data',

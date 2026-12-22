@@ -86,15 +86,15 @@ test('INV-01: cross-plugin 5-tool parity, inline override immunity, and zero unt
           pluginDataDir: path.join(tmpState, 'opus-gate-data'),
           conversationsDir: path.join(tmpState, 'conversations'),
           prefs: {
-            opusGateMode: 'semi',
+            opusGateMode: 'on',
             opusGateModel: 'carbon',
             opusGateCheckpoints: { plan: true, risk: true, stop: true },
           },
         }
       );
       assert.deepEqual(res, {});
-      const propPath = path.join(tmpState, 'opus-gate-proposals', `${cid}.json`);
-      assert.equal(fs.existsSync(propPath), true, `gate-check.mjs must track plan proposal for tool '${tool}'`);
+      const touchPath = path.join(tmpState, 'opus-gate-data', `${cid}.touched.log`);
+      assert.equal(fs.existsSync(touchPath), true, `gate-check.mjs must track touched file for tool '${tool}'`);
     }
 
     // 3. Inline MAGA_ALLOW_* / MAGA_SKIP_* in CommandLine must not weaken git-guard or anchor-guard when process.env is clean

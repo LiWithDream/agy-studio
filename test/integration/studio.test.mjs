@@ -1052,21 +1052,25 @@ test('Conversation-switch SWR isolation: core runtime metrics cache, subagent fo
         return Promise.resolve(payload.cascadeId === 'swr-A' ? { ok: true, interrupted: true, reason: 'canceled', lastIdx: 4 } : { ok: true, interrupted: false });
       }
       if (action === 'opus.status.get') {
-        return Promise.resolve(payload.cascadeId === 'swr-A' ? { ok: true, proposal: { kind: 'risk', reason: 'Diff check', diffHash: 'h1', ts: 10 },
-          quotaState: null } : { ok: true, proposal: null, quotaState: null });
+        return Promise.resolve(payload.cascadeId === 'swr-A'
+          ? { ok: true, proposal: null, quotaState: { claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 60 } } }
+          : { ok: true, proposal: null, quotaState: { claude: { fiveHourRemainingPct: 50, weeklyRemainingPct: 40 } } });
       }
       if (action === 'compact.status.get') {
         return Promise.resolve(payload.cascadeId === 'swr-A' ? { ok: true, request: { id: 'ac-1', ctxPct: 86, kind: 'threshold' } } : { ok: true, request: null });
       }
       return Promise.resolve({ ok: false });
     };
-    const prefsStub = { get: () => ({ resumeBannerEnabled: true, opusGateMode: 'semi', autoCompactMode: 'semi' }) };
+    const prefsStub = { get: () => ({ resumeBannerEnabled: true, opusGateMode: 'on', autoCompactMode: 'semi' }) };
     const resRt = createResumeBannerRuntime({ studioPrefs: prefsStub }), revRt = createOpusGatePillRuntime({ studioPrefs: prefsStub });
     const acRt = createAutoCompactRuntime({ studioPrefs: prefsStub }); resRt.sync(); revRt.sync(); acRt.sync(); await tick(20);
-    equal(resRt.getSignal('swr-A').available, true); equal(Boolean(revRt.getSignal('swr-A').proposal), true); equal(acRt.getSignal('swr-A').available, true);
-    swrEnv.loc.pathname = '/c/swr-B'; resRt.sync(); revRt.sync(); acRt.sync(); await tick(20); equal(resRt.getSignal('swr-B').available, false); delayA = true;
+    equal(resRt.getSignal('swr-A').available, true); equal(revRt.getSignal('swr-A').proposal, null);
+    equal(revRt.getSignal('swr-A').quotaState?.claude?.fiveHourRemainingPct, 80); equal(acRt.getSignal('swr-A').available, true);
+    swrEnv.loc.pathname = '/c/swr-B'; resRt.sync(); revRt.sync(); acRt.sync(); await tick(20); equal(resRt.getSignal('swr-B').available, false);
+    equal(revRt.getSignal('swr-B').quotaState?.claude?.fiveHourRemainingPct, 50); delayA = true;
     swrEnv.loc.pathname = '/c/swr-A'; resRt.sync(); revRt.sync(); acRt.sync(); equal(resRt.getSignal('swr-A').available, true);
-    equal(Boolean(revRt.getSignal('swr-A').proposal), true); equal(acRt.getSignal('swr-A').available, true); resolveDelayedA.forEach((r) => r({ ok: false }));
+    equal(revRt.getSignal('swr-A').proposal, null); equal(revRt.getSignal('swr-A').quotaState?.claude?.fiveHourRemainingPct, 80);
+    equal(acRt.getSignal('swr-A').available, true); resolveDelayedA.forEach((r) => r({ ok: false }));
     resRt.dispose(); revRt.dispose(); acRt.dispose();
   });
 });

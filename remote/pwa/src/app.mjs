@@ -38,7 +38,6 @@ import {
   createAlertManager,
   createMobileHistoryController,
   createNewChatController,
-  createOpusGateActions,
   formatWriteError,
   navigateToReauth,
   parseFocusTarget,
@@ -62,7 +61,7 @@ import {
   renderSidebarListView,
   resolveConversationProjectInfo,
 } from './sidebar-view.mjs';
-import { buildOpusReviewPrompt, renderOpusGateBanner, renderResumeBanner } from './studio-panel.mjs';
+import { renderOpusGateBanner, renderResumeBanner } from './studio-panel.mjs';
 import { createTapSessionController } from './tap-session.mjs';
 import { renderDetailTimeline as renderTimelineView, syncDetailProject } from './timeline-view.mjs';
 import {
@@ -457,18 +456,12 @@ function syncComposerControls() {
     if (modal) activeAgyQueueModal = { cid, modal, close: () => modal.close() };
   };
   const activeCascade = hasSelection && state.studioOverview?.activeCascade?.cascadeId === cid ? state.studioOverview.activeCascade : null;
-  const activeOpusGate = !isStreaming && activeCascade ? activeCascade.opusGate : null;
   renderResumeBanner(refs.resumeBanner, {
     resumeState: isStreaming ? null : getEffectiveResumeState(state.selectedId),
     canWrite: writable, online, needTurboConfirm, turboConfirmed: state.turboWriteConfirmed,
     busy: state.resumeBusy, onResume: handleResumeConvo,
   });
-  renderOpusGateBanner(refs.opusBanner, {
-    opusGate: activeOpusGate, canWrite: writable, online, busy: state.opusDismissBusy,
-    reviewerModel: state.studioOverview?.studioPrefs?.opusGateModel || 'opus',
-    studioPrefs: state.studioOverview?.studioPrefs || null, quota: state.studioOverview?.quota || null,
-    onReview: opusGateActions.triggerReview, onDismiss: opusGateActions.dismiss,
-  });
+  renderOpusGateBanner(refs.opusBanner);
   renderMediaPreviewStrip(refs.mediaStrip, state.draftMedia, {
     disabled: state.sendBusy,
     onPreview: (item) => {
@@ -551,14 +544,6 @@ function syncComposerControls() {
     syncSelf: syncComposerControls,
   });
 }
-
-const opusGateActions = createOpusGateActions({
-  state, getWsClient: () => tapSession.getWsClient(),
-  canSteer: () => canSteer() && allows(state.selectedId, 'canSend'), requiresTurboAck, createIdempotencyKey,
-  buildPrompt: buildOpusReviewPrompt, setActionNotice, syncComposerControls,
-  refreshStudioOverview: (cid) => tapSession.refreshStudioOverview(cid),
-  refreshAllData: () => tapSession.refreshAllData(),
-});
 
 const statusActions = () => ({
   onRelogin: () => navigateToReauth(),

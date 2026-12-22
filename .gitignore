@@ -33,6 +33,7 @@ docs-site/public/images/
 !/.agents/rules/ui-pure-dom.md
 !/.agents/rules/windows-and-host-safety.md
 !/.agents/rules/plugin-isolation.md
+!/.agents/review-gate.json
 
 
 

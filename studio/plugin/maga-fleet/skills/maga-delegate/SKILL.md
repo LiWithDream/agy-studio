@@ -71,10 +71,10 @@ description: 按 Orchestrator 两阶段分工并行派发 `scout`、`runner`、`
 
 尽量压到约 4 行，单文件小改可简化。
 
-- **同波次复用回执**。`>= 2` 个子智能体在同一波次先后检查或接触相同文件时（如 `scout` 到 `worker`），把已核实的 `file:line`、签名和 `<rev>` 放入后续工单的 `Already Verified (Do Not Re-Read)`，避免重复全读。
-- `worker` 写明 `Owned / Do-NOT-touch`、上述已核实信息与可复用函数、精确验证命令、契约、大小和不变量。无需强制先跑 `scout` 或另设文件数上限。
+- **同波次复用回执**。`>= 2` 个子智能体在同一波次先后检查或接触相同文件时（如 `scout` 到 `worker`），协调者仅可将带精确 `file:line` 或命令退出码锚点的 `scout` 记录提升为后续工单的 `Reusable Evidence (Revision-Bound)`（附 `<rev>` 与签名），避免重复全读；若核心契约前提经核实不成立，`worker` 须立即回报 `BRIEF_GAP`。
+- `worker` 写明 `Owned / Do-NOT-touch`、上述可复用证据与可复用函数、精确验证命令、契约、大小和不变量。无需强制先跑 `scout` 或另设文件数上限。
 - `runner` 指定 `Verify/Smoke` 或 `Iterative/Multi-Probe/E2E`、`Editable harness files`、`Exit-on-Core-Failure`（环境、依赖、支撑文件问题仍归执行员）、主机、复现条件、环境限制、阶段和完成标准。
-- `scout` 提供编号问题和停止条件，或运行后取证清单（Git 版本、差异、状态、`run_id` 对应原文和未核实验收项）。仅收事实与路径，严禁要求裁决、编辑或长篇报告。独立巡查波次优先新派，紧密追问可在上限内复用。
+- `scout` 提供编号问题和停止条件，或运行后取证清单（Git 版本、差异、状态、`run_id` 对应原文和未核实验收项）。回执必含 `Observations` 与 `Coverage`（已查路径/分支与未查缺口），仅收事实与路径，严禁要求裁决、编辑或长篇报告。独立巡查波次优先新派，紧密追问可在上限内复用。
 
 ### 回执与送达
 

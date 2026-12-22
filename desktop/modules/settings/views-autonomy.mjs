@@ -8,6 +8,7 @@ import {
   renderSwitchList, renderSwitchRow, valueOptions,
 } from './ui-primitives.mjs';
 
+const MODE_OFF_ON = [['off', '关闭', 'Off'], ['on', '开启', 'On']];
 const MODE_OFF_SUGGEST_AUTO = [['off', '关闭', 'Off'], ['semi', '提示', 'Suggest'], ['auto', '自动', 'Automatic']];
 const REVIEWER_OPTIONS = [['opus', 'Opus High'], ['codex', 'Codex'], ['split', '自动分配', 'Route automatically']];
 const formatPct = (v) => `${v}%`;
@@ -20,9 +21,15 @@ function withCustomOption(options, curVal, formatVal = (v) => v) {
 
 const customPercentOptions = (vals, cur, prefix = []) => withCustomOption([...prefix, ...percentOptions(vals)], cur, formatPct);
 
-const formatModeLabel = (mode, L) => (mode === 'auto' ? L('自动', 'Automatic') : mode === 'off' ? L('关闭', 'Off') : L('提示', 'Suggest'));
+const normReviewMode = (mode) => (mode === 'off' ? 'off' : 'on');
+const formatModeLabel = (mode, L) => (
+  mode === 'on' ? L('开启', 'On')
+    : mode === 'auto' ? L('自动', 'Automatic')
+      : mode === 'off' ? L('关闭', 'Off')
+        : L('提示', 'Suggest')
+);
 export const formatReviewerLabel = (model, L) => (model === 'codex' ? 'Codex' : model === 'split' ? L('自动分配', 'Route automatically') : 'Opus High');
-export const formatReviewSummary = (p, L) => `${formatModeLabel(p?.opusGateMode || 'semi', L)} · ${formatReviewerLabel(pickReviewModel(p), L)}`;
+export const formatReviewSummary = (p, L) => `${formatModeLabel(normReviewMode(p?.opusGateMode), L)} · ${formatReviewerLabel(pickReviewModel(p), L)}`;
 
 export function formatCompactionSummary(p, L) {
   const mode = p?.autoCompactMode || 'semi';
@@ -37,7 +44,7 @@ export function formatCompactionSummary(p, L) {
 }
 
 export function formatAutomationSummary(p, L) {
-  return `${L('审查', 'Review')} ${formatModeLabel(p?.opusGateMode || 'semi', L)} · ${L('压缩', 'Compact')} ${formatModeLabel(p?.autoCompactMode || 'semi', L)}`;
+  return `${L('审查', 'Review')} ${formatModeLabel(normReviewMode(p?.opusGateMode), L)} · ${L('压缩', 'Compact')} ${formatModeLabel(p?.autoCompactMode || 'semi', L)}`;
 }
 
 export function renderL2Automation(p = {}, { state = {}, L, doc } = {}) {
@@ -101,7 +108,7 @@ export function renderL2Automation(p = {}, { state = {}, L, doc } = {}) {
       '交叉审查',
       'Cross-review',
       [
-        segRow('opusGateMode', '审查模式', 'Review mode', '关闭停用；提示在底栏建议；自动在触发条件满足时自动审查', 'Off disables; Suggest prompts in dock; Automatic runs when triggers match', MODE_OFF_SUGGEST_AUTO, p?.opusGateMode || 'semi', 'studio'),
+        segRow('opusGateMode', '审查模式', 'Review mode', '关闭停用；开启在高危改动收尾或合入前自动后台审查', 'Off disables; On runs background cross-review before landing risky changes', MODE_OFF_ON, normReviewMode(p?.opusGateMode), 'studio'),
         segRow('opusGateModel', '审查模型', 'Reviewer', 'Opus 固定 High；Codex 本地只读；自动分配按方案与代码路由', 'Opus High; Codex local read-only; Route automatically splits plans & code', REVIEWER_OPTIONS, selectedModel, 'studio', true),
         h(
           'div',

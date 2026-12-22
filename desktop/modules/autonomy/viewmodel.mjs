@@ -6,7 +6,7 @@ import { UI_AGY_AUTONOMY_PILL } from '../../core/dom.mjs';
 import { asText, hasDocument, isCallable } from '../../core/env.mjs';
 import { resolveAutonomyProfileState } from '../../../studio/shared/prefs-schema.mjs';
 import {
-  REVIEWER_META, computeReviewerPoolState, normalizeConcreteReviewerModel, normalizeReviewerModel,
+  REVIEWER_META, normalizeConcreteReviewerModel, normalizeReviewerModel,
   resolveAlternateReviewerModel, resolveProposalReviewerModel,
 } from '../opus-gate-pill.mjs';
 
@@ -35,7 +35,7 @@ export function getProfileDisplayLabel(profile, isZh = false) {
 
 /**
  * Pure priority & presentation resolver for on-demand `#agy-autonomy-pill`.
- * Priority: reviewing > resume > boost > review > compact > handoff > idle (hidden).
+ * Priority: reviewing > resume > boost > compact > handoff > idle (hidden).
  */
 export function resolveAutonomyPillViewModel(input = {}) {
   const isZh = Boolean(input.isZh);
@@ -49,6 +49,7 @@ export function resolveAutonomyPillViewModel(input = {}) {
   const activeReview = input.review?.activeReview || null;
   const resumeAvail = Boolean(!isBusy && cid && input.resume?.available);
   const reviewProp = !isBusy && cid && !activeReview ? input.review?.proposal || null : null;
+  const boostAvail = Boolean(reviewProp && reviewProp.recommendBoost && input.review?.boostAvailable);
   const compactAvail = Boolean(!isHandoffBlocked && cid && input.compact?.available && input.compact?.request);
   const handoffGen = Math.max(0, Number(input.handoff?.compactionCount || 0));
   const handoffRec = Boolean(
@@ -56,7 +57,7 @@ export function resolveAutonomyPillViewModel(input = {}) {
     input.handoff?.enabled !== false && input.handoff?.recommended && !input.handoff?.dismissed && !input.handoff?.inFlight
   );
   const readyActionCount =
-    (resumeAvail ? 1 : 0) + (reviewProp ? 1 : 0) + (compactAvail ? 1 : 0);
+    (resumeAvail ? 1 : 0) + (boostAvail ? 1 : 0) + (compactAvail ? 1 : 0);
   const configuredReviewerModel = input.prefs?.opusGateModel || input.review?.configuredModel || input.review?.defaultModel || '';
   const defaultReviewerModel = normalizeReviewerModel(input.review?.defaultModel, 'opus');
   const base = {
@@ -85,7 +86,7 @@ export function resolveAutonomyPillViewModel(input = {}) {
     };
   }
 
-  if (reviewProp && reviewProp.recommendBoost && input.review?.boostAvailable) {
+  if (boostAvail) {
     const revModel = resolveProposalReviewerModel(configuredReviewerModel, reviewProp, '', true);
     const spec = REVIEWER_META[revModel] || REVIEWER_META.opus;
     const altModel = resolveAlternateReviewerModel(revModel, reviewProp);
@@ -94,32 +95,8 @@ export function resolveAutonomyPillViewModel(input = {}) {
       state: 'boost', tone: 'warn', icon: '⚡', iconKind: 'compact', label: tr('建议 /boost', 'Try /boost'),
       tightLabel: 'Boost',
       tip: reviewProp.tip || tr('连续报错未解，点击直接运行 /boost', 'Persistent failure — click to run /boost'),
-      canDismiss: true, dismissTarget: 'review', dismissPayload: reviewProp, reviewerModel: revModel,
+      canDismiss: false, dismissTarget: '', dismissPayload: null, reviewerModel: revModel,
       reviewerLabel: spec.shortLabel, alternateReviewerModel: altModel,
-    };
-  }
-
-  if (reviewProp) {
-    const revModel = resolveProposalReviewerModel(configuredReviewerModel, reviewProp, '', true);
-    const spec = REVIEWER_META[revModel] || REVIEWER_META.opus;
-    const altModel = resolveAlternateReviewerModel(revModel, reviewProp);
-    const samePoolProp = !reviewProp.quotaPool || reviewProp.quotaPool === spec.pool;
-    const hasPrecomputedPool = samePoolProp && Boolean(reviewProp.quotaText) && reviewProp.quotaBlocked !== undefined;
-    const live = hasPrecomputedPool
-      ? null
-      : computeReviewerPoolState(revModel, input.review?.quotaState || null, reviewProp, input.prefs || null, isZh);
-    const quotaBlocked = live ? live.quotaBlocked : Boolean(reviewProp.quotaBlocked);
-    const quotaText = (samePoolProp && reviewProp.quotaText) || live?.quotaText || spec.shortLabel;
-    const tipParts = [reviewProp.formattedReason || reviewProp.reason || tr('点击发起审查', 'Click to start review'), spec.shortLabel];
-    if (quotaText && quotaText !== spec.shortLabel) tipParts.push(quotaText);
-    return {
-      ...base,
-      state: 'review', tone: quotaBlocked ? 'danger' : 'review', icon: '✦', iconKind: 'review',
-      label: quotaBlocked ? tr('审查配额紧', 'Review · Low Quota') : tr('请求审查', 'Review'),
-      tightLabel: tr('审查', 'Review'), tip: reviewProp.tip || tipParts.join(' · '), canDismiss: true,
-      dismissTarget: 'review', dismissPayload: reviewProp, reviewerModel: revModel,
-      reviewerLabel: spec.shortLabel, quotaPool: spec.pool, quotaText, alternateReviewerModel: altModel,
-      quotaBlocked,
     };
   }
 

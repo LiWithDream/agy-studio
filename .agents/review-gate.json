@@ -1,0 +1,13 @@
+{
+  "highRiskPaths": [
+    "core/daemon/services/**",
+    "core/daemon/stores/**",
+    "core/shared/**",
+    "studio/plugin/*/hooks/**",
+    "studio/plugin/*/mcp/**",
+    "desktop/modules/**/*model*.mjs"
+  ],
+  "deployCommands": [
+    "npm run deploy"
+  ]
+}

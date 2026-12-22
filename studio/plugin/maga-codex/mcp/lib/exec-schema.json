@@ -7,7 +7,8 @@
     "files_modified",
     "commands_run",
     "verification",
-    "risks_or_notes"
+    "risks_or_notes",
+    "checks"
   ],
   "properties": {
     "status": {
@@ -31,6 +32,19 @@
     },
     "verification": {
       "type": "string"
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "status", "evidence"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "status": { "type": "string", "enum": ["PASS", "FAIL", "UNVERIFIED"] },
+          "evidence": { "type": "string" }
+        }
+      }
     },
     "risks_or_notes": {
       "type": "array",

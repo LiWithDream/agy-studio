@@ -232,10 +232,10 @@ test('Toasts fail honestly on sync errors, keyboard radio arrows restore focus, 
 
     failSyncs = false;
     rt.selectCategory('automation'); await flush();
-    const offRadio = find('[data-ms-seg-key="opusGateMode"][data-ms-seg-val="semi"]'); offRadio.focus();
+    const offRadio = find('[data-ms-seg-key="opusGateMode"][data-ms-seg-val="off"]'); offRadio.focus();
     offRadio.dispatchEvent(new env.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })); await flush();
-    assert.equal(studioPrefs.get().opusGateMode, 'auto');
-    assert.equal(doc.activeElement?.getAttribute('data-ms-seg-val'), 'auto', 'ArrowRight restores focus on segmented studio radio');
+    assert.equal(studioPrefs.get().opusGateMode, 'on');
+    assert.equal(doc.activeElement?.getAttribute('data-ms-seg-val'), 'on', 'ArrowRight restores focus on segmented studio radio');
 
     rt.selectCategory('rules'); await flush();
     const guardCat = find('[data-ms-seg-key="commandGuardMode"][data-ms-seg-val="catastrophic"]'); guardCat.focus();

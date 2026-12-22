@@ -26,7 +26,7 @@ import {
   MAX_SCAN_REPOS, buildCollisionItems, invalidateInboxGitCache, readAuthorizedProjectCatalog, resetInboxGitCache,
   scanInboxGitLayerAsync, sha1Short, verifyWaitingStepAgainstLocks,
 } from './inbox-git-scan.mjs';
-import { isSubagentConversationFromDb, loadQuotaState, resolveReviewerSpec } from './opus-gate-service.mjs';
+import { isSubagentConversationFromDb } from './opus-gate-service.mjs';
 import { redactCommandText } from './receipt-transcript.mjs';
 
 export { invalidateInboxGitCache, resetInboxGitCache };
@@ -36,8 +36,7 @@ export const BLOCKING_INBOX_KINDS = new Set(['lock', 'approval', 'question']);
 const MAX_LIVE_CONVERSATIONS = 200;
 const MAX_WAITING_PER_CONVO = 12;
 const MAX_STALL_INSPECTIONS = 24;
-const MAX_PROPOSAL_FILES = 32;
-const OPUS_PROPOSAL_TTL_MS = 30 * 60 * 1000;
+const MAX_VERDICT_FILES = 32;
 const VERDICT_WINDOW_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_STALL_THRESHOLD_MS = 10 * 60 * 1000;
 const MAX_EFFECTIVE_STALL_THRESHOLD_MS = 300_000;
@@ -439,7 +438,7 @@ function buildActiveStateMaps(conversations, blockingCids, convWtMap) {
   return { activeConversationCids, activeChildrenByParent, childrenByParent, parentByCid, activeWorktreeNorms };
 }
 
-/* ---- Opus Gate Pending Proposals & Unresolved REVISE/HOLD Verdicts ---- */
+/* ---- Opus Gate Unresolved REVISE/HOLD Verdicts ---- */
 
 function reviewActions(first) {
   return [
@@ -456,13 +455,10 @@ function collectReviewItems(convoById, convWtMap, catalog, opts = {}) {
     opts.conversationsDir ||
     process.env.ANTI_CLAUDE_CONVERSATIONS_DIR ||
     path.join(HOME, '.gemini', 'antigravity', 'conversations');
-  const proposalsDir = opts.proposalsDir || path.join(stateDir, 'opus-gate-proposals');
   const pluginDataDir = opts.pluginDataDir || path.join(stateDir, 'opus-gate-data');
   const activeChildrenByParent = opts.activeChildrenByParent || new Map();
   const parentByCid = opts.parentByCid || new Map();
-  const quotaState = (opts.loadQuotaState || loadQuotaState)(opts.quotaStateFile ? { quotaStateFile: opts.quotaStateFile } : {});
   const items = [];
-  const cidsWithProposal = new Set();
 
   // Subagent / child conversations report to their parent coordinator and must never
   // appear as standalone "Review" items (even after they finish and transition to IDLE).
@@ -472,71 +468,14 @@ function collectReviewItems(convoById, convWtMap, catalog, opts = {}) {
     return isSubagentConversationFromDb(cid, { conversationsDir });
   };
 
-  // 1. Active proposals (suppress subagents, and suppress while chat is RUNNING or an active child reviewer is already in flight)
+  // Unresolved REVISE / HOLD verdicts from opus-gate-data (drop stale verdicts when linked worktree was landed/deleted)
   try {
-    if (proposalsDir && fs.existsSync(proposalsDir)) {
-      const ents = boundedRows(fs.readdirSync(proposalsDir, { withFileTypes: true }), MAX_PROPOSAL_FILES * 2, opts.scan);
+    if (pluginDataDir && fs.existsSync(pluginDataDir)) {
+      const ents = boundedRows(fs.readdirSync(pluginDataDir, { withFileTypes: true }), MAX_VERDICT_FILES * 2, opts.scan);
       for (const ent of ents) {
-        if (items.length >= MAX_PROPOSAL_FILES) {
-          opts.scan.truncated = true;
-          break;
-        }
         if (!ent.isFile() || !ent.name.endsWith('.json')) continue;
         const cid = ent.name.slice(0, -'.json'.length);
         if (!SAFE_CID_RE.test(cid)) continue;
-        const prop = readJsonOrFallback(path.join(proposalsDir, ent.name), null);
-        if (!prop || typeof prop !== 'object' || prop.dismissed === true) continue;
-        const ts = Number(prop.ts || prop.createdAt || 0);
-        if (!ts || now - ts >= OPUS_PROPOSAL_TTL_MS) continue;
-
-        const convo = convoById.get(cid);
-        cidsWithProposal.add(cid);
-        if (isSubagentCid(cid, convo)) continue;
-        const hasActiveChild = (activeChildrenByParent.get(cid)?.length || 0) > 0;
-        if (convo?.status === 'RUNNING' || convo?.hasRunningSubagents || hasActiveChild) continue;
-
-        const binding = resolveAuthorizedBindingForCid(cid, convWtMap, catalog);
-        const rawModelHint =
-          prop.reviewerModel ||
-          (String(prop.recommendedModelId || '').toLowerCase().includes('codex') ? 'codex' : 'opus');
-        const spec = resolveReviewerSpec(rawModelHint);
-        const diffHash = sanitizeInline(prop.diffHash || '', 64);
-        const keyPart = diffHash || `ts-${ts}`;
-        const propKind = sanitizeInline(prop.kind || 'review', 32);
-        const reason = sanitizeSafeSummary(prop.reason || prop.summary || `Pending ${propKind} review`, 180);
-
-        items.push({
-          schema: INBOX_SCHEMA_VERSION,
-          id: `review:proposal:${cid}:${sha1Short(keyPart, 12)}`,
-          fingerprint: `${diffHash}:${ts}`,
-          kind: 'review',
-          priority: 66,
-          cid,
-          parentCid: convo?.parentConversationId || '',
-          title: convo?.title || `Review · ${cid.slice(0, 8)}`,
-          ...bindingFields(binding),
-          summary: `[${propKind}] ${reason}`,
-          receiptSummary: null,
-          updatedAt: ts,
-          actions: reviewActions('review'),
-          meta: {
-            proposalKind: propKind, proposalDiffHash: diffHash, proposalTs: ts, reviewerModel: spec.key,
-            quotaBlocked: Boolean(prop.quotaBlocked || (spec.pool === 'claude' && quotaState?.claude?.fiveHourRemainingPct === 0)),
-            ...(binding.projectId ? { projectId: binding.projectId } : {}),
-          },
-        });
-      }
-    }
-  } catch { opts.scan.failed = true; }
-
-  // 2. Unresolved REVISE / HOLD verdicts from opus-gate-data (drop stale verdicts when linked worktree was landed/deleted)
-  try {
-    if (pluginDataDir && fs.existsSync(pluginDataDir)) {
-      const ents = boundedRows(fs.readdirSync(pluginDataDir, { withFileTypes: true }), MAX_PROPOSAL_FILES * 2, opts.scan);
-      for (const ent of ents) {
-        if (!ent.isFile() || !ent.name.endsWith('.json')) continue;
-        const cid = ent.name.slice(0, -'.json'.length);
-        if (!SAFE_CID_RE.test(cid) || cidsWithProposal.has(cid)) continue;
         const rec = readJsonOrFallback(path.join(pluginDataDir, ent.name), null);
         if (!rec || typeof rec !== 'object') continue;
         const verdict = String(rec.lastVerdict || '').trim().toUpperCase();

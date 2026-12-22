@@ -95,10 +95,6 @@ test('Daemon Inbox Aggregator: all 6 kinds, priority sort, anti-spoofing locks.j
       step_index: 2, type: 'GENERIC', source: 'MODEL', status: 'DONE',
       content: `Created At: ${new Date(now - 19_000).toISOString()}\nCompleted At: ${new Date(now - 10_000).toISOString()}\nCommand exited with code 0.\n\nAll 10 tests passed`,
       created_at: new Date(now - 10_000).toISOString() })].join('\n') + '\n');
-    const proposalsDir = join(env.stateDir, 'opus-gate-proposals'); ensureDir(proposalsDir);
-    const fakeKey = 'sk-' + 'ant-secret1234567890123456';
-    writeJson(join(proposalsDir, `${cidReview}.json`), { kind: 'risk', reason: `Touches core auth middleware with Bearer ${fakeKey}`,
-      diffHash: 'diffhash-abc123', ts: now - 60_000, recommendedModelId: 'claude-opus-5-5-high' });
     const pluginDataDir = join(env.stateDir, 'opus-gate-data'); ensureDir(pluginDataDir);
     writeJson(join(pluginDataDir, `${cidSpoof}.json`), { lastVerdict: 'HOLD', lastAuditedAt: now - 120_000, lastReviewerModel: 'claude-opus-5-5-high' });
     const stallDb = join(env.conversationsDir, `${cidStall}.db`), timerDb = join(env.conversationsDir, `${cidTimer}.db`);
@@ -122,13 +118,13 @@ test('Daemon Inbox Aggregator: all 6 kinds, priority sort, anti-spoofing locks.j
       return { kind: 'bg-wait', detail: '', toolName: '', count: 0 };
     };
     const inbox = await buildDecisionInbox({ liveConversations }, { authorizedDirs: [env.repoDir], nativeProjectsDir: env.nativeProjectsDir,
-      convWtDir: env.convWtDir, brainDir: env.brainDir, conversationsDir: env.conversationsDir, stateDir: env.stateDir, proposalsDir, pluginDataDir,
+      convWtDir: env.convWtDir, brainDir: env.brainDir, conversationsDir: env.conversationsDir, stateDir: env.stateDir, pluginDataDir,
       inspectBgState, now });
     equal(inbox.ok, true); equal(inbox.schema, INBOX_SCHEMA_VERSION);
     const serialized = JSON.stringify(inbox);
-    for (const [input, expected] of [['SECRET_COT_THINKING_DO_NOT_LEAK_999', false], ['RAW_SECRET_COT_888', false], [fakeKey, false], [
+    for (const [input, expected] of [['SECRET_COT_THINKING_DO_NOT_LEAK_999', false], ['RAW_SECRET_COT_888', false], [
       'supersecretvalue12345', false], ['/etc/evil-untrusted-path', false]]) equal(serialized.includes(input), expected);
-    expectFields(inbox.counts, { lock: 1, approval: 1, question: 1, swarm_alert: 2, review: 2, landable: 1 });
+    expectFields(inbox.counts, { lock: 1, approval: 1, question: 1, swarm_alert: 2, review: 1, landable: 1 });
     for (let i = 1; i < inbox.items.length; i += 1) { ok(inbox.items[i - 1].priority >= inbox.items[i].priority); }
     equal(inbox.items[0].kind, 'lock'); equal(inbox.items[0].cid, cidLock); equal(inbox.items[0].project, 'Demo Repo');
     const spoofItem = inbox.items.find((it) => it.cid === cidSpoof && it.kind === 'approval'); ok(spoofItem);
@@ -141,12 +137,12 @@ test('Daemon Inbox Aggregator: all 6 kinds, priority sort, anti-spoofing locks.j
     const landItem = inbox.items.find((it) => it.kind === 'landable'); ok(landItem); equal(landItem.branch, 'feat/alpha');
     equal(landItem.receiptSummary.headSha, env.alphaHead); expectFields(landItem.receiptSummary, { verificationState: 'passed', canLand: true });
     const inboxCached = await buildDecisionInbox({ liveConversations }, { authorizedDirs: [env.repoDir], nativeProjectsDir: env.nativeProjectsDir,
-      convWtDir: env.convWtDir, brainDir: env.brainDir, conversationsDir: env.conversationsDir, stateDir: env.stateDir, proposalsDir, pluginDataDir,
+      convWtDir: env.convWtDir, brainDir: env.brainDir, conversationsDir: env.conversationsDir, stateDir: env.stateDir, pluginDataDir,
       inspectBgState, now: now + 3000 });
     equal(inboxCached.gitFromCache, true);
     const inboxForceCooldown = await buildDecisionInbox({ liveConversations, force: true }, { authorizedDirs: [env.repoDir],
       nativeProjectsDir: env.nativeProjectsDir, convWtDir: env.convWtDir, brainDir: env.brainDir, conversationsDir: env.conversationsDir, stateDir: env.stateDir,
-      proposalsDir, pluginDataDir, inspectBgState, now: now + 3500 });
+      pluginDataDir, inspectBgState, now: now + 3500 });
     equal(inboxForceCooldown.gitFromCache, true);
     let forcedFlagObserved = null;
     await getRemoteDecisionInbox({ force: true, projectId: 'proj-demo' }, { authorizedDirs: [env.repoDir], nativeProjectsDir: env.nativeProjectsDir,
@@ -154,24 +150,24 @@ test('Daemon Inbox Aggregator: all 6 kinds, priority sort, anti-spoofing locks.j
     return buildDecisionInbox(p, o); }, now: now + 12_000 });
     equal(forcedFlagObserved, false); invalidateInboxGitCache(env.repoDir);
     const inboxAfterInv = await buildDecisionInbox({ liveConversations }, { authorizedDirs: [env.repoDir], nativeProjectsDir: env.nativeProjectsDir,
-      convWtDir: env.convWtDir, brainDir: env.brainDir, conversationsDir: env.conversationsDir, stateDir: env.stateDir, proposalsDir, pluginDataDir,
+      convWtDir: env.convWtDir, brainDir: env.brainDir, conversationsDir: env.conversationsDir, stateDir: env.stateDir, pluginDataDir,
       inspectBgState, now: now + 4000 });
     equal(inboxAfterInv.gitFromCache, false);
     writeJson(join(env.stateDir, 'inbox-dismissals.json'), { schema: 1, updatedAt: now, entries: { [inbox.items[0].id]: { dismissedAt: now,
       fingerprint: inbox.items[0].fingerprint, kind: 'lock' }, [landItem.id]: { dismissedAt: now, fingerprint: landItem.fingerprint, kind: 'landable' } } });
     const inboxAfterDis = await buildDecisionInbox({ liveConversations }, { authorizedDirs: [env.repoDir], nativeProjectsDir: env.nativeProjectsDir,
-      convWtDir: env.convWtDir, brainDir: env.brainDir, conversationsDir: env.conversationsDir, stateDir: env.stateDir, proposalsDir, pluginDataDir,
+      convWtDir: env.convWtDir, brainDir: env.brainDir, conversationsDir: env.conversationsDir, stateDir: env.stateDir, pluginDataDir,
       inspectBgState, now: now + 5000 });
     expectFields(inboxAfterDis.counts, { lock: 1, landable: 0 }); fs.writeFileSync(join(env.wtAlpha, 'alpha.js'), 'export const a = 2;\n');
     gitSync(env.wtAlpha, ['add', 'alpha.js']); gitSync(env.wtAlpha, ['commit', '-m', 'feat: alpha v2']); invalidateInboxGitCache(env.repoDir);
     const inboxResurfaced = await buildDecisionInbox({ liveConversations }, { authorizedDirs: [env.repoDir], nativeProjectsDir: env.nativeProjectsDir,
-      convWtDir: env.convWtDir, brainDir: env.brainDir, conversationsDir: env.conversationsDir, stateDir: env.stateDir, proposalsDir, pluginDataDir,
+      convWtDir: env.convWtDir, brainDir: env.brainDir, conversationsDir: env.conversationsDir, stateDir: env.stateDir, pluginDataDir,
       inspectBgState, now: now + 6000 });
     equal(inboxResurfaced.counts.landable, 1);
     await rejects(() => getRemoteDecisionInbox({ projectId: 'non-existent-project' }, { authorizedDirs: [env.repoDir], nativeProjectsDir: env.nativeProjectsDir,
       convWtDir: env.convWtDir, stateDir: env.stateDir, liveConversations, now }), (err) => err?.code === 'unknown_project');
     const remoteInbox = await getRemoteDecisionInbox({ projectId: 'proj-demo' }, { authorizedDirs: [env.repoDir], nativeProjectsDir: env.nativeProjectsDir,
-      convWtDir: env.convWtDir, brainDir: env.brainDir, conversationsDir: env.conversationsDir, stateDir: env.stateDir, proposalsDir, pluginDataDir,
+      convWtDir: env.convWtDir, brainDir: env.brainDir, conversationsDir: env.conversationsDir, stateDir: env.stateDir, pluginDataDir,
       inspectBgState, liveConversations, homeDir: env.root, now: now + 7000 });
     equal(remoteInbox.ok, true);
     const remoteJson = JSON.stringify(remoteInbox); equal(remoteJson.includes(env.root), false);
@@ -265,9 +261,7 @@ test('Opus audit corner cases: active-run landable suppression, server-side land
       updatedAt: now - 300_000 });
     ensureDir(join(env.stateDir, 'opus-gate-data'));
     writeJson(join(env.stateDir, 'opus-gate-data', `${cidDeletedWt}.json`), { lastVerdict: 'REVISE', lastAuditedAt: now - 120_000, lastReviewerModel: 'opus' });
-    ensureDir(join(env.stateDir, 'opus-gate-proposals'));
-    writeJson(join(env.stateDir, 'opus-gate-proposals', `${cidAlpha}.json`), { kind: 'risk', diffHash: 'hash-v1', ts: now - 30_000, reason: 'Risky diff',
-      reviewerModel: 'opus' });
+    writeJson(join(env.stateDir, 'opus-gate-data', `${cidAlpha}.json`), { lastVerdict: 'REVISE', lastAuditedAt: now - 30_000, lastReviewerModel: 'opus' });
     const commonOpts = { authorizedDirs: [env.repoDir], nativeProjectsDir: env.nativeProjectsDir, convWtDir: env.convWtDir, stateDir: env.stateDir,
       brainDir: env.brainDir, conversationsDir: env.conversationsDir, now, inspectBgState: (cid) => {
       if (cid === cidParent) return { kind: 'subagent', detail: 'worker-1', toolName: 'invoke_subagent', count: 1 };
@@ -395,24 +389,16 @@ test('Inbox: 300s command timeout cap, unmasked sibling silence, per-child stepI
   } finally { resetInboxGitCache(); fs.rmSync(env.root, { recursive: true, force: true }); }
 });
 
-test('opus-gate-pill renders generic label, supports per-click Codex/Opus switch without mutating prefs, and submits review prompt', async () => {
+test('opus-gate-pill tracks quota state, normalizes legacy mode, retires proposal UI, and triggers manual drawer', async () => {
   const cid = 'conv_dom_123456', dom = makePillDom(cid);
   await withMockDom(dom, async () => {
-    const rpcCalls = [], submittedPrompts = [], box = document.getElementById('antigravity.agentSidePanelInputBox');
-    box.__reactFiber$test = { memoizedProps: { handleSubmit: (chunks) => { submittedPrompts.push(chunks?.[0]?.chunk?.value || ''); } }, return: null };
+    const rpcCalls = [];
     window.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
       if (action === 'opus.status.get') {
         return { ok: true, pluginInstalled: true, quotaState: { claude: { fiveHourRemainingPct: 12, weeklyRemainingPct: 64 }, gemini: { fiveHourRemainingPct: 89,
-          weeklyRemainingPct: 91 } }, proposal: { kind: 'risk', reason: 'High-risk file changes (auth.mjs)', diffHash: 'dom_hash_1', reviewerModel: 'opus',
-          quotaPool: 'claude', recommendedTier: 'high', quotaBlocked: true, ts: Date.now() } };
+          weeklyRemainingPct: 91 } }, proposal: null };
       }
-      if (action === 'opus.handoff.build') {
-        const model = payload.model === 'codex' ? 'codex' : 'opus';
-        return { ok: true, kind: payload.kind || 'risk', reviewerModel: model, recommendedTier: 'high',
-          recommendedModelId: model === 'codex' ? 'codex-cli' : 'claude-opus-5-5-high', swarmPrompt: `[MAGA Review Gate · risk] model=${model}` };
-      }
-      if (action === 'opus.proposal.dismiss') { return { ok: true }; }
       return { ok: false };
     };
     const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { opusGateMode: 'semi', opusGateModel: 'opus' } });
@@ -421,20 +407,20 @@ test('opus-gate-pill renders generic label, supports per-click Codex/Opus switch
       section }) });
     autonomy = createAutonomyPillRuntime({ studioPrefs, reviewController: runtime });
     try {
-      equal(typeof window.__agyOpusGateTrigger, 'function'); runtime.sync(); await tick(30);
-      const pill = document.getElementById('agy-autonomy-pill'); ok(pill); equal(document.getElementById('agy-opus-gate-pill'), null);
-      for (const [input, expected] of [['data-maga-own', '1'], ['data-state', 'review'], ['data-reviewer-model', 'opus'], ['data-quota-blocked', '0']]) equal(
-        pill.getAttribute(input), expected);
-      equal(pill.querySelector('.agy-auto-label')?.textContent, '请求审查'); studioPrefs.patch({ opusGateModel: 'codex' });
-      equal(pill.getAttribute('data-reviewer-model'), 'codex'); equal(pill.getAttribute('data-quota-blocked'), '0');
-      equal(pill.querySelector('.agy-auto-label')?.textContent, '请求审查'); studioPrefs.patch({ opusGateModel: 'opus' });
-      const editor = box.querySelector('[data-lexical-editor="true"]'); editor.textContent = 'draft text'; runtime.sync(); equal(pill.hidden, true);
-      equal(pill.getAttribute('data-state'), 'idle'); editor.textContent = ''; runtime.sync(); equal(pill.hidden, false);
-      equal(pill.getAttribute('data-state'), 'review'); equal(document.getElementById('agy-autonomy-menu'), null); studioPrefs.patch({ opusGateModel: 'codex' });
-      equal(pill.getAttribute('data-reviewer-model'), 'codex'); equal(pill.getAttribute('data-quota-blocked'), '0');
-      equal(studioPrefs.get().opusGateModel, 'codex'); pill.querySelector('.agy-auto-main').click(); await tick(30); equal(submittedPrompts.length, 1);
-      match(submittedPrompts[0], /MAGA Review Gate.*model=codex/); ok(rpcCalls.some((c) => c.action === 'opus.handoff.build' && c.payload.model === 'codex'));
-      ok(rpcCalls.some((c) => c.action === 'opus.proposal.dismiss')); equal(pill.hidden, true); equal(pill.getAttribute('data-state'), 'idle');
+      equal(typeof window.__agyOpusGateTrigger, 'function');
+      equal(runtime.runReview, undefined);
+      equal(runtime.dismissProposal, undefined);
+      runtime.sync(); await tick(30);
+      const sig = runtime.getSignal(cid);
+      expectFields(sig, { enabled: true, mode: 'on', configuredModel: 'opus', defaultModel: 'opus', proposal: null });
+      equal(sig.quotaState?.claude?.fiveHourRemainingPct, 12);
+      const pill = document.getElementById('agy-autonomy-pill');
+      ok(!pill || (pill.hidden === true && pill.getAttribute('data-state') === 'idle'));
+      equal(document.getElementById('agy-opus-gate-pill'), null);
+      studioPrefs.patch({ opusGateModel: 'codex' });
+      expectFields(runtime.getSignal(cid), { configuredModel: 'codex', defaultModel: 'codex', proposal: null });
+      equal(studioPrefs.get().opusGateModel, 'codex');
+      ok(rpcCalls.some((c) => c.action === 'opus.status.get'));
       let drawerOpened = 0; window.__agyStudio = { settings: { openDrawer: () => { drawerOpened += 1; } } }; window.__agyOpusGateTrigger('manual');
       equal(drawerOpened, 1); equal(document.getElementById('agy-autonomy-menu'), null);
     } finally { autonomy.dispose(); runtime.dispose(); studioPrefs.dispose(); }
@@ -442,30 +428,26 @@ test('opus-gate-pill renders generic label, supports per-click Codex/Opus switch
   });
 });
 
-test('opus-gate-pill localizes pre-landing and pre-plan proposal reasons in zh-CN', async () => {
+test('opus-gate-pill ignores legacy proposal payloads and keeps autonomy pill idle without active review', async () => {
   const cid = 'conv_reason_zh_6666', dom = makePillDom(cid);
   await withMockDom(dom, async () => {
-    let curProposal = { kind: 'risk', reason: 'Pre-merge high-risk changes (auth.mjs)', diffHash: 'zh_hash_1', reviewerModel: 'opus', quotaPool: 'claude',
-      recommendedTier: 'high', quotaBlocked: false, ts: Date.now() };
     window.__agProjectCall = async (action) => {
       if (action === 'opus.status.get') {
-        return { ok: true, pluginInstalled: true, quotaState: { claude: { fiveHourRemainingPct: 88, weeklyRemainingPct: 90 } }, proposal: curProposal };
+        return { ok: true, pluginInstalled: true, quotaState: { claude: { fiveHourRemainingPct: 88, weeklyRemainingPct: 90 } },
+          proposal: { kind: 'risk', reason: 'Pre-merge high-risk changes (auth.mjs)', diffHash: 'zh_hash_1', ts: Date.now() } };
       }
       return { ok: true };
     };
-    const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { opusGateMode: 'semi', opusGateModel: 'opus' } });
+    const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { opusGateMode: 'on', opusGateModel: 'opus' } });
     let autonomy = null;
     const runtime = createOpusGatePillRuntime({ studioPrefs, onStateChange: () => autonomy?.sync?.() });
     autonomy = createAutonomyPillRuntime({ studioPrefs, reviewController: runtime });
     try {
-      runtime.sync(); await tick(30); equal(document.getElementById('agy-autonomy-pill')?.getAttribute('data-state'), 'review');
-      match(runtime.getSignal(cid).proposal?.formattedReason || '', /合并前涉及高风险文件：auth\.mjs/);
-      curProposal = { ...curProposal, kind: 'stop', reason: 'Pre-merge review (4 files, 180 lines)', diffHash: 'zh_hash_2' };
-      window.history.pushState({}, '', '/c/conv_reason_zh_6667'); runtime.sync(); await tick(30);
-      match(runtime.getSignal('conv_reason_zh_6667').proposal?.formattedReason || '', /合并前待审 · 4 个文件，约 180 行/);
-      curProposal = { ...curProposal, kind: 'plan', reason: 'Plan artifact pending review before coding (implementation_plan.md)', diffHash: 'zh_hash_3' };
-      window.history.pushState({}, '', '/c/conv_reason_zh_6668'); runtime.sync(); await tick(30);
-      match(runtime.getSignal('conv_reason_zh_6668').proposal?.formattedReason || '', /方案文档待确认：implementation_plan\.md/);
+      runtime.sync(); await tick(30);
+      equal(runtime.getSignal(cid).proposal, null);
+      equal(runtime.getSignal(cid).quotaState?.claude?.fiveHourRemainingPct, 88);
+      const pill = document.getElementById('agy-autonomy-pill');
+      ok(!pill || (pill.hidden === true && pill.getAttribute('data-state') === 'idle'));
     } finally { autonomy.dispose(); runtime.dispose(); studioPrefs.dispose(); }
   });
 });
@@ -529,20 +511,19 @@ test('opus-gate-pill morphs to live reviewing state with Effort canvas & panel j
   });
 });
 
-test('opus-gate-pill & autonomy-pill hold pending review proposals until subagents/agent finish and wait for user input', async () => {
+test('opus-gate-pill & autonomy-pill hold status refresh until subagents/agent finish and settle', async () => {
   const cid = 'conv_busy_hold_777', dom = makePillDom(cid);
   await withMockDom(dom, async () => {
     let fetchedCount = 0;
     window.__agProjectCall = async (action, payload) => {
       if (action === 'opus.status.get') {
         if (payload?.cascadeId === cid) fetchedCount += 1;
-        return { ok: true, pluginInstalled: true, quotaState: { claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 90 } },
-          proposal: payload?.cascadeId === cid ? { kind: 'risk', reason: 'High-risk file changes (auth.mjs)', diffHash: 'bh1', ts: Date.now() } : null };
+        return { ok: true, pluginInstalled: true, quotaState: { claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 90 } }, proposal: null };
       }
       return { ok: false };
     };
     window.__ag_last_metrics = { cascadeId: cid, stats: { children: [{ id: 'sub-worker-1', agentName: 'research', running: true, killed: false }] } };
-    const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { opusGateMode: 'semi', opusGateModel: 'opus' } });
+    const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { opusGateMode: 'on', opusGateModel: 'opus' } });
     let autonomy = null;
     const runtime = createOpusGatePillRuntime({ studioPrefs, onStateChange: () => autonomy?.sync?.() });
     autonomy = createAutonomyPillRuntime({ studioPrefs, reviewController: runtime });
@@ -551,13 +532,15 @@ test('opus-gate-pill & autonomy-pill hold pending review proposals until subagen
       const idlePill = document.getElementById('agy-autonomy-pill'); ok(!idlePill || idlePill.hidden === true); equal(runtime.getSignal(cid).proposal, null);
       equal(fetchedCount, 0);
       window.__ag_last_metrics.stats.children = [{ id: 'sub-worker-1', agentName: 'research', running: false, killed: false }];
-      runtime.sync(); autonomy.sync(); await tick(720); equal(fetchedCount >= 1, true); equal(runtime.getSignal(cid).proposal?.kind, 'risk');
-      const pill = document.getElementById('agy-autonomy-pill'); ok(pill && !pill.hidden); equal(pill.getAttribute('data-state'), 'review');
+      runtime.sync(); autonomy.sync(); await tick(720); equal(fetchedCount >= 1, true);
+      equal(runtime.getSignal(cid).proposal, null);
+      equal(runtime.getSignal(cid).quotaState?.claude?.fiveHourRemainingPct, 80);
+      const pill = document.getElementById('agy-autonomy-pill'); ok(!pill || (pill.hidden === true && pill.getAttribute('data-state') === 'idle'));
     } finally { autonomy.dispose(); runtime.dispose(); studioPrefs.dispose(); }
   });
 });
 
-test('JSDOM Autonomy Pill reflects Opus quota-blocked status without substitution and executes direct review clicks', async () => {
+test('JSDOM opus-gate-pill reports live quota pools without substitution and keeps pill idle without active review', async () => {
   const cid = 'conv_fb_ui_1';
   await withDom(`<!doctype html><html data-ag-ux-lang="zh-CN"><body>
       <div id="antigravity.agentSidePanelInputBox">
@@ -569,37 +552,29 @@ test('JSDOM Autonomy Pill reflects Opus quota-blocked status without substitutio
       </div>
     </body></html>`,
     `http://127.0.0.1/c/${cid}`, async (dom) => {
-    const box = dom.window.document.getElementById('antigravity.agentSidePanelInputBox'), rpcCalls = [];
-    let submitted = 0;
-    box.__reactFiber$test = { memoizedProps: { handleSubmit: () => { submitted += 1; } }, return: null };
-    dom.window.__agProjectCall = async (action, payload) => {
-      rpcCalls.push({ action, payload });
+    dom.window.__agProjectCall = async (action) => {
       if (action === 'opus.status.get') {
         return { ok: true, pluginInstalled: true, quotaState: { claude: { fiveHourRemainingPct: 8, weeklyRemainingPct: 14 }, gemini: { fiveHourRemainingPct: 90,
-          weeklyRemainingPct: 92 } }, proposal: { kind: 'stop', reason: 'Substantial diff', diffHash: 'h_fb', reviewerModel: 'opus', quotaPool: 'claude',
-          quotaBlocked: true, fallbackAvailable: false, fallbackModel: null, ts: Date.now() } };
+          weeklyRemainingPct: 92 } }, proposal: null };
       }
-      if (action === 'opus.handoff.build') { return { ok: true, swarmPrompt: `[MAGA Review Gate] model=${payload.model}` }; }
-      if (action === 'opus.proposal.dismiss') return { ok: true };
       return { ok: false };
     };
-    const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { opusGateMode: 'semi', opusGateModel: 'opus' } });
+    const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { opusGateMode: 'on', opusGateModel: 'opus' } });
     let autonomy = null;
     const reviewRt = createOpusGatePillRuntime({ studioPrefs, onStateChange: () => autonomy?.sync?.() });
     autonomy = createAutonomyPillRuntime({ studioPrefs, reviewController: reviewRt });
     try {
       reviewRt.sync(); autonomy.sync(); await new Promise((r) => setTimeout(r, 40));
-      const pill = dom.window.document.getElementById('agy-autonomy-pill'); ok(pill && !pill.hidden);
+      const pill = dom.window.document.getElementById('agy-autonomy-pill');
+      ok(!pill || (pill.hidden === true && pill.getAttribute('data-state') === 'idle'));
       equal(dom.window.document.getElementById('agy-autonomy-menu'), null);
-      for (const [input, expected] of [['data-state', 'review'], ['data-tone', 'review'], ['data-reviewer-model', 'opus'], ['data-quota-blocked', '0']]) equal(
-        pill.getAttribute(input), expected);
-      equal(pill.querySelector('.agy-auto-label')?.textContent, '请求审查'); studioPrefs.patch({ opusGateModel: 'codex' });
-      for (const [input, expected] of [['data-reviewer-model', 'codex'], ['data-quota-blocked', '0'], ['data-tone', 'review']]) equal(pill.getAttribute(input),
-        expected);
-      equal(pill.querySelector('.agy-auto-label')?.textContent, '请求审查'); studioPrefs.patch({ opusGateModel: 'opus' });
-      pill.querySelector('.agy-auto-main').click(); await new Promise((r) => setTimeout(r, 30)); equal(submitted, 1);
-      ok(rpcCalls.some((c) => c.action === 'opus.handoff.build' && c.payload.model === 'opus')); rpcCalls.length = 0; submitted = 0;
-      await reviewRt.runReview('manual', 'codex'); equal(submitted, 1); ok(rpcCalls.some((c) => c.action === 'opus.handoff.build' && c.payload.model === 'codex'));
+      const sig = reviewRt.getSignal(cid);
+      const opusPool = sig.computePoolState('opus');
+      expectFields(opusPool, { fiveHourPct: 8, weeklyPct: 14, quotaBlocked: false });
+      equal(sig.computePoolState('codex').quotaBlocked, false);
+      studioPrefs.patch({ opusGateModel: 'codex' });
+      equal(reviewRt.getSignal(cid).configuredModel, 'codex');
+      equal(reviewRt.runReview, undefined);
     } finally { autonomy.dispose(); reviewRt.dispose(); studioPrefs.dispose(); }
   });
 });

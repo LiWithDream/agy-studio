@@ -444,8 +444,10 @@ test('defineServiceRpc forwards canonical action names directly without legacy b
   // Verify real service-backed handlers accept canonical dispatch cleanly (no disk mutation / pickers).
   const badReceipt = await dispatchRpc({ reqId: 'r1', action: 'git.receipt.export', payload: { cid: '../bad' } });
   assert.deepEqual(badReceipt, { reqId: 'r1', result: { ok: false, error: 'invalid_cascade_id' } });
-  const badOpus = await dispatchRpc({ reqId: 'o1', action: 'opus.proposal.dismiss', payload: { cascadeId: '../bad' } });
-  assert.deepEqual(badOpus, { reqId: 'o1', result: { ok: false, error: 'invalid_cascade_id' } });
+  const opusStatus = await dispatchRpc({ reqId: 'o1', action: 'opus.status.get', payload: {} });
+  assert.equal(opusStatus.reqId, 'o1');
+  assert.equal(opusStatus.result.ok, true);
+  assert.equal(opusStatus.result.proposal, null);
   const badCompact = await dispatchRpc({ reqId: 'a1', action: 'compact.request.dismiss', payload: { cascadeId: '../bad' } });
   assert.equal(badCompact.result.ok, false);
   const badGuidelineUndo = await dispatchRpc({ reqId: 'n1', action: 'studio.guidelines.undo', payload: { proposalId: 'obsolete' } });

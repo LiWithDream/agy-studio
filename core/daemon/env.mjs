@@ -48,7 +48,6 @@ export const RELAUNCH_INTENT_FILE = path.join(STATE_DIR, 'relaunch-intent.json')
 export const DAEMON_OPTIONS_FILE = path.join(STATE_DIR, 'daemon-options.json');
 export const PENDING_HOST_SEED_FILE = path.join(STATE_DIR, 'pending-host-seed.json');
 export const QUOTA_STATE_FILE = path.join(STATE_DIR, 'quota-state.json');
-export const OPUS_GATE_PROPOSALS_DIR = path.join(STATE_DIR, 'opus-gate-proposals');
 export const AUTO_COMPACT_REQUESTS_DIR = path.join(STATE_DIR, 'auto-compact-requests');
 export const GIT_WORKFLOW_POLICY_FILE = path.join(STATE_DIR, 'git-workflow-policy.json');
 export const GIT_WORKFLOW_EVENTS_FILE = path.join(STATE_DIR, 'git-workflow-events.json');

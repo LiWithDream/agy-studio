@@ -17,9 +17,8 @@ import {
   loadConversationWorktreeMap, normalizeRealPath,
 } from '../worktrees.mjs';
 import { collectResumeState } from '../services/resume-detector.mjs';
-import {
-  dismissOpusGateProposal, getOpusGateStatus, loadQuotaState, normalizeConcreteReviewerModel,
-} from '../services/opus-gate-service.mjs';
+import { getOpusGateStatus, loadQuotaState } from '../services/opus-gate-service.mjs';
+import { normalizeOpusGateMode } from '../../../studio/shared/prefs-schema.mjs';
 import { getAutoCompactStatus } from '../services/auto-compact-service.mjs';
 import { getAnchorsStatus } from '../services/memory-rules-service.mjs';
 import {
@@ -127,13 +126,6 @@ export function getRemoteResumeState(
   };
 }
 
-function sanitizeCodexAuthoredFiles(files) {
-  if (!Array.isArray(files)) return [];
-  return files.slice(0, 10)
-    .filter((file) => typeof file === 'string' && file && !path.win32.isAbsolute(file) && !path.posix.isAbsolute(file))
-    .map((file) => file.slice(0, 220));
-}
-
 function sanitizeQuotaSnapshot(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const finite = (value) => Number.isFinite(value) ? value : null;
@@ -172,7 +164,7 @@ export function readRemoteStudioPrefs(opts = {}) {
     hideThinkingProse: p.hideThinkingProse !== false,
     collapseToolDetails: p.collapseToolDetails !== false,
     stepPlanDockEnabled: p.stepPlanDockEnabled !== false,
-    opusGateMode: p.opusGateMode || 'semi',
+    opusGateMode: normalizeOpusGateMode(p.opusGateMode, 'on'),
     opusGateModel:
       p.opusGateModel === 'codex' ? 'codex' : p.opusGateModel === 'split' ? 'split' : 'opus',
     codexPluginEnabled: Boolean(p.codexPluginEnabled),
@@ -291,49 +283,9 @@ export async function collectStudioOverview(params = {}, opts = {}) {
   let activeCascade;
   if (cascadeId) {
     const opusRaw = (opts.getOpusGateStatus || getOpusGateStatus)({ cascadeId }, opts.opusOpts);
-    const rawProp = opusRaw?.proposal && typeof opusRaw.proposal === 'object' ? opusRaw.proposal : null;
-    const propId = rawProp
-      ? String(rawProp.id || rawProp.diffHash || (rawProp.ts ? `ts-${rawProp.ts}` : 'active'))
-      : '';
     const opusGate = {
       enabled: Boolean(opusRaw?.pluginInstalled),
-      proposal: rawProp
-        ? {
-            id: propId,
-            diffHash: String(rawProp.diffHash || ''),
-            ts: Number(rawProp.ts || 0),
-            kind: String(rawProp.kind || ''),
-            reason: String(rawProp.reason || '').slice(0, 280),
-            summary: String(rawProp.summary || rawProp.reason || '').slice(0, 280),
-            trigger: String(rawProp.trigger || rawProp.kind || ''),
-            recommendedTier: String(rawProp.recommendedTier || ''),
-            reviewerModel: normalizeConcreteReviewerModel(rawProp.reviewerModel),
-            effectiveModel: normalizeConcreteReviewerModel(rawProp.effectiveModel),
-            ...(rawProp.authorOverride === 'codex_authored' ? { authorOverride: 'codex_authored' } : {}),
-            ...(rawProp.codexAuthored === true || rawProp.authorOverride === 'codex_authored'
-              ? {
-                  codexAuthored: true,
-                  codexAuthoredFiles: sanitizeCodexAuthoredFiles(rawProp.codexAuthoredFiles),
-                }
-              : {}),
-            ...(rawProp.codexEscalationRequired === true ? { codexEscalationRequired: true } : {}),
-            ...(Number(rawProp.consecutiveCodexRevises) >= 2
-              ? { consecutiveCodexRevises: Number(rawProp.consecutiveCodexRevises) }
-              : {}),
-            ...(rawProp.auditSubtype ? { auditSubtype: String(rawProp.auditSubtype).slice(0, 32) } : {}),
-            quotaBlocked: Boolean(rawProp.quotaBlocked),
-            quotaPool: String(rawProp.quotaPool || ''),
-            pool5hPct: rawProp.pool5hPct ?? null,
-            poolWeeklyPct: rawProp.poolWeeklyPct ?? null,
-            claude5hPct: rawProp.claude5hPct ?? null,
-            claudeWeeklyPct: rawProp.claudeWeeklyPct ?? null,
-            gemini5hPct: rawProp.gemini5hPct ?? null,
-            geminiWeeklyPct: rawProp.geminiWeeklyPct ?? null,
-            codex5hPct: rawProp.codex5hPct ?? null,
-            codexWeeklyPct: rawProp.codexWeeklyPct ?? null,
-            createdAt: Number(rawProp.createdAt || rawProp.ts || 0),
-          }
-        : null,
+      proposal: null,
     };
 
     const acRaw = (opts.getAutoCompactStatus || getAutoCompactStatus)({ cascadeId }, opts.compactOpts);
@@ -396,33 +348,12 @@ export async function collectStudioOverview(params = {}, opts = {}) {
   };
 }
 
-export function handleRemoteOpusDismiss(params = {}, opts = {}) {
+export function handleRemoteOpusDismiss(params = {}) {
   const cascadeId = typeof params?.cascadeId === 'string' ? params.cascadeId.trim() : '';
   if (!UUID_RE.test(cascadeId)) throw rpcError('invalid_cascade_id');
   const proposalId = typeof params?.proposalId === 'string' ? params.proposalId.trim() : '';
   if (!PROPOSAL_ID_RE.test(proposalId)) throw rpcError('invalid_proposal_id');
-
-  let diffHash = '';
-  let ts = Number(params?.ts || 0);
-  if (proposalId === 'active') {
-    diffHash = '';
-    ts = 0;
-  } else if (proposalId.startsWith('ts-') && /^\d+$/.test(proposalId.slice(3))) {
-    ts = Number(proposalId.slice(3));
-    diffHash = '';
-  } else {
-    diffHash = proposalId;
-  }
-
-  const res = (opts.dismissOpusGateProposal || dismissOpusGateProposal)(
-    { cascadeId, diffHash, ...(ts > 0 ? { ts } : {}), strictCas: true },
-    opts.opusOpts
-  );
-  if (!res?.ok) {
-    const code = String(res?.error || 'dismiss_failed');
-    throw Object.assign(new Error(code), { code });
-  }
-  return { ok: true, cascadeId, proposalId, matched: Boolean(res.matched) };
+  return { ok: true, cascadeId, proposalId, matched: false };
 }
 
 const REMOTE_PROJECT_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -458,7 +389,6 @@ export async function getRemoteConversationReceipt(params = {}, opts = {}) {
       ...(opts.brainDir ? { brainDir: opts.brainDir } : {}),
       ...(opts.conversationsDir ? { conversationsDir: opts.conversationsDir } : {}),
       ...(opts.stateDir ? { stateDir: opts.stateDir } : {}),
-      ...(opts.opusOpts?.proposalsDir ? { proposalsDir: opts.opusOpts.proposalsDir } : {}),
       ...(opts.pluginDataDir ? { pluginDataDir: opts.pluginDataDir } : {}),
       ...(opts.now ? { now: opts.now } : {}),
     }
@@ -505,7 +435,6 @@ export async function getRemoteDecisionInbox(params = {}, opts = {}) {
       ...(opts.conversationsDir ? { conversationsDir: opts.conversationsDir } : {}),
       ...(opts.antigravityDir ? { antigravityDir: opts.antigravityDir } : {}),
       ...(opts.stateDir ? { stateDir: opts.stateDir } : {}),
-      ...(opts.opusOpts?.proposalsDir ? { proposalsDir: opts.opusOpts.proposalsDir } : {}),
       ...(opts.pluginDataDir ? { pluginDataDir: opts.pluginDataDir } : {}),
       ...(opts.quotaOpts?.quotaStateFile ? { quotaStateFile: opts.quotaOpts.quotaStateFile } : {}),
       ...(opts.inspectBgState ? { inspectBgState: opts.inspectBgState } : {}),

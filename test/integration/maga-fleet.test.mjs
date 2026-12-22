@@ -85,7 +85,7 @@ test('maga-fleet agent frontmatter, tool allowlist, max_depth=1, rules <=1000B',
       doesNotMatch(raw, /\b4096\b/);
     }
     if (file === 'worker.md') {
-      for (const pattern of [/共享工作树切片模式/, /专属工作树通道模式/, /单次实现与验证/, /Already Verified/i,
+      for (const pattern of [/共享工作树切片模式/, /专属工作树通道模式/, /单次实现与验证/, /Reusable Evidence/i,
         /BRIEF_GAP/, /git diff --stat/, /6144/, /3500/, /`Recipient` 填写原派单主会话的准确 UUID/]) match(raw, pattern);
       doesNotMatch(raw, /\b4096\b/);
     }
@@ -98,7 +98,7 @@ test('maga-fleet agent frontmatter, tool allowlist, max_depth=1, rules <=1000B',
   match(delegateSkill, /6144/); match(delegateSkill, /3500/); doesNotMatch(delegateSkill, /\b4096\b/);
   doesNotMatch(delegateSkill, /\bverifier\b/i); doesNotMatch(delegateSkill, /pass an explicit Gemini model/i);
   for (const pattern of [/Orchestrator 两阶段切分/, /Step-0 编排切分/, /Orchestrator 规划者复核/, /`worker` 两种工作树模式/,
-    /带定位的 `worker` 工单/, /精简上下文包/, /同波次复用回执/, /Already Verified \(Do Not Re-Read\)/i,
+    /带定位的 `worker` 工单/, /精简上下文包/, /同波次复用回执/, /Reusable Evidence/i,
     /上下文强制交接门槛（`420k`）/, /子智能体致命故障清理/, /最终报告转述/]) match(delegateSkill, pattern);
   const autoCompactRule = fs.readFileSync(join(REPO, 'studio', 'plugin', 'maga-auto-compact', 'rules', 'AGENTS.md'), 'utf8');
   const autoCompactSkill = fs.readFileSync(join(REPO, 'studio', 'plugin', 'maga-auto-compact', 'skills', 'auto-compact', 'SKILL.md'), 'utf8');
@@ -154,7 +154,7 @@ test('maga-fleet agent frontmatter, tool allowlist, max_depth=1, rules <=1000B',
   deepEqual(Object.keys(gate).sort(), ['PostToolUse', 'PreToolUse', 'Stop']);
   const edits = ['edit_file', 'write_file', 'write_to_file', 'replace_file_content', 'multi_replace_file_content'];
   deepEqual(gate.PreToolUse[0].matcher.split('|'), [...edits, 'run_command', 'exit_plan_mode', 'swarm', 'invoke_subagent', 'send_message']);
-  deepEqual(gate.PostToolUse[0].matcher.split('|'), [...edits, 'swarm', 'post_message', 'call_mcp_tool',
+  deepEqual(gate.PostToolUse[0].matcher.split('|'), [...edits, 'swarm', 'post_message', 'read_board', 'call_mcp_tool',
     'mcp_maga-codex_maga-codex_codex_review', 'mcp_maga-codex_maga-codex_codex_exec', 'mcp_maga-codex_maga-codex_codex_resume']);
 });
 
@@ -191,12 +191,11 @@ test('buildBoostHandoffBrief distills session veto guardrails & sanitized failur
   const dirs = makeTempDirs('fleet-brief-'), cid = 'conv_boost_brief_1';
   const anchorsDataDir = join(dirs.root, 'anchors-plugin-data');
   try {
-    ensureDir(dirs.proposalsDir); ensureDir(join(anchorsDataDir, 'sessions'));
+    ensureDir(join(anchorsDataDir, 'sessions'));
     fs.writeFileSync(join(anchorsDataDir, 'sessions', `${cid}.md`),
       '<!-- repo: none -->\n- [veto] Never mutate main checkout\n- [veto] Keep tests hermetic under mkdtemp\n');
-    writeJson(join(dirs.proposalsDir, `${cid}.json`), { kind: 'debug', escalationRung: 2, recommendBoost: true, errorSig: 'ERR `pool` leaked timer handle',
-      errorSigCount: 5, highRiskFiles: ['desktop/core/kernel.mjs'], ts: Date.now(), dismissed: false });
-    const res = await buildBoostHandoffBrief({ cascadeId: cid, note: 'Focus on cleanup order' }, { stateDir: dirs.stateDir, proposalsDir: dirs.proposalsDir,
+    const res = await buildBoostHandoffBrief({ cascadeId: cid, note: 'Focus on cleanup order', errorSig: 'ERR `pool` leaked timer handle',
+      errorSigCount: 5, highRiskFiles: ['desktop/core/kernel.mjs'] }, { stateDir: dirs.stateDir,
       pluginDataDir: anchorsDataDir, allowAnyDir: true });
     equal(res.ok, true); ok(res.brief.length > 40 && res.brief.length <= 1600); equal(res.brief.includes('`'), false);
     for (const pattern of [/5x/, /Never mutate main checkout/, /Keep tests hermetic under mkdtemp/, /Focus on cleanup order/]) match(res.brief, pattern);
@@ -209,7 +208,7 @@ test('Boost ViewModel gating, Pure-DOM persistent textarea & native SlashCommand
   expectFields(boostVm, { state: 'boost', tone: 'warn', label: '建议 /boost' });
   const freeTierVm = resolveAutonomyPillViewModel({ cid: 'c1', isZh: false, review: { boostAvailable: false, proposal: { key: 'k1', kind: 'debug',
     recommendBoost: true, model: 'opus' } } });
-  equal(freeTierVm.state, 'review');
+  equal(freeTierVm.state, 'idle');
   const submitted = [], boostInfo = { name: 'boost', description: 'Deep reasoning' };
   const makeFakeBox = (slashCommandItems) => ({ __reactFiber$test: { memoizedProps: { slashCommandItems, handleSubmit: (items, atts, cb) => { submitted.push({
     items, atts, cb }); return Promise.resolve(); } }, return: null } });
@@ -296,7 +295,7 @@ test('Fleet defaults and explicit v3 overrides, research-cluster opus-gate suppr
   const { dir: repo } = policyRepo(t);
   const stateDir = fixtureDir('maga-lfg-fleet-state-'), brainDir = join(stateDir, 'brain'), cid = 'conv-handoff-tail-01';
   try {
-    equal(AUTONOMY_PROFILE_PRESETS.fleet.opusGateMode, 'semi');
+    equal(AUTONOMY_PROFILE_PRESETS.fleet.opusGateMode, 'on');
     equal(resolveAutonomyProfileState(sanitizeStudioPrefs({})).effectiveProfile, 'guarded');
     for (const [id, preset] of Object.entries(AUTONOMY_PROFILE_PRESETS)) {
       expectFields(preset, { autoCompactHighWaterPct: 80, autoCompactThresholdPct: 80 });
@@ -304,12 +303,14 @@ test('Fleet defaults and explicit v3 overrides, research-cluster opus-gate suppr
       const prefs = sanitizeStudioPrefs(buildAutonomyProfilePatch(id));
       equal(resolveAutonomyProfileState(prefs).effectiveProfile, id);
     }
-    const explicitAuto = sanitizeStudioPrefs({ schemaVersion: 3, autonomyProfile: 'fleet', opusGateMode: 'auto', autoCompactMode: 'auto', autoCompactTriggers: {
+    equal(sanitizeStudioPrefs({ opusGateMode: 'auto' }).opusGateMode, 'on');
+    equal(sanitizeStudioPrefs({ opusGateMode: 'semi' }).opusGateMode, 'on');
+    const explicitOff = sanitizeStudioPrefs({ schemaVersion: 3, autonomyProfile: 'fleet', opusGateMode: 'off', autoCompactMode: 'auto', autoCompactTriggers: {
       longTimer: true, modelRequest: true, highWater: true }, autoCompactHighWaterPct: 80 });
-    expectFields(explicitAuto, { schema: 3, schemaVersion: 3, opusGateMode: 'auto',
+    expectFields(explicitOff, { schema: 3, schemaVersion: 3, opusGateMode: 'off',
       autoCompactTriggers: { longTimer: true, modelRequest: false, highWater: true } });
-    equal(resolveAutonomyProfileState(explicitAuto).isCustom, true);
-    deepEqual(resolveAutonomyProfileState(explicitAuto).overriddenKeys, ['opusGateMode']);
+    equal(resolveAutonomyProfileState(explicitOff).isCustom, true);
+    deepEqual(resolveAutonomyProfileState(explicitOff).overriddenKeys, ['opusGateMode']);
     await setGitWorkflowPolicy({ dirPath: repo, mode: 'observe' }, { stateDir, allowUnregistered: true, authorizedDirs: [repo] });
     const prefsFile = join(stateDir, 'studio-prefs.json'); writeJson(prefsFile, { opusGateMode: 'auto', opusGateModel: 'opus' });
     const stopRes = evaluateHookEvent({ hookEventName: 'Stop', conversationId: 'conv-res-01', cwd: repo, terminationReason: 'NO_TOOL_CALL' }, { stateDir,

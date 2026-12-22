@@ -313,7 +313,7 @@ test('studio-prefs importConfig patches partial standalone JSON without resettin
       motionLevel: 'off',
       hideThinkingProse: false,
       autoCompactMode: 'off',
-      opusGateMode: 'semi',
+      opusGateMode: 'off',
       updatedAt: 10,
     },
   });
@@ -333,7 +333,7 @@ test('studio-prefs importConfig patches partial standalone JSON without resettin
     // 2. Partial standalone JSON patches only specified keys & preserves unrelated prefs
     const partialRes = await studioPrefs.importConfig({ opusGateMode: 'auto' });
     assert.deepEqual(partialRes, { ok: true, hostOk: true });
-    assert.equal(studioPrefs.get().opusGateMode, 'auto');
+    assert.equal(studioPrefs.get().opusGateMode, 'on');
     assert.equal(studioPrefs.get().motionLevel, 'off', 'partial import must preserve unrelated motionLevel');
     assert.equal(studioPrefs.get().hideThinkingProse, false, 'partial import must preserve unrelated hideThinkingProse');
     assert.equal(studioPrefs.get().autoCompactMode, 'off', 'partial import must preserve unrelated autoCompactMode');

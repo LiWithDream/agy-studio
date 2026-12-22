@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { getSafeCid, jsonRows, readJsonSafe, resolveAbsPath, sha1Short } from './git-landing.mjs';
+import { getSafeCid, jsonRows, readJsonSafe, resolveAbsPath } from './git-landing.mjs';
 
 export { getSafeCid };
 
@@ -26,16 +26,16 @@ export function readTranscriptTailUtf8(transcriptPath, fsModule = fs, maxBytes =
 
 function defaultConvState() {
   return {
+    editEpoch: 0, verifiedEpoch: 0, lastStopCheckedEditEpoch: 0, lastStopReviewedEditEpoch: 0,
+    activeBoardSeq: 0, observedSwarmVerdict: null, registeredReviewWorker: '', fastContractShown: false,
     touchedAbsFiles: [], planFiles: [], pendingPlanHash: '',
-    pendingPlanReason: '', lastAuditedPlanHash: '', lastSuggestedPlanHash: '',
-    lastAuditedRiskHash: '', lastDispatchedRiskHash: '',
-    lastSuggestedRiskHash: '', lastAuditedStopFiles: 0, lastAuditedStopLines: 0, lastSuggestedStopFiles: 0,
-    lastSuggestedStopLines: 0, blockingLandingHash: '', acknowledgedLandingHash: '',
+    lastAnalysisVerdict: '', lastAlignedPlanHash: '', lastAuditedRiskHash: '',
+    lastAuditedStopFiles: 0, lastAuditedStopLines: 0, acknowledgedLandingHash: '', blockedLandingOnceHash: '',
     lastAuditedLandingHash: '', activeReviewWorker: '', activeReviewSnapshot: null, lastVerdict: '', lastReviewerModel: '',
     lastReviewOutcome: '', consecutiveCodexRevises: 0, lastCodexReviseRoot: '',
     codexEscalationRequired: false, consumedCodexReceiptIds: [], activeSwarmReviewSeq: 0,
     lastDriftedSwarmSeq: 0, consumedReviewRoundIds: [], autoCalls: 0,
-    lastPlanFile: '', lastAutoSemanticHash: '', lastSuggestedSemanticHash: '',
+    lastAutoSemanticHash: '',
   };
 }
 
@@ -48,7 +48,7 @@ export function loadConvState(pluginDataDir, cid) {
     if (!Array.isArray(conv[key])) conv[key] = [];
   }
   for (const key of ['consumedCodexReceiptIds', 'consumedReviewRoundIds']) conv[key] = conv[key].slice(-32);
-  for (const key of ['autoCalls', 'consecutiveCodexRevises', 'activeSwarmReviewSeq', 'lastDriftedSwarmSeq']) {
+  for (const key of ['editEpoch', 'verifiedEpoch', 'lastStopCheckedEditEpoch', 'lastStopReviewedEditEpoch', 'autoCalls', 'consecutiveCodexRevises', 'activeSwarmReviewSeq', 'lastDriftedSwarmSeq']) {
     const n = conv[key];
     conv[key] = Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
   }
@@ -77,17 +77,66 @@ export function editFailed(payload) {
   return false;
 }
 
+function parseCodexExecPayload(payload) {
+  if (!payload || typeof payload !== 'object') return null;
+  const tr = payload.toolResult || payload.toolResponse;
+  for (const raw of [tr?.output, payload.output, tr?.content?.[0]?.text, tr, payload]) {
+    if (!raw) continue;
+    if (typeof raw === 'object' && !Array.isArray(raw)) {
+      if (raw.status !== undefined || Array.isArray(raw.changed_files) || raw.ok !== undefined) return raw;
+      continue;
+    }
+    if (typeof raw === 'string') {
+      const s = raw.trim();
+      if (s.startsWith('{') && s.endsWith('}')) {
+        try {
+          const obj = JSON.parse(s);
+          if (obj && typeof obj === 'object' && !Array.isArray(obj)) return obj;
+        } catch {}
+      }
+    }
+  }
+  return null;
+}
+
+export function didCodexExecSucceedDone(payload) {
+  const obj = parseCodexExecPayload(payload);
+  return Boolean(obj && obj.ok === true && String(obj.status || '').trim().toUpperCase() === 'DONE');
+}
+
 // Children append evidence only. The parent owns its JSON state and folds the log on load.
 export function forwardDelegatedEdit(ctx, paths, parentId, cid, delegatedRole) {
   const { toolName, payload, args, opts } = ctx;
-  if (!FILE_EDIT_TOOLS_SET.has(toolName) || editFailed(payload)) return;
+  if (editFailed(payload)) return;
+  const effectiveTool = toolName === 'call_mcp_tool'
+    ? String(args?.ToolName || args?.tool_name || args?.name || '').trim()
+    : String(toolName || '').trim();
+  if (/(?:^|[_:/.-])codex_(?:exec|resume)$/i.test(effectiveTool)) {
+    const obj = parseCodexExecPayload(payload);
+    const root = String(obj?.worktree_root || args?.cwd || payload?.cwd || '').trim();
+    const changed = Array.isArray(obj?.changed_files) ? obj.changed_files : Array.isArray(obj?.files_modified) ? obj.files_modified : [];
+    const rows = [];
+    for (const rel of changed) {
+      if (typeof rel !== 'string' || !rel.trim()) continue;
+      const abs = resolveAbsPath(rel, root);
+      if (abs) rows.push({ abs, isPlan: false, hasCodeEdit: true, delegatedFromChild: cid, delegatedRole });
+    }
+    if (didCodexExecSucceedDone(payload)) {
+      rows.push({ delegatedVerify: true, delegatedFromChild: cid, delegatedRole });
+    }
+    if (!rows.length) return;
+    fs.mkdirSync(paths.pluginDataDir, { recursive: true });
+    fs.appendFileSync(path.join(paths.pluginDataDir, parentId + '.touched.log'), rows.map(r => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+    return;
+  }
+  if (!FILE_EDIT_TOOLS_SET.has(toolName)) return;
   const { absPath, isPlan } = resolveEditTarget(args, payload);
   if (!absPath || isPlan || /(?:^|[\\/])\.system_generated(?:[\\/]|$)/i.test(absPath)) return;
   const brainDir = opts.brainDir || process.env.ANTI_CLAUDE_BRAIN_DIR || path.join(paths.conversationsDir, '..', 'brain');
   const rel = path.relative(resolveAbsPath(brainDir), absPath);
   if (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep)) return;
   const record = {
-    abs: absPath, isPlan: false, hasCodeEdit: true, planHash: '', planReason: '', suggestedPlanHash: '',
+    abs: absPath, isPlan: false, hasCodeEdit: true,
     delegatedFromChild: cid, delegatedRole,
   };
   fs.mkdirSync(paths.pluginDataDir, { recursive: true });
@@ -120,6 +169,14 @@ function foldTouchLog(conv, touchLogFile) {
     if (!raw) continue;
     for (const rec of jsonRows(raw.split(/\r?\n/))) {
       try {
+        if (rec.hasCodeEdit === true) {
+          conv.editEpoch++;
+          dirty = true;
+        }
+        if (rec.delegatedVerify === true || rec.verified === true || rec.hasVerification === true) {
+          conv.verifiedEpoch = conv.editEpoch;
+          dirty = true;
+        }
         if (typeof rec.abs === 'string' && rec.abs) {
           if (!seen.has(rec.abs)) {
             seen.add(rec.abs);
@@ -132,8 +189,6 @@ function foldTouchLog(conv, touchLogFile) {
         }
         if (rec.isPlan && rec.planHash) {
           conv.pendingPlanHash = rec.planHash;
-          if (rec.planReason) conv.pendingPlanReason = rec.planReason;
-          if (rec.suggestedPlanHash) conv.lastSuggestedPlanHash = rec.suggestedPlanHash;
           dirty = true;
         }
       } catch {}
@@ -143,13 +198,75 @@ function foldTouchLog(conv, touchLogFile) {
   return dirty;
 }
 
-export function detectDiscussPendingMarker(_stateDir, _cid, conv) {
-  const latestPlan = conv.lastPlanFile || conv.planFiles?.[conv.planFiles.length - 1] || '';
-  if (latestPlan && fs.existsSync(latestPlan)) {
-    try {
-      const txt = fs.readFileSync(latestPlan, 'utf8').slice(0, 8000);
-      if (/\bDISCUSS_PENDING\b/.test(txt)) return { hash: sha1Short(`discuss:plan:${txt}`), reason: 'Plan artifact marked DISCUSS_PENDING awaiting confirmation' };
-    } catch {}
+export function isFastExecutorModel(modelStr) {
+  return /\b(?:helium|hydrogen)\b/i.test(String(modelStr || ''));
+}
+
+export function executorContext({ payload, cid, stateDir }) {
+  const state = stateDir && readJsonSafe(path.join(stateDir, 'session-model-state.json'), null);
+  const lock = state?.locks?.[cid];
+  const orchestrated = Boolean(lock?.isOrchestrator);
+  const model = orchestrated ? state.executorModelId || payload?.modelName : payload?.modelName || lock?.modelId;
+  return { model, orchestrated };
+}
+
+export const FAST_CONTRACT = '[MAGA Fast-Executor Contract] Probe existing local assets/configs or run a 1s CLI check before creating new assets/configs or claiming "unsupported". ' +
+  '1-Strike handback on assertion/state failures. Return evidence immediately. Never stack a second business-logic patch. ' +
+  'Run terminal or isolated-CDP verification directly after edits. Do not defer it to the user.';
+
+function toolNames(row) {
+  const calls = row.tool_calls ?? row.toolCalls ?? [row.toolCall || row.tool_call || row];
+  if (!Array.isArray(calls)) return [];
+  return calls.map(call => {
+    const name = (typeof call === 'string' ? call : '') || call?.name || call?.function?.name || call?.tool_name || call?.toolName || call?.tool;
+    if (name !== 'call_mcp_tool') return name;
+    let args = call.args;
+    if (typeof args === 'string') {
+      try { args = JSON.parse(args); } catch { return ''; }
+    }
+    return args?.ToolName || args?.tool_name || args?.name;
+  });
+}
+
+export function postEditVerification(payload, conv) {
+  if (conv.editEpoch > 0 && conv.verifiedEpoch >= conv.editEpoch) return 'OBSERVED';
+  let result = 'UNKNOWN';
+  try {
+    for (const row of jsonRows(readTranscriptTailUtf8(payload.transcriptPath).split(/\r?\n/))) {
+      if (row.type === 'USER_INPUT' || row.role === 'user') continue;
+      for (const name of toolNames(row)) {
+        if (FILE_EDIT_TOOLS_SET.has(name) || /(?:^|[_:/.-])codex_(?:exec|resume)$/i.test(name)) result = 'NONE';
+        else if (result === 'NONE' && name === 'run_command') result = 'OBSERVED';
+      }
+    }
+  } catch {}
+  return result;
+}
+
+function userRequests(text) {
+  const requests = [];
+  for (const row of jsonRows(text.split(/\r?\n/))) {
+    if (row.type && row.type !== 'USER_INPUT' && row.role !== 'user') continue;
+    if (row.role && row.role !== 'user') continue;
+    for (const match of String(row.content || row.text || '').matchAll(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/g)) {
+      const goal = match[1].trim()
+        .replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/gi, '[REDACTED]')
+        .replace(/\b(?:authorization|api[_-]?key|access[_-]?token|token|password|secret)\b["']?\s*[:=]\s*(?:Bearer\s+)?(?:"[^"]*"|'[^']*'|\S+)/gi, '[REDACTED]')
+        .replace(/\b(?:Bearer\s+\S+|sk-[\w-]+|gh[pousr]_[\w-]+)/gi, '[REDACTED]');
+      if (goal) requests.push(goal.slice(0, 2000));
+    }
   }
-  return null;
+  return requests;
+}
+
+export function transcriptGoal(file) {
+  try {
+    const st = fs.statSync(file);
+    const buf = Buffer.alloc(Math.min(st.size, 32 * 1024));
+    const fd = fs.openSync(file, 'r');
+    try { fs.readSync(fd, buf, 0, buf.length, 0); } finally { fs.closeSync(fd); }
+    const initial = userRequests(buf.toString('utf8'))[0];
+    const latest = userRequests(readTranscriptTailUtf8(file, fs, 64 * 1024, st)).at(-1);
+    return [...new Set([initial, latest].filter(Boolean))].join('\nLatest request: ') || 'Unavailable';
+  } catch { return 'Unavailable'; }
 }

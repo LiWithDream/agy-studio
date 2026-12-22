@@ -145,6 +145,7 @@ function prepareDispatch(payload, opts) {
   if (!roles.length) return { done: true, result: fallback };
   touchPluginPulse(paths.pluginDataDir, HOOKS_JSON_PATH);
   ctx.stateDir = paths.stateDir;
+  if (toolName === 'exit_plan_mode') return { event, fallback, ctx: { ...ctx, cid, prefs: basePrefs }, roles };
   if (roles.length === 1 && roles[0] === 'fleet-guards') return { event, fallback, ctx, roles };
   return { event, fallback, ctx, roles, loadState: { paths, cid, basePrefs, effectiveGate, opusReviewEnabled } };
 }
@@ -224,7 +225,7 @@ if (isDirectCli()) {
           files: a.files || '',
         });
       } else if (isPreflight) {
-        result = (await loadModAsync('gate-preflight')).evaluatePreflight({ kind: a.kind, reason: a.reason, cid: a.cid, files: a.files, model: a.model, cwd: a.cwd || process.cwd(), auditSubtype: a.subtype || a['audit-subtype'] }, {}, isChildConversation);
+        result = (await loadModAsync('gate-preflight')).evaluatePreflight({ kind: a.kind, explicitlyRequested: Object.hasOwn(a, 'explicit') && a.explicit !== 'false', reason: a.reason, cid: a.cid, files: a.files, model: a.model, cwd: a.cwd || process.cwd(), auditSubtype: a.subtype || a['audit-subtype'] }, {}, isChildConversation);
       } else {
         rawStdin = fs.readFileSync(0, 'utf8').trim();
         result = await evaluateHookEventAsync(rawStdin ? JSON.parse(rawStdin) : {});

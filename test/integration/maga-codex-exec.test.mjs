@@ -91,7 +91,7 @@ function makeFakeExecRunner({ writeFiles, threadId, pid = 79401 }) {
       for (const [relPath, content] of Object.entries(writeFiles)) {
         const absPath = join(spawnOpts.cwd, relPath); ensureDir(path.dirname(absPath)); fs.writeFileSync(absPath, content); writtenRel.push(relPath);
       }
-      writeJson(outPath, { status: 'DONE', summary: `Updated ${writtenRel.join(', ')}`, files_modified: writtenRel, commands_run: [], verification: 'ok', risks_or_notes: [] });
+      writeJson(outPath, { status: 'DONE', summary: `Updated ${writtenRel.join(', ')}`, files_modified: writtenRel, commands_run: [], verification: 'ok', checks: [{ id: 'AC1', status: 'PASS', evidence: 'fixture assertion passed' }], risks_or_notes: [] });
       child.stdout.end(); child.emit('close', 0, null);
     });
     return child;
@@ -140,7 +140,7 @@ function makeFakeExecSpawn({ threadId, inputTokens = 1000, outputTokens = 200 })
     setImmediate(() => {
       if (outFile) {
         writeJson(outFile, { status: 'DONE', summary: 'Applied bounded change', files_modified: [], commands_run: ['node --test'], verification: 'AC1 -> unit test green',
-          risks_or_notes: [] });
+          checks: [{ id: 'AC1', status: 'PASS', evidence: 'fixture assertion passed' }], risks_or_notes: [] });
       }
       startThread(child, threadId);
       child.stdout.write(`${JSON.stringify({ type: 'turn.completed', usage: { input_tokens: inputTokens, cached_input_tokens: 0, output_tokens: outputTokens,
@@ -175,7 +175,7 @@ function makeMockExecFn() {
 
 test('Exec schema, background policy and JSONL redaction', () => {
   const schema = readJson(DEFAULT_EXEC_SCHEMA_PATH);
-  expectFields(schema, { additionalProperties: false, required: ['status', 'summary', 'files_modified', 'commands_run', 'verification', 'risks_or_notes'] });
+  expectFields(schema, { additionalProperties: false, required: ['status', 'summary', 'files_modified', 'commands_run', 'verification', 'risks_or_notes', 'checks'] });
   deepEqual(schema.properties.status.enum, ['DONE', 'PARTIAL', 'BLOCKED']); const mcpCfg = readJson(join(PLUGIN_DIR, 'mcp_config.json')), srv = mcpCfg.mcpServers['maga-codex'];
   equal(srv.timeoutSeconds, -1);
   for (const [background, tools] of [['always', ['exec', 'resume', 'review']], ['off', ['quota', 'status', 'cancel']]]) { for (const name of tools) equal(
@@ -259,9 +259,9 @@ test('codex-exec: delta snapshot, porcelain -z renames, scope audit, 5 gates, mu
     fs.writeFileSync(join(sb.codexHome, 'config.toml'), 'model_provider = "sui"\n[model_providers.sui]\nbase_url = "https://www.sui-xiang.net/v1"\n');
     deepEqual(parsePorcelainZ(' M src/a.mjs\0R  new name.mjs\0old name.mjs\0?? added.mjs\0'), [{ status: ' M', path: 'src/a.mjs' }, { status: 'R ', path: 'new name.mjs',
       origPath: 'old name.mjs' }, { status: '??', path: 'added.mjs' }]);
-    equal(validateExecPayload({ status: 'DONE', summary: 'Ok', files_modified: ['src/app.mjs'], commands_run: ['node --test'], verification: 'pass', risks_or_notes: [] }).valid,
+    equal(validateExecPayload({ status: 'DONE', summary: 'Ok', files_modified: ['src/app.mjs'], commands_run: ['node --test'], verification: 'pass', checks: [{ id: 'AC1', status: 'PASS', evidence: 'fixture assertion passed' }], risks_or_notes: [] }).valid,
       true);
-    equal(validateExecPayload({ status: 'MAYBE', summary: 'x', files_modified: [], commands_run: [], verification: '', risks_or_notes: [], extra: 1 }).valid, false);
+    equal(validateExecPayload({ status: 'MAYBE', summary: 'x', files_modified: [], commands_run: [], verification: '', checks: [{ id: 'AC1', status: 'PASS', evidence: 'fixture assertion passed' }], risks_or_notes: [], extra: 1 }).valid, false);
     fs.writeFileSync(join(wtDir, 'src', 'other.mjs'), 'export const o = 2;\n'); const preSnap = snapshotWorktreeState(wtDir);
     fs.writeFileSync(join(wtDir, 'src', 'app.mjs'), 'export const v = 2;\n'); fs.writeFileSync(join(wtDir, 'src', 'committed.mjs'), 'export const c = 1;\n');
     gitIn(wtDir, ['add', 'src/committed.mjs']); gitIn(wtDir, ['commit', '-m', 'codex commit']);
@@ -322,7 +322,7 @@ test('codex-exec: delta snapshot, porcelain -z renames, scope audit, 5 gates, mu
         c.stdout.write(`${JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 500_000, cached_input_tokens: 0, output_tokens: 50_000,
           reasoning_output_tokens: 5_000 } })}\n`);
         writeJson(outFile, { status: 'DONE', summary: 'Updated app.mjs', files_modified: ['src/app.mjs'], commands_run: ['node --test'], verification: 'node --test passed',
-          risks_or_notes: [] });
+          checks: [{ id: 'AC1', status: 'PASS', evidence: 'fixture assertion passed' }], risks_or_notes: [] });
         c.stdout.end(); c.emit('close', 0, null);
       });
       return c;
@@ -345,7 +345,7 @@ test('codex-exec: delta snapshot, porcelain -z renames, scope audit, 5 gates, mu
         fs.writeFileSync(join(wtDir, 'src', 'app.mjs'), 'export const v = 100;\n');
         c.stdout.write(`${JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 100_000, cached_input_tokens: 0, output_tokens: 10_000,
           reasoning_output_tokens: 0 } })}\n`);
-        writeJson(outFile, { status: 'DONE', summary: 'Polished', files_modified: ['src/app.mjs'], commands_run: [], verification: 'ok', risks_or_notes: [] });
+        writeJson(outFile, { status: 'DONE', summary: 'Polished', files_modified: ['src/app.mjs'], commands_run: [], verification: 'ok', checks: [{ id: 'AC1', status: 'PASS', evidence: 'fixture assertion passed' }], risks_or_notes: [] });
         c.stdout.end(); c.emit('close', 0, null);
       });
       return c;
@@ -367,7 +367,7 @@ test('codex-exec: delta snapshot, porcelain -z renames, scope audit, 5 gates, mu
       ephArgs = args; const c = makeFakeChild(73003);
       setImmediate(() => {
         startThread(c, 'thr_ephemeral_no_bind');
-        writeJson(outputFile(args), { status: 'PARTIAL', summary: 'Partial', files_modified: [], commands_run: [], verification: 'none', risks_or_notes: ['note'] });
+        writeJson(outputFile(args), { status: 'PARTIAL', summary: 'Partial', files_modified: [], commands_run: [], verification: 'none', checks: [], risks_or_notes: ['note'] });
         c.emit('close', 0, null);
       });
       return c;
@@ -539,7 +539,7 @@ test('codex_resume session binding security: argv order, fail-closed rejections 
       const c = makeFakeChild(75001);
       setImmediate(() => {
         startThread(c, boundSid);
-        writeJson(outputFile(args), { status: 'DONE', summary: 'Init', files_modified: [], commands_run: [], verification: 'ok', risks_or_notes: [] });
+        writeJson(outputFile(args), { status: 'DONE', summary: 'Init', files_modified: [], commands_run: [], verification: 'ok', checks: [{ id: 'AC1', status: 'PASS', evidence: 'fixture assertion passed' }], risks_or_notes: [] });
         c.stdout.end(); c.emit('close', 0, null);
       });
       return c;
@@ -548,7 +548,7 @@ test('codex_resume session binding security: argv order, fail-closed rejections 
     const okResume = await runCodexResume({ cwd: wt1, session_id: boundSid, prompt: 'Continue wt1', owned_files: ['src/app.mjs'] }, { ...baseOpts, spawnFn: (_bin, args) => {
       resumeArgv = args; const c = makeFakeChild(75002);
       setImmediate(() => {
-        writeJson(outputFile(args), { status: 'DONE', summary: 'Resumed', files_modified: [], commands_run: [], verification: 'ok', risks_or_notes: [] });
+        writeJson(outputFile(args), { status: 'DONE', summary: 'Resumed', files_modified: [], commands_run: [], verification: 'ok', checks: [{ id: 'AC1', status: 'PASS', evidence: 'fixture assertion passed' }], risks_or_notes: [] });
         c.emit('close', 0, null);
       });
       return c;
@@ -580,7 +580,7 @@ test('codex_resume session binding security: argv order, fail-closed rejections 
     const pSecond = await runCodexResume({ cwd: wt1, session_id: boundSid, prompt: 'Concurrent', owned_files: ['src/app.mjs'] }, { ...baseOpts, activeSessions,
       jobRegistry: sharedJobs, activeExecCwds: sharedCwds });
     expectFields(pSecond, { ok: false, code: 'session_busy' }); equal(spawnCalls, 0);
-    writeJson(holdChild.outFile, { status: 'DONE', summary: 'Released', files_modified: [], commands_run: [], verification: 'ok', risks_or_notes: [] });
+    writeJson(holdChild.outFile, { status: 'DONE', summary: 'Released', files_modified: [], commands_run: [], verification: 'ok', checks: [{ id: 'AC1', status: 'PASS', evidence: 'fixture assertion passed' }], risks_or_notes: [] });
     holdChild.emit('close', 0, null); const firstDone = await pFirst; equal(firstDone.ok, true); equal(activeSessions.has(boundSid), false);
     const zombieResumeChild = makeFakeChild(75011);
     const unresRes = await runCodexResume({ cwd: wt1, session_id: boundSid, prompt: 'Zombie resume', owned_files: ['src/app.mjs'] }, { ...baseOpts, activeSessions,
@@ -596,7 +596,7 @@ test('codex_resume session binding security: argv order, fail-closed rejections 
       const outFile = outputFile(args), child = makeFakeChild(75012);
       queueMicrotask(() => {
         child.stdout.emit('data', `${JSON.stringify({ type: 'thread.started', thread_id: 'sess-unwritable-12345' })}\n`);
-        writeJson(outFile, { status: 'DONE', summary: 'Edited', files_modified: [], commands_run: [], verification: 'ok', risks_or_notes: [] });
+        writeJson(outFile, { status: 'DONE', summary: 'Edited', files_modified: [], commands_run: [], verification: 'ok', checks: [{ id: 'AC1', status: 'PASS', evidence: 'fixture assertion passed' }], risks_or_notes: [] });
         child.emit('close', 0, null);
       });
       return child;
@@ -627,7 +627,7 @@ test('codex_resume required owned_files & exit classification (quota exhaustion,
       const c = makeFakeChild(76001);
       setImmediate(() => {
         fs.writeFileSync(join(wtDir, 'src', 'app.mjs'), 'export const v = 42;\n');
-        writeJson(outputFile(args), { status: 'DONE', summary: 'Edited app', files_modified: ['src/app.mjs'], commands_run: [], verification: 'ok', risks_or_notes: [] });
+        writeJson(outputFile(args), { status: 'DONE', summary: 'Edited app', files_modified: ['src/app.mjs'], commands_run: [], verification: 'ok', checks: [{ id: 'AC1', status: 'PASS', evidence: 'fixture assertion passed' }], risks_or_notes: [] });
         c.emit('close', 0, null);
       });
       return c;
@@ -638,7 +638,7 @@ test('codex_resume required owned_files & exit classification (quota exhaustion,
       const c = makeFakeChild(76002);
       setImmediate(() => {
         fs.writeFileSync(join(wtDir, 'AGENTS.md'), '# Modified during resume\n');
-        writeJson(outputFile(args), { status: 'DONE', summary: 'Touched AGENTS', files_modified: ['AGENTS.md'], commands_run: [], verification: 'ok', risks_or_notes: [] });
+        writeJson(outputFile(args), { status: 'DONE', summary: 'Touched AGENTS', files_modified: ['AGENTS.md'], commands_run: [], verification: 'ok', checks: [{ id: 'AC1', status: 'PASS', evidence: 'fixture assertion passed' }], risks_or_notes: [] });
         c.emit('close', 0, null);
       });
       return c;
@@ -648,7 +648,7 @@ test('codex_resume required owned_files & exit classification (quota exhaustion,
     const noDeltaRes = await runCodexResume({ cwd: wtDir, session_id: boundSid, prompt: 'Verify only', owned_files: ['src/app.mjs'] }, { ...baseOpts, spawnFn: (_b, args) => {
       const c = makeFakeChild(76003);
       setImmediate(() => {
-        writeJson(outputFile(args), { status: 'DONE', summary: 'No changes needed', files_modified: [], commands_run: [], verification: 'ok', risks_or_notes: [] });
+        writeJson(outputFile(args), { status: 'DONE', summary: 'No changes needed', files_modified: [], commands_run: [], verification: 'ok', checks: [{ id: 'AC1', status: 'PASS', evidence: 'fixture assertion passed' }], risks_or_notes: [] });
         c.emit('close', 0, null);
       });
       return c;
@@ -702,7 +702,7 @@ test('codex_exec & codex_resume isolate canonical scratchDir, pre-wire TMPDIR/TE
     scratchCanonicalDuringSpawn = scratchExistedDuringSpawn ? realNative(execScratchDir) : null; const child = makeFakeChild(79101);
     setImmediate(() => {
       startThread(child, boundSid);
-      writeJson(execOutPath, { status: 'DONE', summary: 'Updated app.mjs', files_modified: [], commands_run: [], verification: 'ok', risks_or_notes: [] });
+      writeJson(execOutPath, { status: 'DONE', summary: 'Updated app.mjs', files_modified: [], commands_run: [], verification: 'ok', checks: [{ id: 'AC1', status: 'PASS', evidence: 'fixture assertion passed' }], risks_or_notes: [] });
       child.stdout.end(); child.emit('close', 0, null);
     });
     return child;
@@ -717,7 +717,7 @@ test('codex_exec & codex_resume isolate canonical scratchDir, pre-wire TMPDIR/TE
     winArgs = args; winSpawnOpts = spawnOpts; const addDirIdx = args.indexOf('--add-dir'); winScratchDir = addDirIdx >= 0 ? args[addDirIdx + 1] : null;
     const outPath = outputFile(args), child = makeFakeChild(79102);
     setImmediate(() => {
-      writeJson(outPath, { status: 'DONE', summary: 'Win32 ok', files_modified: [], commands_run: [], verification: 'ok', risks_or_notes: [] });
+      writeJson(outPath, { status: 'DONE', summary: 'Win32 ok', files_modified: [], commands_run: [], verification: 'ok', checks: [{ id: 'AC1', status: 'PASS', evidence: 'fixture assertion passed' }], risks_or_notes: [] });
       child.emit('close', 0, null);
     });
     return child;
@@ -730,7 +730,7 @@ test('codex_exec & codex_resume isolate canonical scratchDir, pre-wire TMPDIR/TE
     resumeArgs = args; resumeSpawnOpts = spawnOpts; resumeOutPath = outputFile(args); const addDirIdx = args.indexOf('--add-dir');
     resumeScratchDir = addDirIdx >= 0 ? args[addDirIdx + 1] : null; const child = makeFakeChild(79103);
     setImmediate(() => {
-      writeJson(resumeOutPath, { status: 'DONE', summary: 'Resumed ok', files_modified: [], commands_run: [], verification: 'ok', risks_or_notes: [] });
+      writeJson(resumeOutPath, { status: 'DONE', summary: 'Resumed ok', files_modified: [], commands_run: [], verification: 'ok', checks: [{ id: 'AC1', status: 'PASS', evidence: 'fixture assertion passed' }], risks_or_notes: [] });
       child.emit('close', 0, null);
     });
     return child;
@@ -878,12 +878,13 @@ test('Merged child exec changes determine reviewer and quota in preflight, overv
   gitIn(wtChild, ['commit', '-m', 'feat: codex daemon seam']); gitIn(wtParent, ['merge', '--no-ff', 'feat/seam-codex', '-m', "Merge branch 'feat/seam-codex'"]);
   equal(fs.existsSync(wtChild), true);
   const preRes = evaluatePreflight({ kind: 'risk', files: 'core/daemon/seam.mjs,ui/seam.mjs', cid, cwd: wtParent, model: 'gemini-4-neon-xhigh' }, envOpts);
-  expectFields(preRes, { action: 'propose', reviewerModel: 'carbon', authorOverride: 'codex_authored', codexAuthored: true, quotaBlocked: false, useFallback: false });
+  expectFields(preRes, { action: 'run_swarm', mode: 'on', reviewerModel: 'carbon', authorOverride: 'codex_authored', codexAuthored: true, quotaBlocked: false, useFallback: false });
   ok(Array.isArray(preRes.codexAuthoredFiles) && preRes.codexAuthoredFiles.includes('core/daemon/seam.mjs')); equal(preRes.quotaPool, 'gemini');
-  const propFilePath = join(sb.proposalsDir, `${cid}.json`); equal(fs.existsSync(propFilePath), true); const writtenProp = readJson(propFilePath);
-  equal(realNative(writtenProp.worktreeRoot), wtParent);
-  const briefRes = await buildOpusHandoffBrief({ cascadeId: cid, kind: 'risk', dirPath: wtParent }, { stateDir: sb.stateDir, conversationsDir: sb.conversationsDir,
-    proposalsDir: sb.proposalsDir, quotaStateFile: sb.quotaStateFile, studioPrefsFile: sb.prefsFile, pluginsDir, allowAnyDir: true, now: now + 2_500 });
+  const propFilePath = join(sb.proposalsDir, cid + '.json');
+  equal(fs.existsSync(propFilePath), false);
+  const briefRes = await buildOpusHandoffBrief({ cascadeId: cid, kind: 'risk', dirPath: wtParent, authorOverride: preRes.authorOverride, codexAuthored: preRes.codexAuthored,
+    highRiskFiles: ['core/daemon/seam.mjs', 'ui/seam.mjs'] }, { stateDir: sb.stateDir, conversationsDir: sb.conversationsDir, proposalsDir: sb.proposalsDir,
+    quotaStateFile: sb.quotaStateFile, studioPrefsFile: sb.prefsFile, pluginsDir, allowAnyDir: true, now: now + 2_500 });
   expectFields(briefRes, { ok: true, reviewerModel: 'carbon', quotaBlocked: false, useFallback: false });
   ok(briefRes.swarmPrompt.includes(wtParent.replace(/\\/g, '/'))); equal(briefRes.swarmPrompt.includes(wtChild.replace(/\\/g, '/')), false);
   const daemonOpts = { stateDir: sb.stateDir, conversationsDir: sb.conversationsDir, proposalsDir: sb.proposalsDir, quotaStateFile: sb.quotaStateFile, studioPrefsFile: sb.prefsFile,
@@ -892,24 +893,21 @@ test('Merged child exec changes determine reviewer and quota in preflight, overv
     conversationsDir: sb.conversationsDir, studioPrefsFile: sb.prefsFile, collectUsageStatsAsync: async () => ({ days: [] }), quotaOpts: { quotaStateFile: sb.quotaStateFile },
     opusOpts: daemonOpts, getAutoCompactStatus: () => ({ pluginInstalled: false, request: null }), getAnchorsStatus: () => ({ pluginInstalled: false, compactionCount: 0,
     handoffRecommended: false, proposals: [] }), parseConversationMetrics: () => ({ hasData: false }), now: now + 3_000 });
-  const bridgeProp = overview.activeCascade?.opusGate?.proposal; ok(bridgeProp);
-  expectFields(bridgeProp, { reviewerModel: 'carbon', effectiveModel: 'carbon', authorOverride: 'codex_authored', codexAuthored: true });
-  ok(bridgeProp.codexAuthoredFiles.includes('core/daemon/seam.mjs')); expectFields(bridgeProp, { quotaPool: 'gemini', gemini5hPct: 74, geminiWeeklyPct: 69 });
-  const dom = new JSDOM('<!doctype html><html><body><div id="opus" class="rc-hidden"></div></body></html>', { url: 'https://remote.example.test/' });
+  equal(overview.activeCascade?.opusGate?.proposal, null);
+  expectFields(overview.studioPrefs, { opusGateModel: 'split', opusGateMode: 'on' });
+  const dom = new JSDOM('<!doctype html><html><body><div id="opus"><span>stale</span></div></body></html>', { url: 'https://remote.example.test/' });
   const [prevWin, prevDoc] = [globalThis.window, globalThis.document]; globalThis.window = dom.window; globalThis.document = dom.window.document;
   try {
-    const host = dom.window.document.getElementById('opus'), picked = [];
-    renderOpusGateBanner(host, { opusGate: { enabled: true, proposal: bridgeProp }, canWrite: true, online: true, studioPrefs: overview.studioPrefs, quota: overview.quota,
-      onReview: (_p, m) => picked.push(m), onDismiss: () => {} });
-    equal(host.querySelector('.rc-pill')?.textContent, 'Carbon High'); equal(host.querySelector('.rc-pill')?.getAttribute('data-tone'), 'info');
-    match(host.querySelector('.rc-opus-review-btn').textContent, /发起 Carbon High 审查/); match(host.querySelector('.rc-opus-alt-btn').textContent, /改用 Opus High/);
-    doesNotMatch(host.querySelector('.rc-opus-alt-btn').textContent, /Codex/); host.querySelector('.rc-opus-review-btn').click(); host.querySelector('.rc-opus-alt-btn').click();
-    deepEqual(picked, ['carbon', 'opus']);
+    const host = dom.window.document.getElementById('opus');
+    renderOpusGateBanner(host, { opusGate: overview.activeCascade?.opusGate, canWrite: true, online: true, studioPrefs: overview.studioPrefs, quota: overview.quota });
+    equal(host.classList.contains('rc-hidden'), true); equal(host.childNodes.length, 0);
   } finally { globalThis.window = prevWin; globalThis.document = prevDoc; dom.window.close(); }
   const desktopVm = resolveAutonomyPillViewModel({ cid, isZh: true, prefs: overview.studioPrefs, review: { configuredModel: 'split', defaultModel: 'opus', quotaState: overview.quota,
-    proposal: bridgeProp } });
-  expectFields(desktopVm, { state: 'review', tone: 'review', reviewerModel: 'carbon', reviewerLabel: 'Carbon', alternateReviewerModel: 'opus', quotaPool: 'gemini' });
-  equal(desktopVm.quotaBlocked, false); match(desktopVm.quotaText, /Gemini 5h 74%.*69%/);
+    activeReview: { id: 'sub-seam-1', model: 'carbon', label: 'review-carbon', linkedOpen: false } } });
+  expectFields(desktopVm, { state: 'reviewing', tone: 'reviewing', reviewerModel: 'carbon', reviewerLabel: 'Carbon' });
+  const idleVm = resolveAutonomyPillViewModel({ cid, isZh: true, prefs: overview.studioPrefs, review: { configuredModel: 'split', defaultModel: 'opus', quotaState: overview.quota,
+    proposal: { kind: 'risk', reviewerModel: 'carbon', authorOverride: 'codex_authored' } } });
+  expectFields(idleVm, { state: 'idle', visible: false });
 });
 
 test('Warm pool reuses worker, archives codex_review, codex_exec & codex_resume and respects opt-outs with strict schema & zero CoT leak', async (t) => {
@@ -943,7 +941,7 @@ test('Warm pool reuses worker, archives codex_review, codex_exec & codex_resume 
         } else {
           fs.writeFileSync(join(wtDir, 'src', 'owned.mjs'), `export const a = ${turnSeq + 1};\n`);
           payload = { status: 'DONE', summary: 'Updated owned.mjs via warm app-server.', files_modified: ['src/owned.mjs'], commands_run: ['node --test src/owned.mjs'],
-            verification: '1/1 pass', risks_or_notes: [] };
+            verification: '1/1 pass', checks: [{ id: 'AC1', status: 'PASS', evidence: 'fixture assertion passed' }], risks_or_notes: [] };
         }
         proc.pushWire({ jsonrpc: '2.0', method: 'item/completed', params: { threadId, turnId, item: { id: 'c1', type: 'commandExecution', command: payload.commands_run[0],
           exitCode: 0 } } });
@@ -1017,7 +1015,7 @@ test('Fallback CLI awaits unarchive before resume and archives after completion 
           startThread(child, threadId);
           writeJson(outputFile(args), mode === 'review'
             ? { verdict: 'APPROVE', summary: 'Clean.', findings: [], commands_run: [] }
-            : { status: 'DONE', summary: 'Done.', files_modified: [], commands_run: [], verification: 'ok', risks_or_notes: [] });
+            : { status: 'DONE', summary: 'Done.', files_modified: [], commands_run: [], verification: 'ok', checks: [{ id: 'AC1', status: 'PASS', evidence: 'fixture assertion passed' }], risks_or_notes: [] });
           child.stdout.end();
           calls.push(['close']);
           child.emit('close', 0, null);
@@ -1187,7 +1185,7 @@ test('Daemon codex-mcp-jobs broker + MCP server IPC: auth, frozen JobSnapshot, l
           command: 'node --test src/owned.mjs', exitCode: 0 } } });
         proc.pushWire({ jsonrpc: '2.0', method: 'item/completed', params: { threadId: 'thr_live_100', turnId: 'turn_live_1', item: { id: 'm-final', type: 'agentMessage',
           text: JSON.stringify({ status: 'DONE', summary: 'Implemented with live steer.', files_modified: ['src/owned.mjs'], commands_run: ['node --test src/owned.mjs'],
-          verification: '1/1 pass', risks_or_notes: [] }) } } });
+          verification: '1/1 pass', checks: [{ id: 'AC1', status: 'PASS', evidence: 'fixture assertion passed' }], risks_or_notes: [] }) } } });
         proc.pushWire({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId: 'thr_live_100', turn: { id: 'turn_live_1', status: 'completed' } } });
       };
     } else if (msg.method === 'turn/steer') {
@@ -1328,29 +1326,6 @@ test('runCodexExec and runCodexResume enforce immutable owned_files scope, round
   }
 });
 
-test('buildCodexExecPrompt enforces anti-contagion constraints while preserving honest PARTIAL rule', () => {
-  const initialPrompt = codexExec.buildCodexExecPrompt('Fix parser edge case in src/parser.mjs', ['src/parser.mjs']);
-  const resumePrompt = codexExec.buildCodexExecPrompt('Apply requested follow-up fix', ['src/parser.mjs'], { isResume: true, sessionId: '019d_routing_resume_01' });
-  for (const [label, prompt] of [['initial', initialPrompt], ['resume', resumePrompt]]) {
-    match(prompt, /summary[\s\S]{0,80}(?:1\s*[-–to]+\s*2|one\s+to\s+two|at\s+most\s+2|(?:<=?|≤)\s*2)[\s\S]{0,40}sentences?/i,
-      `${label} prompt must constrain summary to 1-2 sentences`);
-    match(prompt, /factual/i, `${label} prompt must require factual output`);
-    match(prompt, /verification[\s\S]{0,120}commands?[\s\S]{0,80}(?:pass\s*\/\s*fail|pass(?:ed)?\s*(?:and|\/)\s*fail|counts?)/i,
-      `${label} prompt must constrain verification to commands + pass/fail counts`);
-    match(prompt, /pass\s*\/\s*fail|pass(?:ed)?[\s/&]+fail(?:ed)?\s*counts?/i, `${label} prompt must explicitly mention pass/fail counts for verification`);
-    match(prompt, /(?:risks_or_notes[\s\S]{0,100}(?:<=?|≤|at\s+most|max(?:imum)?|up\s+to)\s*3|(?:<=?|≤|at\s+most|max(?:imum)?|up\s+to)\s*3[\s\S]{0,60}risks_or_notes)/i,
-      `${label} prompt must cap risks_or_notes to <= 3 items`);
-    match(prompt, /risks_or_notes[\s\S]{0,160}(?:blocker|pending\s+host)/i, `${label} prompt must restrict risks_or_notes to concrete blockers or pending host checks`);
-    match(prompt, /(?:no|never|do\s+not|don't|avoid|omit|ban|forbid|without)[\s\S]{0,120}(?:defensive\s+disclaimer|disclaimer)/i, `${label} prompt must ban defensive disclaimers`);
-    match(prompt, /(?:no|never|do\s+not|don't|avoid|omit|ban|forbid|without)[\s\S]{0,140}(?:hypothetical|speculative)\s+(?:caveat|risk|edge|note)/i,
-      `${label} prompt must ban hypothetical caveats`);
-    match(prompt, /status[:\s"]*"?PARTIAL"?/i, `${label} prompt must preserve honest PARTIAL status rule`);
-    match(prompt, /sandbox/i, `${label} prompt must preserve sandbox-blocked verification guidance`);
-    match(prompt, /never\s+report\s+`?"DONE"`?|unrun\s+required\s+checks/i, `${label} prompt must forbid reporting DONE when required checks were not run`);
-  }
-  match(resumePrompt, /019d_routing_resume_01/);
-});
-
 test('compactExecResult compacts narrative only, preserves all machine metadata, writes redacted sidecar, and fails open on write error', (t) => {
   const sb = makeTempSandbox('codex-w2-compact-'); t.after(sb.cleanup); equal(typeof codexExec.compactExecResult, 'function');
   const smallClean = { ok: true, kind: 'exec', job_id: 'cdx-exec-small-1', session_id: '019d_routing_small_01', worktree_root: '/tmp/wt-small', branch: 'feat/small',
@@ -1404,7 +1379,7 @@ test('runCodexExec and runCodexResume apply compactExecResult after audit and co
     'Note 6: Additional trailing note.'];
   const makeBigPayload = (summaryPrefix) => ({ status: 'PARTIAL', summary: `${summaryPrefix} ${'summary-detail '.repeat(90)}`, files_modified: ['src/math.mjs'], commands_run: [
     'node --test test/math.test.mjs', 'npm run fake-unobserved'], verification: `node --test test/math.test.mjs (2/2 passed); ${'verif-detail '.repeat(90)}`,
-    risks_or_notes: sixNotes });
+    checks: [], risks_or_notes: sixNotes });
   const execRes = await codexExec.runCodexExec({ cwd: wtDir, prompt: 'Fix add() in src/math.mjs', owned_files: ['src/math.mjs'] }, { ...codexPaths(sb),
     pluginDataDir: sb.pluginDataDir, env: {}, now: () => nowMs, jobId: 'cdx-exec-e2e-compact-1', execFileSyncFn: makeMockExecFn(), spawnFn: (_bin, args) => {
     const c = makeFakeChild(79210);
@@ -1452,7 +1427,7 @@ test('End-to-end Spec-First TDD untracked test file tamper audit via runCodexExe
     setImmediate(() => {
       onRun(); startThread(c, `019d_${jobId}`);
       writeJson(outputFile(args), { status: 'DONE', summary: 'Updated src/math.mjs.', files_modified: ['src/math.mjs'], commands_run: [],
-        verification: 'node --test test/spec-first.test.mjs (1/1 passed)', risks_or_notes: [] });
+        verification: 'node --test test/spec-first.test.mjs (1/1 passed)', checks: [{ id: 'AC1', status: 'PASS', evidence: 'fixture assertion passed' }], risks_or_notes: [] });
       c.emit('close', 0, null);
     });
     return c;

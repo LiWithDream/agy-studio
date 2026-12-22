@@ -1,7 +1,7 @@
 import { defineLazyService } from '../registry.mjs';
 
 defineLazyService([
-  'opus.quota.save', 'opus.status.get', 'opus.proposal.dismiss', 'opus.handoff.build',
+  'opus.quota.save', 'opus.status.get', 'opus.handoff.build',
   'opus.boostHandoff.build', 'opus.plugin.sync',
 ], () => import('../../services/opus-gate-service.mjs'), 'handleOpusGateRpc');
 

@@ -723,7 +723,7 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
             allowUnregistered: opts.allowUnregistered === true, authorizedDirs: opts.authorizedDirs,
             nativeProjectsDir: opts.nativeProjectsDir || NATIVE_PROJECTS_DIR, convWtDir,
             conversationsDir: opts.conversationsDir, brainDir: opts.brainDir, stateDir: opts.stateDir,
-            proposalsDir: opts.proposalsDir, pluginDataDir: opts.pluginDataDir, execGit,
+            pluginDataDir: opts.pluginDataDir, execGit,
             now,
           }
         )

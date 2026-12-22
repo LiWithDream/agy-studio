@@ -95,27 +95,19 @@ test('Stop button timing: background-only tasks do not mark foreground turn acti
   equal(uiHelpers.isConversationTurnActive(legacyBgConvo, legacyBgSnap, { status: 'RUNNING', text: 'hi' }), true);
 });
 
-test('Review Gate banner matches Desktop title, Chinese reason, 2-way Opus/Codex options & zero Opus substitution', async t => {
-  mountPwa(t, '<div id="opus" class="rc-hidden"></div>', { url: 'https://remote.example.test/' }); const sp = await import('../../remote/pwa/src/studio-panel.mjs');
-  const host = document.getElementById('opus'); const picked = []; const prop = { id: 'prop-1', kind: 'risk', reason: 'Substantial workspace diff (5 files, 200 lines)' };
-  const run = (model, claude5h, kind = 'risk') => {
-    picked.length = 0;
-    sp.renderOpusGateBanner(host, {
-      opusGate: { enabled: true, proposal: { ...prop, kind } }, canWrite: true, online: true,
-      studioPrefs: { opusGateMode: 'semi', opusGateModel: model, opusGateMinQuota5hPct: 20, opusGateMinQuotaWeeklyPct: 15 },
-      quota: { claude: { fiveHourRemainingPct: claude5h, weeklyRemainingPct: 50 } }, onReview: (_p, m) => picked.push(m), onDismiss: () => {}
-    });
-  };
-  run('opus', 80, 'risk'); equal(host.classList.contains('rc-hidden'), false); match(host.textContent, /✦ 高风险变更/);
-  match(host.textContent, /工作区较大改动 · 5 个文件，约 200 行/); match(query(host, '.rc-opus-review-btn').textContent, /发起 Opus High 审查/);
-  match(query(host, '.rc-opus-alt-btn').textContent, /改用 Codex/); query(host, '.rc-opus-review-btn').click(); query(host, '.rc-opus-alt-btn').click();
-  deepEqual(picked, ['opus', 'codex']); run('opus', 10, 'stop'); match(host.textContent, /✦ 收尾终审/);
-  equal(host.textContent.includes('熔断水位'), false); equal(query(host, '.rc-pill')?.getAttribute('data-tone'), 'info');
-  match(query(host, '.rc-opus-review-btn').textContent, /发起 Opus High 审查/); match(query(host, '.rc-opus-alt-btn').textContent, /改用 Codex/); query(host, '.rc-opus-review-btn').click();
-  query(host, '.rc-opus-alt-btn').click(); deepEqual(picked, ['opus', 'codex']); run('codex', 5, 'risk');
-  equal(query(host, '.rc-pill')?.getAttribute('data-tone'), 'info'); match(query(host, '.rc-opus-review-btn').textContent, /发起 Codex 审查/);
-  match(query(host, '.rc-opus-alt-btn').textContent, /改用 Opus High/); query(host, '.rc-opus-review-btn').click(); query(host, '.rc-opus-alt-btn').click();
-  deepEqual(picked, ['codex', 'opus']);
+test('Review Gate banner is retired and always clears/hides container cleanly', async t => {
+  mountPwa(t, '<div id="opus"><span>stale-proposal</span></div>', { url: 'https://remote.example.test/' });
+  const sp = await import('../../remote/pwa/src/studio-panel.mjs');
+  const host = document.getElementById('opus');
+  sp.renderOpusGateBanner(host, {
+    opusGate: { enabled: true, proposal: { id: 'prop-1', kind: 'risk', reason: 'Substantial workspace diff (5 files, 200 lines)' } },
+    canWrite: true, online: true,
+    studioPrefs: { opusGateMode: 'on', opusGateModel: 'opus' },
+    quota: { claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 50 } },
+    onReview: () => {}, onDismiss: () => {}
+  });
+  equal(host.classList.contains('rc-hidden'), true);
+  equal(host.childNodes.length, 0);
 });
 
 test('Step Plan {} empty args falls back to planner args & timeline preserves scrollTop', async t => {

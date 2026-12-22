@@ -9,13 +9,13 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { clampInt, readJsonSafe } from './git-landing.mjs';
+import { clampInt, normalizeGateMode, readJsonSafe } from './git-landing.mjs';
 
 let DatabaseSync = null;
 try { const req = createRequire(import.meta.url); ({ DatabaseSync } = req('node:sqlite')); } catch {}
 
 export const GATE_DEFAULT_PREFS = Object.freeze({
-  opusGateMode: 'semi', opusGateModel: 'opus', opusGateMinQuota5hPct: 0,
+  opusGateMode: 'on', opusGateModel: 'opus', opusGateMinQuota5hPct: 0,
   opusGateMinQuotaWeeklyPct: 0, opusGateMaxAutoPerSession: 2,
   opusGateCheckpoints: Object.freeze({ plan: true, risk: true, stop: true }),
   fleetDelegationEnabled: true, codexPluginEnabled: true, codexExecEnabled: false,
@@ -126,8 +126,7 @@ export function writeAtomicJson(filePath, obj) {
 export function loadPrefs(prefsPath) {
   const raw = readJsonSafe(prefsPath, {}) || {};
   const cpRaw = raw.opusGateCheckpoints && typeof raw.opusGateCheckpoints === 'object' ? raw.opusGateCheckpoints : {};
-  let opusGateMode = ['off', 'semi', 'auto'].includes(raw.opusGateMode) ? raw.opusGateMode : DEFAULT_PREFS.opusGateMode;
-  if (Number(raw.schema || 1) < 2 && raw.autonomyProfile === 'fleet' && opusGateMode === 'auto') opusGateMode = 'semi';
+  const opusGateMode = normalizeGateMode(raw.opusGateMode);
   return {
     opusGateMode, opusGateModel: normalizeReviewerModel(raw.opusGateModel),
     opusGateMinQuota5hPct: clampInt(raw.opusGateMinQuota5hPct, 0, 80, DEFAULT_PREFS.opusGateMinQuota5hPct),

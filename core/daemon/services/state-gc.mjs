@@ -20,7 +20,6 @@ export const STATE_REGISTRY = Object.freeze([
   def('base', 'dir', 'core/install/paths.mjs', 'base-assets@1'),
   def('local-saves', 'dir', 'core/install/paths.mjs', 'local-saves@1'),
   def('opus-gate-data', 'dir', 'core/daemon/services/opus-gate-service.mjs', 'opus-gate-data@1'),
-  def('opus-gate-proposals', 'dir', 'core/daemon/services/opus-gate-service.mjs', 'opus-gate-proposals@1'),
   def('auto-compact-requests', 'dir', 'core/daemon/services/auto-compact-service.mjs', 'auto-compact-requests@1'),
   def('cascade-leases', 'dir', 'core/daemon/cascade-lease.mjs', 'cascade-leases@1'),
   def('conv-worktrees', 'dir', 'core/daemon/worktrees.mjs', 'conv-worktrees@1'),
@@ -56,6 +55,7 @@ export const STATE_REGISTRY = Object.freeze([
 
   // Retired entries (reversibly archived into .archive/<YYYY-MM-DD>/ on daemon boot)
   def('opus-gate-state.json', 'file', 'core/daemon/services/opus-gate-service.mjs', 'opus-gate-state@legacy', 'retired'),
+  def('opus-gate-proposals', 'dir', 'core/daemon/services/opus-gate-service.mjs', 'opus-gate-proposals@1', 'retired', '2.9.0'),
   def('lineage-charter', 'dir', 'core/daemon/services/memory-rules-service.mjs', 'lineage-charter@1', 'retired'),
   def('handoff-lineage.json', 'file', 'core/daemon/services/memory-rules-service.mjs', 'handoff-lineage@1', 'retired'),
   def('lineage-v4', 'dir', 'core/daemon/services/memory-rules-service.mjs', 'lineage-charter@4', 'retired'),

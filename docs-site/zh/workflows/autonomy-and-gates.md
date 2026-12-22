@@ -21,20 +21,22 @@ Prompt Cache 在长等待后容易过期，导致下一轮全量重读上下文�
 
 ---
 
-## 跨模型复核（`Opus High | Codex`）
+## 跨模型复核（`Opus High | Codex | 自动路由`）
 
-`maga-opus-gate` 在 `plan / risk / debug / stop` 四个关键节点提供只读架构与安全复核，可在 **设置 → 模型与协同** 中配置：
+`maga-opus-gate` 以 `opusGateMode: off | on` 开关控制后台自动复核（开启后对高风险改动在落盘或收尾前自动触发，单任务通常 `0–1` 次，已移除旧版手动提案胶囊），可在 **设置 → 模型与工具** 中配置：
 
-- **双独立审查员，不静默替换**：
-  - **`Claude Opus 5.5 (High)`（`opus`，默认）**：通过 `swarm` 拉起只读审查员，多轮修改期间保持 `waiting` 热待命（零闲置 Token），通过后统一退场。
+- **独立审查员、显式模型与零静默替换**：
+  - **`Claude Opus 5.5 (High)`（`opus`，默认）**：通过 `swarm` 显式传入 `model: "claude-opus-5-5-high"` 拉起只读审查员，多轮修改期间保持 `waiting` 热待命（零闲置 Token），通过后统一退场。
   - **`OpenAI Codex CLI`（`codex`，通过可选插件 `maga-codex` 启用）**：在本地 `--sandbox read-only` 沙箱下独立执行跨家族复核，不受 Claude / Gemini 额度限制。
-  - **配额触底透明暂停**：当 Claude 5 小时或周剩余额度低于设定下限时，自动触发会暂停并在底栏提示手动确认，**绝不静默降级替换为其他模型**。
-- **Codex 审查、架构分析与额度同步（`maga-codex`）**：
-  - 同时支持对抗式 **`code_review`**（聚焦 `<= 5` 项高影响问题）与 **`analysis`** 架构评估模式（输出 `ALIGN | CHALLENGE | REVISE` 结论、实证依据、建议、开放风险以及由 CLI 记录的 `commands_run` 台账）。
-  - 支持可选的只读 **`session_id` 续审**，严格绑定规范化 `cwd`、模式与服务商（最多 `2` 轮续审 / 累计 `2M` 输入 Token，超过 `3,500` 字符自动落盘脱敏报告）。
-  - **OAuth / API-Key 双通道独立配置**：可在设置中分别配置官方 ChatGPT/Codex OAuth 订阅与第三方 API-Key 中转通道，支持 `codexRelayAllowedRepos` 仓库白名单与按需开启的 worktree 写隔离 `codex_exec`（`codexExecEnabled`）。
+  - **自动路由（`split`）**：`plan` / `architect` / `brainstorm` / `ui-review`（含纯 UI `risk`）交 `review-opus`；Codex 编写或双轨混合差异交唯一权威 `review-carbon`（`model: "gemini-4-carbon-high"`）；其余非 UI 代码差异交 `codex_review`。
+  - **真实入站回执校验**：`read_board` 仅记录来自审查者本体的真实裁决；`analysis` / `ALIGN` 绝不推进代码基线，`--clear --verdict APPROVE` 仅消费已观测到的审查者通过回执。
+- **Codex 审查、架构分析与隔离执行（`maga-codex`）**：
+  - 同时支持对抗式 **`code_review`**（聚焦 `<= 5` 项高影响问题，首轮强制交付完整性核查，将遗漏需求、空实现桩与 `TODO` 占位符判为 `P1`，并以零信任框架抽查 `<= 2` 个锚点）与 **`analysis`** 架构评估模式（输出 `ALIGN | CHALLENGE | REVISE` 结论、实证依据、建议、开放风险以及由 CLI 记录的 `commands_run` 台账）。
+  - 支持可选的只读 **`session_id` 续审**，严格绑定规范化 `cwd`、模式与服务商（最多 `2` 轮续审，超过 `3,500` 字符自动落盘脱敏报告）。
+  - **工作树隔离 `codex_exec` 与 `checks[]` 强约束**：按需开启 `codexExecEnabled` 后，每项验证须在 `checks[]` 中标明 `PASS | FAIL | UNVERIFIED`，列表为空或任一项非 `PASS` 时自动将 `DONE` 降级为 `PARTIAL`。
+  - **OAuth / API-Key 双通道独立配置**：可在设置中分别配置官方 ChatGPT/Codex OAuth 订阅与第三方 API-Key 中转通道，受 `codexRelayAllowedRepos` 仓库白名单约束。
   - **Codex 5h/7d 额度池同步**：接入官方 Codex OAuth 订阅后，桌面端额度浮窗、总览页与 Remote PWA 会同步展示翠绿色（`#10A37F`）Codex 剩余额度，与 **Gemini**、**Claude** 并列显示。
-- **Plan-Mode 复核**：`auto` 模式下每阶段对复杂方案自动执行一次只读复核并保留快照；`semi` 模式则在底栏给出非打断提醒胶囊。复核聚焦 `<= 3` 条用户可观测验收标准（AC）、待证伪假设及 Diff 之外的遗漏。
+- **工程方案与架构审查（`plan` / `architect`）**：从用户原始诉求逐字提取必达结果并对照方案拦截静默缩水，抽查 `<= 2` 个锚点核验关键 API、状态与归属不变量，指出最先发生的现实失败路径与最小决定性检查项，不套用产品构思豁免也不要求臆测性过度防御。
 
 ---
 
@@ -45,7 +47,7 @@ Prompt Cache 在长等待后容易过期，导致下一轮全量重读上下文�
 | 预设档位 | 跨模型复核 (`opusGateMode`) | 自动压缩 (`autoCompactMode`) | 停稳核验 (`fleetVerifyMode`) | 适用场景 |
 | :--- | :--- | :--- | :--- | :--- |
 | `Solo` | `off` | `semi` | `off` | 自由探索、写文档、最少提示 |
-| `Guarded` *(默认)* | `semi` | `semi` | `semi` | 日常开发模式，关键节点只提醒、不打断 |
-| `Fleet` | `semi`（可单次切换） | `auto` | `auto` | 多仓并行与无人值守（默认 `80%` / `300k` 压缩水位） |
+| `Guarded` *(默认)* | `on` | `semi` | `semi` | 日常开发模式，高风险改动在落盘/完成前后台自动复核 |
+| `Fleet` | `on` | `auto` | `auto` | 多仓并行与无人值守（默认 `80%` 回合末自动压缩） |
 
 ![底栏自治档位胶囊在 Solo、Guarded 与 Fleet 三档间切换](/images/zh/demo-autonomy-capsule-v2.webp)

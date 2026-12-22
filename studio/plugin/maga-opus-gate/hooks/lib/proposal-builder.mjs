@@ -1,5 +1,5 @@
 /**
- * Per-Conversation Proposal Lifecycle, Strict Worktree Attribution & Audit Baseline
+ * Strict Worktree Attribution & Audit Baseline
  * Helpers for `maga-opus-gate`.
  * Standalone hook helper (Node built-ins + `./{git-landing,conversation-state,quota-probe}.mjs` only).
  */
@@ -9,8 +9,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   jsonRows, computeWorktreeRepoFingerprint, isHighRiskPath, loadReviewGateConfig, findGitRootSync,
-  getGitCommonDirNoSpawn, normFsPathKey, normalizeRelPath, pruneDirFiles, readJsonSafe, realpathSafe,
-  sanitizePathDisplay, sanitizePromptText, sha1Short,
+  getGitCommonDirNoSpawn, normFsPathKey, normalizeRelPath, pruneDirFiles, realpathSafe,
+  sanitizePathDisplay, sha1Short,
 } from './git-landing.mjs';
 import { readTranscriptTailUtf8 } from './conversation-state.mjs';
 import { writeAtomicJson } from './quota-probe.mjs';
@@ -24,30 +24,9 @@ export function getProposalPath(proposalsDir, cid) {
   return path.join(proposalsDir, `${path.basename(cid)}.json`);
 }
 
-export function writeProposalFile(proposalsDir, cid, proposalObj, pruneOpts = {}) {
-  if (!cid || !proposalsDir) return;
-  writeAtomicJson(getProposalPath(proposalsDir, cid), proposalObj);
-  pruneDirFiles(proposalsDir, pruneOpts);
-}
-
 export function removeProposalFile(proposalsDir, cid) {
   if (!cid || !proposalsDir) return;
   try { fs.rmSync(getProposalPath(proposalsDir, cid), { force: true }); } catch {}
-}
-
-export function publishProposal(proposalsDir, cid, opts) {
-  writeProposalFile(proposalsDir, cid, buildProposalRecord(opts));
-}
-
-export function dismissProposalIfActive(proposalsDir, cid, predicate) {
-  if (!cid || !proposalsDir) return false;
-  const cur = readJsonSafe(getProposalPath(proposalsDir, cid), null);
-  if (!cur || cur.dismissed === true) return false;
-  if (typeof predicate === 'function' && !predicate(cur)) return false;
-  writeProposalFile(proposalsDir, cid, {
-    ...cur, dismissed: true, dismissedDiffHash: cur.diffHash || cur.dismissedDiffHash || '',
-  });
-  return true;
 }
 
 export function persistConvState(convFile, conv, touchLogFile, pluginDataDir, pruneOpts = {}) {
@@ -142,37 +121,6 @@ export function computeAttribution(conv, git, { injectedSummary = false } = {}) 
   };
 }
 
-export function buildProposalRecord({
-  kind, source = 'hook', reason, diffHash = '', changedFiles = 0, changedLines = 0, highRiskFiles = [],
-  planFiles = [], worktreeRoot = '', conv, quota, quotaPolicy, now,
-}) {
-  return {
-    kind, source, reason: sanitizePromptText(reason, 220), diffHash, changedFiles, changedLines,
-    highRiskFiles: highRiskFiles.map((f) => sanitizePathDisplay(f)).filter(Boolean),
-    planFiles: planFiles.map((f) => sanitizePathDisplay(f)).filter(Boolean),
-    worktreeRoot: worktreeRoot ? sanitizePathDisplay(worktreeRoot) : '',
-    reviewerModel: quotaPolicy.reviewerModel,
-    configuredModel: quotaPolicy.configuredModel || quotaPolicy.reviewerModel,
-    effectiveModel: quotaPolicy.effectiveModel || quotaPolicy.reviewerModel,
-    recommendedModelId: quotaPolicy.recommendedModelId, workerName: quotaPolicy.workerName,
-    quotaPool: quotaPolicy.quotaPool, pool5hPct: quotaPolicy.pool5hPct,
-    poolWeeklyPct: quotaPolicy.poolWeeklyPct, recommendedTier: 'high',
-    quotaBlocked: false,
-    ...(quotaPolicy.authorOverride ? { authorOverride: quotaPolicy.authorOverride } : {}),
-    ...(quotaPolicy.codexAuthored === true || quotaPolicy.authorOverride === 'codex_authored'
-      ? { codexAuthored: true, codexAuthoredFiles: quotaPolicy.codexAuthoredFiles || [] }
-      : {}),
-    ...(conv?.codexEscalationRequired === true ? { codexEscalationRequired: true } : {}),
-    ...(Number(conv?.consecutiveCodexRevises || 0) >= 2
-      ? { consecutiveCodexRevises: Number(conv.consecutiveCodexRevises) }
-      : {}),
-    downgradedTo: null, useFallback: false, fallbackModel: null, claude5hPct: quota.claude5hPct,
-    claudeWeeklyPct: quota.claudeWeeklyPct, gemini5hPct: quota.gemini5hPct,
-    geminiWeeklyPct: quota.geminiWeeklyPct, codex5hPct: quota.codex5hPct ?? quota.codexFiveHourPct ?? null,
-    codexWeeklyPct: quota.codexWeeklyPct ?? null, ts: now, dismissed: false,
-  };
-}
-
 const CODEX_RECEIPT_TTL_MS = 20 * 60 * 1000;
 const CODEX_AUTHORSHIP_TTL_MS = 6 * 60 * 60 * 1000;
 const CODEX_RECEIPT_TAIL_LINES = 64;
@@ -263,7 +211,7 @@ function countBlockingFindings(obj) {
   if (!obj || typeof obj !== 'object') return 0;
   if (obj.blocking_count !== undefined && obj.blocking_count !== null && obj.blocking_count !== '') {
     const n = Number(obj.blocking_count);
-    if (Number.isFinite(n)) return Math.max(0, Math.round(n));
+    if (Number.isFinite(n) && n > 0) return Math.ceil(n);
   }
   if (Array.isArray(obj.findings)) {
     let count = 0;
@@ -281,7 +229,7 @@ export function recordNonOpusRevise(conv, gitRoot) {
   const changedRoot = rootKey && conv.lastCodexReviseRoot && conv.lastCodexReviseRoot !== rootKey;
   conv.consecutiveCodexRevises = changedRoot ? 1 : (Number(conv.consecutiveCodexRevises) || 0) + 1;
   conv.lastCodexReviseRoot = rootKey || conv.lastCodexReviseRoot || '';
-  conv.codexEscalationRequired = conv.consecutiveCodexRevises >= 2;
+  conv.codexEscalationRequired = conv.codexEscalationRequired === true || conv.consecutiveCodexRevises >= 2;
   return conv.codexEscalationRequired;
 }
 
@@ -296,6 +244,14 @@ function markCodexReceiptConsumed(conv, jobId) {
 function recordVerdict(conv, gitRoot, { verdict, mode, blockingCount, jobId, approved, source }) {
   const duplicate = jobId && Array.isArray(conv?.consumedCodexReceiptIds) && conv.consumedCodexReceiptIds.includes(jobId);
   if (jobId) markCodexReceiptConsumed(conv, jobId);
+  if (mode === 'analysis') {
+    if (conv) {
+      conv.lastAnalysisVerdict = verdict;
+      if (verdict === 'ALIGN' && conv.pendingPlanHash) conv.lastAlignedPlanHash = conv.pendingPlanHash;
+    }
+    return { outcome: verdict === 'ALIGN' ? 'aligned' : 'needs_revision', verdict, mode, blockingCount,
+      ...(jobId ? { jobId } : {}), approved: false, source };
+  }
   const revise = mode === 'code_review' && (verdict === 'REVISE' || (verdict === 'APPROVE' && blockingCount > 0));
   let outcome = approved ? 'approved' : verdict === 'HOLD' ? 'held' : 'needs_revision';
   if (conv && typeof conv === 'object') {
@@ -354,9 +310,9 @@ export function evaluateCodexCompletion({ payload = null, stateDir = '', gitRoot
     const rawMode = String(
       structured.mode || payload?.toolCall?.args?.mode || payload?.toolCall?.args?.Arguments?.mode || ''
     ).trim().toLowerCase();
-    const mode = rawMode === 'analysis' || verdict === 'ALIGN' || verdict === 'CHALLENGE' ? 'analysis' : 'code_review';
+    const mode = rawMode === 'analysis' || verdict === 'ALIGN' || verdict === 'CHALLENGE' ? 'analysis' : rawMode || 'code_review';
     const blockingCount = countBlockingFindings(structured);
-    const approved = mode !== 'analysis' ? (verdict === 'APPROVE' && blockingCount === 0) : verdict === 'ALIGN';
+    const approved = mode === 'code_review' && verdict === 'APPROVE' && blockingCount === 0;
     const jobId = String(structured.job_id || structured.jobId || '').trim();
     return recordVerdict(conv, gitRoot, { verdict, mode, blockingCount, jobId, approved, source: 'toolResult' });
   }
@@ -428,12 +384,12 @@ export function evaluateCodexCompletion({ payload = null, stateDir = '', gitRoot
         : { outcome: 'failed', verdict: '', jobId, approved: false, source: 'receipt' };
     }
 
-    const mode = String(r.mode || 'code_review').trim().toLowerCase();
     const verdict = String(r.verdict || '').trim().toUpperCase();
+    const mode = ['ALIGN', 'CHALLENGE'].includes(verdict) ? 'analysis' : String(r.mode || 'code_review').trim().toLowerCase();
     const blockingCount = countBlockingFindings(r);
 
     const approved = mode === 'code_review' && verdict === 'APPROVE' && blockingCount === 0;
-    if (approved || ['REVISE', 'HOLD', 'CHALLENGE'].includes(verdict) || (verdict === 'APPROVE' && blockingCount > 0)) {
+    if (approved || ['ALIGN', 'REVISE', 'HOLD', 'CHALLENGE'].includes(verdict) || (verdict === 'APPROVE' && blockingCount > 0)) {
       return recordVerdict(conv, gitRoot, { verdict, mode, blockingCount, jobId, approved, source: 'receipt' });
     }
   }
@@ -643,13 +599,9 @@ export function extractCodexExecTouchedAbsFiles(payload) {
 
 export function applyAuditBaselineSnapshot(conv, convFile, touchLogFile, pluginDataDir, proposalsDir, cid, effectiveGitRoot, git, attr) {
   removeProposalFile(proposalsDir, cid);
-  if (conv.pendingPlanHash) {
-    conv.lastAuditedPlanHash = conv.pendingPlanHash;
-    conv.lastSuggestedPlanHash = conv.pendingPlanHash;
-    conv.pendingPlanHash = '';
-    conv.pendingPlanReason = '';
-  }
-  conv.blockingLandingHash = '';
+  conv.activeBoardSeq = Math.max(conv.activeBoardSeq || 0, conv.observedSwarmVerdict?.seq || 0);
+  conv.activeReviewSnapshot = null;
+  conv.observedSwarmVerdict = null;
   conv.consecutiveCodexRevises = 0;
   conv.lastCodexReviseRoot = '';
   conv.codexEscalationRequired = false;
@@ -657,13 +609,9 @@ export function applyAuditBaselineSnapshot(conv, convFile, touchLogFile, pluginD
     if (attr.highRiskRel.length > 0) {
       const riskHash = sha1Short(attr.highRiskRel.slice().sort().join('\n'));
       conv.lastAuditedRiskHash = riskHash;
-      conv.lastDispatchedRiskHash = riskHash;
-      conv.lastSuggestedRiskHash = riskHash;
     }
     conv.lastAuditedStopFiles = Math.max(conv.lastAuditedStopFiles, attr.stopFiles);
     conv.lastAuditedStopLines = Math.max(conv.lastAuditedStopLines, attr.stopLines);
-    conv.lastSuggestedStopFiles = Math.max(conv.lastSuggestedStopFiles, attr.stopFiles);
-    conv.lastSuggestedStopLines = Math.max(conv.lastSuggestedStopLines, attr.stopLines);
     if (attr.stopFiles > 0) conv.lastAuditedLandingHash = computeAttributionHash(attr);
   }
   persistConvState(convFile, conv, touchLogFile, pluginDataDir);

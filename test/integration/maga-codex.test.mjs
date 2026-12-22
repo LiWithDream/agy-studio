@@ -9,7 +9,7 @@ import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
 import { runCodexExec } from '../../studio/plugin/maga-codex/mcp/lib/codex-exec.mjs';
-import { detectCodexAuthoredOverlap, evaluateCodexCompletion, buildProposalRecord, extractCodexExecTouchedAbsFiles } from '../../studio/plugin/maga-opus-gate/hooks/lib/proposal-builder.mjs';
+import { detectCodexAuthoredOverlap, evaluateCodexCompletion, extractCodexExecTouchedAbsFiles } from '../../studio/plugin/maga-opus-gate/hooks/lib/proposal-builder.mjs';
 import { clearGateState, evaluateHookEvent, evaluatePreflight } from '../../studio/plugin/maga-opus-gate/hooks/gate-check.mjs';
 import { loadConvState } from '../../studio/plugin/maga-opus-gate/hooks/lib/conversation-state.mjs';
 import { isCodexWriteDelegationTool } from '../../studio/plugin/maga-opus-gate/hooks/roles/review-gate.mjs';
@@ -499,6 +499,8 @@ test('D2 Carbon deadlock parity, duplicate structured REVISE guard, namespace re
   equal(readConv().activeReviewWorker, 'review-carbon-2');
   const c2 = clearGateState({ cid: cidCarbon, dir: wtDir, verdict: 'REVISE' }, hookOpts); equal(c2.outcome, 'escalate_opus'); equal(readConv().activeReviewWorker, '');
   equal(readConv().consecutiveCodexRevises, 2); equal(readConv().codexEscalationRequired, true);
+  postEvt(cidCarbon, 'post_message', { to: 'review-carbon-2' }, { seq: 9 });
+  postEvt(cidCarbon, 'read_board', {}, { messages: [{ agent: 'review-carbon-2', seq: 10, text: 'Verdict: APPROVE' }] });
   const cApprove = clearGateState({ cid: cidCarbon, dir: wtDir, verdict: 'APPROVE' }, hookOpts); expectFields(cApprove, { ok: true, outcome: 'approved' });
   equal(readConv().consecutiveCodexRevises, 0); equal(readConv().codexEscalationRequired, false);
   const cidCodexClear = 'cid_w4a4_codex_clear_idempotent';
@@ -1019,7 +1021,7 @@ test('Low or zero Gemini quota keeps Carbon as reviewer without Opus or Codex fa
   expectFields(pre, { useFallback: false, gemini5hPct: 10, authorOverride: 'codex_authored' });
 });
 
-test('Full-stack hook -> getOpusGateStatus -> buildOpusHandoffBrief -> collectStudioOverview preserves carbon', async (t) => {
+test('Preflight and daemon handoff preserve carbon without writing proposal files', async (t) => {
   const env = routingEnv('codex-w3-stack-'); t.after(env.cleanup);
   const { wtDir } = reviewRepo(t); fs.writeFileSync(join(wtDir, 'core', 'daemon', 'auth.mjs'), 'export const authVersion = 2;\n');
   const nowMs = Date.parse('2026-12-14T03:00:00.000Z'), cid = '11111111-2222-4333-8444-555555555555';
@@ -1032,29 +1034,27 @@ test('Full-stack hook -> getOpusGateStatus -> buildOpusHandoffBrief -> collectSt
   const preRes = evaluatePreflight({ kind: 'diff', cwd: wtDir, files: ['core/daemon/auth.mjs'], model: 'Gemini 4 Neon (XHigh)', cid }, { stateDir: env.stateDir,
     conversationsDir: env.conversationsDir, proposalsDir: env.proposalsDir, pluginDataDir: env.pluginDataDir, studioPrefsFile: env.prefsFile, quotaStateFile: env.quotaStateFile,
     now: nowMs }, () => false);
-  expectFields(preRes, { action: 'propose', reviewerModel: 'carbon', authorOverride: 'codex_authored' });
+  expectFields(preRes, { action: 'run_swarm', mode: 'on', reviewerModel: 'carbon', authorOverride: 'codex_authored' });
+  equal(fs.existsSync(join(env.proposalsDir, cid + '.json')), false);
   const daemonOpts = { stateDir: env.stateDir, conversationsDir: env.conversationsDir, proposalsDir: env.proposalsDir, quotaStateFile: env.quotaStateFile,
     studioPrefsFile: env.prefsFile, pluginsDir: env.pluginsDir, now: nowMs + 500 };
-  const status = getOpusGateStatus({ cascadeId: cid }, daemonOpts); expectFields(status, { ok: true, configuredModel: 'split' });
-  expectFields(status.proposal, { reviewerModel: 'carbon', effectiveModel: 'carbon', workerName: 'review-carbon', recommendedModelId: 'gemini-4-carbon-high', dispatchTool: 'swarm',
-    quotaPool: 'gemini' });
-  expectFields(status.proposal, { gemini5hPct: 72, geminiWeeklyPct: 68, quotaBlocked: false, authorOverride: 'codex_authored', codexAuthoredFiles: ['core/daemon/auth.mjs'] });
-  const brief = await buildOpusHandoffBrief({ cascadeId: cid, dirPath: wtDir }, { ...daemonOpts, allowAnyDir: true });
+  const status = getOpusGateStatus({ cascadeId: cid }, daemonOpts);
+  expectFields(status, { ok: true, configuredModel: 'split', opusGateMode: 'on', proposal: null });
+  const brief = await buildOpusHandoffBrief({ cascadeId: cid, kind: 'diff', dirPath: wtDir, authorOverride: preRes.authorOverride, codexAuthored: true,
+    highRiskFiles: ['core/daemon/auth.mjs'] }, { ...daemonOpts, allowAnyDir: true });
   expectFields(brief, { ok: true, reviewerModel: 'carbon', effectiveModel: 'carbon', workerName: 'review-carbon', recommendedModelId: 'gemini-4-carbon-high',
-    dispatchTool: 'swarm' });
-  equal(brief.quotaPool, 'gemini');
+    dispatchTool: 'swarm', quotaPool: 'gemini' });
   for (const pattern of [/review-carbon/, /gemini-4-carbon-high/]) match(brief.swarmPrompt, pattern);
   for (const pattern of [/claude-opus-5-5-high/, /codex_review/]) doesNotMatch(brief.swarmPrompt, pattern);
   const overview = await collectStudioOverview({ cascadeId: cid }, { authorizedDirs: [], nativeProjectsDir: join(env.root, 'native-projects'), convWtDir: join(env.root, 'conv-wt'),
     conversationsDir: env.conversationsDir, studioPrefsFile: env.prefsFile, collectUsageStatsAsync: async () => ({ days: [] }), quotaOpts: { quotaStateFile: env.quotaStateFile },
     opusOpts: daemonOpts, getAutoCompactStatus: () => ({ pluginInstalled: false, request: null }), getAnchorsStatus: () => ({ pluginInstalled: false, compactionCount: 0,
     handoffRecommended: false, proposals: [] }), parseConversationMetrics: () => ({ hasData: false }), now: nowMs + 1000 });
-  const bridgeProp = overview.activeCascade?.opusGate?.proposal; ok(bridgeProp);
-  expectFields(bridgeProp, { reviewerModel: 'carbon', effectiveModel: 'carbon', quotaPool: 'gemini', gemini5hPct: 72, geminiWeeklyPct: 68, authorOverride: 'codex_authored' });
-  deepEqual(bridgeProp.codexAuthoredFiles, ['core/daemon/auth.mjs']);
+  equal(overview.activeCascade?.opusGate?.proposal, null);
+  expectFields(overview.studioPrefs, { opusGateModel: 'split', opusGateMode: 'on' });
 });
 
-test('Remote PWA handles concrete carbon, low Gemini quota, mobile triggerReview, and suppresses Codex alt on codex_authored', async () => {
+test('Remote PWA handles concrete carbon, retired proposal banner, mobile triggerReview, and suppresses Codex alt on codex_authored', async () => {
   for (const [input, expected] of [['carbon', 'carbon'], ['codex', 'codex'], ['opus', 'opus']]) equal(resolveConcreteReviewModel(input), expected);
   equal(resolveConcreteReviewModel('split', { kind: 'risk', reviewerModel: 'carbon', authorOverride: 'codex_authored' }), 'carbon');
   equal(resolveConcreteReviewModel('split', { kind: 'risk', reviewerModel: 'opus', authorOverride: 'codex_authored' }), 'carbon');
@@ -1067,59 +1067,29 @@ test('Remote PWA handles concrete carbon, low Gemini quota, mobile triggerReview
     for (const pattern of [/review-carbon/, /gemini-4-carbon-high/]) match(prompt, pattern);
     for (const pattern of [/claude-opus-5-5-high/, /codex_review/]) doesNotMatch(prompt, pattern);
   }
-  const prefs = { opusGateMode: 'semi', opusGateModel: 'split', opusGateMinQuota5hPct: 20, opusGateMinQuotaWeeklyPct: 15 };
+  const prefs = { opusGateMode: 'on', opusGateModel: 'split', opusGateMinQuota5hPct: 20, opusGateMinQuotaWeeklyPct: 15 };
   equal(isReviewPoolBlocked('carbon', { claude: { fiveHourRemainingPct: 0, weeklyRemainingPct: 0 }, gemini: { fiveHourRemainingPct: 80, weeklyRemainingPct: 80 } }, carbonProp,
     prefs), false);
   equal(isReviewPoolBlocked('carbon', { claude: { fiveHourRemainingPct: 95, weeklyRemainingPct: 95 }, gemini: { fiveHourRemainingPct: 10, weeklyRemainingPct: 80 } }, carbonProp,
     prefs), false);
   equal(isReviewPoolBlocked('carbon', null, { ...carbonProp, gemini5hPct: 12, geminiWeeklyPct: 70 }, prefs), false);
   equal(isReviewPoolBlocked('carbon', null, { ...carbonProp, quotaPool: 'claude', quotaBlocked: true }, prefs), false);
-  const dom = new JSDOM('<!doctype html><html><body><div id="opus" class="rc-hidden"></div></body></html>', { url: 'https://remote.example.test/' });
+  const dom = new JSDOM('<!doctype html><html><body><div id="opus"><span>stale</span></div></body></html>', { url: 'https://remote.example.test/' });
   const [prevWin, prevDoc] = [globalThis.window, globalThis.document]; globalThis.window = dom.window; globalThis.document = dom.window.document;
   try {
-    const host = dom.window.document.getElementById('opus'), picked = [];
-    renderOpusGateBanner(host, { opusGate: { enabled: true, proposal: carbonProp }, canWrite: true, online: true, studioPrefs: prefs, quota: { claude: { fiveHourRemainingPct: 80,
-      weeklyRemainingPct: 80 }, gemini: { fiveHourRemainingPct: 75, weeklyRemainingPct: 70 }, codex: { fiveHourRemainingPct: 90, weeklyRemainingPct: 90 } },
-      onReview: (_p, m) => picked.push(m), onDismiss: () => {} });
-    equal(host.querySelector('.rc-pill')?.textContent, 'Carbon High'); equal(host.querySelector('.rc-pill')?.getAttribute('data-tone'), 'info');
-    match(host.querySelector('.rc-opus-review-btn').textContent, /发起 Carbon High 审查/); match(host.querySelector('.rc-opus-alt-btn').textContent, /改用 Opus High/);
-    doesNotMatch(host.querySelector('.rc-opus-alt-btn').textContent, /Codex/); host.querySelector('.rc-opus-review-btn').click(); host.querySelector('.rc-opus-alt-btn').click();
-    deepEqual(picked, ['carbon', 'opus']); picked.length = 0;
-    renderOpusGateBanner(host, { opusGate: { enabled: true, proposal: { ...carbonProp, gemini5hPct: 10, geminiWeeklyPct: 80, quotaPool: 'gemini', quotaBlocked: true } },
-      canWrite: true, online: true, studioPrefs: prefs, quota: { claude: { fiveHourRemainingPct: 95, weeklyRemainingPct: 95 }, gemini: { fiveHourRemainingPct: 10,
-      weeklyRemainingPct: 80 } }, onReview: (_p, m) => picked.push(m), onDismiss: () => {} });
-    equal(host.querySelector('.rc-pill')?.textContent, 'Carbon High'); equal(host.querySelector('.rc-pill')?.getAttribute('data-tone'), 'info');
-    doesNotMatch(host.textContent, /Gemini 配额低于熔断水位/); match(host.querySelector('.rc-opus-review-btn').textContent, /发起 Carbon High 审查/);
-    match(host.querySelector('.rc-opus-alt-btn').textContent, /改用 Opus High/); host.querySelector('.rc-opus-review-btn').click(); deepEqual(picked, ['carbon']);
-    const escEnv = routingEnv('codex-routing-esc-');
-    try {
-      const escCid = '11111111-2222-4333-8444-555555555555';
-      const escQuota = { claude5hPct: 80, claudeWeeklyPct: 80, gemini5hPct: 10, geminiWeeklyPct: 80 };
-      const escPolicy = evaluateQuotaPolicy(prefs, escQuota, { kind: 'risk', codexAuthored: true, codexAuthoredFiles: ['core/daemon/auth.mjs'], overrideModel: 'opus' });
-      expectFields(escPolicy, { reviewerModel: 'opus', authorOverride: undefined, codexAuthored: true, codexAuthoredFiles: ['core/daemon/auth.mjs'] });
-      const escProp = buildProposalRecord({ kind: 'risk', reason: 'High-risk file changes (core/daemon/auth.mjs; Codex loop -> Opus)', conv: { consecutiveErrors: 0, lastErrorSig: '',
-        codexEscalationRequired: true }, quota: escQuota, quotaPolicy: escPolicy, now: Date.now() });
-      expectFields(escProp, { reviewerModel: 'opus', authorOverride: undefined, codexAuthored: true, codexEscalationRequired: true });
-      writeJson(join(escEnv.proposalsDir, `${escCid}.json`), escProp); writeJson(escEnv.prefsFile, { schemaVersion: 3, ...prefs });
-      writeJson(escEnv.quotaStateFile, { claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 80 }, gemini: { fiveHourRemainingPct: 10, weeklyRemainingPct: 80 }, codex: {
-        fiveHourRemainingPct: 95, weeklyRemainingPct: 95 } });
-      const bridgeOpts = { studioPrefs: prefs, proposalsDir: escEnv.proposalsDir, pluginsDir: escEnv.pluginsDir, conversationsDir: escEnv.conversationsDir,
-        quotaStateFile: escEnv.quotaStateFile };
-      const escOverview = await collectStudioOverview({ cascadeId: escCid }, { authorizedDirs: [], nativeProjectsDir: escEnv.root, convWtDir: escEnv.root,
-        conversationsDir: escEnv.conversationsDir, studioPrefsFile: escEnv.prefsFile, quotaOpts: bridgeOpts, opusOpts: bridgeOpts, collectUsageStatsAsync: () => null,
-        getAutoCompactStatus: () => null, getAnchorsStatus: () => null, parseConversationMetrics: () => null });
-      const bridgedEscProp = escOverview.activeCascade.opusGate.proposal;
-      expectFields(bridgedEscProp, { reviewerModel: 'opus', authorOverride: undefined, codexAuthored: true, codexAuthoredFiles: ['core/daemon/auth.mjs'],
-        codexEscalationRequired: true });
-      renderOpusGateBanner(host, { opusGate: escOverview.activeCascade.opusGate, canWrite: true, online: true, studioPrefs: escOverview.studioPrefs, quota: escOverview.quota,
-        onReview: (_p, m) => picked.push(m), onDismiss: () => {} });
-      match(host.querySelector('.rc-opus-review-btn').textContent, /发起 Opus High 审查/); equal(host.querySelector('.rc-opus-alt-btn'), null);
-      equal(resolveProposalReviewerModel('split', bridgedEscProp, '', true), 'opus'); equal(resolveAlternateReviewerModel('opus', bridgedEscProp), null);
-      const escVm = resolveAutonomyPillViewModel({ cid: escCid, isZh: true, prefs: { opusGateMode: 'semi', opusGateModel: 'split', opusGateMinQuota5hPct: 20,
-        opusGateMinQuotaWeeklyPct: 15 }, review: { proposal: bridgedEscProp }, quotaState: { claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 80 }, gemini: {
-        fiveHourRemainingPct: 10, weeklyRemainingPct: 80 }, codex: { fiveHourRemainingPct: 95, weeklyRemainingPct: 95 } } });
-      expectFields(escVm, { state: 'review', reviewerModel: 'opus', alternateReviewerModel: null });
-    } finally { escEnv.cleanup(); }
+    const host = dom.window.document.getElementById('opus');
+    renderOpusGateBanner(host, { opusGate: { enabled: true, proposal: carbonProp }, canWrite: true, online: true, studioPrefs: prefs });
+    equal(host.classList.contains('rc-hidden'), true); equal(host.childNodes.length, 0);
+    const escCid = '11111111-2222-4333-8444-555555555555';
+    const escQuota = { claude5hPct: 80, claudeWeeklyPct: 80, gemini5hPct: 10, geminiWeeklyPct: 80 };
+    const escPolicy = evaluateQuotaPolicy(prefs, escQuota, { kind: 'risk', codexAuthored: true, codexAuthoredFiles: ['core/daemon/auth.mjs'], overrideModel: 'opus' });
+    expectFields(escPolicy, { reviewerModel: 'opus', authorOverride: undefined, codexAuthored: true, codexAuthoredFiles: ['core/daemon/auth.mjs'] });
+    const escProp = { ...escPolicy, ...escQuota, kind: 'risk', reason: 'Codex loop -> Opus', ts: Date.now(), codexEscalationRequired: true, recommendBoost: true };
+    equal(resolveProposalReviewerModel('split', escProp, '', true), 'opus'); equal(resolveAlternateReviewerModel('opus', escProp), null);
+    const escVm = resolveAutonomyPillViewModel({ cid: escCid, isZh: true, prefs, review: { proposal: escProp, boostAvailable: true },
+      quotaState: { claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 80 }, gemini: { fiveHourRemainingPct: 10, weeklyRemainingPct: 80 },
+      codex: { fiveHourRemainingPct: 95, weeklyRemainingPct: 95 } } });
+    expectFields(escVm, { state: 'boost', reviewerModel: 'opus', alternateReviewerModel: null });
     const sent = [], dismissed = [];
     const state = { selectedId: '11111111-2222-4333-8444-555555555555', globalPreset: 2, turboWriteConfirmed: false, opusDismissBusy: false, actionError: '', actionNotice: '' };
     const actions = createOpusGateActions({ state, getWsClient: () => ({ sendMessage: async (cid, text, opts) => sent.push({ cid, text, opts }),
@@ -1133,7 +1103,7 @@ test('Remote PWA handles concrete carbon, low Gemini quota, mobile triggerReview
 
 test('Desktop opus-gate-pill & autonomy/viewmodel handle concrete carbon, Gemini pool, and suppress Codex alt on codex_authored', () => {
   const cid = '22222222-3333-4444-8555-666666666666';
-  const splitPrefs = { autonomyProfile: 'guarded', opusGateMode: 'semi', opusGateModel: 'split', opusGateMinQuota5hPct: 20, opusGateMinQuotaWeeklyPct: 15 };
+  const splitPrefs = { autonomyProfile: 'guarded', opusGateMode: 'on', opusGateModel: 'split', opusGateMinQuota5hPct: 20, opusGateMinQuotaWeeklyPct: 15 };
   const codexAuthoredProp = { id: 'prop-desk-carbon-1', kind: 'risk', reviewerModel: 'carbon', effectiveModel: 'carbon', authorOverride: 'codex_authored', codexAuthoredFiles: [
     'core/daemon/auth.mjs'], reason: 'High-risk file changes (core/daemon/auth.mjs)', ts: 1700000001000 };
   expectFields(DESKTOP_REVIEWER_META.carbon, { workerName: 'review-carbon', modelId: 'gemini-4-carbon-high', pool: 'gemini' });
@@ -1155,16 +1125,15 @@ test('Desktop opus-gate-pill & autonomy/viewmodel handle concrete carbon, Gemini
   expectFields(lowPool, { quotaBlocked: false, fiveHourPct: 10 });
   equal(computeReviewerPoolState('carbon', null, { ...codexAuthoredProp, quotaPool: 'claude', quotaBlocked: true }, splitPrefs, false).quotaBlocked, false);
   equal(computeReviewerPoolState('carbon', null, { ...codexAuthoredProp, gemini5hPct: 12, geminiWeeklyPct: 70 }, splitPrefs, false).quotaBlocked, false);
-  const vmCarbonOk = resolveAutonomyPillViewModel({ cid, isZh: false, prefs: splitPrefs, review: { configuredModel: 'split', defaultModel: 'opus', quotaState: healthyGeminiLowClaude,
+  const vmPlainProp = resolveAutonomyPillViewModel({ cid, isZh: false, prefs: splitPrefs, review: { configuredModel: 'split', defaultModel: 'opus', quotaState: healthyGeminiLowClaude,
     proposal: codexAuthoredProp } });
-  expectFields(vmCarbonOk, { state: 'review', tone: 'review', reviewerModel: 'carbon', reviewerLabel: 'Carbon', quotaPool: 'gemini', quotaBlocked: false });
-  equal(vmCarbonOk.alternateReviewerModel, 'opus'); match(vmCarbonOk.quotaText, /Gemini 5h 75%.*70%/);
-  const vmCarbonLow = resolveAutonomyPillViewModel({ cid, isZh: false, prefs: splitPrefs, review: { configuredModel: 'split', defaultModel: 'opus',
-    quotaState: lowGeminiHealthyClaude, proposal: { ...codexAuthoredProp, gemini5hPct: 10, geminiWeeklyPct: 80, quotaPool: 'gemini', quotaBlocked: true } } });
-  expectFields(vmCarbonLow, { state: 'review', tone: 'review', reviewerModel: 'carbon', quotaPool: 'gemini', quotaBlocked: false, alternateReviewerModel: 'opus' });
-  const vmDeadlockOpus = resolveAutonomyPillViewModel({ cid, isZh: false, prefs: splitPrefs, review: { configuredModel: 'split', defaultModel: 'opus',
-    quotaState: lowGeminiHealthyClaude, proposal: { ...codexAuthoredProp, codexEscalationRequired: true } } });
-  expectFields(vmDeadlockOpus, { state: 'review', reviewerModel: 'opus', quotaPool: 'claude', quotaBlocked: false, alternateReviewerModel: null });
+  expectFields(vmPlainProp, { state: 'idle', visible: false });
+  const vmBoostCarbon = resolveAutonomyPillViewModel({ cid, isZh: false, prefs: splitPrefs, review: { configuredModel: 'split', defaultModel: 'opus', boostAvailable: true,
+    quotaState: lowGeminiHealthyClaude, proposal: { ...codexAuthoredProp, recommendBoost: true } } });
+  expectFields(vmBoostCarbon, { state: 'boost', tone: 'warn', reviewerModel: 'carbon', reviewerLabel: 'Carbon', alternateReviewerModel: 'opus' });
+  const vmDeadlockOpus = resolveAutonomyPillViewModel({ cid, isZh: false, prefs: splitPrefs, review: { configuredModel: 'split', defaultModel: 'opus', boostAvailable: true,
+    quotaState: lowGeminiHealthyClaude, proposal: { ...codexAuthoredProp, codexEscalationRequired: true, recommendBoost: true } } });
+  expectFields(vmDeadlockOpus, { state: 'boost', reviewerModel: 'opus', alternateReviewerModel: null });
   const vmReviewingCarbon = resolveAutonomyPillViewModel({ cid, isZh: false, prefs: splitPrefs, review: { configuredModel: 'split', defaultModel: 'opus', activeReview: {
     id: 'sub-carbon-1', model: 'carbon', label: 'review-carbon', linkedOpen: false } } });
   expectFields(vmReviewingCarbon, { state: 'reviewing', reviewerModel: 'carbon', reviewerLabel: 'Carbon', tightLabel: 'Carbon' });
@@ -1235,9 +1204,9 @@ test('End-to-end: runCodexExec -> codex-telemetry.jsonl -> preflight & PostToolU
       execFileSyncFn: (cmd, args) => (cmd === 'codex' ? 'codex-cli 0.177.3\n' : execFileSync(cmd, args, { encoding: 'utf8' })), spawnFn: (_bin, args) => {
       const c = makeFakeChild(79102);
       setImmediate(() => {
-        fs.writeFileSync(join(wtDir, 'core', 'daemon', 'auth.mjs'), 'export const v = 2;\nexport const lock = true;\n'); startThread(c, 'thr-author-1');
+        fs.writeFileSync(join(wtDir, 'core', 'daemon', 'auth.mjs'), 'export const v = 2;\nexport const lock = true;\n' + '// change\n'.repeat(16)); startThread(c, 'thr-author-1');
         writeJson(outputFile(args), { status: 'DONE', summary: 'Updated auth.mjs', files_modified: ['core/daemon/auth.mjs'], commands_run: [], verification: 'ok',
-          risks_or_notes: [] });
+          checks: [{ id: 'AC1', status: 'PASS', evidence: 'fixture assertion passed' }], risks_or_notes: [] });
         c.emit('close', 0, null);
       });
       return c;
@@ -1275,7 +1244,7 @@ test('Codex convergence cap: 2 consecutive REVISE or resume budget exhausted esc
       plan: true, risk: true, stop: true } });
     writeJson(join(stateDir, 'quota-state.json'), { claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 80 }, gemini: { fiveHourRemainingPct: 85, weeklyRemainingPct: 85 },
       codex: { fiveHourRemainingPct: 90, weeklyRemainingPct: 90 } });
-    const authAbs = join(wtDir, 'core', 'daemon', 'auth.mjs'); fs.writeFileSync(authAbs, 'export const v = 2;\nexport const guard = true;\n');
+    const authAbs = join(wtDir, 'core', 'daemon', 'auth.mjs'); fs.writeFileSync(authAbs, 'export const v = 2;\nexport const guard = true;\n' + '// change\n'.repeat(16));
     const nowMs = Date.now(), hookOpts = { stateDir, pluginDataDir, proposalsDir, now: nowMs }, cidLoop = 'cid-codex-revise-loop';
     evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidLoop, cwd: wtDir, modelName: 'Gemini 4 Neon (XHigh)', toolCall: { name: 'edit_file', args: {
       Path: authAbs } } }, hookOpts);
@@ -1295,6 +1264,10 @@ test('Codex convergence cap: 2 consecutive REVISE or resume budget exhausted esc
     match(postRev2?.systemMessage || '', /review-opus/);
     const saved2 = readJson(join(pluginDataDir, `${cidLoop}.json`));
     expectFields(saved2, { lastReviewOutcome: 'escalate_opus', consecutiveCodexRevises: 2, codexEscalationRequired: true });
+    deepEqual(evaluateHookEvent({ hookEventName: 'Stop', conversationId: cidLoop, cwd: wtDir, terminationReason: 'NO_TOOL_CALL' }, hookOpts), {});
+    fs.appendFileSync(authAbs, '// revised\n');
+    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidLoop, cwd: wtDir,
+      toolCall: { name: 'edit_file', args: { Path: authAbs } } }, hookOpts);
     const stopEscalated = evaluateHookEvent({ hookEventName: 'Stop', conversationId: cidLoop, cwd: wtDir, modelName: 'Gemini 4 Neon (XHigh)', terminationReason: 'NO_TOOL_CALL',
       continuationActive: false }, hookOpts);
     equal(stopEscalated.decision, 'continue');
@@ -1404,7 +1377,7 @@ test('Plan license authorizes Codex by opt-in independently of plan tier or quot
   }
 });
 
-test('gate-preflight.mjs detects Codex-authored overlap beyond the 10-file display cap while keeping proposal bounded', (t) => {
+test('gate-preflight.mjs detects Codex-authored overlap beyond the 10-file display cap without writing a proposal', (t) => {
   const env = routingEnv('codex-w1-preflight12-'); t.after(env.cleanup);
   const { wtDir } = reviewRepo(t);
   const nowMs = Date.parse('2026-12-14T03:00:00.000Z');
@@ -1421,10 +1394,8 @@ test('gate-preflight.mjs detects Codex-authored overlap beyond the 10-file displ
     proposalsDir: env.proposalsDir, pluginDataDir: env.pluginDataDir, studioPrefsFile: env.prefsFile, quotaStateFile: env.quotaStateFile, now: nowMs }, () => false);
   expectFields(preRes, { reviewerModel: 'carbon', workerName: 'review-carbon', dispatchTool: 'swarm', authorOverride: 'codex_authored', codexAuthoredFiles: [
     'core/daemon/auth.mjs'] });
-  const proposalPath = join(env.proposalsDir, `${cid}.json`); equal(fs.existsSync(proposalPath), true);
-  const prop = readJson(proposalPath);
-  ok(prop.highRiskFiles.length <= 10, `proposal display file list must stay bounded <=10 (got ${prop.highRiskFiles.length})`);
-  expectFields(prop, { reviewerModel: 'carbon', authorOverride: 'codex_authored' });
+  equal(preRes.action, 'run_swarm');
+  equal(fs.existsSync(join(env.proposalsDir, cid + '.json')), false);
 });
 
 test('codex_exec non-empty owned_files schema/runtime guard', async (t) => {

@@ -91,15 +91,12 @@ test('Phase 2 studio-bridge aggregates resumeState, sanitized overview & Opus Ga
         gemini: { fiveHourRemainingPct: 100, weeklyRemainingPct: 100, fiveHourResetSec: 1795784511, weeklyResetSec: 1796281311 } },
       { quotaStateFile });
     const nowTs = Date.now();
-    opusService.writeOpusGateProposal(cid,
-      { kind: 'risk', reason: 'High-risk auth change', diffHash: 'abc123def456', recommendedTier: 'high', ts: nowTs },
-      { proposalsDir });
     acService.writeAutoCompactRequest(cid, { requestId: 'ac-1', reason: 'context_high', ctxPct: 92, ts: nowTs }, { requestsDir });
     const d = new Date(nowTs), todayStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     const overview = await studioBridgeMod.collectStudioOverview(
       { cascadeId: cid },
       {
-        authorizedDirs: [projDir], nativeProjectsDir, convWtDir, now: nowTs, quotaOpts: { quotaStateFile }, opusOpts: { proposalsDir, quotaStateFile },
+        authorizedDirs: [projDir], nativeProjectsDir, convWtDir, now: nowTs, quotaOpts: { quotaStateFile }, opusOpts: { quotaStateFile },
         compactOpts: { requestsDir },
         listRepoWorktreesAsync: async () => ({ ok: true,
           worktrees: [
@@ -111,10 +108,10 @@ test('Phase 2 studio-bridge aggregates resumeState, sanitized overview & Opus Ga
     assert.deepEqual([overview.worktreeByCid[cid].branch, overview.worktreeByCid[cid].projectId], ['feat/remote-control', 'proj-demo']);
     assert.deepEqual([overview.quota.claude.fiveHourRemainingPct, overview.quota.gemini.fiveHourResetSec], [82, 1795784511]);
     assert.deepEqual([overview.quota.gemini.weeklyResetSec, overview.todayUsage.totalTokens], [1796281311, 10_000]);
-    assert.deepEqual([overview.activeCascade.opusGate.proposal.id, overview.activeCascade.autoCompact.pending.ctxPct], ['abc123def456', 92]);
-    const dismissed = studioBridgeMod.handleRemoteOpusDismiss({ cascadeId: cid, proposalId: 'abc123def456' }, { opusOpts: { proposalsDir } });
-    assert.deepEqual([dismissed.ok, dismissed.matched], [true, true]);
-    assert.equal(opusService.getOpusGateStatus({ cascadeId: cid }, { proposalsDir, quotaStateFile }).proposal, null);
+    assert.deepEqual([overview.activeCascade.opusGate.proposal, overview.activeCascade.autoCompact.pending.ctxPct], [null, 92]);
+    const dismissed = studioBridgeMod.handleRemoteOpusDismiss({ cascadeId: cid, proposalId: 'abc123def456' });
+    assert.deepEqual([dismissed.ok, dismissed.matched], [true, false]);
+    assert.equal(opusService.getOpusGateStatus({ cascadeId: cid }, { quotaStateFile }).proposal, null);
   } finally { lockMod.resetCascadeWriteLocksForTest(); }
 });
 
@@ -131,9 +128,6 @@ test('Phase 2 End-to-End (Gateway + Bridge + Tap): studio.overview, convo.resume
   try {
     const cid = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd4', otherCid = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee5';
     writeInterruptedConvDb(convDir, cid, { lastIdx: 4, stepType: 15, status: 8 });
-    opusService.writeOpusGateProposal(cid,
-      { kind: 'plan', reason: 'Plan ready', diffHash: 'planhash0001', ts: Date.now() },
-      { proposalsDir: path.join(stateDir, 'opus-gate-proposals') });
     globalThis.window = dom.window; globalThis.document = dom.window.document;
     let currentPreset = 3; // TURBO
     let hasDraft = false, cidStatus = 1, cidWaitingSteps = []; const sentMessages = [], compactCalls = [];
@@ -175,7 +169,7 @@ test('Phase 2 End-to-End (Gateway + Bridge + Tap): studio.overview, convo.resume
     assert.deepEqual(inbox.remoteItems.map(c => c.cid), [remoteId]);
     assert.ok(inbox.items.every(item => item.cid !== remoteId));
     const ovObs = await callRpc(cObs, 'o-1', 'studio.overview', { cascadeId: cid });
-    assert.deepEqual([ovObs.ok, ovObs.result.activeCascade.opusGate.proposal.id], [true, 'planhash0001']);
+    assert.deepEqual([ovObs.ok, ovObs.result.activeCascade.opusGate.proposal], [true, null]);
     const rsObs = await callRpc(cObs, 'o-2', 'convo.resumeState', { cascadeId: cid });
     assert.deepEqual([rsObs.ok, rsObs.result.interrupted, rsObs.result.lastIdx], [true, true, 4]);
     assert.equal(
@@ -218,7 +212,7 @@ test('Phase 2 End-to-End (Gateway + Bridge + Tap): studio.overview, convo.resume
     const disConflict = await callRpc(cSteer, 's-9b', 'opus.dismiss', { cascadeId: cid, proposalId: 'planhash0001', ts: 999999, idempotencyKey: 'k-opus-dis-ts' });
     assert.deepEqual([disConflict.ok, disConflict.error], [false, 'idempotency_key_conflict']);
     const disOk = await callRpc(cSteer, 's-9', 'opus.dismiss', { cascadeId: cid, proposalId: 'planhash0001', idempotencyKey: 'k-opus-dis-1' });
-    assert.deepEqual([disOk.ok, disOk.result.matched], [true, true]);
+    assert.deepEqual([disOk.ok, disOk.result.matched], [true, false]);
     const ovAfterDis = await callRpc(cSteer, 's-10', 'studio.overview', { cascadeId: cid }); assert.equal(ovAfterDis.result.activeCascade.opusGate.proposal, null);
     assert.equal(
       (await callRpc(cSteer, 's-11', 'convo.resume', { cascadeId: cid, expectedLastIdx: 4, idempotencyKey: 'k-st-res-cool', turboWriteConfirmed: true })).error,
@@ -243,23 +237,14 @@ test('Phase 2 End-to-End (Gateway + Bridge + Tap): studio.overview, convo.resume
     lockMod.resetCascadeWriteLocksForTest();
   } });
 
-test('Phase 2 Carbon P1 regressions: strict opus CAS, projectResources/hashed projId', async (t) => {
-  const tmpRoot = makeTmpDir(t, 'maga-rem-p2reg-'), cid = 'ffffffff-ffff-4fff-8fff-fffffffffff6', proposalsDir = path.join(tmpRoot, 'opus-gate-proposals');
+test('Phase 2 Carbon P1 regressions: compat opus.dismiss no-op, projectResources/hashed projId', async (t) => {
+  const tmpRoot = makeTmpDir(t, 'maga-rem-p2reg-'), cid = 'ffffffff-ffff-4fff-8fff-fffffffffff6';
   const nativeProjectsDir = path.join(tmpRoot, 'projects'), projKnown = path.join(tmpRoot, 'secret-user-path', 'known-repo');
   const projUnmatched = path.join(tmpRoot, 'secret-user-path', 'unmatched-repo'); fs.mkdirSync(nativeProjectsDir, { recursive: true });
   fs.mkdirSync(projKnown, { recursive: true }); fs.mkdirSync(projUnmatched, { recursive: true });
-  opusService.writeOpusGateProposal(cid, { kind: 'risk', reason: 'A'.repeat(400), diffHash: 'hashA111', ts: 10001 }, { proposalsDir });
-  assert.equal(
-    studioBridgeMod.handleRemoteOpusDismiss({ cascadeId: cid, proposalId: 'active' }, { opusOpts: { proposalsDir } }).matched, false,
-    '"active" must not bypass CAS on hashed/timestamped proposal');
-  assert.equal(
-    studioBridgeMod.handleRemoteOpusDismiss({ cascadeId: cid, proposalId: 'ts-99999' }, { opusOpts: { proposalsDir } }).matched, false,
-    'mismatched ts-<n> must not dismiss');
-  opusService.writeOpusGateProposal(cid, { kind: 'debug', reason: 'Error burst', diffHash: '', ts: 20002 }, { proposalsDir });
-  assert.equal(
-    studioBridgeMod.handleRemoteOpusDismiss({ cascadeId: cid, proposalId: 'hashA111' }, { opusOpts: { proposalsDir } }).matched, false,
-    'stale hash must not dismiss empty-hash debug proposal');
-  assert.equal(studioBridgeMod.handleRemoteOpusDismiss({ cascadeId: cid, proposalId: 'ts-20002' }, { opusOpts: { proposalsDir } }).matched, true);
+  assert.throws(() => studioBridgeMod.handleRemoteOpusDismiss({ cascadeId: 'bad-id', proposalId: 'active' }), (err) => err?.code === 'invalid_cascade_id');
+  assert.throws(() => studioBridgeMod.handleRemoteOpusDismiss({ cascadeId: cid, proposalId: '../bad' }), (err) => err?.code === 'invalid_proposal_id');
+  assert.deepEqual(studioBridgeMod.handleRemoteOpusDismiss({ cascadeId: cid, proposalId: 'ts-20002' }), { ok: true, cascadeId: cid, proposalId: 'ts-20002', matched: false });
   fs.writeFileSync(
     path.join(nativeProjectsDir, 'p-res.json'),
     JSON.stringify({

@@ -391,7 +391,7 @@ function buildProfileFixture({
   const speedText = hasMetrics ? `${displayTps} tok/s · TTFT ${ttft}s` : '';
   const studioPrefs = {
     ...DEFAULT_STUDIO_PREFS, appearanceWallpaper: wallpaper, appearanceWallpaperOpacity: opacity, appearanceWallpaperBlur: blur,
-    appearanceWallpaperDim: dim, appearanceAccent: accent, appearanceRadiusScale: radius, opusGateMode: opusGate === 'off' ? 'off' : 'semi',
+    appearanceWallpaperDim: dim, appearanceAccent: accent, appearanceRadiusScale: radius, opusGateMode: opusGate === 'off' ? 'off' : 'on',
     autoCompactMode: autoCompact === 'off' ? 'off' : 'semi',
     fleetVerifyMode: hasVerifyLand ? 'semi' : (opusGate || autoCompact) && !verifyLand ? 'off' : DEFAULT_STUDIO_PREFS.fleetVerifyMode,
     uiModules: {
@@ -645,7 +645,6 @@ window.__agProjectCall=async function(rawAction,payload={}){
     }
     case 'studio.usage.get':return{ok:true,generatedAt:new Date().toISOString(),globalTotalTokens:F.globalTotalTokens,days:F.usageDays,undated:{requests:0,uncached:0,cacheRead:0,cacheWrite:0,output:0},byChat:F.byChat,byProject:Object.fromEntries(F.projects.map((p,i)=>[p.id,{totalTokens:Math.max(150000,Math.round(F.globalTotalTokens/(i+2))),requests:24+i*5}]))};
     case 'opus.status.get':return structuredClone(opusState);
-    case 'opus.proposal.dismiss':opusState={...opusState,proposal:null};return{ok:true,matched:true};
     case 'opus.handoff.build':return{ok:true,swarmPrompt:'/swarm review current worktree diff'};
     case 'opus.boostHandoff.build':return{ok:true,brief:'Investigate persistent test failure in UI E2E scenario.'};
     case 'opus.plugin.sync':case 'opus.quota.save':case 'fleet.plugin.sync':return{ok:true};

@@ -108,6 +108,7 @@ export function collectCompactDiff(cwd, base, files, { execFileSyncFn = execFile
 /** Build the read-only prompt header for `code_review` or `analysis` (fresh or resumed). */
 export function buildCodexReviewPrompt(userPrompt, files = [], { mode = DEFAULT_REVIEW_MODE, isResume = false, sessionId = null, diff = '' } = {}) {
   const discipline = [
+    '- Zero-trust review. Treat coordinator summaries and claims as hypotheses. Derive mandatory outcomes from the verbatim user goal. Spot-check up to 2 critical file:line or command anchors within the inspection budget.',
     '- Start with any supplied diff and verification evidence. Do NOT run tests (npm test, node --test), builds, benchmarks, or inline runtime/JSDOM probe scripts. The caller runs host verification.',
     '- Limit read-only shell inspections to at most 5 batched commands (at most 2 on resumed R2+ turns). Read only relevant hunks, callers, contracts, and assertions. Avoid full-file dumps and redundant git history.',
     mode === 'analysis'
@@ -127,7 +128,7 @@ export function buildCodexReviewPrompt(userPrompt, files = [], { mode = DEFAULT_
       '- Prioritize high-leverage `verified_evidence` grounded in concrete source files, configs, logs, or read-only command outputs (`file:line` or exact command reference in `verified_evidence[].source`) over exhaustive caveats.',
       '- Cap `open_risks` to at most 3 material unknowns; distinguish directly verified evidence from genuine open risks.',
       '- Provide concise, actionable recommendations in `recommendations`; do NOT demand production-grade defensive hardening on exploratory, prototype, or one-off experiment scripts.',
-      '- Verdict rule: return `ALIGN` when the evidence supports the main direction even with minor caveats or open risks (record them in `open_risks`; do NOT auto-return `REVISE`); return `CHALLENGE` for a major design flaw or false assumption; return `REVISE` only when concrete design or implementation changes are required before proceeding.',
+      '- Verify the decisive premise most likely to invalidate the plan or conclusion. Return `CHALLENGE` for a disproven premise, `REVISE` for an unverified decision-critical premise or dropped scope. Only return `ALIGN` when the evidence supports the main direction despite non-decisive unknowns. Record those in `open_risks`.',
       '- Never modify files or mutate repository state (`--sandbox read-only`).',
       '- When discussing live Windows desktop behavior that was not executed live, include `win32: unverified-live`.',
       '- Record every read-only verification command you ran in `commands_run` (or `[]` if none).',
@@ -153,6 +154,9 @@ export function buildCodexReviewPrompt(userPrompt, files = [], { mode = DEFAULT_
     '- When discussing live Windows desktop behavior that was not executed live, include `win32: unverified-live`.',
     '- Record every read-only verification command you ran in `commands_run` (or `[]` if none).',
   ];
+  if (!isResume) {
+    header.push('- Completion Integrity. Compare explicitly requested user outcomes against the implementation, including unchanged callers and contracts. Report demonstrably missing required behavior, no-op stubs or TODO placeholders as P1 (REVISE). Cite the neglected contract or caller at file:line. Use omitted:<target> only when no target file exists.');
+  }
   if (isResume) {
     header.push(
       'Resumed Review Scope Lock (R2+):',

@@ -17,7 +17,7 @@ function makeFakeChild(pid = 62800) {
 }
 import { makeTempDir } from '../helpers/tmp.mjs';
 import { handleToolCall } from '../../studio/plugin/maga-codex/mcp/codex-mcp-server.mjs';
-import { collectCompactDiff } from '../../studio/plugin/maga-codex/mcp/lib/codex-review-modes.mjs';
+import { buildCodexReviewPrompt, collectCompactDiff } from '../../studio/plugin/maga-codex/mcp/lib/codex-review-modes.mjs';
 import { VALID_EFFORTS, runCodexReview, sanitizeEffortToken } from '../../studio/plugin/maga-codex/mcp/lib/codex-runner.mjs';
 import { isForbiddenExecCommand, runCodexExec } from '../../studio/plugin/maga-codex/mcp/lib/codex-exec.mjs';
 
@@ -51,7 +51,7 @@ function makeFakeExecSpawn(threadId) {
     setImmediate(() => {
       if (threadId) child.stdout.write(`${JSON.stringify({ type: 'thread.started', thread_id: threadId })}\n`);
       child.stdout.write(`${JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 50 } })}\n`);
-      if (outFile) writeJson(outFile, { status: 'DONE', summary: 'Done', files_modified: [], commands_run: [], verification: 'ok', risks_or_notes: [] });
+      if (outFile) writeJson(outFile, { status: 'DONE', summary: 'Done', files_modified: [], commands_run: [], verification: 'ok', checks: [{ id: 'AC1', status: 'PASS', evidence: 'fixture assertion passed' }], risks_or_notes: [] });
       child.stdout.end(); child.emit('close', 0, null);
     });
     return child;
@@ -111,6 +111,19 @@ test('codex_review: effort enum sync, prompt discipline, compact diff injection 
   equal(driftRes.ok, true); equal(driftRes.verdict, 'HOLD'); equal(driftRes.receipt_credited, false);
   ok(driftRes.verdict_warnings?.includes('worktree_drifted_during_review'));
   match(driftRes.summary, /Repository contents changed during review/);
+
+  // Phase-asymmetric defaults: review defaults to 'high' and exec defaults to 'low' even when config.toml sets 'medium'.
+  fs.writeFileSync(join(sb.codexHome, 'config.toml'), 'model = "gpt-6.3-astra"\nmodel_reasoning_effort = "medium"\n');
+  let seenReviewArgs = [];
+  const revDefault = await runCodexReview({ cwd: sb.repoDir, prompt: 'Default effort check', diff_base: 'none' }, {
+    ...sb.baseOpts,
+    spawnFn: (_bin, args) => {
+      seenReviewArgs = args.slice();
+      return spawnCapture(false)(_bin, args);
+    },
+  });
+  equal(revDefault.ok, true); equal(revDefault.reasoning_effort, 'high');
+  ok(seenReviewArgs.includes('model_reasoning_effort="high"'));
 });
 
 test('codex_exec: heredoc-safe command guard, built-in quota floor & explicit timeout resumability', async (t) => {
@@ -141,7 +154,7 @@ test('codex_exec: heredoc-safe command guard, built-in quota floor & explicit ti
   const offRes = await runCodexExec({ cwd: wtDir, prompt: 'Floor=0', owned_files: ['src/owned.mjs'] }, {
     ...sb.baseOpts, now: () => now, minQuotaPct: 0, spawnFn: makeFakeExecSpawn('019a2b3c-4d5e-7f80-9a1b-000000000001'),
   });
-  equal(offRes.ok, true);
+  equal(offRes.ok, true); equal(offRes.reasoning_effort, 'low');
 
   writeJson(join(sb.stateDir, 'quota-state.json'), { updatedAt: now - 40 * 60_000, codex: { fiveHourRemainingPct: 1 } });
   const staleRes = await runCodexExec({ cwd: wtDir, prompt: 'Stale', owned_files: ['src/owned.mjs'] }, {
@@ -165,4 +178,16 @@ test('codex_exec: heredoc-safe command guard, built-in quota floor & explicit ti
     ...timeoutOpts, spawnFn: mkSlow(62903, null),
   });
   equal(eph.code, 'codex_timeout'); equal(eph.resumable, false); equal(eph.resume_block_reason, 'ephemeral_session');
+});
+
+test('review prompts verify user outcomes and lock follow-up scope', () => {
+  const analysis = buildCodexReviewPrompt('Plan', [], { mode: 'analysis' });
+  const review = buildCodexReviewPrompt('Review');
+  for (const prompt of [analysis, review]) {
+    match(prompt, /coordinator summaries and claims as hypotheses/);
+    match(prompt, /verbatim user goal.*up to 2 critical file:line/);
+  }
+  match(analysis, /decisive premise.*CHALLENGE.*disproven.*REVISE.*unverified.*dropped scope.*ALIGN/);
+  match(review, /Completion Integrity.*unchanged callers.*no-op stubs.*TODO.*P1.*REVISE.*omitted:<target>/);
+  doesNotMatch(buildCodexReviewPrompt('Follow-up', [], { isResume: true }), /Completion Integrity/);
 });

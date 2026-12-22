@@ -14,7 +14,7 @@ description: 通过本地 OpenAI Codex CLI 的 `codex_review` 做跨模型只读
 
 ## 发起审查
 
-1. 直接派发，无需预调 `codex_status` 或检查配额。传工作树或仓库根目录 `cwd` 和聚焦差异、约束与风险的 `prompt`，严禁传密钥。可选 `diff_base`、`files`、`mode`、`model`、`reasoning_effort`（`low`、`medium`、`high`、`xhigh`、`max`）和 `timeout_sec`。
+1. 直接派发，无需预调 `codex_status` 或检查配额。传工作树或仓库根目录 `cwd` 和聚焦差异、约束与风险的 `prompt`，严禁传密钥。`reasoning_effort` 默认 `"high"`（与执行阶段默认 `"low"` 区分）；可选 `diff_base`、`files`、`mode`、`model`、`reasoning_effort`（`low`、`medium`、`high`、`xhigh`、`max`）和 `timeout_sec`。
 2. `code_review` 的 `diff_base` 默认为 `HEAD`，可传 Git 引用或用 `"none"` 关闭注入。自动注入脱敏 `git diff -U3`（`<= 25KB`）及省略、二进制、未追踪文件清单。审查前后工作树指纹变化时返回 `HOLD` 和 `receipt_credited: false`。
 3. 两种模式均禁止跑测试、构建、内联 JSDOM 或探测脚本。只读 Shell 检查按批执行，首轮 `<= 5` 条命令，`R2+` 每轮 `<= 2` 条。
 
@@ -22,8 +22,8 @@ description: 通过本地 OpenAI Codex CLI 的 `codex_review` 做跨模型只读
 
 两种模式都返回 `verdict`、通俗的 `summary`、`commands_run`、`git_stat`、`usage` 和 `estimated_cost_usd`。
 
-- **`mode: "code_review"`（默认）**。返回最多 5 条 `findings`，每条注明 `P0` 至 `P2`、`line_range`、`failure_scenario` 和 `minimal_fix`。仅可复现的 `P0` 或 `P1` 阻塞项可判 `REVISE`。缺关键证据判 `HOLD`。证据充分且无阻塞必须判 `APPROVE`，仅有已核实的 `P2` 也须通过。
-- **`mode: "analysis"`**。核查影响架构、设计或实验的关键事实，返回 `ALIGN`、`CHALLENGE` 或 `REVISE`，附 `verified_evidence`（`[{ claim, source, finding }]`）、`recommendations` 和最多 3 条重大 `open_risks`。认可主方向而仅有轻微保留时判 `ALIGN`，风险记入 `open_risks`。
+- **`mode: "code_review"`（默认）**。返回最多 5 条 `findings`，每条注明 `P0` 至 `P2`、`line_range`、`failure_scenario` 和 `minimal_fix`。首轮须执行交付完整性核查：遗漏用户明确要求的行为、空实现桩（no-op stub）或 `TODO` 占位符一律计为 `P1`；对协调者摘要保持零信任框架，抽查 `<= 2` 个关键锚点核实原文与状态。仅可复现的 `P0` 或 `P1` 阻塞项可判 `REVISE`。缺关键证据判 `HOLD`。证据充分且无阻塞必须判 `APPROVE`，仅有已核实的 `P2` 也须通过。
+- **`mode: "analysis"`**。核查影响架构、设计或实验的关键事实，返回 `ALIGN`、`CHALLENGE` 或 `REVISE`，附 `verified_evidence`（`[{ claim, source, finding }]`）、`recommendations` 和最多 3 条重大 `open_risks`。认可主方向而仅有轻微保留时判 `ALIGN`，风险记入 `open_risks`。`analysis` 与 `ALIGN` 仅用于方案对齐，绝不推进代码审查基线。
 
 ## 会话、范围锁与升级
 

@@ -14,7 +14,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  ANTIGRAVITY_BRAIN_DIR, HOME, NATIVE_PROJECTS_DIR, OPUS_GATE_PROPOSALS_DIR,
+  ANTIGRAVITY_BRAIN_DIR, HOME, NATIVE_PROJECTS_DIR,
   STATE_DIR, UUID_RE, readJsonOrFallback,
 } from '../env.mjs';
 import { parseNumstatPerFile, parseNumstatZ } from '../git-exec.mjs';
@@ -47,7 +47,6 @@ export const RECEIPT_ACTIONS = new Set([ 'git.receipt.export', 'git.receipt.land
 
 const MAX_SCRATCH_ARTIFACT_ENTRIES = 64;
 const OBSERVATION_ARTIFACT_EXT_RE = /\.(?:png|json|webp|jpe?g)$/i;
-const OPUS_PROPOSAL_TTL_MS = 30 * 60 * 1000;
 
 function loadRepoAcceptanceConfig(gitSnap, opts = {}) {
   if (opts.acceptanceConfig && typeof opts.acceptanceConfig === 'object') return opts.acceptanceConfig;
@@ -133,7 +132,7 @@ function scanScratchObservationArtifacts(
   return { latestArtifactMtimeMs, matchedArtifactMtimeMs, freshArtifactsCount, matchedArtifactsCount };
 }
 
-function readOpusReviewStamp(cid, transcript, { stateDir = STATE_DIR, proposalsDir, pluginDataDir, now = Date.now() } = {}) {
+function readOpusReviewStamp(cid, transcript, { stateDir = STATE_DIR, pluginDataDir } = {}) {
   const swarmReviews = Array.isArray(transcript?.swarmReviews) ? transcript.swarmReviews : [];
   const buildReviewHistory = (convState, fallbackEntry = null) => {
     const items = [];
@@ -180,19 +179,8 @@ function readOpusReviewStamp(cid, transcript, { stateDir = STATE_DIR, proposalsD
   const cleanCid = typeof cid === 'string' ? cid.trim() : '';
   if (!cleanCid || !SAFE_CID_RE.test(cleanCid)) return empty;
 
-  const pDir = proposalsDir || path.join(stateDir, 'opus-gate-proposals') || OPUS_GATE_PROPOSALS_DIR;
   const dDir = pluginDataDir || path.join(stateDir, 'opus-gate-data');
-  const propFile = path.join(pDir, `${path.basename(cleanCid)}.json`);
   const convFile = path.join(dDir, `${path.basename(cleanCid)}.json`);
-
-  const rawProp = readJsonOrFallback(propFile, null);
-  const activeProp =
-    rawProp &&
-    typeof rawProp === 'object' &&
-    rawProp.dismissed !== true &&
-    now - Number(rawProp.ts || 0) < OPUS_PROPOSAL_TTL_MS
-      ? rawProp
-      : null;
 
   const convState = readJsonOrFallback(convFile, null);
   let convMtimeMs = 0;
@@ -221,27 +209,10 @@ function readOpusReviewStamp(cid, transcript, { stateDir = STATE_DIR, proposalsD
     : lastSwarm?.ts || null;
 
   const reviewer = String(
-    activeProp?.recommendedModelId ||
-      convState?.lastReviewerModel ||
+    convState?.lastReviewerModel ||
       lastSwarm?.model ||
       (hasAuditedBaseline ? 'opus-gate' : '')
   );
-
-  const pendingProposal = activeProp
-    ? {
-      kind: sanitizeInline(activeProp.kind || 'review', 32),
-      reason: sanitizeInline(activeProp.reason || '', 180), ts: Number(activeProp.ts || 0),
-    }
-    : null;
-
-  if (pendingProposal) {
-    return {
-      status: 'pending', reviewer, kind: pendingProposal.kind, auditedAt, staleAfterEdit: true,
-      pendingProposal,
-      detail: pendingProposal.reason || `Pending ${pendingProposal.kind} review`,
-      history: buildReviewHistory(convState),
-    };
-  }
 
   if (hasAuditedBaseline || lastSwarm) {
     const rawVerdict = String(convState?.lastVerdict || '').trim().toUpperCase();
@@ -690,8 +661,7 @@ export async function buildEvidenceReceipt(
   });
 
   const reviewVerdict = readOpusReviewStamp(cleanCid, transcript, {
-    stateDir: opts.stateDir || STATE_DIR, proposalsDir: opts.proposalsDir,
-    pluginDataDir: opts.pluginDataDir, now,
+    stateDir: opts.stateDir || STATE_DIR, pluginDataDir: opts.pluginDataDir,
   });
 
   const antiCheat = gitSnap.antiCheat || emptyAudit();

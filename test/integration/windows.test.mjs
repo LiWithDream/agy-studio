@@ -841,9 +841,10 @@ test('maga-opus-gate matches Windows backslash plan and high-risk paths', () => 
       },
       opts
     );
-    const planProp = JSON.parse(fs.readFileSync(path.join(proposalsDir, `${planCid}.json`), 'utf8'));
-    assert.equal(planProp.kind, 'plan');
-    assert.ok(planProp.planFiles.some((p) => p.includes('implementation_plan.md')));
+    const planLog = fs.readFileSync(path.join(pluginDataDir, `${planCid}.touched.log`), 'utf8').trim().split(/\r?\n/).map((l) => JSON.parse(l));
+    assert.equal(planLog[0].isPlan, true);
+    assert.ok(planLog[0].abs.includes('implementation_plan.md'));
+    assert.equal(fs.existsSync(path.join(proposalsDir, `${planCid}.json`)), false);
 
     const riskCid = 'win_risk_gate_02';
     evaluateHookEvent(
@@ -858,13 +859,18 @@ test('maga-opus-gate matches Windows backslash plan and high-risk paths', () => 
       },
       opts
     );
+    const riskLog = fs.readFileSync(path.join(pluginDataDir, `${riskCid}.touched.log`), 'utf8').trim().split(/\r?\n/).map((l) => JSON.parse(l));
+    assert.equal(riskLog[0].hasCodeEdit, true);
+    assert.ok(riskLog[0].abs.endsWith('daemon.mjs'));
     evaluateHookEvent(
       { hookEventName: 'Stop', conversationId: riskCid, terminationReason: 'NO_TOOL_CALL' },
       { ...opts, gitSummary: { changedFiles: 1, changedLines: 12, gitHighRisk: [], diffHash: 'win-risk-1' } }
     );
-    const riskProp = JSON.parse(fs.readFileSync(path.join(proposalsDir, `${riskCid}.json`), 'utf8'));
-    assert.equal(riskProp.kind, 'risk');
-    assert.ok(riskProp.highRiskFiles.some((f) => f.endsWith('daemon.mjs')));
+    const riskConv = JSON.parse(fs.readFileSync(path.join(pluginDataDir, `${riskCid}.json`), 'utf8'));
+    assert.equal(riskConv.editEpoch, 1);
+    assert.ok(riskConv.touchedAbsFiles.some((f) => f.endsWith('daemon.mjs')));
+    assert.equal(fs.existsSync(path.join(pluginDataDir, `${riskCid}.touched.log`)), false);
+    assert.equal(fs.existsSync(path.join(proposalsDir, `${riskCid}.json`)), false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

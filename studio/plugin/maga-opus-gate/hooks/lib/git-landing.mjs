@@ -734,9 +734,13 @@ export function isComplexPlanText(rawPlan, exitPlanCalls = 0) {
   return false;
 }
 
+export function normalizeGateMode(value) {
+  return value === false || value === 'off' ? 'off' : 'on';
+}
+
 /** Resolve the project review policy against the global Opus Gate mode. */
 export function resolveEffectiveGateMode(basePrefs, cwd, stateDir) {
-  const globalMode = ['off', 'semi', 'auto'].includes(basePrefs?.opusGateMode) ? basePrefs.opusGateMode : 'semi';
+  const globalMode = normalizeGateMode(basePrefs?.opusGateMode);
   const fallback = { mode: globalMode, source: 'global', projectMode: '' };
   if (globalMode === 'off' || !cwd || !stateDir) return fallback;
 
@@ -754,6 +758,7 @@ export function resolveEffectiveGateMode(basePrefs, cwd, stateDir) {
     }
     return fallback;
   }
-  const review = resolveProjectGates(entry).review;
-  return review === 'inherit' ? fallback : { mode: review, source: 'project', projectMode: review };
+  const raw = entry.gates?.review;
+  const review = raw === 'on' || typeof raw === 'boolean' ? raw : resolveProjectGates(entry).review;
+  return review === 'inherit' ? fallback : { mode: normalizeGateMode(review), source: 'project', projectMode: normalizeGateMode(review) };
 }

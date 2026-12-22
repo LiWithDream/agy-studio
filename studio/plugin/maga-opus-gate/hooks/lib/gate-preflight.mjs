@@ -4,7 +4,7 @@ import path from 'node:path';
 import { computeReviewCommitSnapshot, computeWorktreeTreeSha, resolveGitCommonDir } from './core.gen.mjs';
 import { findGitRootSync, inspectGitSummary, normalizeRelPath, pruneDirFiles, realpathSafe, resolveEffectiveGateMode, resolveEffectiveGitRoot, sanitizePathDisplay, sanitizePromptText, sha1Short } from './git-landing.mjs';
 import { evaluateQuotaPolicy, isCodexDeadlock, isSelfOrHigherModel, loadPrefs, resolvePaths, resolveQuotaSnapshot } from './quota-probe.mjs';
-import { applyAuditBaselineSnapshot, buildProposalRecord, computeAttribution, detectCodexAuthoredOverlap, persistConvState, recordNonOpusRevise, removeProposalFile, writeProposalFile } from './proposal-builder.mjs';
+import { applyAuditBaselineSnapshot, computeAttribution, detectCodexAuthoredOverlap, persistConvState, recordNonOpusRevise, removeProposalFile } from './proposal-builder.mjs';
 import { getSafeCid, loadConvState } from './conversation-state.mjs';
 
 const VALID_KINDS = new Set([
@@ -24,13 +24,13 @@ function isCheckpointKindEnabled(prefs, kind) {
 
 /**
  * Evaluate a model-initiated semantic checkpoint request before calling `swarm`.
- * Enforces user mode (`off`/`semi`/`auto`), checkpoint switches & per-session auto cap.
+ * Enforces user mode (`off`/`on`), checkpoint switches & per-session auto cap.
  */
 export function evaluatePreflight(params, opts, isChildConversation) {
   const rawKind = String(params?.kind || '').trim().toLowerCase();
   const kind = VALID_KINDS.has(rawKind) ? rawKind : 'review';
 
-  const { stateDir, conversationsDir, prefsFile, quotaFile, proposalsDir, pluginDataDir } = resolvePaths(opts);
+  const { stateDir, conversationsDir, prefsFile, quotaFile, pluginDataDir } = resolvePaths(opts);
   const basePrefs = loadPrefs(prefsFile);
   if (basePrefs.opusGateMode === 'off') return { action: 'skip', reason: 'mode_off', mode: 'off' };
   const effectiveCwd = params?.cwd || opts?.cwd || '';
@@ -82,25 +82,7 @@ export function evaluatePreflight(params, opts, isChildConversation) {
   // A deadlock can change the reviewer without changing the files or the reason.
   const reviewerScope = prefs.opusGateModel === 'split' ? `${quotaPolicy.reviewerModel}|` : '';
   const semanticHash = sha1Short(`${reviewerScope}${effectiveKind}|${reasonText}|${fileList.join(',')}`);
-  const recommendedModelId = quotaPolicy.recommendedModelId, proposalPublished = Boolean(cid);
-  const explicitGitRoot = params?.cwd ? findGitRootSync(effectiveCwd) : '';
-  const effectiveGitRoot = explicitGitRoot || resolveEffectiveGitRoot(conv.touchedAbsFiles, effectiveCwd);
-
-  const writeSemanticProposal = () => {
-    if (!cid) return;
-    writeProposalFile(
-      proposalsDir,
-      cid,
-      buildProposalRecord({
-        kind: effectiveKind, source: 'semantic', reason: reasonText, diffHash: semanticHash,
-        changedFiles: conv.touchedAbsFiles.length,
-        highRiskFiles: PLAN_LIKE_KINDS.has(effectiveKind) ? [] : fileList,
-        planFiles: PLAN_LIKE_KINDS.has(effectiveKind) ? fileList : [], worktreeRoot: effectiveGitRoot,
-        conv, quota, quotaPolicy, now,
-      })
-    );
-  };
-
+  const recommendedModelId = quotaPolicy.recommendedModelId;
   const preflightBase = () => ({
     kind: effectiveKind,
     configuredModel: quotaPolicy.configuredModel || prefs.opusGateModel,
@@ -109,9 +91,10 @@ export function evaluatePreflight(params, opts, isChildConversation) {
     workerName: quotaPolicy.workerName, quotaPool: quotaPolicy.quotaPool, recommendedTier: 'high',
     recommendedModelId,
     dispatchTool: quotaPolicy.dispatchTool || (quotaPolicy.reviewerModel === 'codex' ? 'codex_review' : 'swarm'),
-    ...(quotaPolicy.reviewerModel === 'codex'
-      ? { dispatchGuidance: 'Invoke the read-only codex_review MCP tool from maga-codex (do NOT call swarm).' }
-      : {}),
+    dispatchGuidance:
+      quotaPolicy.reviewerModel === 'codex'
+        ? 'Invoke the read-only codex_review MCP tool from maga-codex (do NOT call swarm).'
+        : 'Pass explicit model on swarm add and read the reviewer reply via read_board before --clear --verdict APPROVE.',
     useFallback: false, downgradedTo: null, fallbackAvailable: false, fallbackModel: null,
     fallbackModelId: '', pool5hPct: quotaPolicy.pool5hPct, poolWeeklyPct: quotaPolicy.poolWeeklyPct,
     claude5hPct: quota.claude5hPct, claudeWeeklyPct: quota.claudeWeeklyPct, gemini5hPct: quota.gemini5hPct,
@@ -124,47 +107,23 @@ export function evaluatePreflight(params, opts, isChildConversation) {
       : {}),
   });
 
-  if (prefs.opusGateMode === 'auto') {
-    if (cid && conv.lastAutoSemanticHash === semanticHash) {
-      if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-      return { action: 'skip', reason: 'already_audited', mode: 'auto', kind: effectiveKind };
-    }
-    if (conv.autoCalls < prefs.opusGateMaxAutoPerSession) {
-      conv.autoCalls += 1;
-      conv.lastAutoSemanticHash = semanticHash;
-      persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-      if (cid) removeProposalFile(proposalsDir, cid);
-      return {
-        action: 'run_swarm', mode: 'auto', ...preflightBase(), fallbackFrom: '', fallbackReason: '',
-        autoCallsUsed: conv.autoCalls, autoCallsMax: prefs.opusGateMaxAutoPerSession,
-      };
-    }
-
-    writeSemanticProposal();
-    conv.lastSuggestedSemanticHash = semanticHash;
-    persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-    return {
-      action: 'propose', mode: 'auto', downgradedReason: 'auto_cap_reached', ...preflightBase(),
-      quotaBlocked: Boolean(quotaPolicy.quotaBlocked), proposalPublished,
-    };
-  }
-
-  if (cid && conv.lastSuggestedSemanticHash !== semanticHash) {
-    writeSemanticProposal();
-    conv.lastSuggestedSemanticHash = semanticHash;
-    persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-  } else if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+  const explicit = params.explicitlyRequested === true || params.explicit === true || params.userRequested === true;
+  const skip = (reason) => {
+    if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+    return { action: 'skip', reason, mode: 'on', kind: effectiveKind };
+  };
+  if (PLAN_LIKE_KINDS.has(effectiveKind) && !explicit) return skip('explicit_request_required');
+  if (conv.lastAutoSemanticHash === semanticHash) return skip('already_audited');
+  if (conv.autoCalls >= prefs.opusGateMaxAutoPerSession) return skip('auto_cap_reached');
+  conv.autoCalls += 1;
+  conv.lastAutoSemanticHash = semanticHash;
+  persistConvState(convFile, conv, touchLogFile, pluginDataDir);
   return {
-    action: 'propose', mode: 'semi', ...preflightBase(), quotaBlocked: Boolean(quotaPolicy.quotaBlocked),
-    proposalPublished,
+    action: 'run_swarm', mode: 'on', ...preflightBase(), quotaBlocked: Boolean(quotaPolicy.quotaBlocked),
+    fallbackFrom: '', fallbackReason: '', autoCallsUsed: conv.autoCalls, autoCallsMax: prefs.opusGateMaxAutoPerSession,
   };
 }
 
-/**
- * Clear pending proposals & optionally snapshot current risk/stop baseline after review sign-off.
- * Only omitted, `APPROVE`, or `ALIGN` verdicts advance `lastAudited*` baselines;
- * `REVISE` / `HOLD` / `CHALLENGE` clear the active worker/pill while preserving unapproved status.
- */
 export function classifyReviewWorkerFamily(rawName = '', rawModel = '') {
   const name = String(rawName || '').trim().toLowerCase();
   if (/^(?:review[-_])?carbon(?:[-_][a-z0-9_-]+)?$/i.test(name)) return 'carbon';
@@ -274,8 +233,10 @@ export function clearGateState(params = {}, opts = {}) {
 
   const effectiveGitRoot = findGitRootSync(params?.dir || '') || resolveEffectiveGitRoot(conv.touchedAbsFiles, '');
   const rawVerdict = String(params?.verdict || '').trim().toUpperCase();
-  const isApproving = !rawVerdict || rawVerdict === 'APPROVE' || rawVerdict === 'ALIGN';
-  const effectiveVerdict = isApproving ? (rawVerdict || 'APPROVE') : rawVerdict;
+  const isApproving = rawVerdict === 'APPROVE';
+  const effectiveVerdict = isApproving ? 'HOLD' : rawVerdict || 'HOLD';
+  const hold = { ok: true, cid, worktreeRoot: effectiveGitRoot, verdict: 'HOLD', outcome: 'held', baselineAdvanced: false, clearedProposal: false };
+  if (!rawVerdict) return hold;
   const isActiveSwarm = Boolean(activeFamily && (activeFamily === 'carbon' || activeFamily === 'opus'));
 
   // Validate active reviewer match, explicit consumed/stale round IDs, and post-drift retries BEFORE any state mutation.
@@ -302,7 +263,13 @@ export function clearGateState(params = {}, opts = {}) {
     if (explicitFamily || activeFamily) conv.lastReviewerModel = explicitFamily || activeFamily;
     conv.activeReviewWorker = '';
     conv.activeReviewSnapshot = null;
-    let outcome = rawVerdict === 'HOLD' ? 'held' : 'needs_revision';
+    conv.activeBoardSeq = Math.max(conv.activeBoardSeq || 0, conv.observedSwarmVerdict?.seq || 0);
+    conv.observedSwarmVerdict = null;
+    if (rawVerdict === 'ALIGN') {
+      conv.lastAnalysisVerdict = 'ALIGN';
+      if (conv.pendingPlanHash) conv.lastAlignedPlanHash = conv.pendingPlanHash;
+    }
+    let outcome = rawVerdict === 'ALIGN' ? 'aligned' : rawVerdict === 'HOLD' ? 'held' : 'needs_revision';
     const shouldCountRevise =
       rawVerdict === 'REVISE' &&
       (reviewerFamily === 'carbon' || (reviewerFamily === 'codex' && explicitFamily === 'codex'));
@@ -326,7 +293,6 @@ export function clearGateState(params = {}, opts = {}) {
     removeProposalFile(proposalsDir, cid);
     conv.lastVerdict = rawVerdict;
     conv.lastReviewOutcome = outcome;
-    conv.lastDispatchedRiskHash = '';
     persistConvState(convFile, conv, touchLogFile, pluginDataDir);
     pruneDirFiles(proposalsDir);
     return {
@@ -336,37 +302,30 @@ export function clearGateState(params = {}, opts = {}) {
     };
   }
 
-  const verdict = effectiveVerdict;
+  const verdict = 'APPROVE';
   const approveRoundId = explicitRoundId || seqRoundId;
+  const receipt = conv.observedSwarmVerdict;
+  if (!isActiveSwarm || !seqRoundId || consumedRounds.includes(seqRoundId) ||
+      receipt?.worker !== conv.activeReviewWorker || receipt.roundSeq !== activeSeq ||
+      receipt.verdict !== 'APPROVE' || !(receipt.seq > Number(conv.activeBoardSeq || 0))) {
+    return { ...hold, reason: 'unobserved_swarm_approve' };
+  }
 
-  // Validate active swarm sequence & dispatch snapshot BEFORE advancing audit baselines.
-  if (isActiveSwarm) {
-    if (seqRoundId && consumedRounds.includes(seqRoundId)) {
-      return {
-        ok: false, error: 'stale_review_round', cid, worktreeRoot: effectiveGitRoot || '',
-        verdict, outcome: 'rejected_stale_round', baselineAdvanced: false,
-      };
-    }
-    if (verdict === 'APPROVE' && effectiveGitRoot && activeSnap?.tree_sha && activeSnap?.repo_common_dir) {
-      const liveTree = computeWorktreeTreeSha(effectiveGitRoot);
-      const liveCommon = resolveGitCommonDir(effectiveGitRoot);
-      const seqMatches = Number(activeSnap.seq) === activeSeq;
-      const treeDrifted = !seqMatches || !liveTree || !liveCommon || liveTree !== activeSnap.tree_sha || liveCommon !== activeSnap.repo_common_dir;
-      if (treeDrifted) {
-        conv.lastReviewerModel = activeFamily;
-        conv.activeReviewWorker = '';
-        conv.activeReviewSnapshot = null;
-        conv.lastDriftedSwarmSeq = activeSeq;
-        appendConsumedRounds(conv, [explicitRoundId, seqRoundId]);
-        conv.lastVerdict = 'HOLD';
-        conv.lastReviewOutcome = 'held';
-        persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-        return {
-          ok: true, cid, clearedProposal: false, worktreeRoot: effectiveGitRoot,
-          verdict: 'HOLD', outcome: 'held', drifted: true, baselineAdvanced: false,
-        };
-      }
-    }
+  conv.activeBoardSeq = receipt.seq;
+  const liveTree = effectiveGitRoot && computeWorktreeTreeSha(effectiveGitRoot);
+  const liveCommon = effectiveGitRoot && resolveGitCommonDir(effectiveGitRoot);
+  conv.observedSwarmVerdict = null;
+  if (!liveTree || !liveCommon || activeSnap?.seq !== activeSeq ||
+      liveTree !== activeSnap.tree_sha || liveCommon !== activeSnap.repo_common_dir) {
+    conv.lastReviewerModel = activeFamily;
+    conv.activeReviewWorker = '';
+    conv.activeReviewSnapshot = null;
+    conv.lastDriftedSwarmSeq = activeSeq;
+    appendConsumedRounds(conv, [explicitRoundId, seqRoundId]);
+    conv.lastVerdict = 'HOLD';
+    conv.lastReviewOutcome = 'held';
+    persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+    return { ...hold, worktreeRoot: effectiveGitRoot, drifted: true };
   }
 
   if (explicitFamily || activeFamily) conv.lastReviewerModel = explicitFamily || activeFamily;
@@ -387,11 +346,7 @@ export function clearGateState(params = {}, opts = {}) {
   pruneDirFiles(proposalsDir);
 
   let approvalReceiptRecorded = false;
-  const canMintApprovalReceipt =
-    verdict === 'APPROVE' &&
-    isActiveSwarm &&
-    Boolean(activeSnap?.tree_sha && activeSnap?.repo_common_dir && Number(activeSnap.seq) === activeSeq);
-  if (canMintApprovalReceipt && effectiveGitRoot) {
+  if (effectiveGitRoot) {
     try {
       const explicitBase = String(params?.diffBase || '').trim();
       let effectiveBase = explicitBase;

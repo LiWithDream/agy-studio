@@ -14,7 +14,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|swarm|post_message|call_mcp_tool|mcp_maga-codex_maga-codex_codex_review|mcp_maga-codex_maga-codex_codex_exec|mcp_maga-codex_maga-codex_codex_resume",
+        "matcher": "edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|swarm|post_message|read_board|call_mcp_tool|mcp_maga-codex_maga-codex_codex_review|mcp_maga-codex_maga-codex_codex_exec|mcp_maga-codex_maga-codex_codex_resume",
         "hooks": [
           {
             "type": "command",

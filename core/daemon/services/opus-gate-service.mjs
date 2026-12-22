@@ -1,24 +1,27 @@
 /**
  * Daemon-side Opus Gate Service:
  * - Persists sanitized reviewer quota snapshots (`quota-state.json`) synced from UI
- * - Reads/CAS-dismisses per-conversation Opus checkpoint proposals (`opus-gate-proposals/<cid>.json`)
- * - Builds compact, evidence-first Swarm briefs
+ * - Reports active Opus Gate plugin, normalized mode, and quota status
+ * - Builds compact, evidence-first Swarm / Codex review briefs
  * - Idempotently syncs/removes the native `maga-opus-gate` Antigravity plugin
  */
-import { conversationStore } from '../stores/conversation-state.mjs';
 import { SAFE_CID_RE } from '../../shared/cid.mjs';
 import { clampPct, sanitizeInline } from '../../shared/sanitize.mjs';
+import { parseTranscriptLine, readTranscriptTailSync, transcriptPaths } from '../../shared/transcript.mjs';
+import { normalizeOpusGateMode } from '../../../studio/shared/prefs-schema.mjs';
 import { execFileAsync } from '../stores/process.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  HOME, OPUS_GATE_PROPOSALS_DIR, QUOTA_STATE_FILE, STATE_DIR, readJsonOrFallback,
-  resolveNow, writeJsonAtomic,
+  ANTIGRAVITY_BRAIN_DIR, HOME, QUOTA_STATE_FILE, STATE_DIR, readJsonOrFallback,
+  writeJsonAtomic,
 } from '../env.mjs';
 import { getDatabaseSync, inspectSqliteFiles, withReadOnlySqlite } from '../../shared/sqlite.mjs';
 import { checkOpusBudget } from './opus-budget.mjs';
 import { auditTestDiffAntiCheat } from './test-anticheat.mjs';
 import { parseProtoFieldsLast as parseProtoFields } from '../../shared/proto-wire.mjs';
+import { extractHandoffUserAsk } from './handoff-assembler.mjs';
+import { redactCommandText } from './receipt-transcript.mjs';
 
 const subagentDbCache = new Map(); // dbPath -> { stamp, value }
 const MAX_SUBAGENT_DB_CACHE = 256;
@@ -101,11 +104,11 @@ import {
 import { loadStudioPrefs } from '../prefs-bundle.mjs';
 import { resolveLocalProjectDir } from '../projects.mjs';
 
-const PROPOSAL_TTL_MS = 30 * 60 * 1000;
-const MAX_PROPOSAL_FILES = 32;
-const MAX_PROPOSAL_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_DIFF_SNIPPET_LINES = 250;
 const MAX_DIFF_SNIPPET_CHARS = 12_000;
+const MAX_USER_REQUEST_CHARS = 400;
+const TRANSCRIPT_HEAD_SCAN_BYTES = 256 * 1024;
+const TRANSCRIPT_TAIL_SCAN_BYTES = 512 * 1024;
 const PLUGIN_NAME = 'maga-opus-gate';
 const REQUIRED_PLUGIN_FILES = [
   'plugin.json', 'hooks.json', 'hooks/gate-check.mjs', 'hooks/lib/git-landing.mjs',
@@ -174,25 +177,6 @@ export function saveQuotaState(payload, opts = {}) {
   return { ok: true, quotaState: next };
 }
 
-const proposals = conversationStore(
-  (opts) => opts.proposalsDir || OPUS_GATE_PROPOSALS_DIR, MAX_PROPOSAL_AGE_MS, MAX_PROPOSAL_FILES
-);
-
-export function readOpusGateProposal(cid, opts = {}) {
-  return proposals.read(cid, opts);
-}
-
-export function writeOpusGateProposal(cid, proposal, opts = {}) {
-  return proposals.write(cid, proposal, opts);
-}
-
-function readActiveProposal(cid, opts = {}, now = Date.now()) {
-  const entry = readOpusGateProposal(cid, opts);
-  if (!entry || entry.dismissed === true) return null;
-  if (now - Number(entry.ts || 0) >= PROPOSAL_TTL_MS) return null;
-  return entry;
-}
-
 function getPluginTargetDir(opts = {}) {
   return resolveManagedPluginTargetDir(PLUGIN_NAME, opts);
 }
@@ -223,84 +207,30 @@ export function syncOpusGatePlugin({ remove = false } = {}, opts = {}) {
   );
 }
 
-// Override stale flags on proposals written by earlier hooks.
 const REVIEW_QUOTA_FLAGS = Object.freeze({ healthy: true, blocked: false, quotaBlocked: false, useFallback: false });
 
-export function getOpusGateStatus(payload = {}, opts = {}) {
-  const cid = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
-  const now = resolveNow(opts);
+export function getOpusGateStatus(_payload = {}, opts = {}) {
   const prefs = opts.studioPrefs || loadStudioPrefs(opts);
   const pluginDir = getPluginTargetDir(opts);
   const pluginInstalled = isOpusGatePluginInstalled(opts);
   const quotaState = loadQuotaState(opts);
-  const isSubagent =
-    Boolean(payload?.isSubagent) ||
-    Boolean(typeof payload?.parentConversationId === 'string' && payload.parentConversationId.trim()) ||
-    Boolean(cid && SAFE_CID_RE.test(cid) && isSubagentConversationFromDb(cid, opts));
-  const rawProp = !isSubagent && cid && SAFE_CID_RE.test(cid) ? readActiveProposal(cid, opts, now) : null;
   const claudeBudget = checkOpusBudget(quotaState);
   const configuredModel = normalizeReviewerModel(prefs?.opusGateModel, 'opus');
+  const opusGateMode = normalizeOpusGateMode(prefs?.opusGateMode, 'on');
   const primary = resolveReviewerSpec(configuredModel);
-  let proposal = rawProp;
-  if (rawProp) {
-    const proposalReviewer =
-      configuredModel === 'split'
-        ? resolveCheckpointReviewer('split', rawProp.kind || 'review', rawProp)
-        : configuredModel;
-    const live = evaluateLivePoolQuota(prefs, quotaState, proposalReviewer, rawProp);
-    proposal = {
-      ...rawProp,
-      escalationRung: 0, recommendBoost: false,
-      errorSig: rawProp.errorSig || rawProp.lastErrorSig || '',
-      errorSigCount: Number(rawProp.errorSigCount || rawProp.consecutiveErrors || 0),
-      configuredModel, reviewerModel: live.reviewerModel, effectiveModel: live.reviewerModel,
-      recommendedModelId: live.recommendedModelId, recommendedTier: 'high', workerName: live.workerName,
-      dispatchTool: live.dispatchTool, quotaPool: live.quotaPool, pool5hPct: live.fiveHourPct,
-      poolWeeklyPct: live.weeklyPct,
-      claude5hPct: quotaState?.claude?.fiveHourRemainingPct ?? rawProp.claude5hPct ?? null,
-      claudeWeeklyPct: quotaState?.claude?.weeklyRemainingPct ?? rawProp.claudeWeeklyPct ?? null,
-      gemini5hPct: quotaState?.gemini?.fiveHourRemainingPct ?? rawProp.gemini5hPct ?? null,
-      geminiWeeklyPct: quotaState?.gemini?.weeklyRemainingPct ?? rawProp.geminiWeeklyPct ?? null,
-      codex5hPct: quotaState?.codex?.fiveHourRemainingPct ?? rawProp.codex5hPct ?? null,
-      codexWeeklyPct: quotaState?.codex?.weeklyRemainingPct ?? rawProp.codexWeeklyPct ?? null,
-      ...REVIEW_QUOTA_FLAGS, fallbackAvailable: false,
-      fallbackModel: null, fallbackModelId: '', fallbackWorkerName: '', fallbackFrom: '',
-    };
-  }
   return {
     ok: true,
     pluginInstalled,
     pluginDir,
     quotaState,
     configuredModel,
+    opusGateMode,
     budgetAdvice: {
       claudeBudget, carbonAvailable: false, ...REVIEW_QUOTA_FLAGS, fallbackModel: null,
       configuredModel, effectiveModel: primary.key, recommendedModelId: primary.modelId,
     },
-    proposal,
+    proposal: null,
   };
-}
-
-export function dismissOpusGateProposal(payload = {}, opts = {}) {
-  const cid = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
-  if (!cid || !SAFE_CID_RE.test(cid)) return { ok: false, error: 'invalid_cascade_id' };
-  const cur = readOpusGateProposal(cid, opts);
-  if (!cur) return { ok: true, cascadeId: cid, matched: false, currentPresent: false };
-  const curHash = String(cur.diffHash || '').trim();
-  const curTs = Number(cur.ts || 0);
-  const expectedHash = typeof payload?.diffHash === 'string' ? payload.diffHash.trim() : '';
-  const expectedTs = Number(payload?.ts || 0);
-  // A hash alone can match legacy proposals without a timestamp.
-  const mismatch = expectedHash
-    ? curHash !== expectedHash || (expectedTs > 0 && curTs > 0 && curTs !== expectedTs)
-    : expectedTs > 0 ? curTs !== expectedTs : payload?.strictCas && (curHash || curTs > 0);
-  if (mismatch) return { ok: true, cascadeId: cid, matched: false, currentPresent: cur.dismissed !== true };
-  writeOpusGateProposal(
-    cid,
-    { ...cur, dismissed: true, dismissedDiffHash: curHash || expectedHash || '' },
-    opts
-  );
-  return { ok: true, cascadeId: cid, matched: true };
 }
 
 async function execGitBriefAsync(absDir, args) {
@@ -410,55 +340,110 @@ function boundDiffSnippet(rawDiff) {
   return joined.replace(/```/g, "'''");
 }
 
+function sanitizeUserRequestSnippet(raw, maxLen = MAX_USER_REQUEST_CHARS) {
+  const stripped = String(raw || '').replace(/<\/?USER_REQUEST>/gi, ' ');
+  return redactCommandText(sanitizeInlineText(stripped, maxLen + 40), maxLen);
+}
+
+function extractUserAskFromEntry(entry) {
+  if (!entry || entry.type !== 'USER_INPUT' || !['USER', 'USER_EXPLICIT'].includes(entry.source)) return '';
+  if (typeof entry.content !== 'string' || !entry.content.trim()) return '';
+  const ask = extractHandoffUserAsk(entry.content);
+  return ask ? sanitizeUserRequestSnippet(ask) : '';
+}
+
+function readFirstUserRequestFromHead(txFile, maxBytes = TRANSCRIPT_HEAD_SCAN_BYTES) {
+  let fd;
+  try {
+    fd = fs.openSync(txFile, 'r');
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size <= 0) return '';
+    const len = Math.min(st.size, maxBytes);
+    const buf = Buffer.alloc(len);
+    const bytesRead = fs.readSync(fd, buf, 0, len, 0);
+    const raw = buf.toString('utf8', 0, bytesRead);
+    const lines = raw.split(/\r?\n/);
+    const limit = len < st.size ? Math.max(0, lines.length - 1) : lines.length;
+    for (let i = 0; i < limit; i += 1) {
+      const line = lines[i];
+      if (!line || !line.includes('USER_INPUT')) continue;
+      const ask = extractUserAskFromEntry(parseTranscriptLine(line));
+      if (ask) return ask;
+    }
+    return '';
+  } catch {
+    return '';
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+}
+
+function readTranscriptUserRequests(cid, opts = {}) {
+  const safeCid = typeof cid === 'string' && SAFE_CID_RE.test(cid.trim()) ? cid.trim() : '';
+  if (!safeCid) return { head: '', latest: '' };
+  const paths = transcriptPaths(safeCid, { brainDir: opts.brainDir || ANTIGRAVITY_BRAIN_DIR });
+  if (!paths) return { head: '', latest: '' };
+  const txFile = fs.existsSync(paths.compact) ? paths.compact : fs.existsSync(paths.full) ? paths.full : '';
+  if (!txFile) return { head: '', latest: '' };
+
+  const tailEntries = readTranscriptTailSync(txFile, {
+    maxBytes: TRANSCRIPT_TAIL_SCAN_BYTES,
+    fullBelowBytes: 2 << 20,
+    lineFilter: (line) => line.includes('USER_INPUT'),
+  });
+  let head = '';
+  let latest = '';
+  for (const entry of tailEntries) {
+    const ask = extractUserAskFromEntry(entry);
+    if (!ask) continue;
+    if (!head) head = ask;
+    latest = ask;
+  }
+  const firstFromHead = readFirstUserRequestFromHead(txFile);
+  if (firstFromHead) head = firstFromHead;
+  if (!latest && head) latest = head;
+  return { head, latest };
+}
+
 export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
   const cid = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
   const rawKind = typeof payload?.kind === 'string' ? payload.kind.trim().toLowerCase() : '';
   const note = sanitizeInlineText(payload?.note || '', 500);
-  const now = resolveNow(opts);
   const prefs = opts.studioPrefs || loadStudioPrefs(opts);
   const quotaState = loadQuotaState(opts);
-  const prop = cid && SAFE_CID_RE.test(cid) ? readActiveProposal(cid, opts, now) : null;
 
-  const kind = rawKind || prop?.kind || 'review';
+  const kind = rawKind || 'review';
   const auditSubtype =
     typeof payload?.auditSubtype === 'string' && payload.auditSubtype.trim()
       ? payload.auditSubtype.trim().toLowerCase()
-      : typeof prop?.auditSubtype === 'string' ? prop.auditSubtype.trim().toLowerCase() : '';
+      : '';
   const configuredModel = normalizeReviewerModel(prefs?.opusGateModel, 'opus');
   const claudeBudget = checkOpusBudget(quotaState);
-  const matchingProp = !rawKind || rawKind === String(prop?.kind || '').trim().toLowerCase() ? prop : null;
   // Carbon is a concrete split reviewer.
   const requested = normalizeConcreteReviewerModel(payload?.model);
   const mode = configuredModel === 'split' ? 'split' : normalizeReviewerModel(payload?.model, configuredModel);
-  const proposalOpts = { ...matchingProp };
-  if (!payload?.overrideModel && (payload?.codexAuthored === true ||
-      (typeof payload?.auditSubtype === 'string' && payload.auditSubtype.trim()))) {
-    delete proposalOpts.reviewerModel;
-    delete proposalOpts.effectiveModel;
-  }
   const selectedModel = resolveCheckpointReviewer(mode, kind, {
-    ...proposalOpts, auditSubtype,
-    codexEscalationRequired: isCodexDeadlock(matchingProp) || isCodexDeadlock(payload),
-    overrideModel: payload?.overrideModel || matchingProp?.overrideModel || requested,
-    authorOverride: matchingProp?.authorOverride || payload?.authorOverride,
-    codexAuthored: matchingProp?.codexAuthored === true || payload?.codexAuthored === true,
-    changedRelPaths: matchingProp?.changedRelPaths || payload?.changedRelPaths,
+    auditSubtype,
+    codexEscalationRequired: isCodexDeadlock(payload),
+    overrideModel: payload?.overrideModel || requested,
+    authorOverride: payload?.authorOverride,
+    codexAuthored: payload?.codexAuthored === true,
+    changedRelPaths: payload?.changedRelPaths,
   });
   const spec = resolveReviewerSpec(selectedModel);
-  const liveSelected = evaluateLivePoolQuota(prefs, quotaState, selectedModel, matchingProp);
+  const liveSelected = evaluateLivePoolQuota(prefs, quotaState, selectedModel, null);
   const recommendedTier = 'high';
   const recommendedModelId = spec.modelId;
 
-  const absDir =
-    resolveVerifiedWorkspaceDir(prop?.worktreeRoot, opts.allowAnyDir) ||
-    resolveVerifiedWorkspaceDir(payload?.dirPath, opts.allowAnyDir) ||
-    '';
+  const absDir = resolveVerifiedWorkspaceDir(payload?.dirPath, opts.allowAnyDir) || '';
 
-  const safeHighRisk = Array.isArray(prop?.highRiskFiles)
-    ? prop.highRiskFiles.map((f) => sanitizePathSafe(f)).filter(Boolean).slice(0, 8)
+  const safeHighRisk = Array.isArray(payload?.highRiskFiles)
+    ? payload.highRiskFiles.map((f) => sanitizePathSafe(f)).filter(Boolean).slice(0, 8)
     : [];
-  const safePlanFiles = Array.isArray(prop?.planFiles)
-    ? prop.planFiles.map((f) => sanitizePathSafe(f)).filter(Boolean).slice(0, 5)
+  const safePlanFiles = Array.isArray(payload?.planFiles)
+    ? payload.planFiles.map((f) => sanitizePathSafe(f)).filter(Boolean).slice(0, 5)
     : [];
 
   let statusText = '';
@@ -539,7 +524,7 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
   const scopeLines = [];
   if (absDir) scopeLines.push(`- Active Worktree: \`${sanitizePathSafe(absDir)}\``);
   scopeLines.push(`- Gate Kind: \`${sanitizeInlineText(kind, 32)}\` (target model: \`${spec.modelId}\`)`);
-  if (prop?.reason) scopeLines.push(`- Trigger Reason: ${sanitizeInlineText(prop.reason, 220)}`);
+  if (payload?.reason) scopeLines.push(`- Trigger Reason: ${sanitizeInlineText(payload.reason, 220)}`);
   if (safeHighRisk.length > 0) {
     scopeLines.push(`- High-Risk Files: ${safeHighRisk.map((f) => `\`${f}\``).join(', ')}`);
   }
@@ -553,9 +538,9 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
       .join(' | ');
     scopeLines.push(`- Test Anti-Cheat Alerts (${antiCheat.violations.length}): ${summaryAlerts}`);
   }
-  if (Number(prop?.consecutiveErrors) > 0) {
-    const safeSig = prop?.lastErrorSig ? ` (${sanitizeInlineText(prop.lastErrorSig, 160)})` : '';
-    scopeLines.push(`- Consecutive Tool Errors: ${prop.consecutiveErrors}${safeSig}`);
+  if (Number(payload?.consecutiveErrors) > 0) {
+    const safeSig = payload?.lastErrorSig ? ` (${sanitizeInlineText(payload.lastErrorSig, 160)})` : '';
+    scopeLines.push(`- Consecutive Tool Errors: ${payload.consecutiveErrors}${safeSig}`);
   }
   if (note) scopeLines.push(`- User Note: ${note}`);
   if (statusText) {
@@ -570,8 +555,16 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
   }
   const scopeBlock = scopeLines.join('\n');
 
+  let userRequestBlock = '';
   let relatedClaimsBlock = '';
   if (cid && SAFE_CID_RE.test(cid)) {
+    const { head, latest } = readTranscriptUserRequests(cid, opts);
+    if (head || latest) {
+      const reqLines = head && latest && head !== latest
+        ? [`[Initial] ${head}`, `[Latest] ${latest}`]
+        : [head || latest];
+      userRequestBlock = ['', '<USER_REQUEST>', ...reqLines, '</USER_REQUEST>'].join('\n');
+    }
     const vetoLines = readSessionVetoGuardrails(cid, opts, 3);
     if (vetoLines.length > 0) {
       relatedClaimsBlock = [
@@ -591,6 +584,7 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
           `- Pass concise goal/diff context, keep the review strictly read-only, and verify findings directly against raw diff & test output.`,
           falsificationBullet,
           `- Summarize the returned Verdict (\`APPROVE\` / \`REVISE\` / \`HOLD\`) and P0/P1/P2 findings (\`file:line\`).`,
+          userRequestBlock,
           '',
           '### Gate Context',
           scopeBlock,
@@ -604,6 +598,7 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
           `- Instruct \`${spec.workerName}\` to inspect strictly read-only using batched parallel reads/checks within **<= 3 batched read/verify turns + 1 \`post_message\` turn**, never run \`npm test\` / \`node --test\` / \`/tmp\` probe scripts or write/edit files, keep output under **500 words**, verify directly against raw diff & test output (Escape Valve: read at most <= 2 extra files ONLY if claims contradict raw diff), and post \`@coordinator [done]\` with Verdict (\`APPROVE\` / \`REVISE\` / \`HOLD\`) and P0/P1/P2 findings (\`file:line\`).`,
           `- Keep \`${spec.workerName}\` warm in \`waiting\` state across revisions and send follow-up deltas via \`swarm\` \`send\` — never \`kill\` on intermediate \`REVISE\`/\`HOLD\`; only \`kill\` after final \`APPROVE\` or when abandoning.`,
           falsificationBullet,
+          userRequestBlock,
           '',
           '### Gate Context',
           scopeBlock,
@@ -661,24 +656,13 @@ function readSessionVetoGuardrails(cid, opts = {}, maxItems = 3) {
  */
 export async function buildBoostHandoffBrief(payload = {}, opts = {}) {
   const cid = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
-  const now = resolveNow(opts);
-  const prop = cid && SAFE_CID_RE.test(cid) ? readActiveProposal(cid, opts, now) : null;
 
-  const absDir =
-    resolveVerifiedWorkspaceDir(prop?.worktreeRoot, opts.allowAnyDir) ||
-    resolveVerifiedWorkspaceDir(payload?.dirPath, opts.allowAnyDir) ||
-    '';
-  const errorSig = sanitizeInlineText(
-    payload?.errorSig || prop?.errorSig || prop?.lastErrorSig || prop?.reason || '',
-    180
-  );
-  const errorSigCount = Math.max(
-    0,
-    Number(payload?.errorSigCount ?? prop?.errorSigCount ?? prop?.consecutiveErrors ?? 0) || 0
-  );
+  const absDir = resolveVerifiedWorkspaceDir(payload?.dirPath, opts.allowAnyDir) || '';
+  const errorSig = sanitizeInlineText(payload?.errorSig || payload?.lastErrorSig || payload?.reason || '', 180);
+  const errorSigCount = Math.max(0, Number(payload?.errorSigCount ?? payload?.consecutiveErrors ?? 0) || 0);
   const note = sanitizeInlineText(payload?.note || '', 320);
 
-  const rootGoal = '';
+  const rootGoal = cid && SAFE_CID_RE.test(cid) ? readTranscriptUserRequests(cid, opts).head : '';
   const guardrails = cid && SAFE_CID_RE.test(cid) ? readSessionVetoGuardrails(cid, opts, 3) : [];
 
   let diffStat = '';
@@ -694,8 +678,8 @@ export async function buildBoostHandoffBrief(payload = {}, opts = {}) {
     lines.push('- Failure: persistent command/test loop');
   }
   if (absDir) lines.push(`- Worktree: ${sanitizePathSafe(absDir)}`);
-  const touched = Array.isArray(prop?.highRiskFiles)
-    ? prop.highRiskFiles.map((f) => sanitizePathSafe(f)).filter(Boolean).slice(0, 6)
+  const touched = Array.isArray(payload?.highRiskFiles)
+    ? payload.highRiskFiles.map((f) => sanitizePathSafe(f)).filter(Boolean).slice(0, 6)
     : [];
   if (touched.length > 0) lines.push(`- Key Files: ${touched.join(', ')}`);
   if (diffStat) {
@@ -725,8 +709,6 @@ export async function handleOpusGateRpc(action, payload = {}, opts = {}) {
       return saveQuotaState(payload, opts);
     case 'opus.status.get':
       return getOpusGateStatus(payload, opts);
-    case 'opus.proposal.dismiss':
-      return dismissOpusGateProposal(payload, opts);
     case 'opus.handoff.build':
       return buildOpusHandoffBrief(payload, opts);
     case 'opus.boostHandoff.build':

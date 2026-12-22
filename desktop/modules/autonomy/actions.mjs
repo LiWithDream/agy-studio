@@ -2,8 +2,7 @@
  * Direct-click & dismiss action dispatcher for on-demand `#agy-autonomy-pill`.
  */
 import { elementById } from '../../core/dom.mjs';
-import { getActiveRouteCid, hasDocument, isCallable, lowerText } from '../../core/env.mjs';
-import { normalizeConcreteReviewerModel, normalizeReviewerModel } from '../opus-gate-pill.mjs';
+import { getActiveRouteCid, hasDocument, isCallable } from '../../core/env.mjs';
 
 export function createAutonomyActions({
   resumeController, reviewController, compactController, handoffController, onPillVisualChange, isDisposed,
@@ -36,18 +35,6 @@ export function createAutonomyActions({
         });
         return true;
       }
-      case 'review': {
-        const cfgModel = lowerText(snap?.prefs?.opusGateModel || snap?.review?.configuredModel);
-        const prop = snap?.review?.proposal || null;
-        const concreteModel =
-          normalizeConcreteReviewerModel(vm.reviewerModel) ||
-          normalizeConcreteReviewerModel(prop?.reviewerModel || prop?.effectiveModel || prop?.model);
-        const modelOverride = !cfgModel || cfgModel === 'split' ? concreteModel || null : normalizeReviewerModel(cfgModel, 'opus');
-        void Promise.resolve(reviewController?.runReview?.(prop?.kind || 'review', modelOverride)).then((ok) => {
-          if (ok === false) notifyFailure(tr('发起审查失败，请确认当前对话空闲且服务在线', 'Failed to start review'));
-        });
-        return true;
-      }
       case 'compact':
         void Promise.resolve(compactController?.triggerCompact?.(cid, snap?.compact?.request || null)).then((ok) => {
           if (ok === false) notifyFailure(tr('执行压缩失败，请确认输入框为空且对话空闲', 'Failed to run /compact'));
@@ -68,7 +55,7 @@ export function createAutonomyActions({
     if (!vm || !vm.canDismiss) return false;
     const cid = vm.cid || getActiveRouteCid();
     if (!cid) return false;
-    if (vm.dismissTarget === 'resume') { resumeController?.dismissResume?.(cid, vm.dismissPayload ?? null); } else if (vm.dismissTarget === 'review') { reviewController?.dismissProposal?.(cid, vm.dismissPayload || null); } else if (vm.dismissTarget === 'compact') {
+    if (vm.dismissTarget === 'resume') { resumeController?.dismissResume?.(cid, vm.dismissPayload ?? null); } else if (vm.dismissTarget === 'compact') {
       compactController?.dismissCompact?.(cid, vm.dismissPayload || null, { persist: true });
     } else if (vm.dismissTarget === 'handoff') {
       handoffController?.dismissHandoff?.(cid);

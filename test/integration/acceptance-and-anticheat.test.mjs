@@ -36,8 +36,8 @@ const { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } = await import('../../core/d
 const { renderL2Automation } = await import('../../desktop/modules/settings/views.mjs');
 const { buildOpusScalpelBrief, checkOpusBudget } = await import('../../core/daemon/services/opus-budget.mjs');
 const { evaluateHookEvent, evaluatePreflight } = await import('../../studio/plugin/maga-opus-gate/hooks/gate-check.mjs');
-const { buildOpusHandoffBrief, getOpusGateStatus, normalizeReviewerModel: normalizeServiceReviewerModel, resolveCheckpointReviewer, saveQuotaState,
-  writeOpusGateProposal } = await import('../../core/daemon/services/opus-gate-service.mjs');
+const { buildOpusHandoffBrief, getOpusGateStatus, normalizeReviewerModel: normalizeServiceReviewerModel, resolveCheckpointReviewer,
+  saveQuotaState } = await import('../../core/daemon/services/opus-gate-service.mjs');
 function makeTempWorkspace(prefix = 'agy-pw-') {
   const root = fixtureDir(prefix), stateDir = join(root, 'state'), pluginsDir = join(root, 'plugins');
   const pluginDataDir = join(root, 'plugin-data'), proposalsDir = join(stateDir, 'opus-gate-proposals');
@@ -217,7 +217,7 @@ test('Plan license permits execution and the reviewer prompt requests observable
     cid: 'conv-p2-plan-1', quota: { claude5hPct: 80, claudeWeeklyPct: 60 }, now: Date.now(), repoPolicy: null });
   equal(res.decision, 'allow');
   match(res.overwrite.plan, /^Execution license: .*acceptance criteria.*material assumption/m);
-  equal(JSON.parse(fs.readFileSync(join(root, 'conv.json'), 'utf8')).autoCalls, 0);
+  equal(fs.existsSync(join(root, 'conv.json')), false);
   const promptRes = await buildOpusHandoffBrief({ kind: 'risk', worktreeRoot: root, reason: 'Check high-risk changes' }, { stateDir: join(root, 'state'),
     quotaState: { claude: { weeklyRemainingPct: 60 } } });
   equal(promptRes.ok, true);
@@ -492,7 +492,7 @@ test('Opus/Codex/Split pref parity, Settings L2 automation gate UI, and low-quot
   settingsHost.appendChild(renderL2Automation({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus' }, { state: { reviewGuardrailsOpen: true }, L: (zh, en) => `${zh}|${en}`, doc: settingsDoc }));
   equal(settingsHost.querySelector('[data-ms-key="opusGateCarbonFallback"]'), null);
   const segModes = [...settingsHost.querySelectorAll('[data-ms-seg-key="opusGateMode"]')].map((b) => b.getAttribute('data-ms-seg-val'));
-  deepEqual(segModes, ['off', 'semi', 'auto']);
+  deepEqual(segModes, ['off', 'on']);
   const segModels = [...settingsHost.querySelectorAll('[data-ms-seg-key="opusGateModel"]')].map((b) => b.getAttribute('data-ms-seg-val'));
   deepEqual(segModels, ['opus', 'codex', 'split']);
   equal(settingsHost.querySelector('[data-ms-seg-key="opusGateModel"][data-ms-seg-val="opus"]')?.getAttribute('aria-checked'), 'true');
@@ -515,12 +515,10 @@ test('Opus/Codex/Split pref parity, Settings L2 automation gate UI, and low-quot
     const repoDir = join(dirs.root, 'repo'); initGitRepo(repoDir);
     fs.writeFileSync(join(repoDir, 'test', 'app.test.mjs'), "import assert from 'node:assert/strict';\nimport test from 'node:test';\ntest.skip('ok', () => { assert.ok(true); });\n");
     const cidDefault = 'conv_wiring_default_01';
-    writeOpusGateProposal(cidDefault, { kind: 'stop', reason: 'Modified test file', diffHash: 'h1', worktreeRoot: repoDir, ts: 120_000 }, {
-      proposalsDir: dirs.proposalsDir });
     const statusDefault = getOpusGateStatus({ cascadeId: cidDefault }, { studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus' },
       pluginsDir: dirs.pluginsDir, quotaStateFile: dirs.quotaStateFile, proposalsDir: dirs.proposalsDir, now: 125_000 });
-    expectFields(statusDefault.proposal, { reviewerModel: 'opus', quotaBlocked: false, quotaPool: 'claude', useFallback: false, fallbackAvailable: false,
-      fallbackModel: null });
+    equal(statusDefault.proposal, null);
+    expectFields(statusDefault, { configuredModel: 'opus', opusGateMode: 'on' });
     expectFields(statusDefault.budgetAdvice, { carbonAvailable: false, useFallback: false, effectiveModel: 'opus', quotaBlocked: false });
     writeJson(dirs.studioPrefsFile, { ...DEFAULT_STUDIO_PREFS, opusGateMode: 'auto', opusGateModel: 'opus', opusGateMinQuota5hPct: 20,
       opusGateMinQuotaWeeklyPct: 15 });
@@ -538,6 +536,12 @@ test('Opus/Codex/Split pref parity, Settings L2 automation gate UI, and low-quot
       opusGateMinQuotaWeeklyPct: 15 });
     evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: 'conv_pw_stop_1', cwd: repoDir, modelName: 'Gemini 4 Neon (High)', toolCall: {
       name: 'edit_file', args: { Path: join(repoDir, 'core', 'daemon', 'services', 'receipt-service.mjs') } } }, hookOpts);
+    const stopZero = evaluateHookEvent({ hookEventName: 'Stop', conversationId: 'conv_pw_stop_1', modelName: 'Gemini 4 Neon (High)',
+      terminationReason: 'NO_TOOL_CALL' }, { ...hookOpts, gitSummary: { changedFiles: 2, changedLines: 90, gitHighRisk: [
+      'core/daemon/services/receipt-service.mjs'], diffHash: 'd1' } });
+    deepEqual(stopZero, {});
+    saveQuotaState({ claude: { fiveHourRemainingPct: 5, weeklyRemainingPct: 5 }, gemini: { fiveHourRemainingPct: 88, weeklyRemainingPct: 91 } }, {
+      quotaStateFile: dirs.quotaStateFile });
     const stopRes = evaluateHookEvent({ hookEventName: 'Stop', conversationId: 'conv_pw_stop_1', modelName: 'Gemini 4 Neon (High)',
       terminationReason: 'NO_TOOL_CALL' }, { ...hookOpts, gitSummary: { changedFiles: 2, changedLines: 90, gitHighRisk: [
       'core/daemon/services/receipt-service.mjs'], diffHash: 'd1' } });

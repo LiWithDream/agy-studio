@@ -612,7 +612,7 @@ function createSessionRpcHandler(profileName, turboActive, { serverCtx = null, s
         return {
           ok: true, quota: data.quota, todayUsage: data.todayUsage, usageDays: data.usageDays, projects: data.projects, worktreeByCid: data.worktreeByCid,
           activeCascade: activeCid ? { cascadeId: activeCid, metrics: activeMetrics, opusGate: activeOpus, autoCompact: { pending: activeCid === PWA_FIXTURE_IDS.stressResume } } : null,
-          studioPrefs: { ...data.models.studioPrefs, opusGateMode: 'semi', opusGateModel: 'opus', desktopSidebarListStyle: 'project', sidebarProjectSortMode: 'fixed' },
+          studioPrefs: { ...data.models.studioPrefs, opusGateMode: 'on', opusGateModel: 'opus', desktopSidebarListStyle: 'project', sidebarProjectSortMode: 'fixed' },
         };
       }
       case 'studio.inbox':

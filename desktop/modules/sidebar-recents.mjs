@@ -9,6 +9,10 @@ import { activeReactFiber, indexesOf, providerValues, summariesOf, summaryEntrie
 import { hasIndexKey } from '../core/runtime-ctx.mjs';
 import { rpcReady } from '../core/ui-helpers.mjs';
 import { desktopRpc } from '../../studio/shared/rpc-client.mjs';
+import {
+  activeEnvironments, computeEnvBarModel, extractRawLocations, hasCloudInLocations,
+  isCloudLocation, isPaginationExpandedLabel, pendingSubkindOf, readMachineList,
+} from '../../studio/shared/sidebar-env.mjs';
 import { isRemoteProjectId, sameConversationMachine } from './projects/projection.mjs';
 import { machineDot, machineLabel, syncFolderStatusBadges, syncSidebarRowStatuses } from './projects/workspace-ui.mjs';
 import { isSummaryDesktopUnread, toEpochSeconds as protoSeconds } from './remote-tap-helpers.mjs';
@@ -25,8 +29,6 @@ import { createSubchatUi } from './sidebar/subchat-ui.mjs';
 
 const envBarId = 'ag-sb-env-bar';
 const owned = { 'data-maga-own': '1', 'data-ag-i18n-ignore': '1' };
-const isMachine = loc => loc && (!loc.kind || loc.kind === 'machine') && /^(local|rc~.+)$/.test(loc.id);
-const isCloudLocation = loc => Boolean(loc && loc.kind === 'cloud' && loc.id === 'cloud');
 const isSummaryPinned = (id, sum, state) => sum?.annotations?.pinned || hasIndexKey(sidebarKeys(indexesOf(state)?.pinned), id);
 
 function* ancestors(element, depth = 36) {
@@ -50,30 +52,6 @@ function resolveProjectHeaderGroupId(btn) {
     if (id) return id;
   }
   return '';
-}
-
-const isPaginationExpandedLabel = label => /^show less$|^收起$/i.test(String(label || '').trim());
-
-function extractRawLocations(source) {
-  if (!source || typeof source !== 'object') return null;
-  if (Array.isArray(source)) return source;
-  if (Array.isArray(source.locations)) return source.locations;
-  if (Array.isArray(source.state)) return source.state;
-  if (Array.isArray(source.state?.locations)) return source.state.locations;
-  return null;
-}
-
-function readMachineList(source) {
-  const raw = extractRawLocations(source);
-  return raw && raw.some(isMachine) ? raw.filter(isMachine) : null;
-}
-
-function hasCloudInLocations(native) {
-  const fromProvider = native?.locationsProvider
-    ? extractRawLocations(native.locationsProvider.getState?.() ?? native.locationsProvider.state)
-    : null;
-  if (fromProvider?.some(isCloudLocation)) return true;
-  return Boolean(native?.hasCloud);
 }
 
 function findControlsInSubtree(root, limit = 80) {
@@ -179,13 +157,6 @@ function readSidebarControls(force = false) {
   return result;
 }
 
-function activeEnvironments({ filterBy }) {
-  const keys = Array.isArray(filterBy) ? filterBy
-    : typeof filterBy?.has === 'function' && typeof filterBy.keys === 'function' ? [...filterBy.keys()]
-    : Object.keys(filterBy || {}).filter(key => filterBy[key]);
-  return [...new Set(keys.filter(key => typeof key === 'string' && key.startsWith('env:')))];
-}
-
 function chooseEnvironment(target) {
   const { controls } = readSidebarControls(true);
   if (!controls) return;
@@ -220,17 +191,6 @@ function getSidebarListHost(sidebar) {
     if (parent && parent !== document.body && !hasExternalSidebarChrome(parent, sidebar)) host = parent;
   }
   return { host, container: host.parentElement };
-}
-
-function pendingSubkindOf(step) {
-  const tool = (step.step || step).metadata?.toolCall;
-  if (/run_command|command/i.test(tool?.name)) return 'terminal';
-  if (!/ask_permission$/.test(tool?.name)) return 'bell';
-  try {
-    const args = JSON.parse(tool.argumentsJson);
-    if (args.command || args.CommandLine) return 'terminal';
-  } catch {}
-  return 'lock';
 }
 
 const indexSets = new WeakMap();
@@ -319,12 +279,17 @@ export function createSidebarRecentsModule(rt) {
   function syncEnvironmentBar(host, controls, machines = [], hasCloud = false) {
     let bar = elementById(envBarId);
     const active = controls ? activeEnvironments(controls) : [];
-    const online = machines.filter(m => m.online);
-    const selected = m => active.includes('env:' + m.id);
-    const cloudSelected = hasCloud && active.includes('env:cloud');
-    // Keep a way back to All while the native provider is still resolving a filter.
-    const unresolved = active.some(key => !(key === 'env:cloud' && hasCloud) && !online.some(m => key === 'env:' + m.id));
-    if (!host?.parentElement || !controls || (online.length + (hasCloud ? 1 : 0) < 2 && !unresolved)) {
+    const labels = {
+      all: L('全部', 'All'),
+      cloud: L('云端', 'Cloud'),
+      switchTerminal: L('切换终端', 'Switch terminal'),
+      multipleTerminals: L('多台终端', 'Multiple terminals'),
+    };
+    const model = computeEnvBarModel({
+      active, machines, hasCloud, labels, formatMachineLabel: m => machineLabel(m, L),
+    });
+    const { online, isSelected: selected, cloudSelected, visible, current, title, hasOtherWaiting } = model;
+    if (!host?.parentElement || !controls || !visible) {
       bar?.remove();
       return;
     }
@@ -337,13 +302,7 @@ export function createSidebarRecentsModule(rt) {
     if (signature === envSignature) return;
     envSignature = signature;
     const open = Boolean(findOne(bar, '.ag-sb-env-trigger[aria-expanded="true"]'));
-    const all = L('全部', 'All');
-    const cloudLabel = L('云端', 'Cloud');
-    const current = online.find(selected);
-    const title = unresolved ? L('切换终端', 'Switch terminal')
-      : active.length > 1 ? L('多台终端', 'Multiple terminals')
-      : cloudSelected ? cloudLabel
-      : current ? machineLabel(current, L) : all;
+    const all = labels.all, cloudLabel = labels.cloud;
     const alert = () => h('span', { className: 'ag-machine-dot is-waiting', 'aria-label': L('待处理', 'Pending') });
     const name = label => h('span', { className: 'ag-proj-truncate ag-sb-env-name' }, label);
     const selectEnv = key => {
@@ -382,8 +341,7 @@ export function createSidebarRecentsModule(rt) {
         menu.hidden = !menu.hidden;
         setAttr(trigger, 'aria-expanded', !menu.hidden);
       },
-    }, cloudSelected ? iconCloud(12) : current && machineDot(current), name(title),
-    active.length > 0 && online.some(m => !selected(m) && m.counts.waiting > 0) && alert(), '▾');
+    }, cloudSelected ? iconCloud(12) : current && machineDot(current), name(title), hasOtherWaiting && alert(), '▾');
     setAttr(bar, 'aria-label', L('终端筛选', 'Filter by terminal'));
     setChildren(bar, trigger, menu);
   }
@@ -702,15 +660,17 @@ export function createSidebarRecentsModule(rt) {
     syncEnvironmentBar(host, native.controls, activity?.environments, hasCloudInLocations(native));
     const activeId = getActiveCascadeId(), statuses = new Map(), candidates = [], list = [];
     const focused = document.hasFocus?.() ?? true;
+    const pushBgCandidate = (id, status, sum) => {
+      if (!isRemoteProjectId(id) && status?.needsBgLookup && sum) {
+        candidates.push({ id, sig: [protoSeconds(sum.lastModifiedTime), sum.stepCount, sum.backgroundTaskCount].join(':') });
+      }
+    };
     if (FEAT.folderStatus || FEAT.recentSection || rtState.projectsViewOpen) {
       if (activity?.statuses && !FEAT.recentSection) {
         for (const [id, status] of activity.statuses.entries()) {
           if (!status) continue;
           statuses.set(id, status);
-          if (!isRemoteProjectId(id) && status.needsBgLookup) {
-            const sum = summaryGet(state, id);
-            if (sum) candidates.push({ id, sig: [protoSeconds(sum.lastModifiedTime), sum.stepCount, sum.backgroundTaskCount].join(':') });
-          }
+          pushBgCandidate(id, status, summaryGet(state, id));
         }
       } else {
         for (const [id, sum] of summaryEntries(state)) {
@@ -719,9 +679,7 @@ export function createSidebarRecentsModule(rt) {
           if (activity && !chat) continue;
           const status = activity ? activity.statuses.get(id) : classifySidebarConversation(id, sum, state, activeId, focused);
           if (status) statuses.set(id, status);
-          if (!isRemoteProjectId(id) && status?.needsBgLookup) {
-            candidates.push({ id, sig: [protoSeconds(sum.lastModifiedTime), sum.stepCount, sum.backgroundTaskCount].join(':') });
-          }
+          pushBgCandidate(id, status, sum);
           if (!FEAT.recentSection || isSummaryPinned(id, sum, state)) continue;
           const title = sum.annotations?.title || sum.summary;
           if (!title && id !== activeId && !sum.stepCount && !['pending', 'running'].includes(status?.kind)) continue;
@@ -738,7 +696,7 @@ export function createSidebarRecentsModule(rt) {
         for (const [id, st] of activity.statuses.entries()) {
           if (!st || statuses.has(id)) continue;
           statuses.set(id, st);
-          if (!isRemoteProjectId(id) && st.needsBgLookup) { const s = summaryGet(state, id); if (s) candidates.push({ id, sig: [protoSeconds(s.lastModifiedTime), s.stepCount, s.backgroundTaskCount].join(':') }); }
+          pushBgCandidate(id, st, summaryGet(state, id));
         }
       }
     }

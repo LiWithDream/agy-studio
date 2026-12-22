@@ -31,11 +31,48 @@ function captureActiveReviewSnapshot(conv, payloadCwd) {
 }
 
 
-function boardResult(raw) {
-  if (raw?.messages || raw?.seq != null || raw?.head != null) return raw;
-  const value = raw?.output ?? raw?.content?.[0]?.text ?? raw;
-  if (typeof value !== 'string') return value || {};
-  try { return JSON.parse(value) || {}; } catch { return { seq: value.match(/#(\d+)/)?.[1] }; }
+function parseBoardObject(raw, depth = 0) {
+  if (!raw || depth > 4) return null;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object') return parseBoardObject(parsed, depth + 1) || parsed;
+    } catch {
+      const start = trimmed.indexOf('{');
+      const end = trimmed.lastIndexOf('}');
+      if (start >= 0 && end > start) {
+        try {
+          const parsed = JSON.parse(trimmed.slice(start, end + 1));
+          if (parsed && typeof parsed === 'object') return parseBoardObject(parsed, depth + 1) || parsed;
+        } catch {}
+      }
+      const m = trimmed.match(/#(\d+)/);
+      return m ? { seq: m[1] } : null;
+    }
+    return null;
+  }
+  if (typeof raw !== 'object' || Array.isArray(raw)) return null;
+  if (Array.isArray(raw.messages) || raw.seq != null || raw.head != null) return raw;
+  for (const cand of [raw.output, raw.result, raw.response, raw.data, raw.value, raw.text, raw.content?.[0]?.text]) {
+    const hit = parseBoardObject(cand, depth + 1);
+    if (hit && (Array.isArray(hit.messages) || hit.seq != null || hit.head != null)) return hit;
+  }
+  if (typeof raw.note === 'string') {
+    const m = raw.note.match(/#(\d+)/);
+    if (m) return { seq: m[1] };
+  }
+  return null;
+}
+
+function boardResult(payload) {
+  if (!payload || typeof payload !== 'object') return {};
+  for (const cand of [payload.toolResult, payload.toolResponse, payload.output, payload.result, payload.response]) {
+    const hit = parseBoardObject(cand, 0);
+    if (hit && (Array.isArray(hit.messages) || hit.seq != null || hit.head != null)) return hit;
+  }
+  return {};
 }
 
 function matchSwarmReviewFamily(workerName, rawModel) {
@@ -90,7 +127,7 @@ function clearTrackedSwarm(conv) {
 
 function trackSwarm({ payload, conv, args, toolName }) {
   if (editFailed(payload)) return false;
-  const result = boardResult(payload.toolResult);
+  const result = boardResult(payload);
   if (toolName === 'read_board') {
     if (!conv.activeReviewWorker || conv.activeReviewWorker !== conv.registeredReviewWorker || !Array.isArray(result.messages)) return false;
     let changed = false;

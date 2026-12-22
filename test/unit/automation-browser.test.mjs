@@ -73,9 +73,13 @@ function createFakeChromeApi() {
   const detachListeners = [];
   const commandListeners = [];
   const runtimeListeners = [];
+  const startupListeners = [];
+  const installedListeners = [];
+  const windowCreatedListeners = [];
   const sentCdp = [];
   const attached = new Set();
   let attachCalls = 0;
+  let connectNativeCalls = 0;
   let nextTabId = 100;
   let portMsgListener = null;
   let portDisconnectListener = null;
@@ -90,11 +94,16 @@ function createFakeChromeApi() {
   const api = {
     runtime: {
       id: DEV_EXTENSION_ID,
-      connectNative: () => port,
+      connectNative: () => { connectNativeCalls += 1; return port; },
+      onStartup: { addListener(fn) { startupListeners.push(fn); } },
+      onInstalled: { addListener(fn) { installedListeners.push(fn); } },
       onMessage: { addListener(fn) { runtimeListeners.push(fn); } },
       sendMessage: async (msg) => new Promise((resolve) => {
         for (const fn of runtimeListeners) fn(msg, {}, resolve);
       }),
+    },
+    windows: {
+      onCreated: { addListener(fn) { windowCreatedListeners.push(fn); } },
     },
     storage: {
       local: {
@@ -136,6 +145,19 @@ function createFakeChromeApi() {
     sentCdp,
     attached,
     getAttachCalls: () => attachCalls,
+    getConnectNativeCalls: () => connectNativeCalls,
+    getListenerCounts: () => ({
+      startup: startupListeners.length,
+      installed: installedListeners.length,
+      windowCreated: windowCreatedListeners.length,
+      detach: detachListeners.length,
+      command: commandListeners.length,
+      message: runtimeListeners.length,
+    }),
+    emitStartup: () => startupListeners.forEach((fn) => fn()),
+    emitInstalled: () => installedListeners.forEach((fn) => fn()),
+    emitWindowCreated: () => windowCreatedListeners.forEach((fn) => fn()),
+    emitDisconnect: () => portDisconnectListener?.(),
     wasSyncTouched: () => syncTouched,
     emitNative: (msg) => portMsgListener?.(msg),
     emitDetach: (tabId, reason) => {
@@ -239,6 +261,103 @@ test('MV3 extension enforces strict CDP allowlist, local-only installationId, an
   await popup.refresh();
   assert.equal(nodes['status-badge'].attrs['data-state'], 'connected');
   assert.equal(nodes['installation-id'].textContent, fake.localStore[STORAGE_KEY_INSTALLATION_ID]);
+
+  controller.dispose();
+});
+
+test('MV3 extension registers wakeup listeners synchronously, dedupes concurrent connects, and reconnects on wakeup/popup', async () => {
+  const fake = createFakeChromeApi();
+  let lastErrorReads = 0;
+  Object.defineProperty(fake.api.runtime, 'lastError', {
+    get() { lastErrorReads += 1; return { message: 'native host exited' }; },
+  });
+  const controller = createExtensionController({
+    chromeApi: fake.api,
+    setTimeoutFn: () => 0,
+    clearTimeoutFn: () => {},
+  });
+
+  // Calling start() must bind all MV3 listeners synchronously BEFORE the first await.
+  const startPromise = controller.start();
+  assert.deepEqual(fake.getListenerCounts(), {
+    startup: 1,
+    installed: 1,
+    windowCreated: 1,
+    detach: 1,
+    command: 1,
+    message: 1,
+  });
+
+  // Concurrent wakeup events during initial ensureInstallationState() must not double-connect.
+  fake.emitStartup();
+  fake.emitInstalled();
+  fake.emitWindowCreated();
+  await startPromise;
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(fake.getConnectNativeCalls(), 1);
+  assert.equal(controller.getStatus().connectionStatus, 'connected');
+
+  // After port disconnects, lastError is consumed and wakeup events + popup.getStatus reconnect cleanly.
+  fake.emitDisconnect();
+  assert.equal(lastErrorReads, 1);
+  assert.equal(controller.getStatus().connectionStatus, 'disconnected');
+
+  fake.emitStartup();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(fake.getConnectNativeCalls(), 2);
+  assert.equal(controller.getStatus().connectionStatus, 'connected');
+
+  fake.emitDisconnect();
+  assert.equal(lastErrorReads, 2);
+  fake.emitWindowCreated();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(fake.getConnectNativeCalls(), 3);
+  assert.equal(controller.getStatus().connectionStatus, 'connected');
+
+  fake.emitDisconnect();
+  assert.equal(controller.getStatus().connectionStatus, 'disconnected');
+
+  const status = await fake.api.runtime.sendMessage({ type: 'popup.getStatus' });
+  assert.equal(fake.getConnectNativeCalls(), 4);
+  assert.equal(status.connectionStatus, 'connected');
+
+  controller.dispose();
+});
+
+test('MV3 extension re-arms reconnect if disconnect and timer fire while sendHello() is still pending', async () => {
+  const fake = createFakeChromeApi();
+  let releaseTabsQuery;
+  fake.api.tabs.query = () => new Promise((resolve) => { releaseTabsQuery = () => resolve([]); });
+  const scheduled = [];
+  const controller = createExtensionController({
+    chromeApi: fake.api,
+    setTimeoutFn: (fn) => { scheduled.push(fn); return scheduled.length; },
+    clearTimeoutFn: () => {},
+  });
+
+  const startPromise = controller.start();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(fake.getConnectNativeCalls(), 1);
+  assert.equal(typeof releaseTabsQuery, 'function', 'sendHello() should be awaiting tabs.query');
+
+  // Native host exits mid-handshake and the scheduled reconnect timer fires BEFORE sendHello() settles.
+  fake.emitDisconnect();
+  assert.equal(scheduled.length, 1);
+  const firstTimer = scheduled.shift();
+  firstTimer();
+  assert.equal(fake.getConnectNativeCalls(), 1, 'connecting guard prevents re-entrant connect while sendHello() is pending');
+
+  // Once sendHello() finishes, finally must re-arm reconnect so the extension cannot stay stranded offline.
+  releaseTabsQuery();
+  await startPromise;
+  assert.equal(scheduled.length, 1);
+  assert.equal(controller.getStatus().connectionStatus, 'disconnected');
+
+  fake.api.tabs.query = async () => [];
+  scheduled.shift()();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(fake.getConnectNativeCalls(), 2);
+  assert.equal(controller.getStatus().connectionStatus, 'connected');
 
   controller.dispose();
 });

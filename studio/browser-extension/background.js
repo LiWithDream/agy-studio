@@ -85,6 +85,8 @@ export function createExtensionController({
   clearTimeoutFn = (id) => clearTimeout(id),
 } = {}) {
   let port = null;
+  let connecting = false;
+  let listenersBound = false;
   let installationId = '';
   let alias = '';
   let connectionStatus = 'disconnected';
@@ -485,9 +487,11 @@ export function createExtensionController({
   }
 
   async function connectNative() {
-    if (disposed || port || !chromeApi?.runtime?.connectNative) return;
-    await ensureInstallationState();
+    if (disposed || port || connecting || !chromeApi?.runtime?.connectNative) return;
+    connecting = true;
     try {
+      await ensureInstallationState();
+      if (disposed || port) return;
       const nextPort = chromeApi.runtime.connectNative(NATIVE_HOST_NAME);
       port = nextPort;
       reconnectAttempt = 0;
@@ -497,6 +501,8 @@ export function createExtensionController({
         handleNativeMessage(msg);
       });
       nextPort.onDisconnect.addListener(() => {
+        // Consume lastError to avoid unchecked runtime.lastError warnings in chrome://extensions.
+        void chromeApi?.runtime?.lastError?.message;
         if (port === nextPort) port = null;
         connectionStatus = 'disconnected';
         scheduleReconnect();
@@ -506,6 +512,10 @@ export function createExtensionController({
       port = null;
       connectionStatus = 'disconnected';
       scheduleReconnect();
+    } finally {
+      connecting = false;
+      // Re-arm reconnect if disconnect fired and consumed the timer while sendHello() was still pending.
+      if (!disposed && !port) scheduleReconnect();
     }
   }
 
@@ -561,6 +571,17 @@ export function createExtensionController({
   }
 
   function bindChromeListeners() {
+    if (listenersBound) return;
+    listenersBound = true;
+    chromeApi?.runtime?.onStartup?.addListener(() => {
+      connectNative();
+    });
+    chromeApi?.runtime?.onInstalled?.addListener(() => {
+      connectNative();
+    });
+    chromeApi?.windows?.onCreated?.addListener(() => {
+      if (!port) connectNative();
+    });
     chromeApi?.debugger?.onDetach?.addListener((source, reason) => {
       handleDebuggerDetach(source, reason);
     });
@@ -571,7 +592,11 @@ export function createExtensionController({
     });
     chromeApi?.runtime?.onMessage?.addListener((msg, _sender, sendResponse) => {
       if (msg?.type === 'popup.getStatus') {
-        ensureInstallationState().then(() => sendResponse(getStatus()));
+        (async () => {
+          await ensureInstallationState();
+          if (!port && !disposed) await connectNative();
+          sendResponse(getStatus());
+        })();
         return true;
       }
       if (msg?.type === 'popup.setAlias') {
@@ -588,8 +613,9 @@ export function createExtensionController({
 
   return {
     start: async () => {
-      await ensureInstallationState();
+      // Register MV3 wakeup listeners synchronously before the first await.
       bindChromeListeners();
+      await ensureInstallationState();
       await connectNative();
       return getStatus();
     },

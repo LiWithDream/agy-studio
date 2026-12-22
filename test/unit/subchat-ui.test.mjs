@@ -234,3 +234,81 @@ test('createSubchatUi renders inline collapsible drawer on native parent row, co
     ui.dispose();
   }
 });
+
+test('clicking active parent row title toggles sub-chats while inactive/modifier/projectsView clicks pass through', (t) => {
+  const win = withDom(t, `
+    <div data-testid="conversation-list-sidebar">
+      <div data-sidebar-section-id="proj-1" data-sidebar-row-id="parent-0001">
+        <div data-testid="conversation-row-sidebar" data-cascade-id="parent-0001" data-selected="false">
+          <a href="/c/parent-0001" class="row-link"></a>
+          <div class="title-wrap"><span class="truncate">Demo Boss Fight</span></div>
+          <div class="agy-row-actions"></div>
+          <div class="agy-row-status"></div>
+        </div>
+      </div>
+    </div>
+  `);
+  const prevStorage = globalThis.localStorage;
+  globalThis.localStorage = win.localStorage;
+  t.after(() => {
+    if (prevStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prevStorage;
+  });
+
+  const sidebar = document.querySelector('[data-testid="conversation-list-sidebar"]');
+  const parentRow = sidebar.querySelector('[data-cascade-id="parent-0001"]');
+  const parentWrap = sidebar.querySelector('[data-sidebar-row-id="parent-0001"]');
+  const link = parentRow.querySelector('a.row-link');
+  const summaries = new Map([
+    ['parent-0001', { annotations: { title: 'Demo Boss Fight' }, trajectoryMetadata: { projectId: 'proj-1' } }],
+    ['child-a-0001', { annotations: { title: '[Pei27-A] 山道', tags: ['subchat:parent:parent-0001'] }, trajectoryMetadata: { projectId: 'proj-1' } }],
+  ]);
+  const state = { trajectorySummaries: { summaries } };
+  const rt = { FEAT: { i18n: true }, L: (zh) => zh, studioCssReady: true, state: { disposed: false, projectsViewOpen: false } };
+  const ui = createSubchatUi(rt, {
+    findSidebarBindings: () => ({ sidebar, store: { getState: () => state }, projectLabels: new Map() }),
+    scheduleSidebarSync: () => {},
+  });
+  const syncWithActive = (activeId) => {
+    const built = ui.buildTrees(state, new Map(), activeId, { projectLabels: new Map() });
+    ui.syncNativeRows({ sidebar, ...built, activeId, bindings: { sidebar, store: { getState: () => state } } });
+  };
+
+  try {
+    // 1) Inactive parent row: click passes through and does NOT expand
+    syncWithActive('other-chat');
+    const evInactive = new win.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+    link.dispatchEvent(evInactive);
+    assert.equal(evInactive.defaultPrevented, false);
+    syncWithActive('other-chat');
+    assert.equal(parentWrap.querySelector('.ag-inline-subchat-drawer'), null);
+
+    // 2) Active parent row: click prevents navigation and expands drawer
+    parentRow.setAttribute('data-selected', 'true');
+    syncWithActive('parent-0001');
+    const evActive1 = new win.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+    link.dispatchEvent(evActive1);
+    assert.equal(evActive1.defaultPrevented, true);
+    syncWithActive('parent-0001');
+    assert.ok(parentWrap.querySelector('.ag-inline-subchat-drawer'));
+
+    // 3) Ctrl+click or projectsViewOpen passes through without collapsing
+    const evCtrl = new win.MouseEvent('click', { bubbles: true, cancelable: true, button: 0, ctrlKey: true });
+    link.dispatchEvent(evCtrl);
+    assert.equal(evCtrl.defaultPrevented, false);
+    rt.state.projectsViewOpen = true;
+    const evProj = new win.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+    link.dispatchEvent(evProj);
+    assert.equal(evProj.defaultPrevented, false);
+    rt.state.projectsViewOpen = false;
+
+    // 4) Second click on active parent row collapses drawer back
+    const evActive2 = new win.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+    link.dispatchEvent(evActive2);
+    assert.equal(evActive2.defaultPrevented, true);
+    syncWithActive('parent-0001');
+    assert.equal(parentWrap.querySelector('.ag-inline-subchat-drawer'), null);
+  } finally {
+    ui.dispose();
+  }
+});

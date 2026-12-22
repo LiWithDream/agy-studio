@@ -25,7 +25,7 @@ export function createSubchatUi(rt, deps = {}) {
   } = deps;
   const expanded = loadJsonSet(EXPANDED_KEY);
   const autoUnpaginated = new Set();
-  let relations = {}, lastListAt = 0, listInflight = false, lastSecSig = '', lastState = null, menuState = null;
+  let relations = {}, lastListAt = 0, listInflight = false, lastSecSig = '', lastState = null, lastActiveCid = '', menuState = null;
   let cached = { trees: [], parentByChild: new Map(), treeByParent: new Map() };
 
   const btn = (cls, props, ...children) => h('button', { type: 'button', className: cls, ...props }, ...children);
@@ -52,7 +52,7 @@ export function createSubchatUi(rt, deps = {}) {
     }, () => { listInflight = false; });
   }
   function buildTrees(state, statuses, activeId, bindings) {
-    lastState = state; refreshRelations(false);
+    lastState = state; lastActiveCid = activeId || ''; refreshRelations(false);
     return (cached = buildSubchatTrees({ summaries: summariesOf(state), relationMap: relations, statuses, activeCid: activeId, projectLabels: bindings?.projectLabels }));
   }
   const getParentId = (cid) => cached.parentByChild.get(cid) || resolveSubchatParentId(cid, summaryGet(lastState, cid), relations) || '';
@@ -109,6 +109,7 @@ export function createSubchatUi(rt, deps = {}) {
   }
 
   function syncNativeRows({ sidebar, trees = [], treeByParent, parentByChild, activeId, bindings } = {}) {
+    lastActiveCid = activeId || '';
     if (!rt.studioCssReady || !sidebar) { clearInlineRows(); return { visibleParentIds: new Set() }; }
     const listCtrl = readSidebarListControl?.(sidebar);
     const visibleRowIds = new Set();
@@ -189,7 +190,7 @@ export function createSubchatUi(rt, deps = {}) {
       return h('div', { className: 'ag-subchat-group', 'data-active': String(tree.id === activeId) },
         h('div', { className: 'ag-subchat-parent', 'data-active': String(tree.id === activeId) },
           btn('ag-subchat-toggle', { onClick(e) { stopEvent(e); toggleExpanded(tree.id); } }, isOpen ? '▾' : '▸'),
-          btn('ag-subchat-title', { title: tree.title, onClick() { nav(tree.id); } }, tree.title),
+          btn('ag-subchat-title', { title: tree.title, onClick() { if (!rtState.projectsViewOpen && tree.id === activeId) toggleExpanded(tree.id); else nav(tree.id); } }, tree.title),
           h('span', { className: 'ag-subchat-count' }, `${tree.counts.active}/${tree.counts.total}`),
           renderGlyph(tree.dominantKind, tree.dominantSubkind),
           foldable > 0 && btn('ag-subchat-fold', { title: L('收纳已完成子对话', 'Fold completed sub-chats'), onClick(e) { stopEvent(e); foldCompleted(tree, bindings); } }, L('收纳', 'Fold'))
@@ -206,22 +207,32 @@ export function createSubchatUi(rt, deps = {}) {
       return;
     }
     const kebab = nearest(e.target, '[data-testid="conversation-kebab"]');
-    if (!kebab) return;
-    const row = nearest(kebab, '[data-testid="conversation-row-sidebar"][data-cascade-id]');
+    if (kebab) {
+      const row = nearest(kebab, '[data-testid="conversation-row-sidebar"][data-cascade-id]');
+      const cid = readAttr(row, 'data-cascade-id');
+      if (!cid || cid.startsWith('rc~')) return;
+      const secId = readAttr(nearest(row, '[data-sidebar-row-id]'), 'data-sidebar-section-id'), rect = rectOf(kebab);
+      const run = later || ((fn, ms) => setTimeout(fn, ms));
+      run(() => {
+        if (rtState.disposed) return;
+        const nativeMenu = pageElements('[role="menu"]').find((m) => !readAttr(m, ATTR_MAGA_OWN) && m.offsetParent !== null);
+        if (!nativeMenu || findOne(nativeMenu, '.ag-native-kebab-subchat')) return;
+        appendNode(nativeMenu, btn('ag-native-kebab-subchat', { ...OWNED, role: 'menuitem', onClick(ev) {
+          stopEvent(ev);
+          try { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); } catch {}
+          openMenu(rect, { curCid: cid, projectId: summaryGet(lastState, cid)?.trajectoryMetadata?.projectId || (secId && secId !== 'pinned' && secId !== 'standalone' ? secId : '') });
+        } }, `⎇ ${L('子对话管理 / 归入主对话…', 'Sub-chats / Link to parent…')}`));
+      }, 40);
+      return;
+    }
+    if (e.defaultPrevented || (e.button !== undefined && e.button !== 0) || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || rtState.projectsViewOpen) return;
+    if (nearest(e.target, 'button, input, textarea, [contenteditable="true"], .agy-row-actions')) return;
+    const row = nearest(e.target, '[data-testid="conversation-row-sidebar"][data-cascade-id]');
     const cid = readAttr(row, 'data-cascade-id');
-    if (!cid || cid.startsWith('rc~')) return;
-    const secId = readAttr(nearest(row, '[data-sidebar-row-id]'), 'data-sidebar-section-id'), rect = rectOf(kebab);
-    const run = later || ((fn, ms) => setTimeout(fn, ms));
-    run(() => {
-      if (rtState.disposed) return;
-      const nativeMenu = pageElements('[role="menu"]').find((m) => !readAttr(m, ATTR_MAGA_OWN) && m.offsetParent !== null);
-      if (!nativeMenu || findOne(nativeMenu, '.ag-native-kebab-subchat')) return;
-      appendNode(nativeMenu, btn('ag-native-kebab-subchat', { ...OWNED, role: 'menuitem', onClick(ev) {
-        stopEvent(ev);
-        try { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); } catch {}
-        openMenu(rect, { curCid: cid, projectId: summaryGet(lastState, cid)?.trajectoryMetadata?.projectId || (secId && secId !== 'pinned' && secId !== 'standalone' ? secId : '') });
-      } }, `⎇ ${L('子对话管理 / 归入主对话…', 'Sub-chats / Link to parent…')}`));
-    }, 40);
+    if (!cid || !(cached.treeByParent.get(cid)?.counts?.total > 0)) return;
+    const isActive = cid === lastActiveCid || readAttr(row, 'data-selected') === 'true'
+      || (typeof window !== 'undefined' && window.location?.pathname === `/c/${cid}`);
+    if (isActive) { stopEvent(e); toggleExpanded(cid); }
   }, true]]);
   docEvents.start();
 

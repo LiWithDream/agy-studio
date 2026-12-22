@@ -27,7 +27,10 @@ description: 管理会话锚点、`.agents/memory/` 主题卡、Why-Pin 规则�
 
 ## Why-Pin 跨会话保护
 
-用行内标记 `<!-- why: ... -->` 记录关键约束的依据，例如 `<!-- why: YYYY-MM-DD cid:xxxx rationale -->`。编辑 `AGENTS.md`、`GEMINI.md`、`.agents/rules/*.md` 或 `SKILL.md` 时，若删除带标记的条款或关键禁止性条款，需迁移至另一份 `.agents/rules/*.md` 或声明 `<!-- retire: reason -->`。否则 `PreToolUse` 会以 `force_ask` 展示原始依据并请求确认。
+用行内标记 `<!-- why: ... -->` 记录关键约束的依据，例如 `<!-- why: YYYY-MM-DD cid:xxxx rationale -->`：
+
+- 全局规则（`~/.gemini/AGENTS.md`、`~/.gemini/GEMINI.md` 及 `~/.gemini/config/` 下已部署的全局规则）在创建或修改时由 `PreToolUse` 以 `force_ask` 请求确认。
+- 项目级 `AGENTS.md`、`GEMINI.md` 与 `.agents/rules/*.md` 常规编写与增改无需事前确认；仅当删除显式带 `<!-- why: ... -->` 标记的条款（且未迁移至同仓另一份规则文件或声明 `<!-- retire: reason -->`）时，`PreToolUse` 会以 `force_ask` 展示原始依据并请求确认。各级 `SKILL.md` 不触发规则拦截。
 
 ## 确定性锁
 

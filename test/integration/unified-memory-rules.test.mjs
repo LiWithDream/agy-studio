@@ -1407,3 +1407,74 @@ test('Verification freshness keeps five newest checks after filtering unknowns',
   for (const record of verifications) record.outcome = 'UNKNOWN';
   deepEqual(render().match(/UNKNOWN@step:\d+/g), [7, 8, 9, 10, 11].map(n => 'UNKNOWN@step:' + n));
 });
+
+test('Tier B rule guard: global ~/.gemini rules ask + snapshot, SKILL.md and unpinned project rules allow, Append and explicit Why-Pin honored', (t) => {
+  const env = makeTempEnv();
+  t.after(env.cleanup);
+  const homeDir = join(env.root, 'home'), geminiDir = join(homeDir, '.gemini');
+  const cid = '9f10b22c-3344-4556-8778-99aabbcc1122', baseNow = Date.parse('2026-12-22T04:00:00.000Z');
+  const hookOpts = {
+    homeDir, antigravityDir: env.antigravityDir, stateDir: env.stateDir,
+    pluginDataDir: env.pluginDataDir, brainDir: env.brainDir, prefsFile: env.prefsFile, now: baseNow,
+  };
+  const preEdit = (name, args, nowOffset = 0) => evaluateHookEvent(
+    { hookEventName: 'PreToolUse', conversationId: cid, cwd: env.repoRoot, toolCall: { name, args } },
+    { ...hookOpts, now: baseNow + nowOffset },
+  );
+
+  // a) Global rules under ~/.gemini: create/edit -> force_ask (+ backup when file existed), exact no-op -> allow.
+  const snapDir = join(env.stateDir, 'rule-snapshots');
+  const globalTargets = [
+    join(geminiDir, 'AGENTS.md'),
+    join(geminiDir, 'GEMINI.md'),
+    join(geminiDir, 'config', 'plugins', 'demo', 'rules', 'AGENTS.md'),
+  ];
+  for (let i = 0; i < globalTargets.length; i += 1) {
+    const target = globalTargets[i];
+    const created = preEdit('write_file', { Path: target, Content: '# New global rule\n- Stay focused.\n' }, i * 10);
+    equal(created.decision, 'force_ask', `creating ${target} must ask`);
+    match(created.reason, /Global Rule Guard/);
+    equal(fs.existsSync(snapDir), false, 'no snapshot when global file did not exist');
+  }
+  for (let i = 0; i < globalTargets.length; i += 1) {
+    const target = globalTargets[i], original = `# Global ${i}\n- Plain unpinned preference.\n`;
+    ensureDir(path.dirname(target));
+    fs.writeFileSync(target, original, 'utf8');
+    equal(preEdit('write_file', { Path: target, Content: original }, 100 + i).decision, 'allow');
+    const edited = preEdit('edit_file', { Path: target, Target: 'Plain unpinned preference.', Replacement: 'Updated preference.' }, 200 + i);
+    equal(edited.decision, 'force_ask', `editing existing ${target} must ask`);
+    match(edited.reason, /Global Rule Guard/);
+    equal(fs.readFileSync(join(snapDir, `${path.basename(target)}-${baseNow + 200 + i}.md`), 'utf8'), original);
+  }
+
+  // b) SKILL.md under global config/skills and project .agents/skills -> allow even when removing pinned/negative lines.
+  for (const skillFile of [join(geminiDir, 'config', 'skills', 'demo', 'SKILL.md'), join(env.repoRoot, '.agents', 'skills', 'demo', 'SKILL.md')]) {
+    ensureDir(path.dirname(skillFile));
+    fs.writeFileSync(skillFile, '# Demo Skill\n- 严禁 skip checks. <!-- why: 2026-12-22 skill-pin -->\n- never ignore errors\n', 'utf8');
+    equal(preEdit('write_file', { Path: skillFile, Content: '# Demo Skill\n- Shortened.\n' }).decision, 'allow');
+  }
+
+  // c) Project AGENTS.md and .agents/rules/*.md: editing/deleting unpinned negative/quant lines -> allow.
+  const projectAgents = join(env.repoRoot, 'AGENTS.md');
+  const projectRule = join(env.repoRoot, '.agents', 'rules', 'style.md');
+  ensureDir(path.dirname(projectRule));
+  const unpinnedContent = '# Rules\n- 严禁随意改动格式\n- 禁止空泛建议\n- 不得跳过校验\n- never bypass checks\n- must not leak secrets\n- keep notes <= 3 per session\n';
+  for (const file of [projectAgents, projectRule]) {
+    fs.writeFileSync(file, unpinnedContent, 'utf8');
+    equal(preEdit('write_file', { Path: file, Content: '# Rules\n- Streamlined.\n' }).decision, 'allow');
+  }
+
+  // d) write_file with Append: true on a pinned project AGENTS.md -> allow.
+  const pinnedLine = '- Keep L0 pure. <!-- why: 2026-12-22 cid:9f10b22c l0-purity-pin -->';
+  fs.writeFileSync(projectAgents, `# Project\n${pinnedLine}\n`, 'utf8');
+  equal(preEdit('write_file', { Path: projectAgents, Content: '- Extra guidance.\n', Append: true }).decision, 'allow');
+
+  // e) Deleting explicit <!-- why: ... --> line in project AGENTS.md -> force_ask unless moved or retired.
+  const blocked = preEdit('write_file', { Path: projectAgents, Content: '# Project\n- Simplified.\n' });
+  equal(blocked.decision, 'force_ask');
+  match(blocked.reason, /Why-Pin Guard/);
+  match(blocked.reason, /l0-purity-pin/);
+  equal(preEdit('write_file', { Path: projectAgents, Content: '# Project\n- Simplified. <!-- retire: superseded-by-lint -->\n' }).decision, 'allow');
+  fs.writeFileSync(projectRule, `# Moved\n${pinnedLine}\n`, 'utf8');
+  equal(preEdit('write_file', { Path: projectAgents, Content: '# Project\n- Moved to .agents/rules/style.md.\n' }).decision, 'allow');
+});

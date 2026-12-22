@@ -15,16 +15,42 @@ export function editTarget(payload) {
   return path.resolve(args.Cwd || args.cwd || payload.cwd || process.cwd(), file);
 }
 
+export function resolveGlobalGeminiDir(opts = {}) {
+  if (typeof opts?.geminiDir === 'string' && opts.geminiDir.trim()) return path.resolve(opts.geminiDir);
+  if (typeof opts?.homeDir === 'string' && opts.homeDir.trim()) return path.join(path.resolve(opts.homeDir), '.gemini');
+  return path.join(os.homedir(), '.gemini');
+}
+
+const GLOBAL_EXCLUDED_RE = /^(?:antigravity|studio-state)(?:\/|$)/i;
+const GLOBAL_RULE_DOC_RE = /^(?:(?:config\/)?(?:AGENTS|GEMINI)\.md|(?:\.agents\/rules|config\/rules|config\/plugins\/[^/]+\/rules)\/.+\.md)$/i;
+
+function matchesGlobalRuleRel(rel) {
+  return Boolean(rel) && !GLOBAL_EXCLUDED_RE.test(rel) && GLOBAL_RULE_DOC_RE.test(rel);
+}
+
+export function isGlobalProtectedRuleDocPath(absPath, geminiDir = resolveGlobalGeminiDir()) {
+  if (typeof absPath !== 'string' || !absPath || typeof geminiDir !== 'string' || !geminiDir) return false;
+  const rawRel = path.relative(path.resolve(geminiDir), path.resolve(absPath));
+  if (rawRel && rawRel !== '..' && !rawRel.startsWith('..' + path.sep) && !path.isAbsolute(rawRel)) {
+    if (matchesGlobalRuleRel(rawRel.replace(/\\/g, '/'))) return true;
+  }
+  if (isInsideDirPath(absPath, geminiDir)) {
+    const realRel = normalizeRelCompare(absPath, geminiDir).replace(/\\/g, '/');
+    if (matchesGlobalRuleRel(realRel)) return true;
+  }
+  return false;
+}
+
 export function isProtectedRuleDocPath(absPath) {
   const file = path.posix.normalize(absPath.replace(/\\/g, '/'));
-  return /(?:^|\/)(?:AGENTS|GEMINI|SKILL)\.md$/i.test(file) || /\/\.agents\/rules\/.+\.md$/i.test(file);
+  return /(?:^|\/)(?:AGENTS|GEMINI)\.md$/i.test(file) || /\/\.agents\/rules\/.+\.md$/i.test(file);
 }
 
 export function computePostEditContent(existingText, toolName, args = {}) {
   if (typeof existingText !== 'string' || !CANONICAL_FILE_EDIT_TOOLS.has(toolName)) return null;
   if (toolName === 'write_file' || toolName === 'write_to_file') {
     const content = args.Content ?? args.CodeContent;
-    return typeof content === 'string' ? content : null;
+    return typeof content === 'string' ? (args.Append === true ? existingText + content : content) : null;
   }
   const edits = toolName === 'multi_replace_file_content' ? args.ReplacementChunks : args.Edits ?? [args];
   if (!Array.isArray(edits) || !edits.length) return null;
@@ -62,14 +88,13 @@ function snapshot(paths, file, text, now) {
   for (const name of backups.slice(10)) fs.unlinkSync(path.join(dir, name));
 }
 
-const negative = /\b(?:never|must\s+not|forbidden|strictly\s+free)\b|严禁|禁止|不得|<=\s*\d+/i;
 const whyPin = /<!--\s*why:\s*(.+?)\s*-->/i;
 const core = text => text.replace(/<!--[\s\S]*?-->/g, '').replace(/^\s*(?:[-+#>]|\d+\.)\s+/gm, '')
   .replace(/[*_`]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
 
 function missingRule(before, after, root, target, mainRoot = root) {
   const retained = new Set(after.split(/\r?\n/));
-  const removed = before.split(/\r?\n/).filter(line => !retained.has(line) && (whyPin.test(line) || negative.test(line)));
+  const removed = before.split(/\r?\n/).filter(line => !retained.has(line) && whyPin.test(line));
   if (!removed.length) return;
   const siblings = [];
   const seen = new Set();
@@ -103,10 +128,23 @@ function missingRule(before, after, root, target, mainRoot = root) {
 
 export function evaluateRuleWhyPinGuard(payload, paths, opts = {}) {
   const allow = { decision: 'allow' }, file = editTarget(payload);
-  if (!file || !isProtectedRuleDocPath(file)) return allow;
+  if (!file) return allow;
+  const { name, args } = payload.toolCall;
+  if (isGlobalProtectedRuleDocPath(file, resolveGlobalGeminiDir(opts))) {
+    const before = readDoc(file);
+    const after = before !== null ? computePostEditContent(before, name, args) : null;
+    if (before !== null && after === before) return allow;
+    if (before !== null) {
+      try { snapshot(paths, file, before, opts.now ?? Date.now()); } catch { /* Best-effort local history. */ }
+    }
+    return {
+      decision: 'force_ask',
+      reason: `[AGY Studio Global Rule Guard] Modifying global rule '${path.basename(file)}' under ~/.gemini affects all workspaces. Review the diff and approve to apply.`,
+    };
+  }
+  if (!isProtectedRuleDocPath(file)) return allow;
   const before = readDoc(file);
   if (before === null) return allow;
-  const { name, args } = payload.toolCall;
   const after = computePostEditContent(before, name, args);
   const roots = findGitRootsNoSpawn(path.dirname(file));
   const root = roots?.topLevel || roots?.mainRoot || path.dirname(file);
@@ -115,10 +153,10 @@ export function evaluateRuleWhyPinGuard(payload, paths, opts = {}) {
     const missing = missingRule(before, after, root, file, mainRoot);
     if (missing) return {
       decision: 'force_ask',
-      reason: `[AGY Studio Why-Pin Guard] Deleting load-bearing rule from '${path.basename(file)}' (${missing}). Move it to .agents/rules/*.md, keep the constraint, or add <!-- retire: reason -->.`,
+      reason: `[AGY Studio Why-Pin Guard] Deleting Why-Pin rule from '${path.basename(file)}' (${missing}). Move it to .agents/rules/*.md, keep the <!-- why: ... --> pin, or add <!-- retire: reason -->.`,
     };
   }
-  if (!roots || file === path.join(os.homedir(), '.gemini', 'AGENTS.md')) {
+  if (!roots) {
     try { snapshot(paths, file, before, opts.now ?? Date.now()); } catch { /* Best-effort local history. */ }
   }
   return allow;

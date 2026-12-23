@@ -31,6 +31,8 @@ description: 按 Orchestrator 两阶段分工并行派发 `scout`、`runner`、`
 ## 2. 拆分与派发
 
 1. **首轮先拆未知项**。首次探索读取前，按独立问题同轮并行调用 `invoke_subagent` 派 `2–6` 个 `flash` 探查员。涉及 `>=3` 个未知文件时拆给 `2–4` 个 `scout`。每人一个问题、范围和停止条件，严禁将独立问题塞给单人串查。仅在剩余调查确实无法拆分时用一个子智能体。单次受限本地实时探测由主会话并行执行。
+   - **可选代码图通道（SpannerCG）**：先拆分并派 `scout`（图查询不得成为串行前置门槛）；若目标仓库根目录存在 `.spannercg/` 或 `spannercg.json` 且宿主已连通授权 `spannercg_explore`，主会话可并行调用它并显式传入当前工作树 `projectPath`，仅用于候选路径、调用链与影响范围定位。
+   - 未接入仓库直接走原检索流程；遇错树、陈旧告警、不可达或权限受限时回退原生检索，若影响覆盖范围须明示；严禁自动执行 `setup`、`index`、`sync`、启动服务或修改配置。
 2. **确定性直办与执行派工**。已知答案，或未达下方 `worker`/`runner` 并派条件且明确 `1–2` 个目标文件、改法和验证（无调用方、历史、日志、多因缺陷疑点或不可拆强依赖）时，可由主会话直办。发现未知项立即重分。用户批准计划或方向已获准执行后，首次写入前若能拆出 `>= 2` 个互斥的 UI、衔接代码、测试或配置切片，默认同轮并派 `2–6` 个 `worker`（不限执行器模型，禁主会话串改），便于回滚；共享特性工作树允许互斥切片并行写。可预见的 `>= 3` 次运行修复或大量输出的测试、环境、SSH 循环提前派 `runner`。边界明确、有测试保障的非 UI 逻辑优先派 `codex_exec`（Codex 禁用或工作树不合规时回退 `worker`；每工作树限一个 Codex 写入者，严禁与 `worker` 同树并写，混合任务改用双轨分树或同树分阶段）。
 3. **计划声明**。`exit_plan_mode` 时主动选定实际执行者与并行方式（不要原样照搬候选菜单），写明 `Execution owner: High`（启用 `codexExecEnabled` 时可写 `Execution owner: High | Codex`）、`Parallel: none | invoke_subagent (2-6 parallel slices, soft cap 8) | swarm (>=3 shared-board)` 和 `Verify: exact host/test command or live observation`。逐步注明角色、目标路径、通过条件以及实际验证命令或观察项。仅提及 `scout` 或 `runner` 不代表已分配 `Execution owner`。
    - 负责人和并行方式分开选。按 `Lane: Single (High | Codex) | Dual(--base)` 声明。单个 Codex 写入者也可用 `Single`。`>= 3` 个文件确能分成独立的 Codex 后端与 Gemini UI 或衔接通道时用 `Dual(--base)`。少于 3 个文件的衔接改动、UI/CSS 和 `AGENTS.md` 留给 Gemini。
@@ -72,6 +74,7 @@ description: 按 Orchestrator 两阶段分工并行派发 `scout`、`runner`、`
 尽量压到约 4 行，单文件小改可简化。
 
 - **同波次复用回执**。`>= 2` 个子智能体在同一波次先后检查或接触相同文件时（如 `scout` 到 `worker`），协调者仅可将带精确 `file:line` 或命令退出码锚点的 `scout` 记录提升为后续工单的 `Reusable Evidence (Revision-Bound)`（附 `<rev>` 与签名），避免重复全读；若核心契约前提经核实不成立，`worker` 须立即回报 `BRIEF_GAP`。
+- **代码图线索核实**。`spannercg_explore` 返回的符号与路径仅作定位线索，必须实读源码验证后才可升级为 `Reusable Evidence`。
 - `worker` 写明 `Owned / Do-NOT-touch`、上述可复用证据与可复用函数、精确验证命令、契约、大小和不变量。无需强制先跑 `scout` 或另设文件数上限。
 - `runner` 指定 `Verify/Smoke` 或 `Iterative/Multi-Probe/E2E`、`Editable harness files`、`Exit-on-Core-Failure`（环境、依赖、支撑文件问题仍归执行员）、主机、复现条件、环境限制、阶段和完成标准。
 - `scout` 提供编号问题和核实边界，或运行后取证清单（Git 版本、差异、状态、`run_id` 对应原文和未核实验收项），要求「深查窄报：探索不省步、回执才精炼」（必须实读关键实现体与调用/写入链，严禁只凭 `rg` 匹配行交差）。回执必含 `Observations` 与 `Coverage`（已查路径/分支与未查缺口），仅收事实与路径，严禁要求裁决或编辑。独立巡查波次优先新派，紧密追问可在上限内复用。

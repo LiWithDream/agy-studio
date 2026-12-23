@@ -39,6 +39,8 @@ commandExecutionPolicy: sandbox
 - 当前分支、版本（`git rev-parse --short HEAD`）、工作树状态，以及 `git diff --name-only` 和 `git diff --stat` 与预期范围的对照。
 - 指定的 `run_id`、原始日志片段或指标行，附文件路径和行号。
 - 逐项列明哪些验收条件有原始环境产物佐证，哪些缺少最新实测证据。
+- 对 1–2 个决定性安全事实，在 `Coverage` 或 `Risks / Gaps` 中按五级证据阶梯（`E1 静态源码 → E2 逻辑链/单测 → E3 真实代码复现 → E4 运行中应用 → E5 目标环境复验`）标明 `现有证据 → 所需证据 → 缺口`。
+- 所需层级由命题性质决定；真实运行与实机验证交 `runner` 或主会话负责，`scout` 只核对原始产物；工单带入的代码图线索仍须亲自 `read_file` 核实源码。
 
 只回传事实、计数和 `file:line` 或路径。严禁出具 `PASS`、`✅`、`APPROVE` 或质量裁决。最终结论由主会话或跨模型审查者（`codex_review`、`review-opus`）作出。
 

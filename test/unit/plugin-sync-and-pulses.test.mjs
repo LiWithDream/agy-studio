@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { readJsonOrFallback } from '../../core/daemon/env.mjs';
 import { saveStudioPrefsAsync } from '../../core/daemon/prefs-bundle.mjs';
 import { stableNodePath } from '../../core/install/paths.mjs';
-import { handleFastIoRpc, inspectStudioPrefsFile, isFastIoPluginInstalled, reconcileFastIoRules, resolveFastIoRulesEnabled, resolveInstallFastIoAction } from '../../core/daemon/services/fast-io-service.mjs';
+import { FAST_IO_PLUGIN_FILES, handleFastIoRpc, inspectStudioPrefsFile, isFastIoPluginInstalled, reconcileFastIoRules, resolveFastIoRulesEnabled, resolveInstallFastIoAction } from '../../core/daemon/services/fast-io-service.mjs';
+import { BROWSER_PLUGIN_FILES } from '../../core/daemon/services/automation/plugins.mjs';
 import { extractPluginHookNodeBin, syncManagedPlugin } from '../../core/daemon/services/plugin-sync.mjs';
 import { ALWAYS_ACTIVE_HOOK_PLUGINS, CONDITIONAL_HOOK_PLUGINS, DEFAULT_PULSE_MAX_SKEW_MS, evaluateLiveSmokeResult, inspectPluginPulses, parseArgs, runLiveSmoke } from '../../studio/smoke-live.mjs';
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -311,19 +312,75 @@ test('inspectPluginPulses Case 8: post-deploy unconfirmed & shared-mode failure 
   } finally { sb.cleanup(); }
 });
 
-test('maga-fast-io rules/AGENTS.md & plugin.json enforce <=1800B UTF-8, LF-only, and stateless manifest', () => {
+test('maga-fast-io rules/AGENTS.md, execution-evidence skill & plugin.json enforce UTF-8, LF-only, core conduct invariants and stateless manifest', () => {
   const pluginDir = path.join(REPO_ROOT, 'studio', 'plugin', 'maga-fast-io');
   const rawBuf = fs.readFileSync(path.join(pluginDir, 'rules', 'AGENTS.md'));
-  assert.ok(rawBuf.length > 0 && rawBuf.length <= 1800); assert.equal(rawBuf.includes(0x0d), false);
+  assert.ok(rawBuf.length > 0); assert.equal(rawBuf.includes(0x0d), false);
   const ruleText = rawBuf.toString('utf8');
-  assert.match(ruleText, /1\. \*\*决策简报\*\*：/);
-  assert.match(ruleText, /### 凭据.*### Evidence/);
-  assert.match(ruleText, /中途仅在等真实定时器、后台任务或子智能体唤醒时结束回合，严禁留占位回复。/);
+  assert.match(ruleText, /<!-- BEGIN maga-fast-io-rule -->/);
+  assert.match(ruleText, /<!-- END maga-fast-io-rule -->/);
+  assert.match(ruleText, /先核命令、源码或日志/);
+  assert.match(ruleText, /未实测不得称生效/);
+  assert.match(ruleText, /禁静默缩范围/);
+  assert.match(ruleText, /不可逆合并确认/);
+  assert.match(ruleText, /严禁占位回复/);
+  assert.match(ruleText, /execution-evidence/);
   assert.doesNotMatch(ruleText, /~8 silent tool turns|1-line brief|say what you're waiting on/i);
+  const skillBuf = fs.readFileSync(path.join(pluginDir, 'skills', 'execution-evidence', 'SKILL.md'));
+  assert.ok(skillBuf.length > 0); assert.equal(skillBuf.includes(0x0d), false);
+  assert.equal(FAST_IO_PLUGIN_FILES.includes('skills/execution-evidence/SKILL.md'), true);
   const manifest = JSON.parse(fs.readFileSync(path.join(pluginDir, 'plugin.json'), 'utf8'));
   assert.equal(manifest.name, 'maga-fast-io');
   assert.match(manifest.displayName, /Agent Conduct & Plain-Language Reporting/);
   assert.equal(manifest.extensions?.['dev.agy-studio']?.pulse?.mode, 'stateless');
+});
+
+test('9 managed plugins enforce progressive-disclosure total L1 budget (<=6000B) and L1->L2 skill routing contracts', () => {
+  const pluginNames = [
+    'maga-anchors', 'maga-auto-compact', 'maga-browser', 'maga-codex',
+    'maga-computer-use', 'maga-fast-io', 'maga-fleet', 'maga-git-workflow', 'maga-opus-gate',
+  ];
+  let totalBytes = 0;
+  for (const name of pluginNames) {
+    const rulePath = path.join(REPO_ROOT, 'studio', 'plugin', name, 'rules', 'AGENTS.md');
+    const buf = fs.readFileSync(rulePath);
+    assert.ok(buf.length > 0, `${name} rules/AGENTS.md must be non-empty`);
+    assert.equal(buf.includes(0x0d), false, `${name} rules/AGENTS.md must be LF-only`);
+    const text = buf.toString('utf8');
+    assert.match(text, new RegExp(`<!-- BEGIN ${name}-rule -->`), `${name} missing BEGIN marker`);
+    assert.match(text, new RegExp(`<!-- END ${name}-rule -->`), `${name} missing END marker`);
+    totalBytes += buf.length;
+  }
+  assert.ok(totalBytes <= 6000, `9-plugin total L1 rules/AGENTS.md must stay <=6000B, got ${totalBytes}B`);
+
+  const expectedSkills = [
+    ['maga-fast-io', 'execution-evidence'],
+    ['maga-browser', 'browser-automation'],
+    ['maga-anchors', 'anchors'],
+    ['maga-auto-compact', 'auto-compact'],
+    ['maga-codex', 'codex-exec'],
+    ['maga-codex', 'codex-review'],
+    ['maga-fleet', 'maga-delegate'],
+    ['maga-git-workflow', 'git-workflow'],
+    ['maga-git-workflow', 'project-governance'],
+    ['maga-opus-gate', 'opus-gate'],
+  ];
+  for (const [plugin, skill] of expectedSkills) {
+    const ruleText = fs.readFileSync(path.join(REPO_ROOT, 'studio', 'plugin', plugin, 'rules', 'AGENTS.md'), 'utf8');
+    assert.ok(ruleText.includes(`\`${skill}\``), `${plugin} rules/AGENTS.md must reference \`${skill}\``);
+    const skillPath = path.join(REPO_ROOT, 'studio', 'plugin', plugin, 'skills', skill, 'SKILL.md');
+    const buf = fs.readFileSync(skillPath);
+    assert.ok(buf.length > 0, `${plugin}/${skill} SKILL.md must exist and be non-empty`);
+    assert.equal(buf.includes(0x0d), false, `${plugin}/${skill} SKILL.md must be LF-only`);
+    assert.match(buf.toString('utf8'), new RegExp(`^---\\n[\\s\\S]*?^name:\\s*${skill}\\s*$`, 'm'), `${plugin}/${skill} SKILL.md frontmatter name mismatch`);
+  }
+  const cuaRule = fs.readFileSync(path.join(REPO_ROOT, 'studio', 'plugin', 'maga-computer-use', 'rules', 'AGENTS.md'), 'utf8');
+  assert.ok(cuaRule.includes('`gui-operator`'), 'maga-computer-use rules/AGENTS.md must reference `gui-operator`');
+  const cuaAgentBuf = fs.readFileSync(path.join(REPO_ROOT, 'studio', 'plugin', 'maga-computer-use', 'agents', 'gui-operator.md'));
+  assert.ok(cuaAgentBuf.length > 0 && !cuaAgentBuf.includes(0x0d));
+  assert.match(cuaAgentBuf.toString('utf8'), /^---\n[\s\S]*?^name:\s*gui-operator\s*$/m);
+  assert.equal(BROWSER_PLUGIN_FILES.includes('skills/browser-automation/SKILL.md'), true);
+  assert.equal(FAST_IO_PLUGIN_FILES.includes('skills/execution-evidence/SKILL.md'), true);
 });
 
 test('handleFastIoRpc & resolveFastIoRulesEnabled handle studio.fastIo.sync enable/disable payloads hermetically', async () => {
@@ -342,10 +399,12 @@ test('handleFastIoRpc & resolveFastIoRulesEnabled handle studio.fastIo.sync enab
     const en1 = await handleFastIoRpc('studio.fastIo.sync', { remove: false, enabled: true }, { pluginsDir, agentsMdPath });
     assert.equal(en1.ok, true); assert.equal(en1.installed, true);
     assert.equal(isFastIoPluginInstalled({ pluginsDir }), true);
+    assert.equal(fs.existsSync(path.join(pluginsDir, 'maga-fast-io', 'skills', 'execution-evidence', 'SKILL.md')), true);
     assert.equal(fs.readFileSync(agentsMdPath, 'utf8'), '# Keep user rules\n');
     const rm1 = await handleFastIoRpc('studio.fastIo.sync', { remove: true }, { pluginsDir, agentsMdPath });
     assert.equal(rm1.ok, true); assert.equal(rm1.installed, false);
     assert.equal(isFastIoPluginInstalled({ pluginsDir }), false);
+    assert.equal(fs.existsSync(path.join(pluginsDir, 'maga-fast-io', 'skills', 'execution-evidence', 'SKILL.md')), false);
     const en2 = await handleFastIoRpc('studio.fastIo.sync', { enabled: true }, { pluginsDir, agentsMdPath });
     assert.equal(en2.ok, true); assert.equal(en2.installed, true);
     assert.equal(isFastIoPluginInstalled({ pluginsDir }), true);

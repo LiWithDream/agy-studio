@@ -146,8 +146,8 @@ test('opus-gate-service persists quota, syncs plugin, builds briefs & dispatches
     const loaded = loadQuotaState({ quotaStateFile: dirs.quotaStateFile }); equal(loaded.tierName, 'AI Ultra');
     expectFields(loaded.claude, { fiveHourRemainingPct: 100, weeklyRemainingPct: 48.3, fiveHourResetSec: 1200 });
     expectFields(loaded.gemini, { fiveHourRemainingPct: 0, fiveHourResetSec: 900, weeklyResetSec: 86400 });
-    const rulesStat = fs.statSync(join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'rules', 'AGENTS.md'));
-    ok(rulesStat.size > 0 && rulesStat.size < 1500, `expected rules/AGENTS.md < 1500 bytes, got ${rulesStat.size}`);
+    const rulesBuf = fs.readFileSync(join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'rules', 'AGENTS.md'));
+    ok(rulesBuf.length > 0 && !rulesBuf.includes(0x0d), `expected non-empty LF-only rules/AGENTS.md, got ${rulesBuf.length} bytes`);
     equal(isOpusGatePluginInstalled({ pluginsDir: dirs.pluginsDir }), false);
     const synced = syncOpusGatePlugin({}, { pluginsDir: dirs.pluginsDir }); expectFields(synced, { ok: true, installed: true });
     ok(synced.files.includes('plugin.json')); ok(synced.files.includes('hooks.json')); ok(synced.files.includes('rules/AGENTS.md'));

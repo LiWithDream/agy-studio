@@ -54,6 +54,7 @@ import {
   createDefaultSlotCdpClient,
 } from '../../core/daemon/services/automation/browser/cdp.mjs';
 import { createAutomationBroker } from '../../core/daemon/services/automation/index.mjs';
+import { BROWSER_PLUGIN_FILES } from '../../core/daemon/services/automation/plugins.mjs';
 import {
   MCP_TOOLS,
   validateBrowserToolArgs,
@@ -785,12 +786,14 @@ test('maga-browser MCP plugin has all 13 RE2-safe tools, forwards via injected I
     'studio/plugin/maga-browser/plugin.json',
     'studio/plugin/maga-browser/mcp_config.json',
     'studio/plugin/maga-browser/rules/AGENTS.md',
+    'studio/plugin/maga-browser/skills/browser-automation/SKILL.md',
     'studio/plugin/maga-browser/mcp/tools.mjs',
     'studio/plugin/maga-browser/mcp/server.mjs',
   ]) {
     const content = fs.readFileSync(path.join(REPO, rel), 'utf8');
     assert.equal(denied.test(content), false, `${rel} must remain domain-neutral`);
   }
+  assert.equal(BROWSER_PLUGIN_FILES.includes('skills/browser-automation/SKILL.md'), true);
 
   const invalid = validateBrowserToolArgs('browser_click', { tabId: 1, ref: 'bad-ref' });
   assert.equal(invalid.ok, false);

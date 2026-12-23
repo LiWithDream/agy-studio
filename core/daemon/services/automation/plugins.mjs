@@ -21,6 +21,7 @@ export const BROWSER_PLUGIN_FILES = Object.freeze([
   'plugin.json',
   'mcp_config.json',
   'rules/AGENTS.md',
+  'skills/browser-automation/SKILL.md',
   'mcp/server.mjs',
   'mcp/tools.mjs',
   'mcp/lib/core.gen.mjs',

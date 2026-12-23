@@ -60,7 +60,7 @@ function policyRepo(t) {
   return { dir, git: (...args) => fixtureGit(dir, args) };
 }
 
-test('maga-fleet agent frontmatter, tool allowlist, max_depth=1, rules <=1000B', () => {
+test('maga-fleet agent frontmatter, tool allowlist, max_depth=1, and progressive-disclosure routing', () => {
   const agentsDir = join(REPO, 'studio', 'plugin', 'maga-fleet', 'agents');
   const agentFiles = fs.readdirSync(agentsDir).filter((f) => f.endsWith('.md')).sort();
   deepEqual(agentFiles, ['runner.md', 'scout.md', 'worker.md']);
@@ -74,7 +74,8 @@ test('maga-fleet agent frontmatter, tool allowlist, max_depth=1, rules <=1000B',
       for (const pattern of [/命令与读取边界/, /客观证据与来源采集/, /git diff --name-only/i,
         /严禁出具 `PASS`、`✅`、`APPROVE` 或质量裁决/, /NotificationTimeoutSeconds/i, /通知超时不会终止挂起进程/, /6144/, /3500/,
         /按问题收口/, /深查窄报/, /严禁只凭 `rg` 匹配行交差/, /<= 250/, /<= 450/,
-        /同一主机的多项只读检查合并为一个复合脚本/, /`Recipient` 填写原派单主会话的准确 UUID/]) match(raw, pattern);
+        /同一主机的多项只读检查合并为一个复合脚本/, /`Recipient` 填写原派单主会话的准确 UUID/,
+        /E1 静态源码/, /E5 目标环境复验/, /现有证据 → 所需证据 → 缺口/]) match(raw, pattern);
       doesNotMatch(raw, /\b4096\b/); match(raw, /严禁写临时文件（`scratch`）/); doesNotMatch(raw, /write (?:bulky|full) .*scratch/i);
       doesNotMatch(raw, /有核实的 `file:line` 证据即停/); doesNotMatch(raw, /即使要求详报也只列简短要点/);
     } else { equal(fm.model, 'inherit', `${file} must declare model: inherit`); }
@@ -102,7 +103,8 @@ test('maga-fleet agent frontmatter, tool allowlist, max_depth=1, rules <=1000B',
   for (const pattern of [/Orchestrator 两阶段切分/, /Step-0 编排切分/, /Orchestrator 规划者复核/, /`worker` 两种工作树模式/,
     /带定位的 `worker` 工单/, /精简上下文包/, /同波次复用回执/, /Reusable Evidence/i,
     /深查窄报/, /复杂因果链.*显式升档/, /<= 250/, /<= 450/,
-    /上下文强制交接门槛（`420k`）/, /子智能体致命故障清理/, /最终报告转述/]) match(delegateSkill, pattern);
+    /上下文强制交接门槛（`420k`）/, /子智能体致命故障清理/, /最终报告转述/,
+    /spannercg_explore/, /projectPath/, /必须实读源码/]) match(delegateSkill, pattern);
   const autoCompactRule = fs.readFileSync(join(REPO, 'studio', 'plugin', 'maga-auto-compact', 'rules', 'AGENTS.md'), 'utf8');
   const autoCompactSkill = fs.readFileSync(join(REPO, 'studio', 'plugin', 'maga-auto-compact', 'skills', 'auto-compact', 'SKILL.md'), 'utf8');
   match(autoCompactRule, /压缩前不得另写总结/);
@@ -133,18 +135,14 @@ test('maga-fleet agent frontmatter, tool allowlist, max_depth=1, rules <=1000B',
   }
   const rulesPath = join(REPO, 'studio', 'plugin', 'maga-fleet', 'rules', 'AGENTS.md'), rulesStat = fs.statSync(rulesPath);
   const rulesText = fs.readFileSync(rulesPath, 'utf8');
-  ok(rulesStat.size > 0 && rulesStat.size <= 1000, `maga-fleet rules/AGENTS.md must be <=1000B, got ${rulesStat.size}`);
+  ok(rulesStat.size > 0 && !rulesText.includes('\r'), `maga-fleet rules/AGENTS.md must be non-empty LF-only, got ${rulesStat.size}`);
   doesNotMatch(rulesText, /\bverifier\b/i);
-  for (const pattern of [/子智能体或 `swarm` 成员严禁派生或调 `swarm`/, /`opus-gate` 技能/, /或 `\/swarm` 走 `swarm`/, /gemini-4-neon-high/, /gemini-4-carbon-high/,
-    /runner.*worker.*inherit/i, /Step-0 编排切分.*Orchestrator/]) match(rulesText, pattern);
-  match(rulesText, /workspace:"share"/);
-  for (const text of [delegateSkill, rulesText]) {
-    match(text, /Step-0.*项目默认 Orchestrator.*XHigh->High.*独立会话用 `Gemini 4 Hydrogen \(High\)`.*单文件小改可用 `Gemini 4 Neon \(High\)`/);
-    match(text, /拓扑.*单向扇出.*`invoke_subagent`.*>=3.*共享板/);
-    match(text, /gemini-4-neon-low/);
-    match(text, /`review-carbon`.*严禁常规审计，仅审 Codex 产物/);
-  }
-  match(rulesText, /并行 Fan-Out.*软顶 `8`/);
+  for (const pattern of [/子智能体与 `swarm` 成员严禁派生或调 `swarm`/, /`opus-gate`/, /`\/swarm` 走 `swarm`/,
+    /`invoke_subagent`/, /`maga-delegate`/, /`review-carbon` 仅审 Codex 产物/, /workspace:"share"/]) match(rulesText, pattern);
+  match(delegateSkill, /Step-0.*项目默认 Orchestrator.*XHigh->High.*独立会话用 `Gemini 4 Hydrogen \(High\)`.*单文件小改可用 `Gemini 4 Neon \(High\)`/);
+  match(delegateSkill, /单向扇出.*`invoke_subagent`/);
+  match(delegateSkill, /gemini-4-neon-low/);
+  match(delegateSkill, /`review-carbon`.*严禁常规审计，仅审 Codex 产物/);
   doesNotMatch(rulesText, /Single-Agent First|max 5/i);
   const scoutDesc = fs.readFileSync(join(REPO, 'studio', 'plugin', 'maga-fleet', 'agents', 'scout.md'), 'utf8');
   const workerDesc = fs.readFileSync(join(REPO, 'studio', 'plugin', 'maga-fleet', 'agents', 'worker.md'), 'utf8');

@@ -7,8 +7,9 @@ import { isPluginInstalled, syncManagedPlugin } from './plugin-sync.mjs';
 export const FAST_IO_PLUGIN_NAME = 'maga-fast-io';
 export const FAST_IO_ACTIONS = new Set(['studio.fastIo.sync']);
 
-const PLUGIN_FILES = ['plugin.json', 'rules/AGENTS.md'];
-const REQUIRED_PLUGIN_FILES = ['plugin.json', 'rules/AGENTS.md'];
+const PLUGIN_FILES = ['plugin.json', 'rules/AGENTS.md', 'skills/execution-evidence/SKILL.md'];
+const REQUIRED_PLUGIN_FILES = ['plugin.json', 'rules/AGENTS.md', 'skills/execution-evidence/SKILL.md'];
+export const FAST_IO_PLUGIN_FILES = Object.freeze([...PLUGIN_FILES]);
 
 export function isFastIoPluginInstalled(opts = {}) {
   return isPluginInstalled(FAST_IO_PLUGIN_NAME, REQUIRED_PLUGIN_FILES, opts);

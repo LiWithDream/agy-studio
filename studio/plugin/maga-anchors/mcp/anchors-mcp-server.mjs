@@ -38,8 +38,8 @@ const historyTools = [
 ].map(spec => ({ ...spec, annotations: { readOnlyHint: true } }));
 
 export const MCP_TOOLS = [
-  tool('anchor', 'Keep or revoke a veto, dead end or quantitative constraint for the current session across compactions. Use concise self-contained phrasing (subject + conclusion + reason), optional precondition in when, and action "revoke" to remove a matching anchor.', {
-    kind: { type: 'string', enum: kinds },
+  tool('anchor', 'Pin a constraint that must hold for the rest of this session; anchors are re-injected verbatim after /compact, so record only durable facts. RECORD: veto = an explicit user prohibition or hard requirement, including any stop on irreversible actions (e.g. "don\'t push", "never edit X"); dead_end = an approach shown to fail with evidence; quant = a locked number, threshold or budget. DO NOT RECORD: one-off tone/length/detail tweaks for the next reply, brainstorming or exploratory remarks, tentative objections, undecided options, single-turn clarifications, progress notes, or rules already in AGENTS.md/locks.json. If unsure, skip; record once the same correction recurs. One self-contained sentence (subject + conclusion + reason), precondition in when; action "revoke" removes a stale or overturned anchor.', {
+    kind: { type: 'string', enum: kinds, description: 'veto: explicit user prohibition/requirement; dead_end: evidence-backed failed approach; quant: locked number' },
     text: string(limits.text),
     when: string(limits.when),
     action: { type: 'string', enum: actions },

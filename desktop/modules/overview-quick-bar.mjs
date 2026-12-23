@@ -179,11 +179,43 @@ export function createOverviewQuickBar(rt, {
       ].filter(Boolean).join(' · ');
       return h('div', { className: 'ag-pm-doc-muted ag-ov-memory-reanchor', 'data-ov-mem-reanchor': '1' }, text);
     };
-    const anchorNodes = activeAnchors.map((item) => h('div', {
+    const removeAnchor = async (item, btn) => {
+      if (!activeCid || btn.disabled) return;
+      btn.disabled = true;
+      try {
+        const res = await desktopRpc.anchors.session.delete({
+          cascadeId: activeCid,
+          anchorId: item.anchorId || '',
+          kind: item.kind || '',
+          text: item.text || '',
+          when: item.when || '',
+        });
+        if (current !== workspace) return;
+        if (res?.ok) {
+          const nextAnchors = Array.isArray(res.activeAnchors)
+            ? res.activeAnchors
+            : activeAnchors.filter((x) => x !== item);
+          current.data = { ...(current.data || {}), ok: true, activeAnchors: nextAnchors };
+          current.next = 0;
+          renderMemory();
+          return;
+        }
+      } catch {}
+      btn.disabled = false;
+    };
+    const anchorNodes = activeAnchors.map((item, idx) => h('div', {
       className: 'ag-pm-doc-card', 'data-ov-anchor-kind': item.kind || 'veto',
     },
     h('div', { className: 'ag-pm-doc-card-hdr' },
-      h('span', { className: 'ag-pm-doc-chip' }, kindLabel(item.kind))),
+      h('span', { className: 'ag-pm-doc-chip' }, kindLabel(item.kind)),
+      activeCid && h('button', {
+        type: 'button',
+        className: 'ag-ov-anchor-del',
+        title: L('删除此锚点', 'Remove anchor'),
+        'aria-label': L('删除此锚点', 'Remove anchor'),
+        'data-ov-anchor-del': item.anchorId || String(idx),
+        onClick: (ev) => removeAnchor(item, ev.currentTarget),
+      }, '×')),
     item.when && h('div', { className: 'ag-pm-doc-muted' }, L('语境：', 'When: ') + item.when),
     h('div', null, item.text || '')));
     setChildren(memoryDrawer,
@@ -197,7 +229,7 @@ export function createOverviewQuickBar(rt, {
         ? h('div', { className: 'ag-pm-doc-muted' }, data ? L('读取失败', 'Load failed') : L('读取中…', 'Loading…'))
         : count > 0
           ? anchorNodes
-          : h('div', { className: 'ag-pm-doc-muted' }, L('当前对话暂无活跃 L0 锚点', 'No active L0 anchors in this chat')));
+          : h('div', { className: 'ag-pm-doc-muted' }, L('当前对话暂无活跃锚点', 'No active anchors in this chat')));
   }
 
   function syncTerminal() {

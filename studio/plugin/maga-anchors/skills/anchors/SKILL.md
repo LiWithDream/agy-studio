@@ -9,10 +9,11 @@ description: 管理当前会话锚点、只读工作区历史检索、Why-Pin �
 
 ## 会话锚点
 
-`anchor({ kind: "veto" | "dead_end" | "quant", text, when?, action? })` 仅作用于当前会话：
+`anchor({ kind: "veto" | "dead_end" | "quant", text, when?, action? })` 仅作用于当前会话，压缩后按 `veto > quant > dead_end` 最多原样重注 12 条：
 
-- 默认 `action: "add"` 将自包含的裁决、已证伪路径或锁定指标写入 `<stateDir>/anchors-data/sessions/<cid>.md`（压缩后按 `veto > quant > dead_end` 最多重注 12 条）。
-- 传入 `action: "revoke"` 移除当前会话中匹配的既有锚点。
+- **仅在跨轮持续生效时记录**（默认 `action: "add"`，写入 `<stateDir>/anchors-data/sessions/<cid>.md`）：用户明示的禁令/硬性要求（含对 push/删除/部署/打标等不可逆操作的口语化叫停，`veto`）、有实测证据证伪的路径（`dead_end`）、锁定数值或预算（`quant`）。
+- **严禁记录**：单次措辞/长度/详略调整、探索讨论、未定方案、试探性异议、单轮澄清、常规进度流水账，以及已写入 `AGENTS.md` / `.agents/locks.json` 的规则；拿不准不记，同类纠正再次出现时再记。
+- 约束过期或被推翻时立即传 `action: "revoke"` 移除匹配锚点（也可在 Overview 记忆抽屉一键删除）。
 - MCP 工具本身无会话上下文，先返回 `{ ok: true, staged: true, ... }`，由 `PostToolUse` 钩子绑定受信任 `cid` 后落盘或撤销。
 
 ## 工作区历史查询（只读）

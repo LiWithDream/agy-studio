@@ -127,32 +127,37 @@ export function seedInheritedAnchorsIfNeeded(cid, payload, paths, state, now = D
   const parentFile = sessionReadFile(paths, parentCid);
   if (!parentFile) return retryable();
   try {
-    mergeInheritedAnchors(parentFile, parentCid, sessionWriteFile(paths, cid), sessionReadFile(paths, cid), state, now);
+    mergeInheritedAnchors(parentFile, parentCid, paths, cid, state, now);
     return done();
   } catch {
     return retryable();
   }
 }
 
-function mergeInheritedAnchors(parentFile, parentCid, childWriteFile, childReadFile, state, now) {
+function mergeInheritedAnchors(parentFile, parentCid, paths, cid, state, now) {
   const parentMd = fs.readFileSync(parentFile, 'utf8');
   const parentAnchors = parseAnchors(parentMd);
   if (!parentAnchors.length) return;
 
   const parentHeader = parentMd.split(/\r?\n/, 1)[0];
   const fallbackHeader = /^<!-- repo: [\w-]+ -->$/.test(parentHeader) ? parentHeader : '<!-- repo: none -->';
-  const before = childReadFile && fs.existsSync(childReadFile) ? fs.readFileSync(childReadFile, 'utf8') : `${fallbackHeader}\n`;
-  const existing = parseAnchors(before);
-  const additions = [];
-  for (const item of parentAnchors) {
-    const clean = singleLine(item.text);
-    if (!clean || existing.some((e) => e.kind === item.kind && e.text === clean)) continue;
-    existing.push({ kind: item.kind, text: clean });
-    additions.push(`- [${item.kind}] ${clean} <!-- id:inh:${sha1Short(`${parentCid}:${item.kind}:${clean}`, 12)} ts:${now} -->`);
-  }
-  if (additions.length) {
-    writeAtomicText(childWriteFile, `${before.trimEnd()}\n${additions.join('\n')}\n`);
-  }
+  const childWriteFile = sessionWriteFile(paths, cid);
+  const locked = withFileLock(childWriteFile, () => {
+    const childReadFile = sessionReadFile(paths, cid);
+    const before = childReadFile && fs.existsSync(childReadFile) ? fs.readFileSync(childReadFile, 'utf8') : `${fallbackHeader}\n`;
+    const existing = parseAnchors(before);
+    const additions = [];
+    for (const item of parentAnchors) {
+      const clean = singleLine(item.text);
+      if (!clean || existing.some((e) => e.kind === item.kind && e.text === clean)) continue;
+      existing.push({ kind: item.kind, text: clean });
+      additions.push(`- [${item.kind}] ${clean} <!-- id:inh:${sha1Short(`${parentCid}:${item.kind}:${clean}`, 12)} ts:${now} -->`);
+    }
+    if (additions.length) {
+      writeAtomicText(childWriteFile, `${before.trimEnd()}\n${additions.join('\n')}\n`);
+    }
+  });
+  if (!locked.ok) throw new Error(locked.error || 'file_locked');
   state.inheritedFromCid = parentCid;
 }
 
@@ -165,21 +170,24 @@ function readBranch(gitDir) {
 }
 
 export function appendSessionAnchor(paths, cid, rawCwd, { kind, text, anchorId, when, isSubagent, now = Date.now() }) {
-  if (!getSafeCid(cid) || !priority.includes(kind)) return;
+  if (!getSafeCid(cid) || !priority.includes(kind)) return false;
   const { repoHash, mainRoot, topLevel, gitDir } = computeCanonicalRepoIdentity(rawCwd);
   const branch = readBranch(gitDir);
   const rel = mainRoot ? path.relative(topLevel || mainRoot, resolveExistingPrefixRealpath(rawCwd))
     .replace(/\\/g, '/').replace(/[^A-Za-z0-9._/-]/g, '_').slice(0, 80) : '';
   const writeFile = sessionWriteFile(paths, cid);
-  const readFile = sessionReadFile(paths, cid);
-  const before = readFile ? fs.readFileSync(readFile, 'utf8') : `<!-- repo: ${repoHash} -->\n`;
   const clean = displayText({ text: singleLine(text), when: singleLine(when).replaceAll(']', '］') }).replaceAll('<!--', '&lt;!--');
-  if (!parseSessionAnchorLines(before).some(item => item.kind === kind && displayText(item) === clean &&
-      item.repoHash === repoHash && item.subagent === Boolean(isSubagent) && !item.anchorId.startsWith('inh:'))) {
-    const meta = [`id:${anchorId}`, `ts:${now}`, `repo:${repoHash}`, 'scope:session',
-      branch && 'branch:' + branch, rel && 'rel:' + rel, isSubagent && 'subagent:1'].filter(Boolean).join(' ');
-    writeAtomicText(writeFile, `${before.trimEnd()}\n- [${kind}] ${clean} <!-- ${meta} -->\n`);
-  }
+  const locked = withFileLock(writeFile, () => {
+    const readFile = sessionReadFile(paths, cid);
+    const before = readFile ? fs.readFileSync(readFile, 'utf8') : `<!-- repo: ${repoHash} -->\n`;
+    if (!parseSessionAnchorLines(before).some(item => item.kind === kind && displayText(item) === clean &&
+        item.repoHash === repoHash && item.subagent === Boolean(isSubagent) && !item.anchorId.startsWith('inh:'))) {
+      const meta = [`id:${anchorId}`, `ts:${now}`, `repo:${repoHash}`, 'scope:session',
+        branch && 'branch:' + branch, rel && 'rel:' + rel, isSubagent && 'subagent:1'].filter(Boolean).join(' ');
+      writeAtomicText(writeFile, `${before.trimEnd()}\n- [${kind}] ${clean} <!-- ${meta} -->\n`);
+    }
+  });
+  if (!locked.ok) return false;
   if (repoHash !== 'none' && mainRoot) {
     const rootsFile = path.join(paths.anchorsDataDir || paths.pluginDataDir, 'repo-roots.json');
     withFileLock(rootsFile, () => {
@@ -198,31 +206,36 @@ export function appendSessionAnchor(paths, cid, rawCwd, { kind, text, anchorId, 
   });
   const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid);
   writeAtomicJson(stateFile, state);
+  return true;
 }
 
 export function revokeSessionAnchor(paths, cid, { kind, text, anchorId, when }) {
   if (!getSafeCid(cid)) return false;
-  const readFile = sessionReadFile(paths, cid);
-  if (!readFile) return false;
-  const before = fs.readFileSync(readFile, 'utf8');
+  const writeFile = sessionWriteFile(paths, cid);
+  if (!writeFile) return false;
   const clean = displayText({ text: singleLine(text), when: singleLine(when).replaceAll(']', '］') }).replaceAll('<!--', '&lt;!--');
-  let removed = false;
-  const kept = before.split(/\r?\n/).filter((line) => {
-    const parsed = parseSessionAnchorLines(line)[0];
-    if (!parsed) return true;
-    const matchesId = Boolean(anchorId && parsed.anchorId === anchorId);
-    const matchesBody = parsed.kind === kind && (displayText(parsed) === clean || (!when && parsed.text === clean));
-    if (matchesId || matchesBody) {
-      removed = true;
-      return false;
-    }
+  const locked = withFileLock(writeFile, () => {
+    const readFile = sessionReadFile(paths, cid);
+    if (!readFile) return false;
+    const before = fs.readFileSync(readFile, 'utf8');
+    let removed = false;
+    const kept = before.split(/\r?\n/).filter((line) => {
+      const parsed = parseSessionAnchorLines(line)[0];
+      if (!parsed) return true;
+      const matchesId = Boolean(anchorId && parsed.anchorId === anchorId);
+      const matchesBody = parsed.kind === kind && (displayText(parsed) === clean || (!when && parsed.text === clean));
+      if (matchesId || matchesBody) {
+        removed = true;
+        return false;
+      }
+      return true;
+    });
+    if (!removed) return false;
+    const body = kept.join('\n').replace(/\n+$/, '');
+    writeAtomicText(writeFile, body ? `${body}\n` : '');
     return true;
   });
-  if (!removed) return false;
-  const writeFile = sessionWriteFile(paths, cid);
-  const body = kept.join('\n').replace(/\n+$/, '');
-  writeAtomicText(writeFile, body ? `${body}\n` : '');
-  return true;
+  return locked.ok ? locked.value : false;
 }
 
 // Only checkpoint counters and signatures are retained in hook state.

@@ -85,11 +85,16 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-pan
 #ag-ov-quick-bar :is(.ag-ov-memory-header, .ag-pm-doc-card-hdr, .ag-pm-doc-card-actions) {
   display: flex; align-items: center; flex-wrap: wrap; gap: 5px;
 }
-#ag-ov-quick-bar .ag-ov-memory-header { justify-content: space-between; }
+#ag-ov-quick-bar :is(.ag-ov-memory-header, .ag-pm-doc-card-hdr) { justify-content: space-between; }
 #ag-ov-quick-bar .ag-ov-memory-drawer button {
   padding: 3px 7px; border: 1px solid var(--ag-ov-border); border-radius: 6px; cursor: pointer;
   background: var(--ag-ov-subtle); color: var(--ag-ov-blue-text); font: inherit; font-size: 11px;
 }
+#ag-ov-quick-bar .ag-ov-memory-drawer .ag-ov-anchor-del {
+  padding: 0 5px; border: none; background: transparent; color: var(--ag-ov-muted);
+  font-size: 13px; line-height: 1.2;
+}
+#ag-ov-quick-bar .ag-ov-memory-drawer .ag-ov-anchor-del:hover { color: var(--ag-ov-fg); background: var(--ag-ov-hover); }
 #ag-ov-quick-bar .ag-ov-memory-drawer .ag-ov-distill {
   padding: 6px; font-size: 12px; font-weight: 600; background: var(--ag-ov-blue-soft);
 }

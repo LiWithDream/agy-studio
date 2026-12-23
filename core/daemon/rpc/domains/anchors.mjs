@@ -20,7 +20,8 @@ function normalizeAnchorItem(item) {
   const kind = String(item.kind || '').trim();
   const text = String(item.text || '').trim();
   if (!kind || !text) return null;
-  return { kind, text, when: String(item.when || '').trim() };
+  const anchorId = String(item.anchorId || '').trim();
+  return { kind, text, when: String(item.when || '').trim(), ...(anchorId ? { anchorId } : {}) };
 }
 
 function readLiveActiveAnchors(cid, opts = {}) {
@@ -90,6 +91,6 @@ defineRpc('anchors.status.get', {
 });
 
 defineLazyService(
-  ['anchors.handoff.create', 'anchors.plugin.sync'],
+  ['anchors.session.delete', 'anchors.handoff.create', 'anchors.plugin.sync'],
   () => import('../../services/memory-rules-service.mjs'), 'handleAnchorsRpc'
 );

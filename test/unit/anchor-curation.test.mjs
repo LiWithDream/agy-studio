@@ -154,8 +154,16 @@ test('AC5 k/5 curation RPCs are retired while anchors.status.get exposes activeA
   const primaryStatus = await handleAnchorsStatusRpc({ cascadeId: cid, repoRoot }, opts);
   equal(primaryStatus.ok, true);
   equal(primaryStatus.activeAnchors.length, 12);
-  deepEqual(primaryStatus.activeAnchors[0], { kind: 'veto', text: 'Never skip build', when: 'release' });
+  deepEqual(primaryStatus.activeAnchors[0], { kind: 'veto', text: 'Never skip build', when: 'release', anchorId: 'anc:000000000002' });
   deepEqual(primaryStatus.lastReanchor, { checkpointStep: 14, checkpointOffset: null, at: null, count: 0 });
+
+  // Manual one-click delete via anchors.session.delete (by anchorId & invalid cid).
+  ok(resolveRpc('anchors.session.delete'));
+  equal((await handleAnchorsRpc('anchors.session.delete', { cascadeId: '../bad', anchorId: 'anc:000000000002' }, opts)).ok, false);
+  const delById = await handleAnchorsRpc('anchors.session.delete', { cascadeId: cid, anchorId: 'anc:000000000002' }, opts);
+  equal(delById.ok, true);
+  equal(delById.removed, true);
+  equal(delById.activeAnchors.some(a => a.anchorId === 'anc:000000000002'), false);
 
   // Read-only fallback store: <antigravityDir>/plugin_data/maga-anchors/sessions/<cid>.md + <cid>.json
   const fallbackCid = 'session_legacy';
@@ -168,6 +176,26 @@ test('AC5 k/5 curation RPCs are retired while anchors.status.get exposes activeA
   });
   deepEqual(fallbackStatus.activeAnchors, [{ kind: 'veto', text: 'Keep lockfile', when: 'ci' }]);
   deepEqual(fallbackStatus.lastReanchor, { checkpointStep: 7, compactionCount: 2, anchorCount: 1 });
+
+  // Deleting a legacy fallback anchor writes filtered/empty file to primary store so it does not resurrect,
+  // and explicit empty when: '' matches only the unconditioned row (not [when: release]).
+  const sameTextCid = 'session_when_exact';
+  write(join(legacyDir, 'sessions', `${sameTextCid}.md`), '- [veto] [when: release] Keep lockfile\n- [veto] Keep lockfile\n');
+  const delEmptyWhen = await handleAnchorsRpc('anchors.session.delete', {
+    cascadeId: sameTextCid, kind: 'veto', text: 'Keep lockfile', when: '',
+  }, { ...opts, antigravityDir: root });
+  equal(delEmptyWhen.ok, true);
+  equal(delEmptyWhen.removed, true);
+  deepEqual(delEmptyWhen.activeAnchors, [{ kind: 'veto', text: 'Keep lockfile', when: 'release' }]);
+
+  const delLegacy = await handleAnchorsRpc('anchors.session.delete', {
+    cascadeId: fallbackCid, kind: 'veto', text: 'Keep lockfile', when: 'ci',
+  }, { ...opts, antigravityDir: root });
+  equal(delLegacy.ok, true);
+  equal(delLegacy.removed, true);
+  deepEqual(delLegacy.activeAnchors, []);
+  const afterLegacyDel = await handleAnchorsStatusRpc({ cascadeId: fallbackCid, repoRoot }, { ...opts, antigravityDir: root });
+  deepEqual(afterLegacyDel.activeAnchors, []);
 });
 
 test('AC5 undoMemoryCard restores a replaced note without overwriting manual edits', t => {

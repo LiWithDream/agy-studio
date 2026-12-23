@@ -89,6 +89,7 @@ export const RPC_CONTRACT = Object.freeze({
   'compact.request.dismiss': action(3000),
   'compact.plugin.sync': action(),
   'anchors.status.get': action(3000),
+  'anchors.session.delete': action(5000),
   'anchors.handoff.create': action(15000),
   'anchors.plugin.sync': action(),
   'remote.status.get': action(),

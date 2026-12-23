@@ -6,7 +6,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  activeMemoryNotes, isCompletedCheckpointStep, resolveSessionAnchorReadPath,
+  activeMemoryNotes, isCompletedCheckpointStep, parseSessionAnchorLines,
+  resolveSessionAnchorReadPath, resolveSessionAnchorWritePath,
   selectPrioritizedAnchors, withMemoryLock,
 } from '../../shared/anchor-paths.mjs';
 import {
@@ -15,7 +16,7 @@ import {
 import { findMountedMemoryIndexRule } from './project-doc-service.mjs';
 import { ANTIGRAVITY_BRAIN_DIR, HOME, STATE_DIR } from '../../shared/state-paths.mjs';
 import { SAFE_CID_RE, getSafeCid, sha1Short } from '../../shared/cid.mjs';
-import { readJsonl, readJsonSafe, writeAtomicUtf8, writeJsonAtomic } from '../../shared/fs-atomic.mjs';
+import { readJsonl, readJsonSafe, withFileLock, writeAtomicUtf8, writeJsonAtomic } from '../../shared/fs-atomic.mjs';
 import { getRealPathPreserveCase, normalizePolicyKey, resolveCommonGitDir } from '../../shared/git-paths.mjs';
 import { withReadOnlyDb } from '../../shared/sqlite.mjs';
 import { readTranscriptSnapshot, transcriptPaths } from '../stores/transcript-store.mjs';
@@ -513,11 +514,56 @@ export function undoWorkingGuideline(payload = {}, opts = {}) {
   });
 }
 
+export function deleteSessionAnchor(payload = {}, opts = {}) {
+  const paths = resolvePaths(opts);
+  const cid = getSafeCid(payload.cascadeId || payload.cid);
+  if (!cid) return { ok: false, error: 'missing_cid' };
+  const targetId = String(payload.anchorId || '').trim();
+  const targetKind = String(payload.kind || '').trim().toLowerCase();
+  const targetText = sanitizeText(payload.text || '', 320);
+  const hasWhen = Object.hasOwn(payload, 'when') && payload.when !== undefined;
+  const targetWhen = hasWhen ? sanitizeText(payload.when || '', 160) : '';
+  if (!targetId && (!targetKind || !targetText)) return { ok: false, error: 'missing_target' };
+
+  const writeFile = resolveSessionAnchorWritePath(paths, cid);
+  if (!writeFile) return { ok: false, error: 'missing_path' };
+
+  const locked = withFileLock(writeFile, () => {
+    const readFile = resolveSessionAnchorReadPath(paths, cid);
+    if (!readFile) return { ok: true, cid, removed: false, activeAnchors: [], sessionAnchors: [] };
+    const before = fs.readFileSync(readFile, 'utf8');
+    let removed = false;
+    const kept = before.split(/\r?\n/).filter((line) => {
+      const parsed = parseSessionAnchorLines(line)[0];
+      if (!parsed) return true;
+      const matchesId = Boolean(targetId && parsed.anchorId === targetId);
+      const matchesBody = Boolean(
+        !targetId && targetKind && targetText && parsed.kind === targetKind &&
+        sanitizeText(parsed.text || '', 320) === targetText &&
+        (!hasWhen || sanitizeText(parsed.when || '', 160) === targetWhen)
+      );
+      if (!removed && (matchesId || matchesBody)) {
+        removed = true;
+        return false;
+      }
+      return true;
+    });
+    if (removed) {
+      const body = kept.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd();
+      writeAtomicUtf8(writeFile, body ? `${body}\n` : '');
+    }
+    const sessionAnchors = readSessionAnchors(cid, paths);
+    return { ok: true, cid, removed, sessionAnchors, activeAnchors: sessionAnchors.slice(0, 12) };
+  });
+  return locked.ok ? locked.value : locked;
+}
+
 export async function handleAnchorsRpc(action, payload = {}, opts = {}) {
   if (action === 'anchors.candidates.get') return listProjectAnchorCandidates(payload, opts);
   if (action === 'anchors.candidate.dismiss') return dismissAnchorCandidate(payload, opts);
   if (action === 'anchors.candidate.promote') return promoteAnchorCandidate(payload, opts);
   if (action === 'anchors.status.get') return getAnchorsStatus(payload, opts);
+  if (action === 'anchors.session.delete') return deleteSessionAnchor(payload, opts);
   if (action === 'anchors.handoff.create') return createMilestoneHandoff(payload, opts);
   if (action === 'anchors.plugin.sync') return syncAnchorsPlugin(payload, opts);
   return { ok: false, error: 'unknown_anchors_action' };

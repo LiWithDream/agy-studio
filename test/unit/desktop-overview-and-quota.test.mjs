@@ -259,9 +259,9 @@ test('[Overview memory] throttles by workspace, ignores stale responses and rend
   const first = Promise.withResolvers();
   const calls = [], documents = [];
   let activeAnchors = [
-    { kind: 'dead_end', text: 'Avoid <b>0', when: 'offline' },
-    { kind: 'veto', text: 'Keep Pure-DOM', when: '' },
-    { kind: 'quant', text: 'Keep budget <= 12', when: 'build' },
+    { kind: 'dead_end', text: 'Avoid <b>0', when: 'offline', anchorId: 'anc:111111111111' },
+    { kind: 'veto', text: 'Keep Pure-DOM', when: '', anchorId: 'anc:222222222222' },
+    { kind: 'quant', text: 'Keep budget <= 12', when: 'build', anchorId: 'anc:333333333333' },
   ];
   let compactionCount = 2;
   let lastReanchor = { checkpointStep: 14, compactionCount: 2, anchorCount: 3 };
@@ -272,6 +272,10 @@ test('[Overview memory] throttles by workspace, ignores stale responses and rend
       ok: true, cid: payload.cascadeId, repoRoot: payload.repoRoot,
       activeAnchors, compactionCount, lastReanchor,
     };
+    if (name === 'anchors.session.delete') {
+      activeAnchors = activeAnchors.filter(item => item.anchorId !== payload.anchorId);
+      return { ok: true, cid: payload.cascadeId, removed: true, activeAnchors };
+    }
     return { ok: false, error: 'unexpected_rpc' };
   };
   const bar = createOverviewQuickBar({ L: (zh, en) => en }, {
@@ -311,12 +315,20 @@ test('[Overview memory] throttles by workspace, ignores stale responses and rend
     [project, { kind: 'doc', relPath: '.agents/memory/MEMORY.md' }],
     [project, { kind: 'agents', name: 'AGENTS.md' }],
   ]);
+  find('[data-ov-anchor-del="anc:222222222222"]').click();
+  await waitFor(() => badge.textContent === '2');
+  assert.deepEqual(calls.at(-1), {
+    name: 'anchors.session.delete',
+    payload: { cascadeId: 'chat', anchorId: 'anc:222222222222', kind: 'veto', text: 'Keep Pure-DOM', when: '' },
+  });
+  assert.doesNotMatch(drawer.textContent, /Keep Pure-DOM/);
+  assert.equal(drawer.querySelectorAll('.ag-ov-anchor-del').length, 2);
   activeAnchors = [];
   compactionCount = 0;
   lastReanchor = null;
   await bar.refreshMemory(true);
   assert.equal(badge.hidden, true);
-  assert.match(drawer.textContent, /No active L0 anchors in this chat/);
+  assert.match(drawer.textContent, /No active anchors in this chat/);
   assert.equal(find('[data-ov-mem-reanchor]'), null);
   assert.deepEqual(Array.from(drawer.querySelectorAll('button'), b => b.textContent),
     ['Open MEMORY.md', 'Edit AGENTS.md']);

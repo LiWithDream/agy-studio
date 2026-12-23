@@ -42,8 +42,7 @@ export function activeEnvironments({ filterBy } = {}) {
 }
 
 export function recentProgressPriority(statusKind) {
-  if (statusKind === 'pending') return 4;
-  if (statusKind === 'unread') return 3;
+  if (statusKind === 'pending') return 3;
   if (statusKind === 'running') return 2;
   return 1;
 }

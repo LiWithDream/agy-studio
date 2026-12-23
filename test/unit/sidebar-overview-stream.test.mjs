@@ -1009,7 +1009,7 @@ test('AGY 2.41.1 standalone rows hide machine-only 2nd line and show compact rem
   assert.equal(doc.querySelector('.ag-standalone-host'), null);
 });
 
-test('per-terminal Recents ranks pending > unread > running > idle, caps Top 5/10, filters by selected terminal, and supports live toggle', async t => {
+test('per-terminal Recents ranks pending > running > latest update (no stale unread boost), caps Top 5/10, filters by selected terminal, and supports live toggle', async t => {
   const nowSec = Math.floor(Date.now() / 1000);
   const dom = new JSDOM(`<!doctype html><html><body><div class="bg-sidebar">
     <div data-testid="sidebar-navigation-items"><button data-testid="new-conversation-button">New</button></div>
@@ -1038,23 +1038,23 @@ test('per-terminal Recents ranks pending > unread > running > idle, caps Top 5/1
     trajectorySummaries: {
       summaries: {
         'loc-pending': { summary: 'Local Pending', status: 1, stepCount: 2, waitingSteps: [{ kind: 'approval' }], lastModifiedTime: { seconds: nowSec - 120 }, trajectoryMetadata: { projectId: 'p-local' } },
-        'loc-unread': { summary: 'Local Unread', status: 1, stepCount: 2, lastModifiedTime: { seconds: nowSec - 90 }, annotations: { lastUserViewTime: { seconds: nowSec - 300 } }, trajectoryMetadata: { projectId: 'p-local' } },
+        'loc-stale-unread': { summary: 'Stale Unread 25d', status: 1, stepCount: 2, lastModifiedTime: { seconds: nowSec - 25 * 86400 }, annotations: { lastUserViewTime: { seconds: nowSec - 26 * 86400 } }, trajectoryMetadata: { projectId: 'p-local' } },
         'loc-run-1': { summary: 'Local Run 1', status: 2, stepCount: 2, lastModifiedTime: { seconds: nowSec - 10 }, trajectoryMetadata: {} },
         'loc-run-2': { summary: 'Local Run 2', status: 2, stepCount: 2, lastModifiedTime: { seconds: nowSec - 20 }, trajectoryMetadata: {} },
-        'loc-run-3': { summary: 'Local Run 3', status: 2, stepCount: 2, lastModifiedTime: { seconds: nowSec - 30 }, trajectoryMetadata: {} },
-        'loc-run-4': { summary: 'Local Run 4', status: 2, stepCount: 2, lastModifiedTime: { seconds: nowSec - 40 }, trajectoryMetadata: {} },
-        'loc-idle': { summary: 'Local Idle', status: 1, stepCount: 2, lastModifiedTime: { seconds: nowSec - 50 }, annotations: { lastUserViewTime: { seconds: nowSec } }, trajectoryMetadata: {} },
+        'loc-fresh-unread': { summary: 'Local Fresh Unread', status: 1, stepCount: 2, lastModifiedTime: { seconds: nowSec - 30 }, annotations: { lastUserViewTime: { seconds: nowSec - 300 } }, trajectoryMetadata: { projectId: 'p-local' } },
+        'loc-idle-fresh': { summary: 'Local Idle Fresh', status: 1, stepCount: 2, lastModifiedTime: { seconds: nowSec - 40 }, annotations: { lastUserViewTime: { seconds: nowSec } }, trajectoryMetadata: {} },
+        'loc-idle-older': { summary: 'Local Idle Older', status: 1, stepCount: 2, lastModifiedTime: { seconds: nowSec - 90 }, annotations: { lastUserViewTime: { seconds: nowSec } }, trajectoryMetadata: {} },
         [cidGpuUnread]: { summary: 'GPU Unread', status: 1, stepCount: 2, lastModifiedTime: { seconds: nowSec - 60 }, annotations: { lastUserViewTime: { seconds: nowSec - 200 } }, trajectoryMetadata: { projectId: 'rc~home-5080~p-gpu' } },
         [cidGpuRun]: { summary: 'GPU Run', status: 2, stepCount: 2, lastModifiedTime: { seconds: nowSec - 5 }, trajectoryMetadata: {} },
         [cidGpuOffline]: { summary: 'GPU Offline', status: 2, stepCount: 2, offlineRemoteControlCache: true, lastModifiedTime: { seconds: nowSec - 1 }, trajectoryMetadata: {} },
       },
       indexes: {
         sidebar: [
-          'loc-pending', 'loc-unread', 'loc-run-1', 'loc-run-2', 'loc-run-3', 'loc-run-4', 'loc-idle',
+          'loc-pending', 'loc-stale-unread', 'loc-run-1', 'loc-run-2', 'loc-fresh-unread', 'loc-idle-fresh', 'loc-idle-older',
           cidGpuUnread, cidGpuRun, cidGpuOffline,
         ],
         byProject: {
-          'p-local': ['loc-pending', 'loc-unread'],
+          'p-local': ['loc-pending', 'loc-stale-unread', 'loc-fresh-unread'],
           'rc~home-5080~p-gpu': [cidGpuUnread],
         },
       },
@@ -1073,8 +1073,8 @@ test('per-terminal Recents ranks pending > unread > running > idle, caps Top 5/1
   assert.equal(envBar.nextElementSibling, doc.getElementById('sb-host'), '#ag-sb-env-bar stays pinned above the scroll host');
   assert.equal(recents.parentElement, doc.querySelector('[data-testid="conversation-list-sidebar"]'), '#ag-claude-recent-section scrolls inside conversation-list-sidebar');
   const localIds = () => Array.from(doc.querySelectorAll('#ag-claude-recent-section .ag-recent-row')).map(r => r.dataset.agRecentId);
-  assert.deepEqual(localIds(), ['loc-pending', 'loc-unread', 'loc-run-1', 'loc-run-2', 'loc-run-3'], 'Top 5 ranks pending > unread > running even with 4 running chats');
-  assert.equal(doc.querySelector('#ag-claude-recent-section [data-ag-recent-id="loc-unread"] .ag-recent-proj-tag')?.textContent, 'MAGA');
+  assert.deepEqual(localIds(), ['loc-pending', 'loc-run-1', 'loc-run-2', 'loc-fresh-unread', 'loc-idle-fresh'], 'Top 5 ranks pending > running > latest updatedAt so 25d stale unread never crowds out fresh chats');
+  assert.equal(doc.querySelector('#ag-claude-recent-section [data-ag-recent-id="loc-fresh-unread"] .ag-recent-proj-tag')?.textContent, 'MAGA');
   assert.equal(doc.querySelector('#ag-claude-recent-section [data-ag-recent-id="loc-run-1"] .ag-recent-proj-tag'), null, 'standalone chat has no project tag');
 
   const moreBtn = doc.querySelector('#ag-claude-recent-section [data-ag-recent-more]');
@@ -1082,9 +1082,9 @@ test('per-terminal Recents ranks pending > unread > running > idle, caps Top 5/1
   moreBtn.click();
   await waitFor(() => localIds().length === 7, 1000);
 
-  // Switch to remote terminal -> filters strictly to home-5080, skips offline cache, ranks unread > running
+  // Switch to remote terminal -> filters strictly to home-5080, skips offline cache, ranks running > latest updatedAt
   doc.querySelector('#ag-sb-env-bar [data-env="env:rc~home-5080"]').click();
-  await waitFor(() => JSON.stringify(localIds()) === JSON.stringify([cidGpuUnread, cidGpuRun]), 1000);
+  await waitFor(() => JSON.stringify(localIds()) === JSON.stringify([cidGpuRun, cidGpuUnread]), 1000);
   assert.equal(doc.querySelector(`#ag-claude-recent-section [data-ag-recent-id="${cidGpuUnread}"] .ag-recent-proj-tag`)?.textContent, 'TrainLab');
 
   // Live Settings toggle disables and re-enables Recents without reload

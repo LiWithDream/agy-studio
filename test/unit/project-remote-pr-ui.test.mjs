@@ -202,7 +202,7 @@ test('createMaintenanceAutoArchiver archives clean background chats, defers acti
   archiver.tick({ byChatId: new Map([['cid-open', { running: false, waiting: false }]]) }, 'cid-open');
   await settle();
   assert.deepEqual(archived, ['cid-bg']);
-  assert.equal(notices.at(-1)?.hasAction, true);
+  assert.equal(archiver.list().find((w) => w.cid === 'cid-open')?.readyOnLeave, true);
 
   // User navigates away while still clean -> re-verifies outcome and archives
   archiver.tick({ byChatId: new Map([['cid-open', { running: false, waiting: false }]]) }, 'another-chat');
@@ -245,6 +245,7 @@ test('createMaintenanceAutoArchiver archives clean background chats, defers acti
   assert.deepEqual(archived, ['cid-bg', 'cid-open']);
   assert.equal(archiver.list().find((w) => w.cid === 'cid-warn'), undefined);
   assert.deepEqual(archiver.list().map((w) => w.cid), ['cid-followup']);
+  assert.deepEqual(notices, []);
 });
 
 test('createProjectRemotePrCard and hydratePortfolioRemoteBadges render remote/PR status with pure DOM and soft-fail', async (t) => {

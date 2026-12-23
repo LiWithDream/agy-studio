@@ -64,8 +64,6 @@ export function createProjectsModule(rt, modelApi = rt.modelApi) {
     rpc: desktopRpc,
     onArchive: (cid) => mutateChatAnnotation(cid, { archived: true }),
     onRefreshRemote: (dirPath, force) => refreshProjectRemoteCache(dirPath, force),
-    showNotice: showProjectsFloatingNotice,
-    L,
   });
 
   const launchMaintenanceAction = (args = {}) => runMaintenanceLaunch({

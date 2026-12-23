@@ -183,7 +183,7 @@ test('desktop helpers resolve executor, ignore transcript hints, and detect mism
   assert.equal(isSelectionMatchingLock({ opt: api.modelOptions[0], isOrchestrator: false }, directLock, modelApi), true);
 });
 
-test('createSessionModelLockRuntime restores mismatched model once after restart and notifies', async () => {
+test('createSessionModelLockRuntime restores mismatched model once after restart silently', async () => {
   const { api, state, calls, modelApi } = makeFakeModelApi();
   // Host restarted and reset active model to Carbon (High).
   state.selected = api.modelOptions[1];
@@ -209,10 +209,10 @@ test('createSessionModelLockRuntime restores mismatched model once after restart
     },
   };
   const rt = createSessionModelLockRuntime({
+    rt: { projects: { showProjectsFloatingNotice: (m) => notices.push(m) } },
     studioPrefs: { getHostPref: () => 12, subscribe: () => () => {} },
     modelApi,
     rpc,
-    showNotice: (m) => notices.push(m),
     getLocation: () => ({ pathname: `/c/${cid}`, search: '' }),
     getStore: () => store,
     now: () => 10000,
@@ -224,12 +224,13 @@ test('createSessionModelLockRuntime restores mismatched model once after restart
   assert.equal(syncedExecs[0].executorModelId, 'gemini-4-neon-high');
   assert.equal(state.selected.modelId, 'gemini-4-neon-xhigh');
   assert.equal(calls.length, 1);
-  assert.equal(notices.length, 1);
+  assert.equal(notices.length, 0);
 
-  // Calling sync again must not loop or notify again.
+  // Calling sync again must not loop or notify.
   assert.equal(rt.sync(), false);
   assert.equal(calls.length, 1);
   assert.equal(savedLocks.length, 0);
+  assert.equal(notices.length, 0);
 
   // Manual remote pick updates lock with overwrite=true.
   state.selected = api.modelOptions[1];
@@ -243,7 +244,7 @@ test('createSessionModelLockRuntime restores mismatched model once after restart
   rt.dispose();
 });
 
-test('createSessionModelLockRuntime stops looping and notifies once when locked model is unavailable', async () => {
+test('createSessionModelLockRuntime stops looping silently when locked model is unavailable', async () => {
   const { api, state, calls, modelApi } = makeFakeModelApi();
   state.selected = api.modelOptions[0];
   const notices = [];
@@ -265,10 +266,10 @@ test('createSessionModelLockRuntime stops looping and notifies once when locked 
     },
   };
   const rt = createSessionModelLockRuntime({
+    rt: { projects: { showProjectsFloatingNotice: (m) => notices.push(m) } },
     studioPrefs: { getHostPref: () => 0, subscribe: () => () => {} },
     modelApi,
     rpc,
-    showNotice: (m) => notices.push(m),
     getLocation: () => ({ pathname: `/c/${cid}`, search: '' }),
     getStore: () => store,
     now: () => 10000,
@@ -276,10 +277,18 @@ test('createSessionModelLockRuntime stops looping and notifies once when locked 
 
   rt.sync();
   await new Promise((r) => setTimeout(r, 15));
-  rt.sync();
+  assert.equal(rt.sync(), false);
   assert.equal(calls.length, 0);
-  assert.equal(notices.length, 1);
-  assert.match(notices[0], /Retired Model X/);
+  assert.equal(notices.length, 0);
+
+  // Once the previously missing model appears in catalog, sync silently restores it once.
+  api.modelOptions.push({ value: 99, modelId: 'retired-model-x', label: 'Retired Model X', isAvailable: true });
+  assert.equal(rt.sync(), true);
+  assert.equal(state.selected.modelId, 'retired-model-x');
+  assert.equal(calls.length, 1);
+  assert.equal(notices.length, 0);
+  assert.equal(rt.sync(), false);
+  assert.equal(calls.length, 1);
   rt.dispose();
 });
 
@@ -406,8 +415,9 @@ function sessionFixture(t, lock = null) {
     setLock: async (p) => { saves.push(p); return { ok: true, lock: p.lock }; },
   };
   const runtime = createSessionModelLockRuntime({
+    rt: { projects: { showProjectsFloatingNotice: (m) => notices.push(m) } },
     modelApi, rpc: { studio: { modelState } }, getStore: () => store,
-    getLocation: () => ({ pathname: '/c/' + cidA }), showNotice: (m) => notices.push(m),
+    getLocation: () => ({ pathname: '/c/' + cidA }),
   });
   t.after(() => runtime.dispose());
   return { api, carbon, neon, modelApi, calls, ms, saves, notices, actions, store, original, modelState, runtime, listeners };
@@ -548,7 +558,7 @@ test('P1.3 exact Orchestrator and planner IDs beat conflicting values, missing C
   assert.equal(ms.orchestratorByConversation[cidA], undefined);
   store.ignorePlanner = false;
   assert.equal(runtime.sync(), true);
-  assert.equal(notices.length, 1);
+  assert.equal(notices.length, 0);
   assert.equal(ms.orchestratorByConversation[cidA], 11);
   ms.orchestratorByConversation[cidA] = 10;
   assert.equal(runtime.sync(), false);

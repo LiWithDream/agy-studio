@@ -429,7 +429,7 @@ export function writeAutoArchivePref(enabled, storage = getDefaultStorage()) {
 }
 
 export function createMaintenanceAutoArchiver({
-  onArchive, onRefreshRemote, showNotice, L = (zh) => zh,
+  onArchive, onRefreshRemote,
   rpc = null, storage = getDefaultStorage(), now = Date.now,
 } = {}) {
   const inFlight = new Set();
@@ -461,7 +461,6 @@ export function createMaintenanceAutoArchiver({
   const archiveNow = (cid) => {
     remove(cid);
     onArchive?.(cid);
-    showNotice?.(L('已完成维护任务并自动归档', 'Maintenance chat auto-archived'));
   };
 
   function track({ cid, dirPath = '', projectId = '', kind = 'sync' } = {}) {
@@ -547,15 +546,6 @@ export function createMaintenanceAutoArchiver({
           if (latestActiveCid === entry.cid) {
             live.readyOnLeave = true;
             watches = save(watches);
-            showNotice?.(L('维护任务已完成，离开后将自动归档', 'Task finished; will auto-archive when you leave'), {
-              actionLabel: L('立即归档', 'Archive now'),
-              onAction: () => {
-                const curChat = latestSnapshot?.byChatId?.get(entry.cid);
-                if (curChat?.running || curChat?.waiting) return;
-                remove(entry.cid);
-                onArchive?.(entry.cid);
-              },
-            });
           } else archiveNow(entry.cid);
         } else bumpCheck(entry.cid);
       }).catch(() => bumpCheck(entry.cid)).finally(() => inFlight.delete(entry.cid));

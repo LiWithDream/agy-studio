@@ -10,7 +10,7 @@
  */
 import { isRemoteCascadeId } from '../../studio/shared/context-limit.mjs';
 import { desktopRpc } from '../../studio/shared/rpc-client.mjs';
-import { asList, asText, hasWindow, isArray, isCallable, isRecord, isString, isZhUi, lowerText, trimText } from '../core/env.mjs';
+import { asList, asText, hasWindow, isArray, isCallable, isRecord, isString, lowerText, trimText } from '../core/env.mjs';
 
 export const DEFAULT_EXECUTOR_MODEL_ID = 'gemini-4-neon-high';
 const ROUTE_CID_RE = /^\/c\/([^/?#]+)/i;
@@ -172,15 +172,6 @@ export function isSelectionMatchingLock(selection, lock) {
   return !lock.isOrchestrator || sameModelOpt(selection.plannerOpt, lock.plannerModelId, lock.plannerValue, lock.plannerLabel, '');
 }
 
-function lockDisplayLabel(lock) {
-  if (!lock) return '';
-  if (lock.isOrchestrator) {
-    const p = trimText(lock.plannerLabel || lock.plannerModelId || lock.label || lock.modelId);
-    return p ? `Orchestrator · ${p}` : 'Orchestrator';
-  }
-  return trimText(lock.label || lock.modelId || (lock.modelValue !== null ? `#${lock.modelValue}` : ''));
-}
-
 function selectionSignature(sel) {
   if (!sel?.opt) return '';
   const o = sel.opt;
@@ -193,7 +184,6 @@ export function createSessionModelLockRuntime({
   studioPrefs,
   modelApi,
   rpc = desktopRpc,
-  showNotice = null,
   getLocation = null,
   getStore = null,
   now = Date.now,
@@ -212,7 +202,6 @@ export function createSessionModelLockRuntime({
   const lockCache = new Map(); // cid -> { loaded: boolean, lock: object | null }
   const fetchInFlight = new Set();
   const restoredKeyByCid = new Map();
-  const unavailableKeyByCid = new Map();
 
   function resolveLoc(snapshot) {
     if (isCallable(getLocation)) {
@@ -234,14 +223,6 @@ export function createSessionModelLockRuntime({
       const resolver = rt?.projects?.resolveProjectsStoreAndBindings;
       return isCallable(resolver) ? (resolver()?.store || null) : null;
     } catch { return null; }
-  }
-
-  function notify(msg) {
-    if (!msg) return;
-    const fn = isCallable(showNotice) ? showNotice : rt?.projects?.showProjectsFloatingNotice;
-    if (isCallable(fn)) {
-      try { fn(msg); } catch {}
-    }
   }
 
   function syncExecutorModel(api, previousAttempt = null) {
@@ -362,7 +343,6 @@ export function createSessionModelLockRuntime({
     if (!isCallable(setFn) || !cid || !lock) return;
     const pending = { loaded: false, saving: true };
     lockCache.set(cid, pending);
-    unavailableKeyByCid.delete(cid);
     restoredKeyByCid.delete(cid);
     let res;
     try { res = await setFn({ cascadeId: cid, overwrite, lock }); } catch {}
@@ -422,16 +402,8 @@ export function createSessionModelLockRuntime({
 
     if (restoredKeyByCid.get(cid) === lockSig) return false;
     const target = resolveLockTargetOption(api, cached.lock, modelApi);
-    const label = lockDisplayLabel(cached.lock);
-    const zh = isZhUi();
 
-    if (!target) {
-      if (unavailableKeyByCid.get(cid) !== lockSig) {
-        unavailableKeyByCid.set(cid, lockSig);
-        notify(zh ? `锁定模型当前不可用：${label}` : `Locked model unavailable: ${label}`);
-      }
-      return false;
-    }
+    if (!target) return false;
 
     applyingLock = true;
     try {
@@ -446,7 +418,6 @@ export function createSessionModelLockRuntime({
     });
     if (!isSelectionMatchingLock(actual, cached.lock)) return false;
     restoredKeyByCid.set(cid, lockSig);
-    notify(zh ? `已恢复锁定模型：${label}` : `Restored locked model: ${label}`);
     return true;
   }
 
@@ -474,7 +445,6 @@ export function createSessionModelLockRuntime({
     lockCache.clear();
     fetchInFlight.clear();
     restoredKeyByCid.clear();
-    unavailableKeyByCid.clear();
   }
 
   return {

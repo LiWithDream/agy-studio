@@ -220,7 +220,7 @@ html[data-agy-wallpaper="on"] [data-testid="conversation-row-sidebar"] {
 }
 
 html[data-agy-wallpaper="on"] #ag-claude-recent-section .ag-recent-row {
-  min-height: 32px;
+  min-height: 26px;
   overflow: hidden;
 }
 

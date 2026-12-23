@@ -520,7 +520,8 @@ test('Cockpit search, Room drill-down, project chat creation and conversation na
   assert.equal(sbList.querySelector('[data-index="3"]').style.transform, 'translateY(73px)');
   const recents = h.byId('ag-claude-recent-section');
   assert.equal(recents.getAttribute('data-mode'), 'compact');
-  assert.equal(recents.nextElementSibling, sb);
+  assert.equal(recents.parentElement, sb);
+  assert.equal(recents.nextElementSibling, sbList);
   const rows = [...recents.querySelectorAll('.ag-recent-row')];
   assert.deepEqual(rows.map(r => r.getAttribute('data-ag-recent-id')), ['c-101', 'c-102'], 'sorted newest-first across projects');
   assert.match(rows[0].getAttribute('title') || '', /Project: Quotation/, 'row tooltip exposes owning project name');
@@ -608,8 +609,8 @@ test('compact Recents above native sidebar: shows four or eight project & standa
   h.window.__t.syncStepStream(); await settle(h);
   const sec = h.byId('ag-claude-recent-section');
   assert.equal(sec.getAttribute('data-mode'), 'compact');
-  assert.equal(sec.parentElement, h.find('.bg-sidebar'));
-  assert.equal(sec.nextElementSibling, sbGrand);
+  assert.equal(sec.parentElement, sb, 'mounts inside [data-testid="conversation-list-sidebar"] for unified scrolling');
+  assert.equal(sb.firstElementChild, sec);
   assert.equal(sb.querySelector('[data-testid="conversation-row-sidebar"]').textContent, 'Standalone 1');
   assert.equal(sb.querySelector('[data-ag-sb-hide-proj]'), null);
   assert.equal(sec.querySelectorAll('.ag-recent-row').length, 5);
@@ -789,8 +790,9 @@ test('project <-> conversation relationship: machine switching, pending badge, s
   };
   h.window.__t.syncStepStream(); await settle(h); await h.microtasks();
   const recentsByDefault = h.byId('ag-claude-recent-section');
-  assert.ok(recentsByDefault, 'mounts #ag-claude-recent-section by default below #ag-sb-env-bar');
-  assert.equal(h.byId('ag-sb-env-bar')?.nextElementSibling, recentsByDefault, '#ag-sb-env-bar sits directly above #ag-claude-recent-section');
+  assert.ok(recentsByDefault, 'mounts #ag-claude-recent-section by default inside conversation-list-sidebar');
+  assert.equal(recentsByDefault.parentElement, sb, '#ag-claude-recent-section scrolls inside conversation-list-sidebar');
+  assert.ok(h.byId('ag-sb-env-bar'), '#ag-sb-env-bar stays pinned above scroll host');
   assert.equal(h.find('#ag-claude-projects-nav-btn .ag-proj-nav-badge').textContent, '1');
   h.find('#ag-sb-env-bar [data-env="env:rc~work"]').click();
   assert.deepEqual(toggles, ['env:local', 'env:rc~work']);

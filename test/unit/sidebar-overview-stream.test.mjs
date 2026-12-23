@@ -427,7 +427,8 @@ test('compact Recents restores native CUd rows and updates collapsed folder badg
   assert.equal(doc.querySelector('#ag-claude-sidebar-projects, #ag-sbp-sort-menu'), null);
   assert.equal(doc.querySelector('[data-ag-sb-unified], [data-ag-sb-hide-proj], [data-ag-sb-shift-up]'), null);
   const recent = doc.querySelector('#ag-claude-recent-section[data-mode="compact"]');
-  assert.equal(recent.nextElementSibling, wrap);
+  assert.equal(recent.parentElement, doc.querySelector('[data-testid="conversation-list-sidebar"]'));
+  assert.equal(recent.nextElementSibling, doc.querySelector('[data-sidebar-section-drop-id="p1"]'));
   assert.equal(recent.querySelector('.ag-recent-title').textContent, 'Native chat');
   const badge = () => header.parentElement.querySelector('.ag-claude-folder-badge[data-kind="running"]');
   assert.ok(badge().querySelector('.ag-folder-orbit'));
@@ -1069,7 +1070,8 @@ test('per-terminal Recents ranks pending > unread > running > idle, caps Top 5/1
 
   const envBar = doc.getElementById('ag-sb-env-bar');
   const recents = doc.getElementById('ag-claude-recent-section');
-  assert.equal(envBar.nextElementSibling, recents, '#ag-claude-recent-section sits directly below #ag-sb-env-bar');
+  assert.equal(envBar.nextElementSibling, doc.getElementById('sb-host'), '#ag-sb-env-bar stays pinned above the scroll host');
+  assert.equal(recents.parentElement, doc.querySelector('[data-testid="conversation-list-sidebar"]'), '#ag-claude-recent-section scrolls inside conversation-list-sidebar');
   const localIds = () => Array.from(doc.querySelectorAll('#ag-claude-recent-section .ag-recent-row')).map(r => r.dataset.agRecentId);
   assert.deepEqual(localIds(), ['loc-pending', 'loc-unread', 'loc-run-1', 'loc-run-2', 'loc-run-3'], 'Top 5 ranks pending > unread > running even with 4 running chats');
   assert.equal(doc.querySelector('#ag-claude-recent-section [data-ag-recent-id="loc-unread"] .ag-recent-proj-tag')?.textContent, 'MAGA');

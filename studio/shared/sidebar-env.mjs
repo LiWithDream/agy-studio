@@ -54,11 +54,8 @@ export function parseRemoteConversationHost(id) {
 }
 
 export function isCloudConversationSummary(sum) {
-  if (!sum || typeof sum !== 'object') return false;
-  const meta = sum.trajectoryMetadata;
-  return Boolean(
-    sum.isCloud || sum.cloudSessionId || sum.locationId === 'cloud' || sum.environment === 'cloud' ||
-    meta?.isCloud || meta?.cloudSessionId || meta?.locationId === 'cloud' || meta?.environment === 'cloud'
+  return [sum, sum?.trajectoryMetadata].some(
+    o => Boolean(o && (o.isCloud || o.cloudSessionId || o.locationId === 'cloud' || o.environment === 'cloud'))
   );
 }
 
@@ -83,6 +80,8 @@ export function formatRecentAge(updatedAt, nowSec, nowLabel) {
   return Math.floor(diff / 86400) + 'd';
 }
 
+const PSEUDO_PROJECT_RE = /^(?:outside[-_ ]of[-_ ]project|项目外)$/i;
+
 export function buildRecentEntry({
   id, sum, chat, status, activeId, activeEnvKeys, projectLabels, defaultTitle, updatedAt,
 }) {
@@ -92,10 +91,12 @@ export function buildRecentEntry({
   })) return null;
   const title = sum?.annotations?.title || sum?.summary;
   if (!title && id !== activeId && !sum?.stepCount && !['pending', 'running'].includes(status?.kind)) return null;
-  const projectId = chat?.projectId || sum?.trajectoryMetadata?.projectId || '';
+  const rawPid = chat?.projectId || sum?.trajectoryMetadata?.projectId || '';
+  const projectId = PSEUDO_PROJECT_RE.test(String(rawPid).trim()) ? '' : rawPid;
+  const rawProj = projectId ? (chat?.projectName || projectLabels?.get(projectId) || '') : '';
+  const project = PSEUDO_PROJECT_RE.test(String(rawProj).trim()) ? '' : rawProj;
   return {
-    id, title: title || defaultTitle, projectId, status,
-    project: chat?.projectName || projectLabels?.get(projectId) || '',
+    id, title: title || defaultTitle, projectId, status, project,
     updatedAt, priority: recentProgressPriority(status?.kind),
   };
 }

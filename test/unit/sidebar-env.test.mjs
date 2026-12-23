@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  activeEnvironments, computeEnvBarModel, extractRawLocations, hasCloudInLocations,
+  activeEnvironments, buildRecentEntry, computeEnvBarModel, extractRawLocations, hasCloudInLocations,
   isCloudConversationSummary, isCloudLocation, isMachine, isPaginationExpandedLabel,
   matchesActiveEnvironments, parseRemoteConversationHost, pendingSubkindOf,
   readMachineList, recentProgressPriority,
@@ -117,4 +117,34 @@ test('matchesActiveEnvironments scopes local, remote, cloud, and all-terminal fi
   assert.equal(matchesActiveEnvironments(['env:cloud'], cloudChat), true);
   assert.equal(matchesActiveEnvironments(['env:cloud'], localChat), false);
   assert.equal(matchesActiveEnvironments(['env:local', 'env:rc~home-5080'], remoteChat), true);
+});
+
+test('buildRecentEntry suppresses outside-of-project pseudo-project labels', () => {
+  const labels = new Map([['outside-of-project', 'Outside of Project'], ['p-maga', 'MAGA']]);
+  const standalone = buildRecentEntry({
+    id: 'c-standalone',
+    sum: { summary: 'Quick Q', trajectoryMetadata: { projectId: 'outside-of-project' } },
+    chat: null,
+    status: null,
+    activeId: '',
+    activeEnvKeys: [],
+    projectLabels: labels,
+    defaultTitle: 'New',
+    updatedAt: 100,
+  });
+  assert.equal(standalone.projectId, '');
+  assert.equal(standalone.project, '');
+  const projectChat = buildRecentEntry({
+    id: 'c-proj',
+    sum: { summary: 'Work', trajectoryMetadata: { projectId: 'p-maga' } },
+    chat: null,
+    status: null,
+    activeId: '',
+    activeEnvKeys: [],
+    projectLabels: labels,
+    defaultTitle: 'New',
+    updatedAt: 100,
+  });
+  assert.equal(projectChat.projectId, 'p-maga');
+  assert.equal(projectChat.project, 'MAGA');
 });

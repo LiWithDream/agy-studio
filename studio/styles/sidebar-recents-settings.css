@@ -170,18 +170,17 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) .ag-row-status-glyph[data-
 }
 
 #ag-claude-recent-section {
-  padding: 0 8px; margin-bottom: 10px; border-bottom: none; flex-shrink: 0;
+  padding: 0; margin: 0 0 10px 0; border-bottom: none; flex-shrink: 0;
   font-family: var(--font-sans);
 }
-#ag-sb-env-bar + #ag-claude-recent-section { margin-top: 8px; }
-#ag-claude-recent-section[data-collapsed="1"] { margin-bottom: 4px; }
+#ag-claude-recent-section[data-collapsed="1"] { margin-bottom: 6px; }
 #ag-claude-recent-section .ag-recent-hdr,
 #ag-claude-recent-section .ag-recent-hdr span {
   font-family: var(--font-sans); font-size: 12px; line-height: 16px; font-weight: 400;
   letter-spacing: 0; text-shadow: none; -webkit-font-smoothing: antialiased;
 }
 #ag-claude-recent-section .ag-recent-hdr {
-  width: 100%; height: 20px; padding: 0 8px; margin: 0 0 4px 0;
+  width: 100%; height: 24px; padding: 4px 4px 4px 8px; margin: 0;
   border: none; border-radius: 6px; background: transparent; display: flex;
   align-items: center; justify-content: space-between; cursor: pointer;
 }
@@ -203,11 +202,10 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-claude-recent-section 
 #ag-claude-recent-section .ag-recent-hdr[aria-expanded="false"] .ag-recent-chevron { transform: rotate(-90deg); }
 #ag-claude-recent-section .ag-recent-list {
   display: flex; flex-direction: column; gap: 1px;
-  max-height: 32vh; overflow-y: auto; overscroll-behavior: contain;
 }
 #ag-claude-recent-section .ag-recent-row {
-  width: 100%; height: 32px; min-height: 32px; max-height: 32px;
-  padding: 0 8px; border: none; border-radius: 8px; background: transparent;
+  width: 100%; height: 26px; min-height: 26px; max-height: 26px;
+  padding: 0 8px 0 10px; border: none; border-radius: 7px; background: transparent;
   text-align: left; display: flex; align-items: center; justify-content: space-between;
   gap: 8px; cursor: pointer; text-shadow: none; transition: background-color 110ms ease;
 }
@@ -250,8 +248,8 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-claude-recent-section 
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 0;
 }
 #ag-claude-recent-section .ag-recent-more {
-  width: 100%; height: 28px; margin-top: 1px; padding: 0 8px;
-  border: none; border-radius: 8px; background: transparent; text-align: left;
+  width: 100%; height: 28px; margin: 0; padding: 6px 8px 6px 10px;
+  border: none; border-radius: 7px; background: transparent; text-align: left;
   display: flex; align-items: center; font-family: var(--font-sans); font-size: 12px;
   line-height: 16px; font-weight: 400; letter-spacing: 0; text-shadow: none;
   -webkit-font-smoothing: antialiased; cursor: pointer;

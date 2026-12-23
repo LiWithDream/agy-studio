@@ -176,6 +176,8 @@ function hasExternalSidebarChrome(parent, sidebar) {
   return Boolean(customBtn && !sidebar.contains(customBtn));
 }
 
+const firstNativeChild = parent => [...(parent?.children || [])].find(c => !c.hasAttribute?.('data-maga-own')) || null;
+
 function getSidebarListHost(sidebar) {
   if (!sidebar) return { host: null, container: null };
   const bgSidebar = sidebar.parentElement ? nearest(sidebar.parentElement, SEL_BG_SIDEBAR) : null;
@@ -297,7 +299,7 @@ export function createSidebarRecentsModule(rt) {
       bar = h('div', { id: envBarId, ...owned, role: 'group' });
       envSignature = '';
     }
-    const envBefore = elementById(UI_AG_CLAUDE_RECENT_SECTION) || elementById(UI_AG_CLAUDE_SUBCHAT_SECTION) || host;
+    const envBefore = elementById(UI_AG_CLAUDE_SUBCHAT_SECTION) || host;
     mountBeforeHost(bar, envBefore, host);
     const signature = JSON.stringify([FEAT.i18n, active, hasCloud, online.map(m => [m.id, m.label, m.counts.waiting])]);
     if (signature === envSignature) return;
@@ -440,7 +442,7 @@ export function createSidebarRecentsModule(rt) {
     entry.row = row;
     entry.groupsById.clear();
     entry.projectLabels.clear();
-    for (const anchor of [sidebar.firstElementChild, sidebar, row]) {
+    for (const anchor of [firstNativeChild(sidebar) || sidebar.firstElementChild, sidebar, row]) {
       for (const fiber of ancestors(anchor)) {
         const props = fiber.memoizedProps;
         entry.store ||= props?.sidebarStore;
@@ -576,11 +578,11 @@ export function createSidebarRecentsModule(rt) {
     return sec;
   }
 
-  function syncRecentSection(list, activeId, host) {
-    if (!FEAT.recentSection || !list.length || !host?.parentElement) return removeRecentSection();
+  function syncRecentSection(list, activeId, sidebar) {
+    if (!FEAT.recentSection || !list.length || !sidebar) return removeRecentSection();
     const sec = elementById(UI_AG_CLAUDE_RECENT_SECTION) || createRecentSection();
-    const before = elementById(UI_AG_CLAUDE_SUBCHAT_SECTION) || host;
-    mountBeforeHost(sec, before, host);
+    const anchor = firstNativeChild(sidebar);
+    if (sec.parentElement !== sidebar || sec.nextElementSibling !== anchor) sidebar.insertBefore(sec, anchor);
     const rename = getRecentRenamingId(), collapsed = rtState.recentCollapsed;
     if (rename && findOne(sec, '[data-ag-recent-rename-input]')) return;
     list.sort((a, b) => b.priority - a.priority || b.updatedAt - a.updatedAt);
@@ -712,7 +714,7 @@ export function createSidebarRecentsModule(rt) {
       environments: activity?.environments, activeEnvKeys,
       subchatTreesByParent: subchat.treeByParent, subchatParentByChild: subchat.parentByChild,
     });
-    syncRecentSection(recentsList, activeId, host);
+    syncRecentSection(recentsList, activeId, nativeSidebar);
     const { visibleParentIds } = subchatUi.syncNativeRows({
       sidebar: nativeSidebar, trees: subchat.trees, treeByParent: subchat.treeByParent,
       parentByChild: subchat.parentByChild, activeId, bindings,

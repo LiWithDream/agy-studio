@@ -36,6 +36,7 @@
     "wt:list": "node studio/wt-cli.mjs list",
     "wt:new": "node studio/wt-cli.mjs new",
     "wt:clean": "node studio/wt-cli.mjs clean",
+    "hub": "node studio/hub-cli.mjs",
     "dev:land": "node scripts/ci/dev-land.mjs",
     "release:check": "node scripts/ci/release-check.mjs",
     "verify:release": "node scripts/ci/release-check.mjs && npm run build && node scripts/ci/check-syntax.mjs && node --import ./test/hermetic-preload.mjs scripts/ci/test-runner.mjs --tier all --skip-build && node scripts/ci/smoke-prebuilt.mjs --verify-release",

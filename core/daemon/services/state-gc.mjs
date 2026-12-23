@@ -52,6 +52,9 @@ export const STATE_REGISTRY = Object.freeze([
   ...['token', 'sock'].map(suffix =>
     def('history-index.' + suffix, 'file', 'core/daemon/services/history-ipc.mjs', 'history-ipc@1')),
   def('rule-snapshots', 'dir', 'core/daemon/services/project-doc-service.mjs', 'rule-snapshots@1'),
+  def('hub-client.json', 'file', 'core/daemon/services/hub-client-service.mjs', 'hub-client@1'),
+  def('hub-outbox.json', 'file', 'core/daemon/services/hub-client-service.mjs', 'hub-outbox@1'),
+  def('hub-outbox.json.lock', 'file', 'core/daemon/services/hub-client-service.mjs', 'hub-outbox-lock@1'),
 
   // Retired entries (reversibly archived into .archive/<YYYY-MM-DD>/ on daemon boot)
   def('opus-gate-state.json', 'file', 'core/daemon/services/opus-gate-service.mjs', 'opus-gate-state@legacy', 'retired'),

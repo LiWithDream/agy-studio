@@ -42,9 +42,7 @@ export function activeEnvironments({ filterBy } = {}) {
 }
 
 export function recentProgressPriority(statusKind) {
-  if (statusKind === 'pending') return 3;
-  if (statusKind === 'running') return 2;
-  return 1;
+  return statusKind === 'pending' ? 2 : 1;
 }
 
 export function parseRemoteConversationHost(id) {

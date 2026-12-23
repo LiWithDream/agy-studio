@@ -175,7 +175,7 @@ export function renderL2Chat(p = {}, base = {}, { studioPrefs, L, doc } = {}) {
           'claudeUxRecentSection',
           'base',
           L('侧栏最近动态', 'Sidebar recent activity'),
-          L('在终端筛选栏下方置顶当前终端的 Top 5 进度对话（待处理与运行中优先，其余按最新更新排序）', 'Pins top 5 active chats for the selected terminal below the terminal switcher (pending & running first, then most recently updated)'),
+          L('在终端筛选栏下方置顶当前终端的 Top 5 进度对话（待处理优先，其余按最新更新排序）', 'Pins top 5 active chats for the selected terminal below the terminal switcher (pending first, then most recently updated)'),
           mods.claudeUxRecentSection !== false,
           doc
         ),

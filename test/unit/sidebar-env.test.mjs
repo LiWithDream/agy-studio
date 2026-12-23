@@ -88,9 +88,9 @@ test('computeEnvBarModel handles visibility, cloud selection, unresolved filters
   assert.equal(selectedLocal.hasOtherWaiting, true);
 });
 
-test('recentProgressPriority ranks pending > running > latest update (no stale unread boost)', () => {
-  assert.equal(recentProgressPriority('pending'), 3);
-  assert.equal(recentProgressPriority('running'), 2);
+test('recentProgressPriority ranks pending first, then latest update time', () => {
+  assert.equal(recentProgressPriority('pending'), 2);
+  assert.equal(recentProgressPriority('running'), 1);
   assert.equal(recentProgressPriority('unread'), 1);
   assert.equal(recentProgressPriority('idle'), 1);
   assert.equal(recentProgressPriority(null), 1);

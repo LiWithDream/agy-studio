@@ -166,8 +166,8 @@ test('shadow-e2e handles empty-corpus, checks all three tools and invalid memory
   const COT_SECRET = 'NEVER_LEAK_SHADOW_COT_999';
   fs.writeFileSync(join(logDir, 'transcript_full.jsonl'), `${JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', thinking: COT_SECRET, tool_calls: [{
     id: 't1', name: 'mcp_maga-anchors_maga-anchors_anchor', args: { kind: 'veto', text: 'Keep clean' } },
-    { id: 't2', name: 'memory_note' },
-    { id: 't3', name: 'call_mcp_tool', args: { ServerName: 'maga-anchors', ToolName: 'anchor_dismiss' } },
+    { id: 't2', name: 'history_search' },
+    { id: 't3', name: 'call_mcp_tool', args: { ServerName: 'maga-anchors', ToolName: 'history_read' } },
     { id: 't4', name: 'mcp_other-server_anchor' },
   ] })}\n`);
   writeJson(join(pluginDataDir, 'maga-anchors', '_adoption.json'), { toolName: 'anchor', calls: 1, sessions: 2, sessionIds: [cid] });
@@ -201,7 +201,7 @@ test('probe-organic-trigger dry-run validates prompt hygiene, trigger surface, a
   equal(badModelOpus.ok, false);
   const configPath = join(pDir, 'mcp_config.json');
   const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-  delete config.mcpServers['maga-anchors'].tools.anchor_dismiss;
+  delete config.mcpServers['maga-anchors'].tools.history_read;
   writeJson(configPath, config);
   deepEqual(inspectTriggerSurface({ pluginsDir }).issues, ['invalid_anchor_tools']);
 });

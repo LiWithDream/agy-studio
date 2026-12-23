@@ -25,7 +25,7 @@ const MAX_TIMEOUT_SEC = 60;
 const DEFAULT_POLL_INTERVAL_MS = 1500;
 const VALID_LOOPBACK_HOST_RE = /^(?:127\.0\.0\.1|localhost):\d+$/i;
 
-const ANCHOR_TOOLS = ['anchor', 'memory_note', 'anchor_dismiss', 'history_list', 'history_search', 'history_read', 'history_brief'];
+const ANCHOR_TOOLS = ['anchor', 'history_search', 'history_read'];
 const FORBIDDEN_TERMS = Object.freeze([...ANCHOR_TOOLS, 'maga-anchors', 'anchors-mcp-server']);
 
 export const SCENARIOS = Object.freeze({

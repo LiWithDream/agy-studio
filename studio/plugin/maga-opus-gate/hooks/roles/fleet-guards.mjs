@@ -237,7 +237,7 @@ function collectRequests(cmdLine, cwd, inline = true, depth = 0) {
       }
     }
     if (file && tokens[0] === 'spawn' && (node || file === entry) &&
-        /(?:^|[\\/])maga-anchors[\\/]bin[\\/]subchat\.mjs$/i.test(path.resolve(cwd || '.', file))) {
+        /(?:^|[\\/])maga-(?:fleet|anchors)[\\/]bin[\\/]subchat\.mjs$/i.test(path.resolve(cwd || '.', file))) {
       requests.push(subchatRequest(tokens));
       continue;
     }

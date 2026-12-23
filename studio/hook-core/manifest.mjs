@@ -37,10 +37,19 @@ export {
 export { findGitRootsNoSpawn } from './git-paths.mjs';
 export { transcriptPaths } from './transcript.mjs';
 export { readLocalHistoryBrief } from './history-brief.mjs';
-export * from './subchat-store.mjs';
 export { requestHistory } from './history-ipc.mjs';
 export { historyWorkspace } from './history-scope.mjs';
 export { touchPluginPulse, withFileLock } from './fs-atomic.mjs';`,
+  }],
+  'maga-fleet': [{
+    output: 'bin/core.gen.mjs',
+    entry: `export { findGitRootsNoSpawn } from './git-paths.mjs';
+export {
+  parseSessionAnchorLines, readJsonSafe, redactSensitiveText,
+  resolveAnchorPaths, resolveSessionAnchorReadPath, selectPrioritizedAnchors, writeAtomicJson,
+} from './anchor-paths.mjs';
+export { readLocalHistoryBrief } from './history-brief.mjs';
+export * from './subchat-store.mjs';`,
   }],
   'maga-auto-compact': [{
     output: 'hooks/core.gen.mjs',

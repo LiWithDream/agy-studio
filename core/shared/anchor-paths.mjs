@@ -315,6 +315,33 @@ export function resolveAnchorPaths(opts = {}) {
   };
 }
 
+export function resolveSessionAnchorWritePath(paths, cid) {
+  const safeCid = getSafeCid(cid);
+  if (!safeCid) return '';
+  const root =
+    paths?.anchorsDataDir ||
+    (paths?.stateDir ? path.join(paths.stateDir, 'anchors-data') : '') ||
+    paths?.pluginDataDir ||
+    '';
+  return root ? path.join(root, 'sessions', `${safeCid}.md`) : '';
+}
+
+export function resolveSessionAnchorReadPath(paths, cid) {
+  const safeCid = getSafeCid(cid);
+  if (!safeCid) return '';
+  const candidates = [
+    paths?.anchorsDataDir ? path.join(paths.anchorsDataDir, 'sessions', `${safeCid}.md`) : '',
+    paths?.stateDir ? path.join(paths.stateDir, 'anchors-data', 'sessions', `${safeCid}.md`) : '',
+    paths?.antigravityDir ? path.join(paths.antigravityDir, 'plugin_data', 'maga-anchors', 'sessions', `${safeCid}.md`) : '',
+    paths?.pluginDataDir ? path.join(paths.pluginDataDir, 'sessions', `${safeCid}.md`) : '',
+    paths?.pluginDataDir ? path.join(paths.pluginDataDir, 'maga-anchors', 'sessions', `${safeCid}.md`) : '',
+  ];
+  for (const candidate of new Set(candidates.filter(Boolean))) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return '';
+}
+
 export function isDeterministicLocksEnabled(prefsFile) {
   const raw = readJsonSafe(prefsFile, null);
   return raw?.deterministicLocksEnabled !== false;

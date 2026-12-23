@@ -30,6 +30,8 @@ export {
   writeAtomicJson,
   getSafeCid,
   resolveAnchorPaths,
+  resolveSessionAnchorReadPath,
+  resolveSessionAnchorWritePath,
   isDeterministicLocksEnabled,
   isConversationMemoryEnabled,
   isSafeBoundedRegex,

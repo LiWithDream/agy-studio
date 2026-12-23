@@ -17,8 +17,8 @@ const continuation = prompt(`# Milestone Continuation (conversation://${parentCi
 function fixture(t, ...steps) {
   const root = makeTempDir('history-reanchor-', t);
   const pluginDataDir = join(root, 'plugin'), stateDir = join(root, 'state'), brainDir = join(root, 'brain');
-  const sessions = join(pluginDataDir, 'sessions'), file = transcriptPaths(cid, { brainDir }).full;
-  for (const dir of [sessions, stateDir, dirname(file)]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const sessions = join(stateDir, 'anchors-data', 'sessions'), file = transcriptPaths(cid, { brainDir }).full;
+  for (const dir of [sessions, pluginDataDir, stateDir, dirname(file)]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const now = Date.now();
   const append = row => fs.appendFileSync(file, JSON.stringify(row) + '\n');
   steps.forEach(append);
@@ -58,7 +58,7 @@ test('zero anchors still inject a bounded, redacted local brief once per complet
   f.append(checkpoint(7));
   equal((await f.invoke()).injectSteps.length, 1);
   equal(f.state().lastReanchoredCheckpointStep, 7);
-  deepEqual(fs.readdirSync(f.stateDir), []);
+  deepEqual(fs.readdirSync(f.stateDir), ['anchors-data']);
 });
 
 test('hook prefers the authenticated daemon brief and recovers locally after the server closes', async t => {

@@ -35,40 +35,7 @@ function topicFromRelPath(relPath) {
   return m[1].toLowerCase() === 'memory' ? '' : m[1];
 }
 
-export function getCuration(project, lang) {
-  return desktopRpc.anchors.candidates.get({ repoRoot: project.dirPath, projectName: project.name, lang });
-}
-
-export function reviewCandidate(repoRoot, { anchorId, kind, when, text }, promote) {
-  return promote
-    ? desktopRpc.anchors.candidate.promote({
-        repoRoot, anchorId, topic: kind === 'dead_end' ? 'dead-ends' : 'conventions',
-        text: when ? '[' + when + '] ' + text : text,
-      })
-    : desktopRpc.anchors.candidate.dismiss({ repoRoot, anchorId, reason: 'dismissed_in_ui' });
-}
-
-export function curationCards(data, L, busy, review, compact = false) {
-  return asList(data.candidates).map(item => {
-    const { anchorId, kind, ts, branch, rel, when, text } = item;
-    const date = ts > 0 && ts <= 8.64e15 ? new Date(ts).toISOString().slice(0, 10) : '';
-    return h('div', { className: 'ag-pm-doc-card', 'data-ag-pd-candidate': anchorId },
-      h('div', { className: 'ag-pm-doc-card-hdr' },
-        h('span', { className: 'ag-pm-doc-chip' }, kind === 'dead_end' ? L('死胡同', 'Dead-end') : L('长期否决', 'Veto')),
-        h('span', { className: 'ag-pm-doc-muted' }, [date, branch, rel].filter(Boolean).join(' · '))),
-      when && h('div', { className: 'ag-pm-doc-muted' }, L('语境：', 'When: ') + when),
-      h('div', null, text),
-      h('div', { className: 'ag-pm-doc-card-actions' },
-        actionButton(h, {
-          className: UI_SM_BTN, 'data-ag-pd-promote': anchorId, disabled: busy, onclick: () => review(item, true),
-        }, compact ? L('写入', 'Promote') : L('立即写入', 'Promote now')),
-        actionButton(h, {
-          className: UI_SM_BTN, 'data-ag-pd-dismiss': anchorId, disabled: busy, onclick: () => review(item, false),
-        }, L('划掉', 'Dismiss'))));
-  });
-}
-
-export function createProjectDocModal({ rtState, L, closeProjectsModal, showProjectsFloatingNotice, onOpenCurationChat }) {
+export function createProjectDocModal({ rtState, L, closeProjectsModal, showProjectsFloatingNotice }) {
   function isCurrent(modalRef) {
     return rtState.projectsModalState === modalRef && modalRef?.kind === 'projectDoc';
   }
@@ -86,12 +53,6 @@ export function createProjectDocModal({ rtState, L, closeProjectsModal, showProj
     st.conflict = false;
     render();
     try {
-      if (st.mode === 'curation') {
-        const data = await getCuration(st.project, L('zh', 'en'));
-        st.curation = data?.ok ? data : null;
-        if (!st.curation) st.error = data?.error || L('读取失败', 'Load failed');
-        return;
-      }
       await refreshGuidelines(st);
       if (!isCurrent(st)) return;
       if (st.mode === 'agents') {
@@ -237,32 +198,7 @@ export function createProjectDocModal({ rtState, L, closeProjectsModal, showProj
   function handleUndoNote(st, noteId, cid) {
     return handleMemoryAction(st, () => desktopRpc.studio.guidelines.undo({
       noteId, cascadeId: cid || '', repoRoot: st.dirPath,
-    }), st.mode === 'curation' ? L('已还原原记忆', 'Previous memory restored') : L('✓ 已移除该条记忆', '✓ Memory note removed'));
-  }
-
-  function renderCuration(st) {
-    const data = st.curation;
-    if (!data) return null;
-    const review = (item, promote) => handleMemoryAction(st, () => reviewCandidate(st.dirPath, item, promote),
-      promote ? L('已写入项目记忆', 'Added to project memory') : L('已划掉', 'Dismissed'));
-    const recent = asList(data.recentReplacements);
-    return h('div', { className: 'ag-pm-doc-list' },
-      data.count > 0 ? actionButton(h, {
-        className: UI_PRIMARY_BTN, 'data-ag-pd-distill': '1', disabled: st.busy || !data.curationPrompt,
-        onclick: () => onOpenCurationChat?.(st.project, data.curationPrompt),
-      }, L('新对话提炼', 'Distill in new chat')) : L('暂无待提炼踩坑', 'No pending lessons'),
-      curationCards(data, L, st.busy, review),
-      recent.length > 0 && h('strong', null, L('最近替换', 'Recent replacements')),
-      recent.map(note => {
-        const id = note.noteId || note.id;
-        return h('div', { className: 'ag-pm-doc-card' },
-          h('div', null, note.topic, ' · ', note.text),
-          h('div', { className: 'ag-pm-doc-muted' }, L('还原为：', 'Restore: ') + (note.replacedText || note.replacedLine)),
-          actionButton(h, {
-            className: UI_SM_BTN, 'data-ag-pd-undo-note': id, disabled: st.busy || !id,
-            onclick: () => handleUndoNote(st, id, note.cid),
-          }, L('撤销还原', 'Undo replacement')));
-      }));
+    }), L('✓ 已移除该条记忆', '✓ Memory note removed'));
   }
 
   function revealFile(st, targetPath) {
@@ -436,7 +372,7 @@ export function createProjectDocModal({ rtState, L, closeProjectsModal, showProj
           ? classDiv(h, 'ag-pm-doc-empty', doc, L('正在读取…', 'Loading…'))
           : st.mode === 'locks'
             ? renderLocksBody(st, doc)
-            : st.mode === 'curation' ? renderCuration(st) : renderEditorBody(st, doc),
+            : renderEditorBody(st, doc),
         st.error && classDiv(
           h,
           'ag-pm-error ag-pm-doc-error',
@@ -486,7 +422,7 @@ export function createProjectDocModal({ rtState, L, closeProjectsModal, showProj
   function open(project, target = null, onUpdated = null) {
     if (!project?.dirPath) return;
     const mode = target?.kind || 'agents';
-    if (!['agents', 'doc', 'curation', 'locks'].includes(mode)) return;
+    if (!['agents', 'doc', 'locks'].includes(mode)) return;
     const relPath = mode === 'agents' ? 'AGENTS.md' : trimText(target?.relPath);
     const st = {
       kind: 'projectDoc',
@@ -495,7 +431,7 @@ export function createProjectDocModal({ rtState, L, closeProjectsModal, showProj
       dirPath: project.dirPath,
       projectName: project.name || project.id || '',
       relPath,
-      title: mode === 'curation' ? L('记忆提炼', 'Memory') : trimText(target?.name) || relPath || 'AGENTS.md',
+      title: trimText(target?.name) || relPath || 'AGENTS.md',
       absPath: '',
       exists: true,
       content: '',

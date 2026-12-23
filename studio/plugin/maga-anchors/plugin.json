@@ -1,7 +1,7 @@
 {
   "name": "maga-anchors",
   "displayName": "AGY Studio · Unified Rules, Memory & Anti-Drift",
-  "description": "Three-tool unified session anchors and topic memory, four read-only workspace history tools, post-compaction briefs, Why-Pin rule guard, and deterministic .agents/locks.json PreToolUse guard.",
+  "description": "Three-tool session anchors and read-only workspace history, post-compaction briefs, Why-Pin rule guard, and deterministic .agents/locks.json PreToolUse guard.",
   "extensions": {
     "dev.agy-studio": {
       "pulse": {

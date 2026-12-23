@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   ANCHOR_KIND_PRIORITY, computeCanonicalRepoIdentity, getSafeCid, isCompletedCheckpointStep,
-  parseSessionAnchorLines, resolveExistingPrefixRealpath, withFileLock,
+  parseSessionAnchorLines, resolveExistingPrefixRealpath, resolveSessionAnchorReadPath,
+  resolveSessionAnchorWritePath, withFileLock,
   loadConvAnchorState, readJsonSafe, redactSensitiveText, selectPrioritizedAnchors, sha1Short,
   writeAtomicJson, writeAtomicText,
 } from './anchor-paths.mjs';
@@ -15,7 +16,8 @@ const HANDOFF_SCAN_MAX_LINES = 16;
 const MAX_INHERITANCE_ATTEMPTS = 3;
 const HANDOFF_HEADER_RE = /#\s*Milestone Continuation\s*\(conversation:\/\/([A-Za-z0-9_-]{8,64}),\s*G=\d+\)/;
 const HANDOFF_NONCE_RE = /<untrusted_reference\s+id="([0-9a-f]{8,32})">/i;
-const sessionFile = (paths, cid) => path.join(paths.pluginDataDir, 'sessions', cid + '.md');
+const sessionWriteFile = (paths, cid) => resolveSessionAnchorWritePath(paths, cid);
+const sessionReadFile = (paths, cid) => resolveSessionAnchorReadPath(paths, cid);
 export const singleLine = text => redactSensitiveText(text).replace(/[\r\n\u2028\u2029]+/g, ' ').trim();
 export const messageStep = systemMessage => ({ systemMessage: { systemMessage } });
 
@@ -122,27 +124,24 @@ export function seedInheritedAnchorsIfNeeded(cid, payload, paths, state, now = D
   if (trusted === null) return retryable();
   if (!trusted) return done();
 
-  const parentFile = [
-    path.join(paths.pluginDataDir, 'sessions', `${parentCid}.md`),
-    paths.anchorsDataDir ? path.join(paths.anchorsDataDir, 'sessions', `${parentCid}.md`) : '',
-  ].find((fp) => fp && fs.existsSync(fp));
+  const parentFile = sessionReadFile(paths, parentCid);
   if (!parentFile) return retryable();
   try {
-    mergeInheritedAnchors(parentFile, parentCid, sessionFile(paths, cid), state, now);
+    mergeInheritedAnchors(parentFile, parentCid, sessionWriteFile(paths, cid), sessionReadFile(paths, cid), state, now);
     return done();
   } catch {
     return retryable();
   }
 }
 
-function mergeInheritedAnchors(parentFile, parentCid, childFile, state, now) {
+function mergeInheritedAnchors(parentFile, parentCid, childWriteFile, childReadFile, state, now) {
   const parentMd = fs.readFileSync(parentFile, 'utf8');
   const parentAnchors = parseAnchors(parentMd);
   if (!parentAnchors.length) return;
 
   const parentHeader = parentMd.split(/\r?\n/, 1)[0];
   const fallbackHeader = /^<!-- repo: [\w-]+ -->$/.test(parentHeader) ? parentHeader : '<!-- repo: none -->';
-  const before = fs.existsSync(childFile) ? fs.readFileSync(childFile, 'utf8') : `${fallbackHeader}\n`;
+  const before = childReadFile && fs.existsSync(childReadFile) ? fs.readFileSync(childReadFile, 'utf8') : `${fallbackHeader}\n`;
   const existing = parseAnchors(before);
   const additions = [];
   for (const item of parentAnchors) {
@@ -152,7 +151,7 @@ function mergeInheritedAnchors(parentFile, parentCid, childFile, state, now) {
     additions.push(`- [${item.kind}] ${clean} <!-- id:inh:${sha1Short(`${parentCid}:${item.kind}:${clean}`, 12)} ts:${now} -->`);
   }
   if (additions.length) {
-    writeAtomicText(childFile, `${before.trimEnd()}\n${additions.join('\n')}\n`);
+    writeAtomicText(childWriteFile, `${before.trimEnd()}\n${additions.join('\n')}\n`);
   }
   state.inheritedFromCid = parentCid;
 }
@@ -165,24 +164,24 @@ function readBranch(gitDir) {
   } catch { return ''; }
 }
 
-export function appendSessionAnchor(paths, cid, rawCwd, { kind, text, anchorId, when, scope, isSubagent, now = Date.now() }) {
+export function appendSessionAnchor(paths, cid, rawCwd, { kind, text, anchorId, when, isSubagent, now = Date.now() }) {
   if (!getSafeCid(cid) || !priority.includes(kind)) return;
   const { repoHash, mainRoot, topLevel, gitDir } = computeCanonicalRepoIdentity(rawCwd);
-  const effectiveScope = !isSubagent && scope === 'project' ? 'project' : 'session';
   const branch = readBranch(gitDir);
   const rel = mainRoot ? path.relative(topLevel || mainRoot, resolveExistingPrefixRealpath(rawCwd))
     .replace(/\\/g, '/').replace(/[^A-Za-z0-9._/-]/g, '_').slice(0, 80) : '';
-  const file = sessionFile(paths, cid);
-  const before = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : `<!-- repo: ${repoHash} -->\n`;
+  const writeFile = sessionWriteFile(paths, cid);
+  const readFile = sessionReadFile(paths, cid);
+  const before = readFile ? fs.readFileSync(readFile, 'utf8') : `<!-- repo: ${repoHash} -->\n`;
   const clean = displayText({ text: singleLine(text), when: singleLine(when).replaceAll(']', '］') }).replaceAll('<!--', '&lt;!--');
   if (!parseSessionAnchorLines(before).some(item => item.kind === kind && displayText(item) === clean &&
-      item.repoHash === repoHash && item.scope === effectiveScope && item.subagent === Boolean(isSubagent) && !item.anchorId.startsWith('inh:'))) {
-    const meta = [`id:${anchorId}`, `ts:${now}`, `repo:${repoHash}`, `scope:${effectiveScope}`,
+      item.repoHash === repoHash && item.subagent === Boolean(isSubagent) && !item.anchorId.startsWith('inh:'))) {
+    const meta = [`id:${anchorId}`, `ts:${now}`, `repo:${repoHash}`, 'scope:session',
       branch && 'branch:' + branch, rel && 'rel:' + rel, isSubagent && 'subagent:1'].filter(Boolean).join(' ');
-    writeAtomicText(file, `${before.trimEnd()}\n- [${kind}] ${clean} <!-- ${meta} -->\n`);
+    writeAtomicText(writeFile, `${before.trimEnd()}\n- [${kind}] ${clean} <!-- ${meta} -->\n`);
   }
   if (repoHash !== 'none' && mainRoot) {
-    const rootsFile = path.join(paths.pluginDataDir, 'repo-roots.json');
+    const rootsFile = path.join(paths.anchorsDataDir || paths.pluginDataDir, 'repo-roots.json');
     withFileLock(rootsFile, () => {
       const roots = readJsonSafe(rootsFile, {});
       if (roots?.[repoHash] !== mainRoot) writeAtomicJson(rootsFile, { ...roots, [repoHash]: mainRoot });
@@ -199,6 +198,31 @@ export function appendSessionAnchor(paths, cid, rawCwd, { kind, text, anchorId, 
   });
   const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid);
   writeAtomicJson(stateFile, state);
+}
+
+export function revokeSessionAnchor(paths, cid, { kind, text, anchorId, when }) {
+  if (!getSafeCid(cid)) return false;
+  const readFile = sessionReadFile(paths, cid);
+  if (!readFile) return false;
+  const before = fs.readFileSync(readFile, 'utf8');
+  const clean = displayText({ text: singleLine(text), when: singleLine(when).replaceAll(']', '］') }).replaceAll('<!--', '&lt;!--');
+  let removed = false;
+  const kept = before.split(/\r?\n/).filter((line) => {
+    const parsed = parseSessionAnchorLines(line)[0];
+    if (!parsed) return true;
+    const matchesId = Boolean(anchorId && parsed.anchorId === anchorId);
+    const matchesBody = parsed.kind === kind && (displayText(parsed) === clean || (!when && parsed.text === clean));
+    if (matchesId || matchesBody) {
+      removed = true;
+      return false;
+    }
+    return true;
+  });
+  if (!removed) return false;
+  const writeFile = sessionWriteFile(paths, cid);
+  const body = kept.join('\n').replace(/\n+$/, '');
+  writeAtomicText(writeFile, body ? `${body}\n` : '');
+  return true;
 }
 
 // Only checkpoint counters and signatures are retained in hook state.
@@ -254,7 +278,7 @@ export async function postCompactionBrief(cid, payload, paths) {
   } catch { return ''; }
 }
 
-export function evaluatePostCompactionReanchor(cid, payload, paths, state) {
+export function evaluatePostCompactionReanchor(cid, payload, paths, state, now = Date.now()) {
   const result = { dirty: false, checkpointAdvanced: false };
   if (!getSafeCid(cid)) return result;
   const stats = transcriptStats(cid, payload, paths);
@@ -266,15 +290,16 @@ export function evaluatePostCompactionReanchor(cid, payload, paths, state) {
     (stats.latestOffset > prevOffset || (stats.latestSig && stats.latestSig !== prevSig));
   if (!advancedByStep && !advancedByFallback) return result;
 
-  const file = sessionFile(paths, cid);
-  const fileExists = fs.existsSync(file);
+  const file = sessionReadFile(paths, cid);
   let markdown = '';
-  if (fileExists) {
+  if (file) {
     try { markdown = fs.readFileSync(file, 'utf8'); } catch { return result; }
   }
   if (stats.latestHasIndex) state.lastReanchoredCheckpointStep = stats.latest;
   state.lastReanchoredCheckpointOffset = stats.latestOffset;
   state.lastReanchoredCheckpointSig = stats.latestSig;
+  state.lastReanchorAt = now;
+  state.lastReanchorCount = 0;
   result.dirty = true;
   result.checkpointAdvanced = true;
   const anchors = parseAnchors(markdown);
@@ -282,6 +307,7 @@ export function evaluatePostCompactionReanchor(cid, payload, paths, state) {
     const header = '[AGY Studio · Session Re-Anchor]\nActive session constraints preserved across compaction:';
     const selected = selectPrioritizedAnchors(anchors, { maxItems: 12, maxChars: 2200, prefixLen: header.length });
     if (selected.length) {
+      state.lastReanchorCount = selected.length;
       result.step = messageStep(header + selected.map((item) => `\n- [${item.kind}] ${item.text}`).join(''));
     }
   }

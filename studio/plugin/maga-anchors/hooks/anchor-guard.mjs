@@ -2,15 +2,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  CASE_INSENSITIVE_FS, findFastUpwardLocks, computeCanonicalRepoIdentity,
-  getSafeCid, hasValidLockedFileConsent, isConversationMemoryEnabled, isDeterministicLocksEnabled,
-  MEMORY_REJECT_FUSE_LIMIT, appendAnchorDecision, saveProjectMemory, undecidedRepoAnchors, withMemoryLock,
+  CASE_INSENSITIVE_FS, findFastUpwardLocks,
+  getSafeCid, hasValidLockedFileConsent, isDeterministicLocksEnabled,
   isInsideDirPath, isSafeBoundedRegex, loadConvAnchorState,
   matchesShellScope, normalizeLocksSchema, normalizeRelCompare, resolveAnchorPaths,
   resolveProjectShellLocksMode, touchPluginPulse, writeAtomicJson,
 } from './lib/anchor-paths.mjs';
 import {
-  appendSessionAnchor, evaluatePostCompactionReanchor, postCompactionBrief, seedInheritedAnchorsIfNeeded, messageStep, transcriptStats,
+  appendSessionAnchor, evaluatePostCompactionReanchor, postCompactionBrief,
+  revokeSessionAnchor, seedInheritedAnchorsIfNeeded, messageStep, transcriptStats,
 } from './lib/reanchor.mjs';
 import { editTarget, evaluateRuleWhyPinGuard } from './lib/rule-guard.mjs';
 import { isDirectEntryExecution, validateCall } from './../mcp/anchors-mcp-server.mjs';
@@ -118,45 +118,9 @@ function parsed(value) {
 function toolIdentity(payload) {
   const { name, args = {} } = payload.toolCall || {};
   const wrapped = name === 'call_mcp_tool', raw = wrapped ? args.ToolName : name;
-  const match = /^(?:default_api:)?(?:mcp_maga-anchors_(?:maga-anchors_)?)?(anchor|memory_note|anchor_dismiss)$/.exec(raw);
+  const match = /^(?:default_api:)?(?:mcp_maga-anchors_(?:maga-anchors_)?)?(anchor)$/.exec(raw);
   if (!match) return null;
   return { name: match[1], args: wrapped ? parsed(args.Arguments ?? args.ToolArguments ?? args.ToolArgs ?? args.args) : args };
-}
-
-function rejectMemory(state, error, message = '') {
-  const queue = state.pendingMemoryFeedback || [];
-  queue.push({ code: error, message: [error, message].filter(Boolean).join(' — ') });
-  state.pendingMemoryFeedback = queue.slice(-4);
-  state.memoryRejectCount = Number(state.memoryRejectCount || 0) + 1;
-  return true;
-}
-
-function applyMemoryCall(paths, state, name, record, cwd, cid, now) {
-  if (state.memoryRejectCount >= MEMORY_REJECT_FUSE_LIMIT) return rejectMemory(state, 'reject_fuse_tripped', 'Stop retrying this session.');
-  if (!isConversationMemoryEnabled(paths.prefsFile)) return rejectMemory(state, 'disabled');
-  const dismiss = name === 'anchor_dismiss';
-  if (!dismiss && state.memoryNoteCount >= 3) return rejectMemory(state, 'session_cap');
-  const { mainRoot, repoHash } = computeCanonicalRepoIdentity(cwd);
-  const result = withMemoryLock(paths, () => {
-    const anchorId = dismiss ? record.anchorId : record.source;
-    if (anchorId) {
-      let found = false;
-      for (const anchor of undecidedRepoAnchors(paths, repoHash)) {
-        if (anchor.anchorId === anchorId && (dismiss || ['dead_end', 'veto'].includes(anchor.kind))) {
-          found = true;
-          break;
-        }
-      }
-      if (!found) return { ok: false, error: 'source_anchor_invalid' };
-    }
-    if (dismiss) return appendAnchorDecision(paths, { anchorId, repoHash, mainRoot, decision: 'discarded',
-      reason: record.reason || '', cid, ts: now });
-    return saveProjectMemory(paths, { ...record, cid, createdAt: now, repoRoot: mainRoot || cwd, repoHash });
-  });
-  if (!result.ok) return rejectMemory(state, result.error, result.message);
-  if (!dismiss) state.memoryNoteCount = Number(state.memoryNoteCount || 0) + 1;
-  state.memoryRejectCount = 0;
-  return true;
 }
 
 function postTool(payload, paths, cid, state, now) {
@@ -170,18 +134,15 @@ function postTool(payload, paths, cid, state, now) {
   if (returned?.ok === false) return;
   let record;
   try { record = validateCall(tool.name, tool.args && Object.keys(tool.args).length ? tool.args : returned); }
-  catch {
-    if (tool.name === 'memory_note' || tool.name === 'anchor_dismiss') return rejectMemory(state, 'invalid_arguments');
+  catch { return; }
+  if (record.action === 'revoke') {
+    revokeSessionAnchor(paths, cid, record);
     return;
   }
   const cwd = cwdOf(payload, payload.toolCall.args || {});
-  if (tool.name === 'anchor') {
-    const isSubagent = payload.isSubagent === true || [payload.parentConversationId, payload.parent_conversation_id]
-      .some(parent => typeof parent === 'string' && parent.trim() && parent.trim() !== cid);
-    appendSessionAnchor(paths, cid, cwd, { ...record, isSubagent, now });
-    return;
-  }
-  return applyMemoryCall(paths, state, tool.name, record, cwd, cid, now);
+  const isSubagent = payload.isSubagent === true || [payload.parentConversationId, payload.parent_conversation_id]
+    .some(parent => typeof parent === 'string' && parent.trim() && parent.trim() !== cid);
+  appendSessionAnchor(paths, cid, cwd, { ...record, isSubagent, now });
 }
 
 export function evaluateHookEvent(payload, opts = {}) {
@@ -202,14 +163,9 @@ export function evaluateHookEvent(payload, opts = {}) {
   } else if (event === 'PreInvocation') {
     touchPluginPulse(paths.pluginDataDir, HOOKS_JSON_PATH);
     const inherited = seedInheritedAnchorsIfNeeded(cid, payload, paths, state, now);
-    const { step, dirty, checkpointAdvanced } = evaluatePostCompactionReanchor(cid, payload, paths, state);
+    const { step, dirty, checkpointAdvanced } = evaluatePostCompactionReanchor(cid, payload, paths, state, now);
     const injectSteps = step ? [step] : [];
-    const notices = state.pendingMemoryFeedback;
-    if (notices?.length) {
-      injectSteps.push(messageStep('[AGY Studio · Memory Notice]\n' + notices.map(item => '- ' + item.message).join('\n')));
-      state.pendingMemoryFeedback = [];
-    }
-    if (inherited || dirty || notices?.length) writeAtomicJson(stateFile, state);
+    if (inherited || dirty) writeAtomicJson(stateFile, state);
     if (checkpointAdvanced) {
       // Preserve explicit anchors at the front with their own 2,200-character budget.
       const stateDir = opts.stateDir || (opts.antigravityDir ? paths.stateDir : process.env.AGY_STUDIO_STATE_DIR) || paths.stateDir;

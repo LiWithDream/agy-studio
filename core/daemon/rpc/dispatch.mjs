@@ -8,7 +8,6 @@ import './domains/conversation.mjs';
 import './domains/opus.mjs';
 import './domains/compact.mjs';
 import './domains/anchors.mjs';
-import './domains/history.mjs';
 import './domains/remote.mjs';
 import './domains/automation.mjs';
 

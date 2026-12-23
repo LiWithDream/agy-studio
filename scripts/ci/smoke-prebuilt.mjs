@@ -55,7 +55,7 @@ export function assertPrebuiltPluginAssets(prebuiltRoot, sourceRoot = REPO_ROOT)
     throw new Error('Expected one prebuilt desktop bundle');
   }
   const bundles = HOOK_CORE_OUTPUTS;
-  if (bundles.length !== 7) throw new Error(`Expected seven generated plugin bundles, found ${bundles.length}`);
+  if (bundles.length !== 8) throw new Error(`Expected eight generated plugin bundles, found ${bundles.length}`);
   const roles = GATE_ROLES.map((role) => `studio/plugin/maga-opus-gate/hooks/roles/${role}.mjs`);
   for (const rel of [...bundles, ...roles]) {
     const installed = path.join(prebuiltRoot, rel);

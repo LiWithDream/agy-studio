@@ -130,12 +130,6 @@ export function createProjectRoomView({
             if (res?.ok) refresh(true);
           }, { className: 'ag-pd-mem-mount-btn', 'data-ag-pd-mount-inline': '1' })
         : null;
-      const { count, threshold = 5, ready } = data.anchorCuration || {};
-      const progress = count + '/' + threshold;
-      const curation = count > 0 && button(L('待提炼踩坑 ' + progress, 'Pending lessons ' + progress),
-        () => openDoc({ kind: 'curation' }), {
-          'data-ag-pd-curation': count, 'data-ready': ready || count >= threshold ? '1' : null,
-        });
       const locks = data.deterministicLocks;
       const locksTotal = locks?.present
         ? (Number(locks.lockedFilesCount) || 0) + (Number(locks.paramLocksCount) || 0) + (Number(locks.bannedPatternsCount) || 0)
@@ -143,7 +137,7 @@ export function createProjectRoomView({
       setChildren(docs,
         docRow({ name: 'AGENTS.md', relPath: 'AGENTS.md', lineCount: root.exists ? root.lineCount : null }, { kind: 'agents', name: 'AGENTS.md' }, preview),
         group(ruleGroup, L('项目规则', 'Project rules'), data.onDemandRules ?? []),
-        group(memoryGroup, L('项目记忆', 'Project memory'), memoryItems, [curation, mountChip]),
+        group(memoryGroup, L('项目记忆', 'Project memory'), memoryItems, [mountChip]),
         locks?.present && docRow(
           { name: L('确定性锁', 'Deterministic locks'), relPath: '.agents/locks.json', description: L(`只读查看 ${locksTotal} 项保护`, `Read-only (${locksTotal} guards)`) },
           { kind: 'locks', name: L('确定性锁', 'Deterministic locks') }

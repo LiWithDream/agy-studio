@@ -116,7 +116,7 @@ test('Law 2: plugins stay self-contained and every manifest bundle is fresh and 
   const generated = readdirSync(path.join(REPO, pluginRoot), { recursive: true })
     .filter((file) => file.endsWith('.gen.mjs'))
     .map((file) => pluginRoot + file.split(path.sep).join('/'));
-  assert.equal(built.length, 7);
+  assert.equal(built.length, 8);
   assert.deepEqual(built, HOOK_CORE_OUTPUTS);
   assert.deepEqual(generated.sort(), [...HOOK_CORE_OUTPUTS].sort());
   assert.deepEqual(tracked.filter((file) => file.endsWith('.gen.mjs')), [], 'Hook bundles must remain untracked');

@@ -14,7 +14,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|call_mcp_tool|anchor|mcp_maga-anchors_anchor|mcp_maga-anchors_maga-anchors_anchor|default_api:mcp_maga-anchors_maga-anchors_anchor|memory_note|mcp_maga-anchors_memory_note|mcp_maga-anchors_maga-anchors_memory_note|default_api:mcp_maga-anchors_maga-anchors_memory_note|anchor_dismiss|mcp_maga-anchors_anchor_dismiss|mcp_maga-anchors_maga-anchors_anchor_dismiss|default_api:mcp_maga-anchors_maga-anchors_anchor_dismiss",
+        "matcher": "edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|call_mcp_tool|anchor|mcp_maga-anchors_anchor|mcp_maga-anchors_maga-anchors_anchor|default_api:mcp_maga-anchors_maga-anchors_anchor",
         "hooks": [
           {
             "type": "command",

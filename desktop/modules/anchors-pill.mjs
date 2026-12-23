@@ -42,7 +42,7 @@ export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange }
     return cid ? Math.max(0, Number(getCachedStatusData(cid)?.compactionCount || 0), readMetricsGenForCid(cid)) : 0;
   }
 
-  const computeSignalSig = (s) => !s ? '' : `${s.enabled ? 1 : 0}|${s.statusReady ? 1 : 0}|${s.cid}|${s.compactionCount}|${s.repoRoot}|${s.projectName}|${s.inFlight ? 1 : 0}|${s.recommended ? 1 : 0}|${s.dismissedGen || 0}`;
+  const computeSignalSig = (s) => !s ? '' : `${s.enabled ? 1 : 0}|${s.statusReady ? 1 : 0}|${s.cid}|${s.compactionCount}|${s.repoRoot}|${s.projectName}|${s.inFlight ? 1 : 0}|${s.recommended ? 1 : 0}|${s.dismissedGen || 0}|${s.activeAnchors?.length || 0}`;
   const { emit: emitChange, syncSig } = createSignalEmitter({ isDisposed: () => disposed, computeSig: () => computeSignalSig(getSignal()), onStateChange });
 
   const toast = (msg) => { if (msg) getBridge()?.showProjectsFloatingNotice?.(msg); };
@@ -162,15 +162,19 @@ export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange }
 
   function getSignal(cidArg = getActiveRouteCid()) {
     const enabled = isEnabled(), cid = cidArg || '';
-    const base = { enabled, statusReady: false, cid, compactionCount: 0, recommended: false, dismissedGen: 0, repoRoot: '', projectName: '', inFlight: false };
+    const base = {
+      enabled, statusReady: false, cid, compactionCount: 0, recommended: false, dismissedGen: 0,
+      repoRoot: '', projectName: '', inFlight: false, activeAnchors: [], lastReanchor: null,
+    };
     if (!enabled || !cid) return base;
     const cached = getCachedStatusData(cid), hCtx = resolveHandoffContext(cid, { includeModel: false }), compactionCount = Math.max(Number(cached?.compactionCount || 0), readMetricsGenForCid(cid));
     const dismissedGen = Number(dismissedHandoffByCid.get(cid) || 0);
     const recommended = Boolean(enabled && cid && compactionCount >= 3 && !(dismissedGen > 0 && compactionCount <= dismissedGen));
+    const activeAnchors = Array.isArray(cached?.activeAnchors) ? cached.activeAnchors : [];
     return {
       ...base, statusReady: Boolean(cached), compactionCount, recommended, dismissedGen,
       repoRoot: cached?.repoRoot || hCtx.repoRoot || '', projectName: hCtx.projectName || '',
-      inFlight: handoffInFlight,
+      inFlight: handoffInFlight, activeAnchors, lastReanchor: cached?.lastReanchor || null,
     };
   }
 

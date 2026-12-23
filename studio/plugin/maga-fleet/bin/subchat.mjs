@@ -8,9 +8,9 @@ import { parseArgs } from 'node:util';
 import {
   buildSubchatTags, findGitRootsNoSpawn, formatSubchatDigestPrompt, loadSubchatRelations,
   normalizeSubchatCid, normalizeSubchatTrack, parseSessionAnchorLines, readJsonSafe,
-  readLocalHistoryBrief, redactSensitiveText, resolveAnchorPaths, selectPrioritizedAnchors,
-  unlinkSubchatRelations, upsertSubchatRelations, writeAtomicJson,
-} from '../hooks/lib/core.gen.mjs';
+  readLocalHistoryBrief, redactSensitiveText, resolveAnchorPaths, resolveSessionAnchorReadPath,
+  selectPrioritizedAnchors, unlinkSubchatRelations, upsertSubchatRelations, writeAtomicJson,
+} from './core.gen.mjs';
 
 const options = Object.fromEntries([
   'title', 'track', 'prompt', 'spec-file', 'parent', 'project', 'model', 'worktree', 'format', 'lang',
@@ -52,19 +52,12 @@ function conversationService(opts) {
 }
 
 function inheritedAnchors(paths, parentCid) {
-  const roots = [
-    paths.pluginDataDir, path.join(paths.pluginDataDir, 'maga-anchors'),
-    path.join(paths.antigravityDir, 'plugin_data', 'maga-anchors'), paths.anchorsDataDir,
-  ];
-  for (const root of new Set(roots)) {
-    const file = path.join(root, 'sessions', parentCid + '.md');
-    if (!fs.existsSync(file)) continue;
-    const anchors = parseSessionAnchorLines(fs.readFileSync(file, 'utf8')).map(({ kind, text, when }) => ({
-      kind, text: redactSensitiveText(when ? `[when: ${when}] ${text}` : text),
-    }));
-    return selectPrioritizedAnchors(anchors).map(({ kind, text }) => `- [${kind}] ${text}`);
-  }
-  return [];
+  const file = resolveSessionAnchorReadPath(paths, parentCid);
+  if (!file) return [];
+  const anchors = parseSessionAnchorLines(fs.readFileSync(file, 'utf8')).map(({ kind, text, when }) => ({
+    kind, text: redactSensitiveText(when ? `[when: ${when}] ${text}` : text),
+  }));
+  return selectPrioritizedAnchors(anchors).map(({ kind, text }) => `- [${kind}] ${text}`);
 }
 
 function siblingWorktree(cwd, execute = execFileSync) {

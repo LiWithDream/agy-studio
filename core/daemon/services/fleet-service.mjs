@@ -14,6 +14,8 @@ export const FLEET_PLUGIN_FILES = Object.freeze([
   'agents/scout.md',
   'agents/runner.md',
   'agents/worker.md',
+  'bin/subchat.mjs',
+  'bin/core.gen.mjs',
 ]);
 
 const REQUIRED_PLUGIN_FILES = Object.freeze([
@@ -23,6 +25,8 @@ const REQUIRED_PLUGIN_FILES = Object.freeze([
   'agents/scout.md',
   'agents/runner.md',
   'agents/worker.md',
+  'bin/subchat.mjs',
+  'bin/core.gen.mjs',
 ]);
 
 export const FLEET_ACTIONS = new Set(['fleet.plugin.sync']);

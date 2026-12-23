@@ -52,7 +52,7 @@ test('anchors MCP returns forbidden from a home cwd before attempting IPC', t =>
   fs.mkdirSync(path.join(gemini, 'antigravity'), { recursive: true });
   fs.mkdirSync(repo, { recursive: true });
   const server = fileURLToPath(new URL('../../studio/plugin/maga-anchors/mcp/anchors-mcp-server.mjs', import.meta.url));
-  const input = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'history_list' } });
+  const input = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'history_search', arguments: {} } });
   function request(cwd) {
     const response = execFileSync(process.execPath, [server], {
       cwd, windowsHide: true, input: input + '\n', encoding: 'utf8', timeout: 10000,

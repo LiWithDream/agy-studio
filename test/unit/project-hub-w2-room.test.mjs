@@ -136,6 +136,7 @@ test('Rules card shows a clean preview and every scoped document, opens guidelin
         { name: 'ui-pure-dom.md', lineCount: 42 },
       ],
       memory: { topicCount: 2, topics: [{ name: 'dead-ends.md', lineCount: 5 }, { name: 'host-quirks.md', lineCount: 7 }] },
+      anchorCuration: { count: 5, threshold: 5, ready: true },
     };
     return { ok: true, instructions: '# Notes\n<!-- private\ncomment -->\n**Google Antigravity**\nUse __tests__.\n## Safety\nKeep `<img>` literal.\nFourth.' };
   };
@@ -162,7 +163,7 @@ test('Rules card shows a clean preview and every scoped document, opens guidelin
       'dead-ends.md5 行',
       'host-quirks.md7 行',
     ]);
-  assert.equal(find('.ag-pd-pending'), null);
+  assert.equal(find('.ag-pd-pending, [data-ag-pd-curation]'), null);
   for (const row of card.querySelectorAll('.ag-pd-doc-row')) row.click();
   find('.ag-pd-rules-card button[aria-label="编辑项目文档"]').click();
   assert.deepEqual(opened, Array(7).fill(local));

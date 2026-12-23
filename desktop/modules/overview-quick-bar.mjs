@@ -3,9 +3,9 @@ import {
   SEL_USER_MESSAGE_CONTENT, UI_AG_OV_QUICK_BAR, dropAttr, findAll, findOne, pageElement, setAttr, setChildren, strokeSvg,
 } from '../core/dom.mjs';
 import { summaryGet, trimText } from '../core/env.mjs';
-import { bindWindowEvent, dispatchWindowCustomEvent } from '../core/ui-helpers.mjs';
-import { curationCards, getCuration, reviewCandidate } from './projects/doc-editor-modal.mjs';
+import { bindWindowEvent } from '../core/ui-helpers.mjs';
 import { isReadOnlyProject } from './projects/projection.mjs';
+import { desktopRpc } from '../../studio/shared/rpc-client.mjs';
 import { createDomKit } from '../../studio/shared/dom-kit.mjs';
 
 const USER_STEP = '[data-testid="user-input-step"]';
@@ -40,7 +40,7 @@ function collectMarkdown(L) {
 }
 
 export function createOverviewQuickBar(rt, {
-  getActiveCascadeId, resolveActiveOverviewWorkspace, showNotice, openProjectDocModal, openCurationChatInProject,
+  getActiveCascadeId, resolveActiveOverviewWorkspace, showNotice, openProjectDocModal,
 }) {
   const { L, later, cancelLater } = rt;
   const { h, setLeafText } = createDomKit(document);
@@ -129,17 +129,18 @@ export function createOverviewQuickBar(rt, {
 
   async function refreshMemory(force = false) {
     const { project } = resolveActiveOverviewWorkspace(force);
-    const root = !isReadOnlyProject(project) && project?.dirPath;
+    const root = (!isReadOnlyProject(project) && project?.dirPath) || '';
+    const activeCid = trimText(getActiveCascadeId?.() || cid || '');
     const lang = L('zh', 'en');
-    if (workspace?.root !== root || workspace?.lang !== lang || workspace?.project?.id !== project?.id ||
-        workspace?.project?.name !== project?.name) {
-      workspace = { root, project, lang, next: 0 };
+    if (workspace?.cid !== activeCid || workspace?.root !== root || workspace?.lang !== lang ||
+        workspace?.project?.id !== project?.id || workspace?.project?.name !== project?.name) {
+      workspace = { cid: activeCid, root, project, lang, next: 0 };
       renderMemory();
     }
     const current = workspace;
-    if (!root || current.busy || (!force && Date.now() < current.next)) return;
+    if ((!activeCid && !root) || (!force && Date.now() < current.next)) return;
     current.next = Infinity;
-    const request = getCuration(project, lang);
+    const request = desktopRpc.anchors.status.get({ cascadeId: activeCid, repoRoot: root });
     current.request = request;
     const data = await request;
     if (current !== workspace || request !== current.request) return;
@@ -151,45 +152,52 @@ export function createOverviewQuickBar(rt, {
 
   function renderMemory() {
     const current = workspace;
-    const { data, project, root, busy } = current;
-    const { count = 0, threshold = 5, recentReplacements = [], curationPrompt } = data || {};
-    const ratio = count + '/' + threshold;
-    const ready = count >= threshold ? '1' : null;
-    setAttr(memory, 'data-ready', ready);
-    setLeafText(badge, count > 0 ? ratio : '');
+    if (!current) return;
+    const { data, project, root, cid: activeCid } = current;
+    const activeAnchors = Array.isArray(data?.activeAnchors)
+      ? data.activeAnchors
+      : Array.isArray(data?.sessionAnchors) ? data.sessionAnchors : [];
+    const compactionCount = Math.max(0, Number(data?.compactionCount || 0));
+    const lastReanchor = data?.lastReanchor || null;
+    const count = activeAnchors.length;
+    setAttr(memory, 'data-ready', null);
+    setLeafText(badge, count > 0 ? String(count) : '');
     setAttr(badge, 'hidden', count > 0 ? null : '');
     if (!memoryDrawer) return;
-    const button = (label, onClick, attrs) => h('button', { type: 'button', onClick, disabled: busy, ...attrs }, label);
-    const openIndex = () => openProjectDocModal(project, { kind: 'doc', relPath: '.agents/memory/MEMORY.md' });
-    const n = recentReplacements.length;
-    async function review(item, promote) {
-      if (current !== workspace || current.busy) return;
-      current.busy = true;
-      current.request = null;
-      renderMemory();
-      const res = await reviewCandidate(root, item, promote);
-      current.busy = false;
-      if (current !== workspace) return;
-      if (!res?.ok) showNotice?.(L('操作失败', 'Action failed') + ' · ' + (res?.error || 'unavailable'));
-      else if (promote) showNotice?.(L('已写入项目记忆', 'Added to project memory'));
-      if (res?.ok) dispatchWindowCustomEvent(EVENT_GUIDELINES_UPDATED, { repoRoot: root });
-      else refreshMemory(true);
-    }
+    const button = (label, onClick, attrs) => h('button', { type: 'button', onClick, ...attrs }, label);
+    const openMemoryIndex = () => openProjectDocModal(project, { kind: 'doc', relPath: '.agents/memory/MEMORY.md' });
+    const openAgents = () => openProjectDocModal(project, { kind: 'agents', name: 'AGENTS.md' });
+    const kindLabel = (kind) => kind === 'dead_end'
+      ? L('死胡同', 'Dead-end')
+      : kind === 'quant' ? L('定量', 'Quant') : L('否决', 'Veto');
+    const reanchorSummary = () => {
+      if (!lastReanchor && !compactionCount) return null;
+      const text = trimText(lastReanchor?.summary) || [
+        L('压缩 ' + compactionCount + ' 次', compactionCount + ' compactions'),
+        lastReanchor?.checkpointStep != null && L('上次重锚点 #' + lastReanchor.checkpointStep, 'Last re-anchor #' + lastReanchor.checkpointStep),
+        lastReanchor?.anchorCount != null && L('保留 ' + lastReanchor.anchorCount + ' 条锚点', lastReanchor.anchorCount + ' anchors'),
+      ].filter(Boolean).join(' · ');
+      return h('div', { className: 'ag-pm-doc-muted ag-ov-memory-reanchor', 'data-ov-mem-reanchor': '1' }, text);
+    };
+    const anchorNodes = activeAnchors.map((item) => h('div', {
+      className: 'ag-pm-doc-card', 'data-ov-anchor-kind': item.kind || 'veto',
+    },
+    h('div', { className: 'ag-pm-doc-card-hdr' },
+      h('span', { className: 'ag-pm-doc-chip' }, kindLabel(item.kind))),
+    item.when && h('div', { className: 'ag-pm-doc-muted' }, L('语境：', 'When: ') + item.when),
+    h('div', null, item.text || '')));
     setChildren(memoryDrawer,
       h('div', { className: 'ag-ov-memory-header' },
-        h('strong', null, L('记忆提炼', 'Memory') + ' · ' + ratio),
-        root && button(L('打开 MEMORY.md', 'Open MEMORY.md'), openIndex)),
-      root && !data?.ok
-        ? h('div', null, data ? L('读取失败', 'Load failed') : L('读取中…', 'Loading…'))
-        : count > 0 ? [
-          button(L('提炼到记忆', 'Distill to memory'), () => openCurationChatInProject(project, curationPrompt),
-            { className: 'ag-ov-distill', 'data-ready': ready, disabled: busy || !curationPrompt }),
-          curationCards(data, L, busy, review, true),
-        ] : [
-          h('div', null, L('暂无待提炼踩坑（满 5 条将亮起提醒）', 'No pending lessons (lights up at 5)')),
-        ],
-      n > 0 && button(L('最近替换 ' + n + ' 条（可撤销）', n + ' recent replacements (undoable)'),
-        () => openProjectDocModal(project, { kind: 'curation' })));
+        h('strong', null, L('会话锚点', 'Session anchors') + (count > 0 ? ' · ' + count : ''))),
+      root && h('div', { className: 'ag-ov-memory-links' },
+        button(L('打开 MEMORY.md', 'Open MEMORY.md'), openMemoryIndex, { 'data-ov-mem-open': 'memory' }),
+        button(L('编辑 AGENTS.md', 'Edit AGENTS.md'), openAgents, { 'data-ov-mem-open': 'agents' })),
+      reanchorSummary(),
+      (activeCid || root) && !data?.ok
+        ? h('div', { className: 'ag-pm-doc-muted' }, data ? L('读取失败', 'Load failed') : L('读取中…', 'Loading…'))
+        : count > 0
+          ? anchorNodes
+          : h('div', { className: 'ag-pm-doc-muted' }, L('当前对话暂无活跃 L0 锚点', 'No active L0 anchors in this chat')));
   }
 
   function syncTerminal() {

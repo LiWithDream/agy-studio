@@ -93,17 +93,8 @@ export function createHistoryIndexService({
   return { start, request, close };
 }
 
-let activeService;
-
 export function startDefaultHistoryService(onReady) {
-  activeService = createHistoryIndexService({ onReady });
-  void activeService.start();
-  return activeService;
-}
-
-export function handleHistoryRpc(op, payload, caller) {
-  if (!caller?.hostConfirmed || caller.type !== 'page' || !caller.watchedCascadeId) {
-    return { ok: false, error: 'forbidden' };
-  }
-  return activeService?.request(op, payload, { currentCid: caller.watchedCascadeId }) ?? unavailable();
+  const service = createHistoryIndexService({ onReady });
+  void service.start();
+  return service;
 }

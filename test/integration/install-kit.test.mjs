@@ -212,7 +212,7 @@ test('packRelease builds zero-npm-install macOS tarball with valid SHA-256, zero
       e) || /^[^/]+\/AGENTS\.md$/.test(e));
     deepEqual(forbidden, [], `Forbidden paths leaked into release tarball: ${forbidden.join(', ')}`); extractTarGzArchive(res.archive, unpackDir);
     const extractedRoot = join(unpackDir, `agy-studio-v${res.version}-macos`); await assertArchiveRuntimeTree(extractedRoot);
-    const roles = gitLsFiles(['studio/plugin/maga-opus-gate/hooks/roles/*.mjs']); equal(roles.length, 5); equal(HOOK_CORE_OUTPUTS.length, 7);
+    const roles = gitLsFiles(['studio/plugin/maga-opus-gate/hooks/roles/*.mjs']); equal(roles.length, 5); equal(HOOK_CORE_OUTPUTS.length, 8);
     for (const file of [...HOOK_CORE_OUTPUTS, ...roles]) {
       const asset = join(extractedRoot, file), backup = `${asset}.test-backup`; renameSync(asset, backup);
       try { throws(() => assertPrebuiltPluginAssets(extractedRoot), { message: `Prebuilt archive is missing ${file}` }); } finally { renameSync(backup, asset); }

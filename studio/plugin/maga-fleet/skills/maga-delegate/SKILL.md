@@ -99,3 +99,9 @@ description: 按 Orchestrator 两阶段分工并行派发 `scout`、`runner`、`
 ## 6. 主动交接与升级
 
 规划中发现未知范围先并派 `scout`；获准执行后遇预计 `>= 3` 次运行修复或大量输出立即把迭代排错交给 `runner`，互斥多文件改动首写前并派 `worker`。仅当用户通过 `⚡ Boost` 确认确有架构或语义难题时使用 `/boost`。
+
+## 7. 独立子对话（`bin/subchat.mjs`）
+
+需派生独立顶层子对话时，从 `maga-fleet` 插件目录运行 `node bin/subchat.mjs spawn --title "检查接口" --track A --prompt "核对输入和返回值"`。默认继承当前会话 ID、项目和会话锚点，使用同步的执行模型。可用 `--parent <cid>`、`--project <id>`、`--model <id>` 指定，或用 `--spec-file task.json` 读取含 `title`、`track`、`prompt` 的对象。`--worktree sibling` 从当前 HEAD 创建独立工作树。
+
+同一命令入口支持 `link --child <cid> --track A` 和 `unlink --child <cid>`（可重复传入子对话），`status` 查看状态，`collect --format md` 汇总本地简报，`fold --parent <cid>` 仅归档已确认空闲的子对话。创建与归档需要本机服务在线。

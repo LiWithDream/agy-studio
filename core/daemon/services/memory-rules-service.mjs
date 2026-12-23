@@ -5,7 +5,10 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { activeMemoryNotes, isCompletedCheckpointStep, selectPrioritizedAnchors, withMemoryLock } from '../../shared/anchor-paths.mjs';
+import {
+  activeMemoryNotes, isCompletedCheckpointStep, resolveSessionAnchorReadPath,
+  selectPrioritizedAnchors, withMemoryLock,
+} from '../../shared/anchor-paths.mjs';
 import {
   dismissAnchorCandidate, getAnchorCurationSummary, listProjectAnchorCandidates, promoteAnchorCandidate, undoMemoryCard,
 } from './anchor-curation-service.mjs';
@@ -26,12 +29,11 @@ import { isPluginInstalled, syncManagedPlugin, verifyPluginHookNodeRuntime } fro
 
 export const ANCHORS_PLUGIN_NAME = 'maga-anchors';
 const ANCHORS_REQUIRED_FILES = [
-  'bin/subchat.mjs',
   'plugin.json', 'hooks.json', 'mcp_config.json', 'mcp/anchors-mcp-server.mjs', 'hooks/anchor-guard.mjs',
   'hooks/lib/anchor-paths.mjs', 'hooks/lib/core.gen.mjs', 'hooks/lib/reanchor.mjs', 'hooks/lib/rule-guard.mjs',
 ];
 const ANCHORS_PLUGIN_FILES = [...ANCHORS_REQUIRED_FILES, 'rules/AGENTS.md', 'skills/anchors/SKILL.md'];
-const ANCHORS_EXECUTABLE_FILES = new Set(['hooks/anchor-guard.mjs', 'mcp/anchors-mcp-server.mjs', 'bin/subchat.mjs']);
+const ANCHORS_EXECUTABLE_FILES = new Set(['hooks/anchor-guard.mjs', 'mcp/anchors-mcp-server.mjs']);
 const TOPIC_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const LOOPBACK_LS_RE = /^(?:127\.0\.0\.1|localhost):\d+$/i;
 const ORCHESTRATOR_MODEL_RE = /^(?:orchestrator(?:\s*\(([^)]+)\))?|gemini-pro-coordinator|gemini-pro-orchestrator(?:-(.+))?)$/i;
@@ -103,6 +105,7 @@ function resolvePaths(opts = {}) {
   return {
     homeDir, antigravityDir, stateDir, brainDir,
     conversationsDir: path.resolve(opts.conversationsDir || path.join(antigravityDir, 'conversations')),
+    anchorsDataDir: path.resolve(opts.anchorsDataDir || path.join(stateDir, 'anchors-data')),
     pluginDataDir: path.resolve(opts.pluginDataDir || path.join(antigravityDir, 'plugin_data', ANCHORS_PLUGIN_NAME)),
     prefsFile: opts.prefsFile || opts.studioPrefsFile || path.join(stateDir, 'studio-prefs.json'),
     policyFile: opts.policyFile || path.join(stateDir, 'git-workflow-policy.json'),
@@ -229,32 +232,64 @@ function readCompactionCount(cid, paths) {
 }
 function readSessionAnchors(cid, paths) {
   if (!cid) return [];
-  const filePath = [
-    path.join(paths.pluginDataDir, 'sessions', `${cid}.md`),
-    path.join(paths.pluginDataDir, ANCHORS_PLUGIN_NAME, 'sessions', `${cid}.md`),
-    path.join(paths.antigravityDir, 'plugin_data', ANCHORS_PLUGIN_NAME, 'sessions', `${cid}.md`),
-    path.join(paths.stateDir, 'anchors-data', 'sessions', `${cid}.md`),
-  ].find((fp) => fs.existsSync(fp));
+  const filePath = resolveSessionAnchorReadPath(paths, cid);
   if (!filePath) return [];
   try {
     const out = [];
     for (const line of fs.readFileSync(filePath, 'utf8').split(/\r?\n/)) {
       const m = line.match(/^\s*[-*]\s*\*{0,2}\[(veto|user_veto|dead_end|verified_dead_end|quant|quant_anchor)\]\*{0,2}\s*:?\s*(.+)$/i);
       if (!m) continue;
-      const k = m[1].toLowerCase(), text = sanitizeText(m[2].replace(/\s*<!--\s*id:[^<>]*-->\s*$/, ''), 320);
-      if (text) out.push({ kind: k.includes('veto') ? 'veto' : k.includes('dead') ? 'dead_end' : 'quant', text });
+      const k = m[1].toLowerCase();
+      const metaMatch = /\s*<!--\s*((?:id|repo|ts|scope|branch|rel|subagent):[^<>]*)-->\s*$/.exec(m[2]);
+      const fields = Object.fromEntries(Array.from((metaMatch?.[1] || '').matchAll(/(\w+):(\S+)/g), (x) => [x[1], x[2]]));
+      const rawBody = metaMatch ? m[2].slice(0, metaMatch.index) : m[2];
+      const trimmedBody = rawBody.trim();
+      const whenMatch = /^\[when:\s*([^\]]+)\]\s+/.exec(trimmedBody);
+      const text = sanitizeText((whenMatch ? trimmedBody.slice(whenMatch[0].length) : trimmedBody).trim(), 320);
+      if (!text) continue;
+      out.push({
+        kind: k.includes('veto') ? 'veto' : k.includes('dead') ? 'dead_end' : 'quant',
+        text,
+        ...(whenMatch ? { when: sanitizeText(whenMatch[1], 160) } : {}),
+        ...(fields.id ? { anchorId: fields.id } : {}),
+        ...(Number(fields.ts) > 0 ? { ts: Number(fields.ts) } : {}),
+      });
     }
     return selectPrioritizedAnchors(out, { maxItems: Math.max(out.length, 1), maxChars: Infinity });
   } catch { return []; }
+}
+
+function readLastReanchor(cid, paths) {
+  if (!cid) return null;
+  for (const dir of new Set([paths.anchorsDataDir, paths.pluginDataDir].filter(Boolean))) {
+    const state = readJsonSafe(path.join(dir, `${cid}.json`), null);
+    if (!state || typeof state !== 'object') continue;
+    const step = Number(state.lastReanchoredCheckpointStep);
+    const offset = Number(state.lastReanchoredCheckpointOffset);
+    const at = Number(state.lastReanchorAt || 0);
+    const count = Number(state.lastReanchorCount || 0);
+    if ((Number.isFinite(step) && step >= 0) || (Number.isFinite(offset) && offset >= 0) || at > 0) {
+      return {
+        checkpointStep: Number.isFinite(step) && step >= 0 ? step : null,
+        checkpointOffset: Number.isFinite(offset) && offset >= 0 ? offset : null,
+        at: at > 0 ? at : null,
+        count: Number.isFinite(count) && count >= 0 ? count : 0,
+      };
+    }
+  }
+  return null;
 }
 
 export function getAnchorsStatus(payload = {}, opts = {}) {
   const paths = resolvePaths(opts), cid = getSafeCid(payload.cascadeId || payload.cid);
   const mainRoot = resolveMainRepoRoot(payload.repoRoot, cid, paths.stateDir);
   const compactionCount = cid ? readCompactionCount(cid, paths) : 0;
+  const sessionAnchors = cid ? readSessionAnchors(cid, paths) : [];
   return {
     ok: true, pluginInstalled: isAnchorsPluginInstalled(opts), cid, cascadeId: cid, repoRoot: mainRoot, compactionCount, handoffRecommended: compactionCount >= 3,
-    sessionAnchors: cid ? readSessionAnchors(cid, paths) : [],
+    sessionAnchors,
+    activeAnchors: sessionAnchors.slice(0, 12),
+    lastReanchor: cid ? readLastReanchor(cid, paths) : null,
   };
 }
 

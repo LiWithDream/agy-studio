@@ -24,12 +24,12 @@ function isAnchorsToolCall(tc) {
   if (!isPlainObject(tc)) return false;
   const name = String(tc.name || '').trim();
   if (!name) return false;
-  if (/^(?:default_api:)?(?:mcp_maga-anchors_(?:maga-anchors_)?)?(?:anchor|memory_note|anchor_dismiss)$/.test(name)) return true;
+  if (/^(?:default_api:)?(?:mcp_maga-anchors_(?:maga-anchors_)?)?(?:anchor|history_search|history_read)$/.test(name)) return true;
   if (name === 'call_mcp_tool') {
     const args = parseJsonObj(tc.args ?? tc.arguments);
     const server = String(args?.ServerName || args?.serverName || '').trim();
     const tool = String(args?.ToolName || args?.toolName || '').trim();
-    return server === 'maga-anchors' && /^(?:anchor|memory_note|anchor_dismiss)$/.test(tool);
+    return server === 'maga-anchors' && /^(?:anchor|history_search|history_read)$/.test(tool);
   }
   return false;
 }
@@ -52,24 +52,36 @@ function checkMemoryJournal(stateDir) {
   return { present: true, ok: failures.length === 0, count, activeCount, failures, warnings };
 }
 
-function checkSessionAnchorsMarkdown(pluginDataDir) {
-  const sessionsDir = path.join(pluginDataDir, 'maga-anchors', 'sessions'), failures = [];
+function checkSessionAnchorsMarkdown(stateDir, pluginDataDir) {
+  const dirs = [
+    stateDir ? path.join(stateDir, 'anchors-data', 'sessions') : '',
+    pluginDataDir ? path.join(pluginDataDir, 'maga-anchors', 'sessions') : '',
+  ].filter((d) => d && fs.existsSync(d));
+  const failures = [];
   const warnings = [];
-  if (!fs.existsSync(sessionsDir)) {
+  if (!dirs.length) {
     return { present: false, ok: true, scannedCount: 0, anchorCount: 0, failures, warnings };
   }
-  let entries = [];
-  try {
-    entries = fs.readdirSync(sessionsDir, { withFileTypes: true }).filter((e) => e.isFile() && e.name.endsWith('.md'));
-  } catch {
-    return { present: true, ok: true, scannedCount: 0, anchorCount: 0, failures, warnings };
+  const seen = new Set();
+  const sampled = [];
+  for (const dir of dirs) {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile() && e.name.endsWith('.md'));
+    } catch { continue; }
+    for (const ent of entries) {
+      if (seen.has(ent.name)) continue;
+      seen.add(ent.name);
+      sampled.push({ name: ent.name, absPath: path.join(dir, ent.name) });
+      if (sampled.length >= MAX_SESSIONS_MD_SAMPLE) break;
+    }
+    if (sampled.length >= MAX_SESSIONS_MD_SAMPLE) break;
   }
-  const sampled = entries.slice(0, MAX_SESSIONS_MD_SAMPLE);
   let anchorCount = 0;
   for (const ent of sampled) {
     const stem = path.basename(ent.name, '.md');
     if (!getSafeCid(stem)) { failures.push(`session_anchors_invalid_cid(${ent.name})`); continue; }
-    const raw = fs.readFileSync(path.join(sessionsDir, ent.name), 'utf8');
+    const raw = fs.readFileSync(ent.absPath, 'utf8');
     for (const line of raw.split(/\r?\n/)) {
       const t = line.trim();
       if (!t || t.startsWith('#') || t.startsWith('<!--')) continue;
@@ -173,7 +185,7 @@ export function runShadowCorpusE2E(opts = {}) {
     }
 
     const memoryJournal = checkMemoryJournal(stateDir);
-    const sessions = checkSessionAnchorsMarkdown(pluginDataDir);
+    const sessions = checkSessionAnchorsMarkdown(stateDir, pluginDataDir);
     const anchorsAdoption = checkAnchorsAdoption({ brainDir, sampleSessions });
     const failures = [...memoryJournal.failures, ...sessions.failures, ...anchorsAdoption.failures];
     const warnings = [...memoryJournal.warnings, ...sessions.warnings, ...anchorsAdoption.warnings];

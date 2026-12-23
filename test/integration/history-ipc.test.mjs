@@ -10,7 +10,6 @@ import { requestHistory, resolveHistoryIpcPaths } from '../../core/shared/histor
 import { transcriptPaths } from '../../core/shared/transcript.mjs';
 import { createHistoryIndexService } from '../../core/daemon/services/history-index-service.mjs';
 import { startHistoryIpcServer } from '../../core/daemon/services/history-ipc.mjs';
-import { dispatchRpc } from '../../core/daemon/rpc/dispatch.mjs';
 
 const serverFile = fileURLToPath(new URL('../../studio/plugin/maga-anchors/mcp/anchors-mcp-server.mjs', import.meta.url));
 const conversationId = 'local-session';
@@ -77,8 +76,6 @@ test('history IPC named pipe / UDS paths, authenticated read-only operations, wo
     assert.equal((await ask('list', { workspace: other })).error, 'forbidden');
     assert.equal((await ask('sync', {})).error, 'invalid_request');
     assert.equal((await service.request('list', {}, { currentCid: conversationId })).rows[0].conversationId, conversationId);
-    const noCaller = await dispatchRpc({ reqId: 1, action: 'history.list', payload: { workspaceRoot } });
-    assert.equal(noCaller.result.error, 'forbidden');
     const original = fs.readFileSync(paths.tokenPath, 'utf8').trim();
     fs.writeFileSync(paths.tokenPath, (original[0] === '0' ? '1' : '0') + original.slice(1));
     assert.deepEqual(await ask('list', {}), { ok: false, error: 'unauthorized' });
@@ -124,21 +121,18 @@ function decodeFrames(buffer) {
   return responses;
 }
 
-test('mixed JSONL and Content-Length async MCP preserves ids, cwd binding, all four history and three original tools', async t => {
+test('mixed JSONL and Content-Length async MCP preserves ids, cwd binding, and all three tools', async t => {
   let opts;
   await fixture(t, async ctx => {
     opts = ctx;
     const calls = [
       [0, 'history_search', { query: '检索目标' }, true],
       ['0', 'anchor', { kind: 'veto', text: 'Keep files' }, false],
-      [2, 'history_list', {}, false],
-      [3, 'memory_note', { topic: 'tests', text: 'Use fixtures' }, true],
+      [2, 'history_search', {}, false],
       ['read', 'history_read', { conversationId, step: 1, full: true }, false],
-      [5, 'anchor_dismiss', { anchorId: 'anc:111111111111' }, true],
-      ['brief', 'history_brief', { conversationId }, true],
       [7, 'history_read', { conversationId: foreign, full: true }, true],
-      [8, 'history_list', { workspace: ctx.other }, false],
-      [9, 'history_list', { workspaceRoot: ctx.other }, true],
+      [8, 'history_search', { workspace: ctx.other }, false],
+      [9, 'history_search', { workspaceRoot: ctx.other }, true],
       [10, 'anchor', { kind: 'invalid', text: 'x' }, false],
     ];
     const responses = decodeFrames(await mcpBatch(ctx, calls));
@@ -147,16 +141,14 @@ test('mixed JSONL and Content-Length async MCP preserves ids, cwd binding, all f
     const result = id => responses.get(id).body;
     assert.deepEqual(result(0).rows.map(r => r.conversationId), [conversationId]);
     assert.equal(result('0').kind, 'veto');
+    assert.equal(result('0').staged, true);
     assert.equal(result(2).rows.length, 1);
-    assert.match(result(3).noteId, /^mem:/);
     assert.equal(result('read').rows[0].body, '检索目标 ' + conversationId);
-    assert.equal(result(5).anchorId, 'anc:111111111111');
-    assert.match(result('brief').brief, /检索目标[\s\S]*report\.md[\s\S]*PASS #2 verify report/);
     assert.equal(result(7).error, 'forbidden');
     assert.equal(result(8).error, 'forbidden');
     assert.equal(result(9).error, 'invalid_arguments');
     assert.equal(result(10).error, 'Invalid kind');
   });
-  const offline = decodeFrames(await mcpBatch(opts, [[1, 'history_list', {}, false]]));
+  const offline = decodeFrames(await mcpBatch(opts, [[1, 'history_search', {}, false]]));
   assert.equal(offline.get(1).body.error, 'unavailable');
 });

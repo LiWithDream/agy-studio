@@ -356,97 +356,42 @@ test('AC6 local actions reach native annotation store and in-place Project Doc E
   assert.equal(drawer.mock.callCount(), 0, 'generic Settings drawer must never open from Project Page');
 });
 
-test('Memory curation refreshes the room, promotes, dismisses, undoes replacement and prefills without submitting', async t => {
-  let candidates = Array.from({ length: 5 }, (_, i) => ({
-    anchorId: 'item-' + i, kind: 'veto', when: 'release', text: 'Skip ' + i,
-    ts: Date.UTC(2026, 10, 4), branch: 'dev', rel: 'src/ui',
-  }));
-  const replacement = { noteId: 'mem:123456789abc', cid: 'source', topic: 'tips', text: 'new', replacedLine: '- prior lesson' };
-  let recentReplacements = [replacement];
-  const summary = () => ({
-    count: candidates.length, threshold: 5, ready: candidates.length >= 5, candidates, recentReplacements,
-  });
-  const sidebarRouter = {
-    state: { location: { pathname: '/c/old' } },
-    navigate({ to, search }) {
-      this.state.location = { pathname: to, search };
-      state.newConvoResourceSelector = { lastSelectedProjectId: search.project };
-      doc.body.appendChild(box);
-    },
-  };
-  const { click, find, requests, state, doc, window } = launch(t, {
-    sidebarRouter,
-    guidelines: () => ({ ok: true, rootAgents: { exists: false }, anchorCuration: summary() }),
+test('Retired k/5 curation badge is absent while .agents/memory docs stay user-editable', async t => {
+  let docContent = '# Memory Index\n- [tips](tips.md)\n';
+  let docHash = 'hash-1';
+  const { click, find, requests, window } = launch(t, {
+    guidelines: () => ({
+      ok: true,
+      rootAgents: { exists: false },
+      memory: { indexExists: true, topicCount: 1, topics: [{ name: 'tips.md', relPath: '.agents/memory/tips.md', lineCount: 2 }] },
+      anchorCuration: { count: 5, threshold: 5, ready: true, candidates: [{ anchorId: 'item-0', kind: 'veto', text: 'Legacy' }] },
+    }),
     rpcHandler(name, payload) {
-      if (name === 'anchors.candidates.get') return { ok: true, ...summary(), curationPrompt: 'Review ' + candidates.length };
-      if (name === 'anchors.candidate.promote' || name === 'anchors.candidate.dismiss') {
-        candidates = candidates.filter(c => c.anchorId !== payload.anchorId);
-        return { ok: true };
-      }
-      if (name === 'studio.guidelines.undo') {
-        recentReplacements = recentReplacements.filter(r => r.noteId !== payload.noteId);
-        return { ok: true, undone: true };
+      if (name === 'project.doc.read') return {
+        ok: true, repoRoot: '/repo', relPath: payload.relPath, absPath: '/repo/' + payload.relPath,
+        exists: true, content: docContent, hash: docHash, lineCount: 2, bytes: docContent.length,
+      };
+      if (name === 'project.doc.save') {
+        docContent = payload.content;
+        docHash = 'hash-2';
+        return { ok: true, repoRoot: '/repo', relPath: payload.relPath, absPath: '/repo/' + payload.relPath, exists: true, hash: docHash, lineCount: 3, bytes: docContent.length };
       }
     },
   });
-  const row = '.ag-pd-doc-group [data-ag-pd-curation]';
   click(localCard);
   await settle();
-  assert.equal(find(row).textContent, '待提炼踩坑 5/5');
-  assert.equal(find(row).dataset.ready, '1');
-  click(row);
+  assert.equal(find('[data-ag-pd-curation]'), null);
+  assert.equal(requests('anchors.candidates.get').length, 0);
+  click('[data-ag-pd-doc=".agents/memory/MEMORY.md"]');
   await settle();
-  const modal = '#ag-claude-project-modal [data-ag-pd-modal="curation"]';
-  assert.deepEqual(requests('anchors.candidates.get')[0], { repoRoot: '/repo', projectName: 'MAGA', lang: 'zh' });
-  assert.match(find(modal).textContent, /新对话提炼.*长期否决.*2026-11-04 · dev · src\/ui.*语境：release.*Skip 0.*立即写入.*划掉/);
-  assert.match(find(modal).textContent, /最近替换.*prior lesson.*撤销还原/);
-  click('[data-ag-pd-promote="item-0"]');
+  assert.ok(find('#ag-claude-project-modal [data-ag-pd-modal="doc"]'));
+  assert.equal(find('[data-ag-pd-promote], [data-ag-pd-dismiss], [data-ag-pd-distill]'), null);
+  const ta = find('#ag-pm-doc-textarea');
+  ta.value = '# Memory Index\n- [tips](tips.md)\n- [notes](notes.md)\n';
+  ta.dispatchEvent(new window.Event('input', { bubbles: true }));
+  click('[data-ag-pd-save]');
   await settle();
-  assert.deepEqual(requests('anchors.candidate.promote'), [
-    { repoRoot: '/repo', anchorId: 'item-0', topic: 'conventions', text: '[release] Skip 0' },
-  ]);
-  assert.equal(find(row).textContent, '待提炼踩坑 4/5');
-  assert.equal(find(row).dataset.ready, undefined);
-  assert.equal(find('[data-ag-pd-candidate="item-0"]'), null);
-  click('[data-ag-pd-dismiss="item-1"]');
-  await settle();
-  assert.deepEqual(requests('anchors.candidate.dismiss'), [
-    { repoRoot: '/repo', anchorId: 'item-1', reason: 'dismissed_in_ui' },
-  ]);
-  assert.equal(find(row).textContent, '待提炼踩坑 3/5');
-  click('[data-ag-pd-undo-note]');
-  await settle();
-  assert.deepEqual(requests('studio.guidelines.undo'), [
-    { repoRoot: '/repo', cascadeId: 'source', noteId: replacement.noteId },
-  ]);
-  assert.equal(find('[data-ag-pd-undo-note]'), null);
-  const box = doc.createElement('div'), editor = doc.createElement('div');
-  box.id = 'antigravity.agentSidePanelInputBox';
-  editor.dataset.lexicalEditor = 'true';
-  box.appendChild(editor);
-  const submit = t.mock.fn(), copied = [];
-  const inputBoxRef = { current: { lexicalRef: { current: { getRootElement: () => editor } }, submit } };
-  box.__reactFiber$input = { memoizedProps: { value: { inputBoxRef }, handleSubmit: submit } };
-  Object.defineProperty(window.navigator, 'clipboard', { value: { writeText: async text => copied.push(text) } });
-  click('[data-ag-pd-distill]');
-  await waitFor(() => editor.textContent === 'Review 3', { label: 'new project draft' });
-  assert.equal(sidebarRouter.state.location.pathname, '/');
-  assert.equal(sidebarRouter.state.location.search.project, 'repo');
-  assert.equal(find(modal), null);
-  assert.equal(submit.mock.callCount(), 0);
-  assert.deepEqual(copied, []);
-
-  editor.textContent = 'personal draft';
-  click('#ag-claude-projects-nav-btn');
-  click(localCard);
-  await settle();
-  click(row);
-  await settle();
-  click('[data-ag-pd-distill]');
-  await waitFor(() => copied.length);
-  assert.equal(editor.textContent, 'personal draft');
-  assert.deepEqual(copied, ['Review 3']);
-  assert.equal(submit.mock.callCount(), 0);
+  assert.equal(requests('project.doc.save').at(-1)?.relPath, '.agents/memory/MEMORY.md');
 });
 
 test('W5 linked terminal cards share a room, persist revisions and support undo', async t => {

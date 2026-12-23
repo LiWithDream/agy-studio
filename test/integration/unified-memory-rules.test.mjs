@@ -6,6 +6,7 @@ import test from 'node:test';
 import { evaluateHookEvent, evaluateLocksPreToolUse, evaluateHookEvent as evaluateAnchorHookEvent } from '../../studio/plugin/maga-anchors/hooks/anchor-guard.mjs';
 import { evaluatePostCompactionReanchor, seedInheritedAnchorsIfNeeded } from '../../studio/plugin/maga-anchors/hooks/lib/reanchor.mjs';
 import { MCP_TOOLS, dispatchJsonRpcMessage, handleToolCall } from '../../studio/plugin/maga-anchors/mcp/anchors-mcp-server.mjs';
+import { saveProjectMemory } from '../../core/shared/anchor-paths.mjs';
 import { createMilestoneHandoff, getAnchorsStatus, handleAnchorsRpc, handleWorkingGuidelinesRpc, syncAnchorsPlugin } from '../../core/daemon/services/memory-rules-service.mjs';
 import { handleProjectDocRpc } from '../../core/daemon/services/project-doc-service.mjs';
 import { assembleHandoffPrompt, HANDOFF_PROMPT_MAX_CHARS, scanHandoffTranscript } from '../../core/daemon/services/handoff-assembler.mjs';
@@ -68,66 +69,95 @@ function policyRepo(t) {
   return { dir, git: (...args) => fixtureGit(dir, args) };
 }
 
-test('MCP tools/list and configuration expose three anchor and memory tools plus four read-only history tools', () => {
-  const names = ['anchor', 'memory_note', 'anchor_dismiss', 'history_list', 'history_search', 'history_read', 'history_brief'];
+test('MCP tools/list and configuration expose three tools: anchor, history_search, history_read', () => {
+  const names = ['anchor', 'history_search', 'history_read'];
   deepEqual(MCP_TOOLS.map(tool => tool.name), names);
-  for (const spec of MCP_TOOLS.slice(3)) equal(spec.annotations.readOnlyHint, true);
+  for (const spec of MCP_TOOLS.slice(1)) equal(spec.annotations.readOnlyHint, true);
+  const anchorSchema = MCP_TOOLS[0].inputSchema;
+  equal(Object.hasOwn(anchorSchema.properties, 'scope'), false);
+  deepEqual(anchorSchema.properties.action.enum, ['add', 'revoke']);
+  const searchSchema = MCP_TOOLS[1].inputSchema;
+  deepEqual(searchSchema.required, []);
+  equal(searchSchema.properties.recencyDecay.default, true);
+  equal(searchSchema.properties.limit.default, 5);
   const listRes = dispatchJsonRpcMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
   deepEqual(listRes.result.tools.map(tool => tool.name), names);
   const config = readJson(join(REPO, 'studio', 'plugin', 'maga-anchors', 'mcp_config.json'));
   deepEqual(Object.keys(config.mcpServers['maga-anchors'].tools), names);
-  const retired = handleToolCall('rule_propose', { target: 'AGENTS.md', diff: '+ rule', why: 'test' });
-  equal(retired.isError, true);
-  equal(JSON.parse(retired.content[0].text).error, 'Unknown tool');
+  for (const retiredName of ['memory_note', 'anchor_dismiss', 'history_list', 'history_brief', 'rule_propose']) {
+    const retired = handleToolCall(retiredName, {});
+    equal(retired.isError, true, retiredName);
+    equal(JSON.parse(retired.content[0].text).error, 'Unknown tool', retiredName);
+  }
 });
 
-test('AC1: cid-keyed session anchors survive compaction across nested sub-repos and sibling directories (zero worktree_mismatch)', async () => {
+test('AC1: cid-keyed session anchors write to stateDir/anchors-data, support revoke, fallback read plugin_data, and survive compaction', async () => {
   const env = makeTempEnv(), cid = '8d8ad66e-0f56-4398-8d88-c4d74f3006ac';
   const hookOpts = { antigravityDir: env.antigravityDir, stateDir: env.stateDir, pluginDataDir: env.pluginDataDir, brainDir: env.brainDir,
-    prefsFile: env.prefsFile };
+    prefsFile: env.prefsFile, now: Date.parse('2026-12-23T08:00:00.000Z') };
+  const svcOpts = { ...hookOpts, homeDir: join(env.root, 'home') };
   try {
     const mcpOut = await handleToolCall('anchor', { kind: 'veto', text: 'Never merge research finetune configs into main before 32-card ablation finishes.' });
     equal(mcpOut.isError, false);
-    const parsedMcp = JSON.parse(mcpOut.content[0].text); equal(parsedMcp.ok, true);
+    const parsedMcp = JSON.parse(mcpOut.content[0].text);
+    expectFields(parsedMcp, { ok: true, staged: true, action: 'add' });
     evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, cwd: env.nestedSubrepo, toolCall: { name: 'mcp_maga-anchors_maga-anchors_anchor',
       args: { kind: 'veto', text: 'Never merge research finetune configs into main before 32-card ablation finishes.' } }, toolResult: {
       output: mcpOut.content[0].text } }, hookOpts);
-    const sessionMd = join(env.pluginDataDir, 'sessions', `${cid}.md`); equal(fs.existsSync(sessionMd), true);
+    const sessionMd = join(env.stateDir, 'anchors-data', 'sessions', `${cid}.md`);
+    equal(fs.existsSync(sessionMd), true);
+    equal(fs.existsSync(join(env.pluginDataDir, 'sessions', `${cid}.md`)), false);
     match(fs.readFileSync(sessionMd, 'utf8'), /32-card ablation/); writeCheckpointTranscript(env.brainDir, cid, 1);
     const preRes = await evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, cwd: env.repoRoot }, hookOpts);
     ok(Array.isArray(preRes.injectSteps) && preRes.injectSteps.length >= 1);
     const injectedText = preRes.injectSteps.map((s) => s?.systemMessage?.systemMessage || '').join('\n'); match(injectedText, /32-card ablation/);
+    const status = getAnchorsStatus({ cascadeId: cid, repoRoot: env.repoRoot }, svcOpts);
+    equal(status.activeAnchors.length, 1);
+    equal(status.activeAnchors[0].kind, 'veto');
+    expectFields(status.lastReanchor, { checkpointStep: 1, count: 1, at: hookOpts.now });
     const secondRes = await evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, cwd: env.repoRoot }, hookOpts);
     equal(Boolean(secondRes.injectSteps?.length), false);
+
+    // Revoke removes matching anchor from session file.
+    const revokeOut = await handleToolCall('anchor', { kind: 'veto', text: 'Never merge research finetune configs into main before 32-card ablation finishes.', action: 'revoke' });
+    equal(revokeOut.isError, false);
+    expectFields(JSON.parse(revokeOut.content[0].text), { ok: true, staged: true, action: 'revoke' });
+    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, cwd: env.repoRoot, toolCall: { name: 'mcp_maga-anchors_maga-anchors_anchor',
+      args: { kind: 'veto', text: 'Never merge research finetune configs into main before 32-card ablation finishes.', action: 'revoke' } },
+      toolResult: { output: revokeOut.content[0].text } }, hookOpts);
+    doesNotMatch(fs.readFileSync(sessionMd, 'utf8'), /32-card ablation/);
+    equal(getAnchorsStatus({ cascadeId: cid, repoRoot: env.repoRoot }, svcOpts).activeAnchors.length, 0);
+
+    // Read-only fallback from legacy plugin_data/maga-anchors/sessions/<cid>.md still works when unified path does not exist.
+    const legacyCid = '9d8ad66e-0f56-4398-8d88-c4d74f3006ad';
+    const legacySessions = join(env.pluginDataDir, 'sessions');
+    ensureDir(legacySessions);
+    fs.writeFileSync(join(legacySessions, `${legacyCid}.md`), '<!-- repo: none -->\n- [quant] Legacy fallback anchor. <!-- id:anc:legacy1 ts:1000 -->\n');
+    const legacyStatus = getAnchorsStatus({ cascadeId: legacyCid, repoRoot: env.repoRoot }, svcOpts);
+    equal(legacyStatus.activeAnchors.length, 1);
+    match(legacyStatus.activeAnchors[0].text, /Legacy fallback anchor/);
   } finally { env.cleanup(); }
 });
 
-test('AC2: memory_note writes topic card and index, retired calls never queue or mutate rules', async () => {
+test('AC2: retired memory_note, anchor_dismiss and rule_propose calls never mutate rules, memory or queue PreInvocation notices', async () => {
   const env = makeTempEnv(), cid = '3a206201-8987-48fb-a22c-03264984b3c4';
   const hookOpts = { antigravityDir: env.antigravityDir, stateDir: env.stateDir, pluginDataDir: env.pluginDataDir, brainDir: env.brainDir,
     prefsFile: env.prefsFile };
   try {
     const agentsPath = join(env.repoRoot, 'AGENTS.md'); fs.writeFileSync(agentsPath, '# Repo Router\n- Core rule.\n');
-    const noteOut = await handleToolCall('memory_note', { topic: 'host-quirks',
-      text: 'Antigravity trigger:glob does not dynamically load on background read_file calls.' });
-    equal(noteOut.isError, false);
-    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, cwd: env.repoRoot, toolCall: { name: 'mcp_maga-anchors_maga-anchors_memory_note',
-      args: { topic: 'host-quirks', text: 'Antigravity trigger:glob does not dynamically load on background read_file calls.' } }, toolResult: {
-      output: noteOut.content[0].text } }, hookOpts);
-    const topicFile = join(env.repoRoot, '.agents', 'memory', 'host-quirks.md');
-    const indexFile = join(env.repoRoot, '.agents', 'memory', 'MEMORY.md');
-    const journalFile = join(env.stateDir, 'memory-journal.jsonl');
-    for (const [input, expected] of [[topicFile, true], [indexFile, true], [journalFile, true]]) equal(fs.existsSync(input), expected);
-    match(fs.readFileSync(topicFile, 'utf8'), /trigger:glob/); match(fs.readFileSync(indexFile, 'utf8'), /host-quirks\.md/);
-    const args = { target: 'AGENTS.md', diff: '+ rule', why: 'legacy client' };
     for (const toolCall of [
-      { name: 'mcp_maga-anchors_maga-anchors_rule_propose', args },
-      { name: 'call_mcp_tool', args: { ServerName: 'maga-anchors', ToolName: 'rule_propose', Arguments: args } },
+      { name: 'mcp_maga-anchors_maga-anchors_memory_note', args: { topic: 'host-quirks', text: 'Legacy note call.' } },
+      { name: 'mcp_maga-anchors_maga-anchors_anchor_dismiss', args: { anchorId: 'anc:0123456789ab' } },
+      { name: 'mcp_maga-anchors_maga-anchors_rule_propose', args: { target: 'AGENTS.md', diff: '+ rule', why: 'legacy client' } },
+      { name: 'call_mcp_tool', args: { ServerName: 'maga-anchors', ToolName: 'memory_note', Arguments: { topic: 'host-quirks', text: 'Wrapped legacy.' } } },
     ]) {
       evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, cwd: env.repoRoot, toolCall, toolResult: { ok: true } }, hookOpts);
     }
+    equal(fs.existsSync(join(env.repoRoot, '.agents', 'memory', 'host-quirks.md')), false);
+    equal(fs.existsSync(join(env.stateDir, 'memory-journal.jsonl')), false);
     equal(fs.existsSync(join(env.stateDir, 'rule-proposals.jsonl')), false);
     equal(fs.readFileSync(agentsPath, 'utf8'), '# Repo Router\n- Core rule.\n');
+    deepEqual(await evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, cwd: env.repoRoot }, hookOpts), {});
   } finally { env.cleanup(); }
 });
 
@@ -169,15 +199,18 @@ test('AC4: memory-rules-service RPC lifecycle covers plugin sync, status, 3-laye
     const ancOut = await handleToolCall('anchor', { kind: 'veto', text: 'Keep core/shared zero-plugin.' });
     evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, cwd: env.repoRoot, toolCall: { name: 'mcp_maga-anchors_maga-anchors_anchor', args: {
       kind: 'veto', text: 'Keep core/shared zero-plugin.' } }, toolResult: { output: ancOut.content[0].text } }, hookOpts);
-    const noteOut = await handleToolCall('memory_note', { topic: 'build-tips', text: 'Run npm run build:hooks after core/shared edits.' });
-    const parsedNote = JSON.parse(noteOut.content[0].text);
-    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, cwd: env.repoRoot, toolCall: { name: 'mcp_maga-anchors_maga-anchors_memory_note',
-      args: { topic: 'build-tips', text: 'Run npm run build:hooks after core/shared edits.' } }, toolResult: { output: noteOut.content[0].text } }, hookOpts);
+    const parsedNote = saveProjectMemory({ stateDir: env.stateDir }, {
+      repoRoot: env.repoRoot, repoHash: 'testrepo1234', cid, topic: 'build-tips',
+      text: 'Run npm run build:hooks after core/shared edits.', createdAt: svcOpts.now,
+    });
+    equal(parsedNote.ok, true);
     ensureDir(join(env.repoRoot, '.agents', 'rules'));
     fs.writeFileSync(join(env.repoRoot, '.agents', 'rules', 'reporting.md'), '---\ntrigger: model_decision\n---\n- Lead with outcomes.\n');
     const status = getAnchorsStatus({ cascadeId: cid, repoRoot: env.repoRoot }, svcOpts);
     expectFields(status, { ok: true, pluginInstalled: true, compactionCount: 3, handoffRecommended: true }); equal(status.sessionAnchors.length, 1);
     equal(status.sessionAnchors[0].kind, 'veto');
+    equal(status.activeAnchors.length, 1);
+    equal(status.lastReanchor, null);
     for (const key of ['pendingCount', 'proposals', 'pendingProposals', 'recentMemoryNote', 'tokenBudget']) {
       equal(Object.hasOwn(status, key), false, key);
     }
@@ -381,22 +414,22 @@ test('anchor-guard.mjs CLI & fast paths run cleanly with zero node:sqlite loads 
   const parsedSqliteCheck = JSON.parse(sqliteCheck); expectFields(parsedSqliteCheck, { hasGetter: true, sqliteLoads: [] });
 });
 
-test('maga-anchors 3-tool matching handles prefixed MCP tool names, hooks.json matcher & plugin.json metadata', (t) => {
+test('maga-anchors slim PostToolUse matcher handles prefixed anchor names, hooks.json matcher & plugin.json metadata', (t) => {
   const hooksCfg = readJson(join(REPO, 'studio', 'plugin', 'maga-anchors', 'hooks.json'));
   const postMatcher = hooksCfg['maga-anchors'].PostToolUse[0].matcher, matcherTokens = new Set(postMatcher.split('|'));
   const edits = ['edit_file', 'write_file', 'write_to_file', 'replace_file_content', 'multi_replace_file_content'];
   deepEqual(hooksCfg['maga-anchors'].PreToolUse[0].matcher.split('|'), [...edits, 'run_command']);
   for (const tool of [...edits, 'call_mcp_tool']) ok(matcherTokens.has(tool));
-  equal(matcherTokens.size, edits.length + 1 + 3 * 4);
+  equal(matcherTokens.size, edits.length + 1 + 4);
   for (const event of ['PreInvocation', 'Stop']) equal(hooksCfg['maga-anchors'][event][0].type, 'command');
-  for (const tool of ['anchor', 'memory_note', 'anchor_dismiss']) {
+  for (const tool of ['anchor']) {
     ok(matcherTokens.has(tool)); ok(matcherTokens.has(`mcp_maga-anchors_${tool}`)); ok(matcherTokens.has(`mcp_maga-anchors_maga-anchors_${tool}`));
     ok(matcherTokens.has(`default_api:mcp_maga-anchors_maga-anchors_${tool}`));
     ok(new RegExp(`^(?:${postMatcher})$`).test(`mcp_maga-anchors_maga-anchors_${tool}`));
   }
   const pluginJson = readJson(join(REPO, 'studio', 'plugin', 'maga-anchors', 'plugin.json'));
   doesNotMatch(pluginJson.description, /verbatim user-correction|CoT comprehension/i);
-  for (const pattern of [/Three-tool unified session anchors/i, /four read-only workspace history/i, /\.agents\/locks\.json/]) match(pluginJson.description, pattern);
+  for (const pattern of [/Three-tool session anchors/i, /read-only workspace history/i, /\.agents\/locks\.json/]) match(pluginJson.description, pattern);
   equal(pluginJson.extensions?.['dev.agy-studio']?.pulse?.adoptionMetric?.toolName, 'anchor');
   const tmp = makeTempDir(t, 'agy-anchor-adopt-');
   const opts = { antigravityDir: tmp, stateDir: join(tmp, 'state'), pluginDataDir: join(tmp, 'plugin-data'), conversationsDir: join(tmp, 'conversations'),
@@ -406,9 +439,9 @@ test('maga-anchors 3-tool matching handles prefixed MCP tool names, hooks.json m
   equal(fs.existsSync(join(opts.pluginDataDir, '_adoption.json')), false);
   evaluateAnchorHookEvent({ hookEventName: 'PostToolUse', conversationId: 'conv_adopt_prefixed_1', cwd: tmp, toolCall: {
     name: 'default_api:mcp_maga-anchors_maga-anchors_anchor', args: { kind: 'veto', text: 'Never bypass sibling worktree isolation.' } }, toolResult: {
-    output: '{"ok":true,"anchorId":"anc-123","kind":"veto","text":"Never bypass sibling worktree isolation."}' } }, opts);
+    output: '{"ok":true,"staged":true,"anchorId":"anc-123","kind":"veto","text":"Never bypass sibling worktree isolation."}' } }, opts);
   const adoption = readJson(join(opts.pluginDataDir, '_adoption.json')); expectFields(adoption, { calls: 1, sessions: 1, toolName: 'anchor' });
-  match(fs.readFileSync(join(opts.pluginDataDir, 'sessions', 'conv_adopt_prefixed_1.md'), 'utf8'), /sibling worktree isolation/);
+  match(fs.readFileSync(join(opts.stateDir, 'anchors-data', 'sessions', 'conv_adopt_prefixed_1.md'), 'utf8'), /sibling worktree isolation/);
 });
 
 test('anchors-mcp-server stdio & in-process tools/call pair cleanly with PostToolUse adoption & session anchor persistence', async (t) => {
@@ -491,18 +524,19 @@ test('Corpus replay: external scratch, notes, SSH config & research scripts incu
   } finally { fs.rmSync(ssclRepo, { recursive: true, force: true }); fs.rmSync(stateDir, { recursive: true, force: true }); }
 });
 
-test('memory_note deduplicates MEMORY.md by canonical topic/path preserving descriptions, and undo removes only exact topic links', async () => {
+test('saveProjectMemory deduplicates MEMORY.md by canonical topic/path preserving descriptions, and undo removes only exact topic links', async () => {
   const env = makeTempEnv();
   const cid = '5a11b22c-3344-4556-8778-99aabbcc3344';
-  const hookOpts = {
+  const now = Date.parse('2026-12-15T03:05:00.000Z');
+  const svcOpts = {
+    homeDir: join(env.root, 'home'),
     antigravityDir: env.antigravityDir,
     stateDir: env.stateDir,
     pluginDataDir: env.pluginDataDir,
     brainDir: env.brainDir,
     prefsFile: env.prefsFile,
-    now: Date.parse('2026-12-15T03:05:00.000Z'),
+    now,
   };
-  const svcOpts = { ...hookOpts, homeDir: join(env.root, 'home') };
   try {
     const memDir = join(env.repoRoot, '.agents', 'memory');
     const indexPath = join(memDir, 'MEMORY.md');
@@ -513,29 +547,20 @@ test('memory_note deduplicates MEMORY.md by canonical topic/path preserving desc
       '- [host-quirks](.agents/memory/host-quirks.md)',
     ].join('\n') + '\n', 'utf8');
 
-    const note1 = await handleToolCall('memory_note', { topic: 'host-quirks', text: 'Verified fresh quirk note.' });
-    evaluateHookEvent({
-      hookEventName: 'PostToolUse',
-      conversationId: cid,
-      cwd: env.repoRoot,
-      toolCall: { name: 'mcp_maga-anchors_maga-anchors_memory_note', args: { topic: 'host-quirks', text: 'Verified fresh quirk note.' } },
-      toolResult: { output: note1.content[0].text },
-    }, hookOpts);
+    const res1 = saveProjectMemory({ stateDir: env.stateDir }, {
+      repoRoot: env.repoRoot, repoHash: 'repo12345678', cid, topic: 'host-quirks', text: 'Verified fresh quirk note.', createdAt: now,
+    });
+    equal(res1.ok, true);
 
     const after1 = fs.readFileSync(indexPath, 'utf8').trim().split('\n');
     const hostLines = after1.filter((l) => l.includes('host-quirks.md'));
     equal(hostLines.length, 1, `expected single deduplicated host-quirks line, got: ${JSON.stringify(after1)}`);
     match(hostLines[0], /Antigravity 2\.40\.0 quirks/);
 
-    const note2 = await handleToolCall('memory_note', { topic: 'cache', text: 'Short cache note.' });
-    const parsed2 = JSON.parse(note2.content[0].text);
-    evaluateHookEvent({
-      hookEventName: 'PostToolUse',
-      conversationId: cid,
-      cwd: env.repoRoot,
-      toolCall: { name: 'mcp_maga-anchors_maga-anchors_memory_note', args: { topic: 'cache', text: 'Short cache note.' } },
-      toolResult: { output: note2.content[0].text },
-    }, hookOpts);
+    const parsed2 = saveProjectMemory({ stateDir: env.stateDir }, {
+      repoRoot: env.repoRoot, repoHash: 'repo12345678', cid, topic: 'cache', text: 'Short cache note.', createdAt: now,
+    });
+    equal(parsed2.ok, true);
 
     const undoRes = await handleWorkingGuidelinesRpc('studio.guidelines.undo', { noteId: parsed2.noteId, repoRoot: env.repoRoot }, svcOpts);
     expectFields(undoRes, { ok: true, kind: 'memory_note', undone: true });
@@ -594,21 +619,19 @@ function projectFixture(t) {
   return { env, pre, journal, hits, writeRows, repoRoot };
 }
 
-test('Project AC4: duplicate writes across sessions leave the journal, index and card untouched and keep MEMORY.md concise', t => {
-  const { env, journal, repoRoot, pre } = projectFixture(t);
-  const save = (conversationId, text) => evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId, cwd: repoRoot,
-    toolCall: { name: 'memory_note', args: { topic: 'tips', text } }, toolResult: { ok: true } }, env);
-  save('writer1', 'Check logs');
+test('Project AC4: duplicate saveProjectMemory writes across sessions leave the journal, index and card untouched and keep MEMORY.md concise', t => {
+  const { env, journal, repoRoot } = projectFixture(t);
+  const save = (cid, text) => saveProjectMemory({ stateDir: env.stateDir }, {
+    repoRoot, repoHash: 'repo12345678', cid, topic: 'tips', text, createdAt: Date.now(),
+  });
+  equal(save('writer1', 'Check logs').ok, true);
   const indexContent = fs.readFileSync(join(repoRoot, '.agents', 'memory', 'MEMORY.md'), 'utf8');
   match(indexContent, /- \[tips\]\(tips\.md\) — Check logs/);
   const snapshot = () => [journal, ...['tips', 'MEMORY'].map(name => join(repoRoot, '.agents', 'memory', name + '.md'))]
     .map(file => fs.readFileSync(file, 'utf8'));
   const before = snapshot();
-  save('writer2', ' CHECK\n  logs ');
+  deepEqual(save('writer2', ' CHECK\n  logs '), { ok: false, error: 'duplicate' });
   deepEqual(snapshot(), before);
-  equal(readJson(join(env.pluginDataDir, 'writer2.json')).memoryRejectCount, 1);
-  match(pre('writer2', 1).injectSteps[0].systemMessage.systemMessage, /Memory Notice\]\n- duplicate/);
-  deepEqual(pre('writer2', 2), {});
 });
 
 test('Project docs RPC retains the newest 40 snapshots across rules and memory without pruning Why-Pin', async t => {
@@ -702,7 +725,7 @@ test('quiet PreInvocation neither creates nor rewrites state between checkpoint 
 test('inherited vetoes survive multiple handoffs and re-anchor once per checkpoint', t => {
   const env = hookSandbox('anchor-family-');
   t.after(env.cleanup);
-  const sessions = join(env.pluginDataDir, 'sessions');
+  const sessions = join(env.stateDir, 'anchors-data', 'sessions');
   ensureDir(sessions);
   const file = cid => join(sessions, cid + '.md');
   const explicit = '<!-- repo: abcdef123456 -->\n- [veto] Never delete backup files <!-- id:anc:1 ts:1 -->\n';
@@ -971,10 +994,11 @@ test('Handoff v2: full native CHECKPOINT, linked worktree vs policy root, STALE 
     match(h.handoffPrompt, /Before modifying files, verify the active worktree and branch/);
 
     // 4. Verify single-writer hook-side child anchor inheritance with SessionStart SYSTEM_MESSAGE at step 0 + pre-flush retry
+    const unifiedSessionsDir = join(env.stateDir, 'anchors-data', 'sessions');
     const childLogDir = join(env.brainDir, childCid, '.system_generated', 'logs');
     ensureDir(childLogDir);
     const childTx = join(childLogDir, 'transcript_full.jsonl');
-    const childAnchorPath = join(sessionsDir, `${childCid}.md`);
+    const childAnchorPath = join(unifiedSessionsDir, `${childCid}.md`);
     // Step 0 only (SessionStart hook injected before USER_INPUT flushes) must NOT prematurely latch inheritanceChecked
     fs.writeFileSync(childTx, `${JSON.stringify({ step_index: 0, source: 'SYSTEM_SDK', type: 'SYSTEM_MESSAGE', status: 'DONE', content: '[AGY Studio Worktree Policy] Active workspace check.' })}\n`, 'utf8');
     const preFlushChild = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: childCid, cwd: wtDir }, hookOpts);
@@ -1007,7 +1031,7 @@ test('Handoff v2: full native CHECKPOINT, linked worktree vs policy root, STALE 
       JSON.stringify({ step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: `${h.handoffPrompt}\n${'P'.repeat(12 * 1024)}` }),
     ].join('\n') + '\n', 'utf8');
     evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: largeChildCid, cwd: wtDir }, hookOpts);
-    const largeChildAnchorPath = join(sessionsDir, `${largeChildCid}.md`);
+    const largeChildAnchorPath = join(unifiedSessionsDir, `${largeChildCid}.md`);
     equal(fs.existsSync(largeChildAnchorPath), true, 'oversized >64KiB step 1 USER_INPUT prefix fallback must still inherit anchors');
     match(fs.readFileSync(largeChildAnchorPath, 'utf8'), /Never push directly to main without smoke:live/);
 
@@ -1020,7 +1044,7 @@ test('Handoff v2: full native CHECKPOINT, linked worktree vs policy root, STALE 
       JSON.stringify({ step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: spoofPrompt }),
     ].join('\n') + '\n', 'utf8');
     evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: spoofCid, cwd: wtDir }, hookOpts);
-    equal(fs.existsSync(join(sessionsDir, `${spoofCid}.md`)), false, 'spoofed nonce must never inherit parent anchors');
+    equal(fs.existsSync(join(unifiedSessionsDir, `${spoofCid}.md`)), false, 'spoofed nonce must never inherit parent anchors');
 
     // 6. readCompactionCount cache returns consistent count across repeated polls
     equal(getAnchorsStatus({ cascadeId: parentCid, repoRoot: env.repoRoot }, svcOpts).compactionCount, 1);
@@ -1413,22 +1437,11 @@ test('Tier B rule guard: global ~/.gemini rules ask + snapshot, SKILL.md and unp
   t.after(env.cleanup);
   const homeDir = join(env.root, 'home'), geminiDir = join(homeDir, '.gemini');
   const cid = '9f10b22c-3344-4556-8778-99aabbcc1122', baseNow = Date.parse('2026-12-22T04:00:00.000Z');
-  const hookOpts = {
-    homeDir, antigravityDir: env.antigravityDir, stateDir: env.stateDir,
-    pluginDataDir: env.pluginDataDir, brainDir: env.brainDir, prefsFile: env.prefsFile, now: baseNow,
-  };
-  const preEdit = (name, args, nowOffset = 0) => evaluateHookEvent(
-    { hookEventName: 'PreToolUse', conversationId: cid, cwd: env.repoRoot, toolCall: { name, args } },
-    { ...hookOpts, now: baseNow + nowOffset },
-  );
-
+  const hookOpts = { homeDir, antigravityDir: env.antigravityDir, stateDir: env.stateDir, pluginDataDir: env.pluginDataDir, brainDir: env.brainDir, prefsFile: env.prefsFile, now: baseNow };
+  const preEdit = (name, args, nowOffset = 0) => evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: cid, cwd: env.repoRoot, toolCall: { name, args } }, { ...hookOpts, now: baseNow + nowOffset });
   // a) Global rules under ~/.gemini: create/edit -> force_ask (+ backup when file existed), exact no-op -> allow.
   const snapDir = join(env.stateDir, 'rule-snapshots');
-  const globalTargets = [
-    join(geminiDir, 'AGENTS.md'),
-    join(geminiDir, 'GEMINI.md'),
-    join(geminiDir, 'config', 'plugins', 'demo', 'rules', 'AGENTS.md'),
-  ];
+  const globalTargets = [join(geminiDir, 'AGENTS.md'), join(geminiDir, 'GEMINI.md'), join(geminiDir, 'config', 'plugins', 'demo', 'rules', 'AGENTS.md')];
   for (let i = 0; i < globalTargets.length; i += 1) {
     const target = globalTargets[i];
     const created = preEdit('write_file', { Path: target, Content: '# New global rule\n- Stay focused.\n' }, i * 10);

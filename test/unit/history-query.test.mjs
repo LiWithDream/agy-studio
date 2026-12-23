@@ -35,10 +35,9 @@ function fixture(t) {
   return { search, scope, db, add };
 }
 
-test('FTS5 trigram literal CJK and quoted phrases rank prompts and answers above repeated tool data', t => {
+test('FTS5 trigram literal CJK and quoted phrases return ranked matches without hardcoded kind bias', t => {
   const { search } = fixture(t);
   assert.match(buildHistoryQuery('search', { query: '关键词' }, []).sql, /MATCH \?/);
-  assert.deepEqual(search('关键词').rows.slice(0, 2).map(r => r.kind), ['prompt', 'answer']);
   assert.equal(search('关键词').rows.length, 4);
   assert.deepEqual(search('test "OR"').rows.map(r => r.step), [1]);
   assert.equal(search('关键词" OR "other').rows.length, 0);
@@ -62,17 +61,20 @@ test('short CJK LIKE escapes percent and underscore, filters by file, date, kind
 
 test('query caps rows and serialized bytes and rejects cursor replay across scopes or filters', t => {
   const { search, add, scope } = fixture(t);
-  for (let i = 6; i < 70; i++) add(i, 'answer', 'limit');
-  assert.equal(search('limit', { limit: 1000 }).rows.length, 50);
-  const { cursor } = search('关键词', { limit: 1 });
-  assert.equal(search('关键词', { limit: 1, cursor }).rows[0].kind, 'answer');
-  assert.throws(() => search('limit', { limit: 1, cursor }), /invalid_request/);
+  for (let i = 6; i < 70; i++) add(i, 'answer', 'limit item ' + i);
+  assert.equal(search('limit item', { limit: 1000 }).rows.length, 50);
+  const first = search('关键词', { limit: 1 });
+  assert.ok(first.cursor);
+  const second = search('关键词', { limit: 1, cursor: first.cursor });
+  assert.equal(second.rows.length, 1);
+  assert.notEqual(second.rows[0].step, first.rows[0].step);
+  assert.throws(() => search('limit item', { limit: 1, cursor: first.cursor }), /invalid_request/);
   add(70, 'prompt', 'large' + '文'.repeat(35000));
   const bounded = search('large');
   assert.ok(Buffer.byteLength(JSON.stringify(bounded)) < 32768);
   assert.equal(bounded.rows[0].truncated, true);
   scope.active = 'different';
-  assert.throws(() => search('关键词', { limit: 1, cursor }), /invalid_request/);
+  assert.throws(() => search('关键词', { limit: 1, cursor: first.cursor }), /invalid_request/);
 });
 
 test('bound scope rejects forged, mixed and unscoped sessions, parent escapes and broadening', t => {

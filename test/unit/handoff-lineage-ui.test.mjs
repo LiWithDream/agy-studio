@@ -504,7 +504,7 @@ test('anchors-pill only syncs in anchors mode and never mounts composer bars for
         const opened = [];
         dom.window.__agProjectCall = async (action, payload) => {
           rpcCalls.push({ action, payload });
-          return { ok: true, count: 1, candidates: [{ kind: 'veto', text: 'Keep this lesson', anchorId: 'a1' }] };
+          return { ok: true, activeAnchors: [{ kind: 'veto', text: 'Keep this lesson' }], lastReanchor: null };
         };
         const bar = createOverviewQuickBar({ L: zh => zh }, {
           resolveActiveOverviewWorkspace: () => ({ project }),
@@ -515,10 +515,10 @@ test('anchors-pill only syncs in anchors mode and never mounts composer bars for
           bar.sync(doc.body, doc.body.firstElementChild, 'cid-mem-3', true);
           doc.querySelector('[data-ov-quick="memory"]').click();
           await flush();
-          assert.equal(rpcCalls.at(-1).action, 'anchors.candidates.get');
+          assert.equal(rpcCalls.at(-1).action, 'anchors.status.get');
           const drawer = doc.querySelector('.ag-ov-memory-drawer');
-          assert.match(drawer.textContent, /记忆提炼.*Keep this lesson/);
-          drawer.querySelector('.ag-ov-memory-header button').click();
+          assert.match(drawer.textContent, /Keep this lesson/);
+          drawer.querySelector('[data-ov-mem-open="memory"]').click();
           assert.deepEqual(opened, [[project, { kind: 'doc', relPath: '.agents/memory/MEMORY.md' }]]);
           assert.equal(doc.querySelector('#agy-rule-proposal-bar'), null);
         } finally { bar.dispose(); }

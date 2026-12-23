@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { makeTempDir } from '../helpers/tmp.mjs';
 import { checkCreateConversationGuard } from '../../studio/plugin/maga-opus-gate/hooks/roles/fleet-guards.mjs';
-import { runSubchat } from '../../studio/plugin/maga-anchors/bin/subchat.mjs';
+import { runSubchat } from '../../studio/plugin/maga-fleet/bin/subchat.mjs';
 import { loadSubchatRelations, resolveSubchatRelationsPath } from '../../core/shared/subchat-store.mjs';
 import { parseHistoryLine } from '../../core/shared/history-events.mjs';
 import { STATE_REGISTRY } from '../../core/daemon/services/state-gc.mjs';
@@ -19,7 +19,7 @@ import '../../core/daemon/rpc/domains/conversation.mjs';
 const parentCid = 'parent-0001';
 const cid = 'child-0001';
 const other = 'child-0002';
-const script = 'node studio/plugin/maga-anchors/bin/subchat.mjs';
+const script = 'node studio/plugin/maga-fleet/bin/subchat.mjs';
 
 function fixture(t) {
   const root = makeTempDir('agy-subchat-', t);

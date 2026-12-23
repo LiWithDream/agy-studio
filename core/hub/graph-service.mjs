@@ -40,6 +40,12 @@ function stripServerRepoPath(text, repoPath) {
   if (repoPath.startsWith('/private/var/') || repoPath.startsWith('/private/tmp/')) {
     variants.add(repoPath.slice('/private'.length));
   }
+  if (/^[A-Za-z]:[\\/]/.test(repoPath)) {
+    const flipped = (repoPath[0] === repoPath[0].toLowerCase() ? repoPath[0].toUpperCase() : repoPath[0].toLowerCase()) + repoPath.slice(1);
+    variants.add(flipped);
+    variants.add(flipped.replace(/\\/g, '/'));
+    variants.add(flipped.replace(/\//g, '\\'));
+  }
   const ordered = [...variants].filter(Boolean).sort((a, b) => b.length - a.length);
   for (const base of ordered) {
     out = out.replaceAll(`${base}/`, '').replaceAll(`${base}\\`, '').replaceAll(base, '<repo>');
@@ -76,13 +82,44 @@ function findDirtyOverlap(outputText, localDirtyFiles) {
   return overlap;
 }
 
+export function resolveWin32SpannercgScript({ env = process.env, existsSync = fs.existsSync } = {}) {
+  const candidates = [];
+  const pathVal = String(env?.PATH || env?.Path || '');
+  for (const rawDir of pathVal.split(';')) {
+    const dir = rawDir.trim().replace(/^"|"$/g, '');
+    if (dir) candidates.push(path.win32.join(dir, 'node_modules', '@google-cloud', 'spannercg', 'dist', 'bin', 'codegraph.js'));
+  }
+  if (env?.APPDATA) {
+    candidates.push(path.win32.join(String(env.APPDATA).trim(), 'npm', 'node_modules', '@google-cloud', 'spannercg', 'dist', 'bin', 'codegraph.js'));
+  }
+  const seen = new Set();
+  for (const candidate of candidates) {
+    const key = candidate.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    try {
+      if (existsSync(candidate)) return candidate;
+    } catch {}
+  }
+  return '';
+}
+
 function defaultRunner(cmd, args, opts = {}) {
   const timeout = Number.isFinite(opts.timeoutMs) ? opts.timeoutMs : GRAPH_QUERY_TIMEOUT_MS;
   const maxBuffer = Number.isFinite(opts.maxBuffer) ? opts.maxBuffer : EXEC_MAX_BUFFER;
+  let execCmd = cmd;
+  let execArgs = args;
+  if (process.platform === 'win32' && cmd === 'spannercg') {
+    const script = resolveWin32SpannercgScript();
+    if (script) {
+      execCmd = process.execPath;
+      execArgs = [script, ...args];
+    }
+  }
   return new Promise((resolve) => {
     execFile(
-      cmd,
-      args,
+      execCmd,
+      execArgs,
       {
         cwd: opts.cwd,
         shell: false,

@@ -229,16 +229,17 @@ export function createHubClient(options = {}) {
     const configuredDeviceId = normalizeDeviceId(rawDev);
     const deviceId = hasDev ? configuredDeviceId : (configuredDeviceId || resolveDefaultDeviceId());
     const enabled = (hasUrl && hasToken) ? true : (sameTargetUrl ? Boolean(stored?.enabled) : Boolean(baseUrl && token));
-    return { baseUrl, token, deviceId, hasConfiguredDeviceId: Boolean(configuredDeviceId), timeoutMs, configured: Boolean(enabled && baseUrl && token) };
+    return { baseUrl, token, deviceId, hasConfiguredDeviceId: Boolean(configuredDeviceId), timeoutMs, hasExplicitTimeout: hasTimeout, configured: Boolean(enabled && baseUrl && token) };
   }
 
-  async function requestJson(method, endpoint, body) {
-    const { baseUrl, token, timeoutMs, configured } = resolveSettings();
+  async function requestJson(method, endpoint, body, reqOpts = {}) {
+    const { baseUrl, token, timeoutMs, hasExplicitTimeout, configured } = resolveSettings();
     if (!configured) return { ok: false, offline: true, error: 'hub_not_configured' };
     if (typeof fetchImpl !== 'function') return { ok: false, offline: true, error: 'hub_unreachable' };
 
+    const effectiveTimeoutMs = hasExplicitTimeout ? timeoutMs : Math.max(timeoutMs, Number(reqOpts?.minTimeoutMs) || 0);
     const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json' };
-    const init = { method, headers, signal: AbortSignal.timeout(timeoutMs) };
+    const init = { method, headers, signal: AbortSignal.timeout(effectiveTimeoutMs) };
     if (body !== undefined) { headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
 
     let onAbort, timer;
@@ -246,7 +247,7 @@ export function createHubClient(options = {}) {
       onAbort = () => resolve({ ok: false, offline: true, error: 'hub_unreachable' });
       if (init.signal.aborted) { onAbort(); return; }
       init.signal.addEventListener('abort', onAbort, { once: true });
-      timer = setTimeout(onAbort, timeoutMs);
+      timer = setTimeout(onAbort, effectiveTimeoutMs);
     });
 
     try {
@@ -267,9 +268,9 @@ export function createHubClient(options = {}) {
   }
 
   const remainingCount = () => countOutboxEvents(readOutbox(outboxPath));
-  const validatedPost = (validator, endpoint, payload) => {
+  const validatedPost = (validator, endpoint, payload, reqOpts) => {
     const checked = validator(payload);
-    return checked.ok ? requestJson('POST', endpoint, checked.value) : Promise.resolve(checked);
+    return checked.ok ? requestJson('POST', endpoint, checked.value, reqOpts) : Promise.resolve(checked);
   };
 
   function enqueueHistoryEvents(projectId, events, meta = {}) {
@@ -379,6 +380,6 @@ export function createHubClient(options = {}) {
     },
     queryVerifications: (payload) => validatedPost(validateLedgerQuery, '/ledger/query', payload),
     listGraphRepos: () => requestJson('GET', '/graph/repos'),
-    queryGraph: (payload) => validatedPost(validateGraphQueryParams, '/graph/query', payload),
+    queryGraph: (payload) => validatedPost(validateGraphQueryParams, '/graph/query', payload, { minTimeoutMs: 18_000 }),
   };
 }

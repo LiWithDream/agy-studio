@@ -478,13 +478,20 @@ test('syncModelPicker supports onAfterRefresh, externalLockedReason, and transie
   assert.ok(root._modelPicker, 'picker mounted');
   assert.deepEqual(afterRefreshCalls, ['Gemini 4 Hydrogen (High)']);
 
+  // External lock disables the picker capsule directly without opening a status error
+  const pickerBtn = root.querySelector('button[data-el="modelPicker"]');
+  assert.ok(pickerBtn);
+  assert.equal(pickerBtn.dataset.locked, '1');
+  assert.equal(pickerBtn.getAttribute('aria-disabled'), 'true');
+  assert.equal(pickerBtn.title, 'Synced remote chat — model locked');
+  assert.equal(pickerBtn.popoverTargetElement, null);
+
   // Clicking another option must be intercepted by externalLockedReason
   const carbonRow = root.querySelector('button.dk-model-row[data-label="Gemini 4 Carbon (High)"]');
   assert.ok(carbonRow);
   carbonRow.click();
   await flushMicrotasks();
   assert.equal(chosen.length, 0, 'externalLockedReason blocks setSelectedModel');
-  assert.equal(root.querySelector('[role="status"]')?.textContent, 'Synced remote chat — model locked');
 
   // Transient single null read must NOT dispose an already-mounted connected trigger
   const savedSelected = selector.selectedModel;
@@ -502,6 +509,9 @@ test('syncModelPicker supports onAfterRefresh, externalLockedReason, and transie
   assert.ok(root._modelPicker);
   assert.equal(root._modelPicker._emptyReads, 0);
   assert.deepEqual(afterRefreshCalls, ['Gemini 4 Hydrogen (High)', 'Gemini 4 Carbon (High)']);
+  assert.equal(pickerBtn.dataset.locked, undefined);
+  assert.equal(pickerBtn.getAttribute('aria-disabled'), null);
+  assert.notEqual(pickerBtn.popoverTargetElement, null);
 
   // Two consecutive null reads DO dispose
   selector.selectedModel = null;

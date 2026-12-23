@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createHubClient } from '../../core/daemon/services/hub-client-service.mjs';
+import { resolveWin32SpannercgScript } from '../../core/hub/graph-service.mjs';
 import { createHubServer, createHubTokenEntry, revokeHubToken } from '../../core/hub/server.mjs';
 import { runHubCli } from '../../studio/hub-cli.mjs';
 
@@ -390,4 +391,30 @@ test('Private-Cloud Hub client splits >1 MiB offline batches, isolates device sw
   assert.equal(foreignRes.ok, false);
   assert.equal(foreignRes.error, 'hub_not_configured');
   assert.equal(foreignSeenAuth, null);
+});
+
+test('resolveWin32SpannercgScript locates codegraph.js from PATH or APPDATA without shell', () => {
+  const pathHit = 'C:\\Users\\demo\\AppData\\Roaming\\npm\\node_modules\\@google-cloud\\spannercg\\dist\\bin\\codegraph.js';
+  assert.equal(
+    resolveWin32SpannercgScript({
+      env: { PATH: '"C:\\Users\\demo\\AppData\\Roaming\\npm";C:\\Windows\\System32' },
+      existsSync: (p) => p === pathHit,
+    }),
+    pathHit
+  );
+  const appDataHit = 'C:\\Users\\demo\\AppData\\Roaming\\npm\\node_modules\\@google-cloud\\spannercg\\dist\\bin\\codegraph.js';
+  assert.equal(
+    resolveWin32SpannercgScript({
+      env: { PATH: 'C:\\Windows\\System32', APPDATA: 'C:\\Users\\demo\\AppData\\Roaming' },
+      existsSync: (p) => p === appDataHit,
+    }),
+    appDataHit
+  );
+  assert.equal(
+    resolveWin32SpannercgScript({
+      env: { PATH: 'C:\\Windows\\System32', APPDATA: 'C:\\Users\\demo\\AppData\\Roaming' },
+      existsSync: () => false,
+    }),
+    ''
+  );
 });

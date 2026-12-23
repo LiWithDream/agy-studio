@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   activeEnvironments, computeEnvBarModel, extractRawLocations, hasCloudInLocations,
-  isCloudLocation, isMachine, isPaginationExpandedLabel, pendingSubkindOf, readMachineList,
+  isCloudConversationSummary, isCloudLocation, isMachine, isPaginationExpandedLabel,
+  matchesActiveEnvironments, parseRemoteConversationHost, pendingSubkindOf,
+  readMachineList, recentProgressPriority,
 } from '../../studio/shared/sidebar-env.mjs';
 
 const LABELS = {
@@ -84,4 +86,35 @@ test('computeEnvBarModel handles visibility, cloud selection, unresolved filters
   assert.equal(selectedLocal.visible, true);
   assert.equal(selectedLocal.title, 'Mac');
   assert.equal(selectedLocal.hasOtherWaiting, true);
+});
+
+test('recentProgressPriority ranks pending > unread > running > idle', () => {
+  assert.equal(recentProgressPriority('pending'), 4);
+  assert.equal(recentProgressPriority('unread'), 3);
+  assert.equal(recentProgressPriority('running'), 2);
+  assert.equal(recentProgressPriority('idle'), 1);
+  assert.equal(recentProgressPriority(null), 1);
+});
+
+test('matchesActiveEnvironments scopes local, remote, cloud, and all-terminal filters', () => {
+  assert.equal(parseRemoteConversationHost('rc~home-5080~abc-1'), 'home-5080');
+  assert.equal(parseRemoteConversationHost('local-cid'), '');
+  assert.equal(isCloudConversationSummary({ trajectoryMetadata: { locationId: 'cloud' } }), true);
+  assert.equal(isCloudConversationSummary({ summary: 'Local chat' }), false);
+
+  const localChat = { id: 'local-1', remoteHostId: '', isRemote: false, summary: { summary: 'Local' } };
+  const remoteChat = { id: 'rc~home-5080~c1', remoteHostId: 'home-5080', isRemote: true, summary: { summary: 'Remote' } };
+  const cloudChat = { id: 'cloud-1', remoteHostId: '', isRemote: false, summary: { locationId: 'cloud' } };
+
+  assert.equal(matchesActiveEnvironments([], localChat), true);
+  assert.equal(matchesActiveEnvironments([], remoteChat), true);
+  assert.equal(matchesActiveEnvironments(['env:local'], localChat), true);
+  assert.equal(matchesActiveEnvironments(['env:local'], remoteChat), false);
+  assert.equal(matchesActiveEnvironments(['env:local'], cloudChat), false);
+  assert.equal(matchesActiveEnvironments(['env:rc~home-5080'], remoteChat), true);
+  assert.equal(matchesActiveEnvironments(['env:rc~home-5080'], localChat), false);
+  assert.equal(matchesActiveEnvironments(['env:rc~other'], remoteChat), false);
+  assert.equal(matchesActiveEnvironments(['env:cloud'], cloudChat), true);
+  assert.equal(matchesActiveEnvironments(['env:cloud'], localChat), false);
+  assert.equal(matchesActiveEnvironments(['env:local', 'env:rc~home-5080'], remoteChat), true);
 });

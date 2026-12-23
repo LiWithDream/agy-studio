@@ -264,6 +264,7 @@ export function renderConversationRow(item, {
   const recent = prefix === 'recent';
   const cls = 'ag-' + prefix, data = 'data-' + cls;
   const tip = [title], side = [];
+  if (recent && project) side.push(kh('span', { className: 'ag-recent-proj-tag' }, project));
   if (status?.kind === 'pending') {
     side.push(kh('span', { className: UI_AG_CLAUDE_FOLDER_BADGE, 'data-kind': 'pending' }, iconPendingGlyph(status.subkind, doc)));
   } else if (status?.kind === 'running') {

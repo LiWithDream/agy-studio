@@ -71,9 +71,9 @@ export function createCustomRuntime(ctxArg) {
     claudeUxRunningTimer: 'runningTimer', claudeUxCollapseAnimation: 'collapseAnim', claudeUxCodeFold: 'codeFold',
     claudeUxInlineUndo: 'inlineUndo', claudeUxFolderStatus: 'folderStatus', claudeUxProjects: 'projects',
     claudeUxHideSidebarProjects: 'hideSidebarProjects', claudeUxCustomizations: 'customizations',
-    claudeUxOverviewPanel: 'overviewPanel',
+    claudeUxRecentSection: 'recentSection', claudeUxOverviewPanel: 'overviewPanel',
   };
-  const FEAT = { recentSection: studioCssReady && effectiveModBool('claudeUxRecentSection', false) };
+  const FEAT = {};
   for (const [key, feature] of Object.entries(featureKeys)) {
     const enabled = effectiveModBool(key, !['i18n', 'hideSidebarProjects'].includes(feature));
     FEAT[feature] = enabled && (feature === 'i18n' || studioCssReady);

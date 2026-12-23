@@ -366,7 +366,8 @@ test('built user/custom.js preserves native Pinned and Projects rows alongside o
   window.eval(customJsSrc);
   assert.ok(doc.querySelector('[data-pinned="true"] a[href="/c/pin-1"]'));
   assert.ok(doc.querySelector('[data-testid="sidebar-add-project-button"]'));
-  assert.equal(doc.querySelector('[data-ag-sb-hide-proj], #ag-claude-sidebar-projects, #ag-claude-recent-section'), null);
+  assert.equal(doc.querySelector('[data-ag-sb-hide-proj], #ag-claude-sidebar-projects'), null);
+  assert.ok(doc.getElementById('ag-claude-recent-section'), 'mounts default-on Recents below #ag-sb-env-bar');
   const nav = doc.getElementById('ag-claude-projects-nav-btn');
   const badge = nav.querySelector('.ag-proj-nav-badge');
   assert.equal(badge.hidden, false);
@@ -708,7 +709,7 @@ test('compact Recents keeps five running icons, worktree tooltips, row actions a
   window.eval(customJsSrc);
   const sbSec = doc.querySelector('#ag-claude-recent-section[data-mode="compact"]');
   assert.ok(sbSec);
-  sbSec.querySelector('[data-ag-recent-more]').click();
+  assert.equal(sbSec.querySelectorAll('.ag-recent-row').length, 5, 'Top 5 shows all 5 running chats without needing Show more');
   assert.ok(await waitFor(() => Boolean(sbSec.querySelector('.ag-run-ico-command svg'))));
   assert.ok(rpcActions.includes('conversation.backgroundTasks.get'));
   assert.ok(sbSec.querySelector(`[data-ag-recent-id="${cidOrbit}"] .ag-folder-orbit`));
@@ -1005,4 +1006,90 @@ test('AGY 2.41.1 standalone rows hide machine-only 2nd line and show compact rem
   window.__agyStudio.dispose();
   assert.equal(doc.querySelector('[data-ag-compact-standalone]'), null);
   assert.equal(doc.querySelector('.ag-standalone-host'), null);
+});
+
+test('per-terminal Recents ranks pending > unread > running > idle, caps Top 5/10, filters by selected terminal, and supports live toggle', async t => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const dom = new JSDOM(`<!doctype html><html><body><div class="bg-sidebar">
+    <div data-testid="sidebar-navigation-items"><button data-testid="new-conversation-button">New</button></div>
+    <button data-testid="customize-sidebar-button">Customize</button>
+    <div id="sb-host"><div data-testid="conversation-list-sidebar"><div id="sb-inner"></div></div></div>
+  </div></body></html>`, { url: 'http://127.0.0.1/', pretendToBeVisual: true, runScripts: 'outside-only' });
+  setupDom(t, dom);
+  const { window } = dom, doc = window.document;
+  const filterBy = ['env:local'];
+  const controls = {
+    locations: [{ id: 'local', label: 'Mac' }, { id: 'rc~home-5080', label: 'Win 5080' }],
+    filterBy,
+    toggleFilter(k) { const i = filterBy.indexOf(k); if (i >= 0) filterBy.splice(i, 1); else filterBy.push(k); },
+  };
+  doc.querySelector('[data-testid="customize-sidebar-button"]').__reactFiber$ctrl = { memoizedProps: controls };
+  const cidGpuUnread = 'rc~home-5080~11111111-1111-4111-8111-111111111111';
+  const cidGpuRun = 'rc~home-5080~22222222-2222-4222-8222-222222222222';
+  const cidGpuOffline = 'rc~home-5080~33333333-3333-4333-8333-333333333333';
+  const storeState = {
+    sidebarProjects: {
+      projects: [
+        { id: 'p-local', name: 'MAGA', folderUris: ['file:///tmp/maga'] },
+        { id: 'rc~home-5080~p-gpu', name: 'TrainLab', folderUris: ['file:///data/train'] },
+      ],
+    },
+    trajectorySummaries: {
+      summaries: {
+        'loc-pending': { summary: 'Local Pending', status: 1, stepCount: 2, waitingSteps: [{ kind: 'approval' }], lastModifiedTime: { seconds: nowSec - 120 }, trajectoryMetadata: { projectId: 'p-local' } },
+        'loc-unread': { summary: 'Local Unread', status: 1, stepCount: 2, lastModifiedTime: { seconds: nowSec - 90 }, annotations: { lastUserViewTime: { seconds: nowSec - 300 } }, trajectoryMetadata: { projectId: 'p-local' } },
+        'loc-run-1': { summary: 'Local Run 1', status: 2, stepCount: 2, lastModifiedTime: { seconds: nowSec - 10 }, trajectoryMetadata: {} },
+        'loc-run-2': { summary: 'Local Run 2', status: 2, stepCount: 2, lastModifiedTime: { seconds: nowSec - 20 }, trajectoryMetadata: {} },
+        'loc-run-3': { summary: 'Local Run 3', status: 2, stepCount: 2, lastModifiedTime: { seconds: nowSec - 30 }, trajectoryMetadata: {} },
+        'loc-run-4': { summary: 'Local Run 4', status: 2, stepCount: 2, lastModifiedTime: { seconds: nowSec - 40 }, trajectoryMetadata: {} },
+        'loc-idle': { summary: 'Local Idle', status: 1, stepCount: 2, lastModifiedTime: { seconds: nowSec - 50 }, annotations: { lastUserViewTime: { seconds: nowSec } }, trajectoryMetadata: {} },
+        [cidGpuUnread]: { summary: 'GPU Unread', status: 1, stepCount: 2, lastModifiedTime: { seconds: nowSec - 60 }, annotations: { lastUserViewTime: { seconds: nowSec - 200 } }, trajectoryMetadata: { projectId: 'rc~home-5080~p-gpu' } },
+        [cidGpuRun]: { summary: 'GPU Run', status: 2, stepCount: 2, lastModifiedTime: { seconds: nowSec - 5 }, trajectoryMetadata: {} },
+        [cidGpuOffline]: { summary: 'GPU Offline', status: 2, stepCount: 2, offlineRemoteControlCache: true, lastModifiedTime: { seconds: nowSec - 1 }, trajectoryMetadata: {} },
+      },
+      indexes: {
+        sidebar: [
+          'loc-pending', 'loc-unread', 'loc-run-1', 'loc-run-2', 'loc-run-3', 'loc-run-4', 'loc-idle',
+          cidGpuUnread, cidGpuRun, cidGpuOffline,
+        ],
+        byProject: {
+          'p-local': ['loc-pending', 'loc-unread'],
+          'rc~home-5080~p-gpu': [cidGpuUnread],
+        },
+      },
+    },
+  };
+  const fakeStore = { getState: () => storeState, subscribe: () => () => {}, dispatch: () => {} };
+  doc.querySelector('[data-testid="conversation-list-sidebar"]').firstElementChild.__reactFiber$sb = {
+    memoizedProps: { sidebarStore: fakeStore }, return: null,
+  };
+  window.ctx = { modules: { i18n: true, claudeUxProjects: true }, onCleanup: () => {} };
+  window.eval(customJsSrc);
+  await waitFor(() => Boolean(doc.querySelector('#ag-claude-recent-section .ag-recent-row')), 1000);
+
+  const envBar = doc.getElementById('ag-sb-env-bar');
+  const recents = doc.getElementById('ag-claude-recent-section');
+  assert.equal(envBar.nextElementSibling, recents, '#ag-claude-recent-section sits directly below #ag-sb-env-bar');
+  const localIds = () => Array.from(doc.querySelectorAll('#ag-claude-recent-section .ag-recent-row')).map(r => r.dataset.agRecentId);
+  assert.deepEqual(localIds(), ['loc-pending', 'loc-unread', 'loc-run-1', 'loc-run-2', 'loc-run-3'], 'Top 5 ranks pending > unread > running even with 4 running chats');
+  assert.equal(doc.querySelector('#ag-claude-recent-section [data-ag-recent-id="loc-unread"] .ag-recent-proj-tag')?.textContent, 'MAGA');
+  assert.equal(doc.querySelector('#ag-claude-recent-section [data-ag-recent-id="loc-run-1"] .ag-recent-proj-tag'), null, 'standalone chat has no project tag');
+
+  const moreBtn = doc.querySelector('#ag-claude-recent-section [data-ag-recent-more]');
+  assert.ok(moreBtn, 'shows Show more button when > 5 items');
+  moreBtn.click();
+  await waitFor(() => localIds().length === 7, 1000);
+
+  // Switch to remote terminal -> filters strictly to home-5080, skips offline cache, ranks unread > running
+  doc.querySelector('#ag-sb-env-bar [data-env="env:rc~home-5080"]').click();
+  await waitFor(() => JSON.stringify(localIds()) === JSON.stringify([cidGpuUnread, cidGpuRun]), 1000);
+  assert.equal(doc.querySelector(`#ag-claude-recent-section [data-ag-recent-id="${cidGpuUnread}"] .ag-recent-proj-tag`)?.textContent, 'TrainLab');
+
+  // Live Settings toggle disables and re-enables Recents without reload
+  assert.equal(window.__agyStudio.setModule('claudeUxRecentSection', false), true);
+  await waitFor(() => !doc.getElementById('ag-claude-recent-section'), 1000);
+  assert.equal(window.__agyStudio.setModule('claudeUxRecentSection', true), true);
+  await waitFor(() => Boolean(doc.getElementById('ag-claude-recent-section')), 1000);
+
+  window.__agyStudio.dispose();
 });

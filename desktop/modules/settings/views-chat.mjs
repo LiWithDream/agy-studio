@@ -172,6 +172,14 @@ export function renderL2Chat(p = {}, base = {}, { studioPrefs, L, doc } = {}) {
           doc
         ),
         renderSwitchRow(
+          'claudeUxRecentSection',
+          'base',
+          L('侧栏最近动态', 'Sidebar recent activity'),
+          L('在终端筛选栏下方置顶当前终端的 Top 5 进度对话（待处理与未读优先）', 'Pins top 5 active chats for the selected terminal below the terminal switcher (pending & unread first)'),
+          mods.claudeUxRecentSection !== false,
+          doc
+        ),
+        renderSwitchRow(
           'claudeUxProjects',
           'base',
           L('项目工作区', 'Projects workspace'),

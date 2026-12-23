@@ -83,7 +83,20 @@ export function loadStudioPrefs(opts = {}) {
   const raw = readJsonOrFallback(studioPrefsFile, null);
   const prefs = sanitizeStudioPrefs(raw);
   if (!prefs.installEpoch) prefs.installEpoch = computeFreshInstallEpoch(path.dirname(studioPrefsFile));
-  if (raw?.sidebarProjectCapEnabled === true || raw?.uiModules?.claudeUxHideSidebarProjects === true) {
+  const needsRecentDefaultMigration = Boolean(
+    raw && typeof raw === 'object' &&
+    raw.uiModules?.claudeUxRecentSection === false &&
+    raw.uiState?.recentSectionDefaultMigrated !== true
+  );
+  if (needsRecentDefaultMigration) {
+    prefs.uiModules.claudeUxRecentSection = true;
+    prefs.uiState.recentSectionDefaultMigrated = true;
+  }
+  if (
+    needsRecentDefaultMigration ||
+    raw?.sidebarProjectCapEnabled === true ||
+    raw?.uiModules?.claudeUxHideSidebarProjects === true
+  ) {
     // Keep the native sidebar active in memory even on a read-only profile.
     try { writeJsonAtomic(studioPrefsFile, prefs); } catch {}
   }
@@ -159,6 +172,9 @@ function nextTimestamp(current, incoming) {
 
 function buildUiPrefsUpdate(payload) {
   const patch = sanitizeUiPrefsPatch({ ...payload, uiModules: payload?.modules ?? payload?.uiModules });
+  if (Object.hasOwn(patch.uiModules, 'claudeUxRecentSection')) {
+    patch.uiState.recentSectionDefaultMigrated = true;
+  }
   return (cur) => sanitizeStudioPrefs({
     ...cur, ...mergeUiPrefs(cur, patch),
     uiPrefsUpdatedAt: nextTimestamp(cur.uiPrefsUpdatedAt, payload?.updatedAt),
@@ -195,6 +211,9 @@ function buildStudioPrefsUpdate(payload) {
     const staleUi = src.replace === true && cur.uiPrefsUpdatedAt > 0 &&
       !(Number(raw.uiPrefsUpdatedAt) >= cur.uiPrefsUpdatedAt);
     const patch = sanitizeUiPrefsPatch(staleUi ? {} : raw);
+    if (Object.hasOwn(patch.uiModules, 'claudeUxRecentSection')) {
+      patch.uiState.recentSectionDefaultMigrated = true;
+    }
     const ui = mergeUiPrefs(cur, patch);
     if (Object.keys(patch.uiModules).length || Object.keys(patch.uiState).length || 'cjkFontScale' in patch) {
       ui.uiPrefsUpdatedAt = nextTimestamp(cur.uiPrefsUpdatedAt, src.updatedAt);

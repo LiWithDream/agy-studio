@@ -41,6 +41,65 @@ export function activeEnvironments({ filterBy } = {}) {
   return [...new Set(keys.filter(key => typeof key === 'string' && key.startsWith('env:')))];
 }
 
+export function recentProgressPriority(statusKind) {
+  if (statusKind === 'pending') return 4;
+  if (statusKind === 'unread') return 3;
+  if (statusKind === 'running') return 2;
+  return 1;
+}
+
+export function parseRemoteConversationHost(id) {
+  const match = typeof id === 'string' && /^rc~([A-Za-z0-9][A-Za-z0-9._:-]{0,63})~[^\s~]+$/i.exec(id.trim());
+  return match ? match[1] : '';
+}
+
+export function isCloudConversationSummary(sum) {
+  if (!sum || typeof sum !== 'object') return false;
+  const meta = sum.trajectoryMetadata;
+  return Boolean(
+    sum.isCloud || sum.cloudSessionId || sum.locationId === 'cloud' || sum.environment === 'cloud' ||
+    meta?.isCloud || meta?.cloudSessionId || meta?.locationId === 'cloud' || meta?.environment === 'cloud'
+  );
+}
+
+export function matchesActiveEnvironments(activeEnvKeys, { id = '', remoteHostId = '', isRemote = false, summary = null } = {}) {
+  if (!Array.isArray(activeEnvKeys) || activeEnvKeys.length === 0) return true;
+  const host = remoteHostId || parseRemoteConversationHost(id);
+  if (host || isRemote || /^rc~/i.test(String(id || ''))) {
+    return Boolean(host && activeEnvKeys.includes('env:rc~' + host));
+  }
+  if (isCloudConversationSummary(summary)) {
+    return activeEnvKeys.includes('env:cloud');
+  }
+  return activeEnvKeys.includes('env:local');
+}
+
+export function formatRecentAge(updatedAt, nowSec, nowLabel) {
+  if (!updatedAt) return '';
+  const diff = nowSec - updatedAt;
+  if (diff < 60) return nowLabel;
+  if (diff < 3600) return Math.floor(diff / 60) + 'm';
+  if (diff < 86400) return Math.floor(diff / 3600) + 'h';
+  return Math.floor(diff / 86400) + 'd';
+}
+
+export function buildRecentEntry({
+  id, sum, chat, status, activeId, activeEnvKeys, projectLabels, defaultTitle, updatedAt,
+}) {
+  if (chat?.offlineCache || sum?.offlineRemoteControlCache) return null;
+  if (!matchesActiveEnvironments(activeEnvKeys, {
+    id, remoteHostId: chat?.remoteHostId || '', isRemote: Boolean(chat?.isRemote), summary: sum,
+  })) return null;
+  const title = sum?.annotations?.title || sum?.summary;
+  if (!title && id !== activeId && !sum?.stepCount && !['pending', 'running'].includes(status?.kind)) return null;
+  const projectId = chat?.projectId || sum?.trajectoryMetadata?.projectId || '';
+  return {
+    id, title: title || defaultTitle, projectId, status,
+    project: chat?.projectName || projectLabels?.get(projectId) || '',
+    updatedAt, priority: recentProgressPriority(status?.kind),
+  };
+}
+
 export function pendingSubkindOf(step) {
   const tool = (step?.step || step)?.metadata?.toolCall;
   if (/run_command|command/i.test(tool?.name)) return 'terminal';

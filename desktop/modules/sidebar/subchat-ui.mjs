@@ -198,7 +198,7 @@ export function createSubchatUi(rt, deps = {}) {
     const list = visibleParentIds ? (trees || []).filter((t) => !visibleParentIds.has(t.id)) : (trees || []);
     if (!rt.studioCssReady || !list.length || !host?.parentElement) { elementById(UI_AG_CLAUDE_SUBCHAT_SECTION)?.remove(); lastSecSig = ''; return; }
     const sec = elementById(UI_AG_CLAUDE_SUBCHAT_SECTION) || h('section', { id: UI_AG_CLAUDE_SUBCHAT_SECTION, ...OWNED });
-    mountBeforeHost?.(sec, elementById(UI_AG_CLAUDE_RECENT_SECTION) || elementById('ag-sb-env-bar') || host, host);
+    mountBeforeHost?.(sec, host, host);
     const collapsed = Boolean(rtState.subchatSectionCollapsed);
     const sig = JSON.stringify([FEAT.i18n, collapsed, activeId, [...expanded], list.map((t) => [t.id, t.title, t.dominantKind, t.dominantSubkind, t.counts, t.children.map((c) => [c.id, c.title, c.track, c.statusKind, c.archived])])]);
     if (sig === lastSecSig) return;

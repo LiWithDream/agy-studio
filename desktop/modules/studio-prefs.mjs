@@ -27,6 +27,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
   const BASE_MODULE_DEFAULTS = {
     i18n: false, claudeUxStepUnfold: false, claudeUxCodeFold: true,
     claudeUxContextRing: true, claudeUxProjects: true, claudeUxCustomizations: true,
+    claudeUxRecentSection: true,
   };
   let disposed = false, applyingSidecar = false, saveTimer = 0;
   let retryTimer = 0, hostSeedTimer = 0, cachedHostPrefStore = null;

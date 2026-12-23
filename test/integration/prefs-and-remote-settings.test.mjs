@@ -325,6 +325,23 @@ test('stale Studio replace snapshot never overwrites newer UI preferences', (t) 
   assert.deepEqual(loadStudioPrefs(paths), rep.prefs);
 });
 
+test('loadStudioPrefs migrates legacy claudeUxRecentSection:false once while honoring explicit opt-out', (t) => {
+  const paths = prefsPaths(t);
+  fs.writeFileSync(paths.studioPrefsFile, JSON.stringify({
+    schemaVersion: 3,
+    uiModules: { claudeUxRecentSection: false, i18n: true },
+    uiState: { recentCollapsed: false },
+  }));
+  const migrated = loadStudioPrefs(paths);
+  assert.equal(migrated.uiModules.claudeUxRecentSection, true);
+  assert.equal(migrated.uiState.recentSectionDefaultMigrated, true);
+  const optedOut = saveUiPrefs({ modules: { claudeUxRecentSection: false } }, paths);
+  assert.equal(optedOut.ok, true);
+  assert.equal(optedOut.modules.claudeUxRecentSection, false);
+  assert.equal(optedOut.uiState.recentSectionDefaultMigrated, true);
+  assert.equal(loadStudioPrefs(paths).uiModules.claudeUxRecentSection, false);
+});
+
 test('Remote pairing epoch fencing, scoped revocation, and config/toggle invalidation work end-to-end on disk', async (t) => {
   const tmpDir = makeTempDir('agy-remote-pair-race-', t), remoteDir = path.join(tmpDir, 'remote'), pwaDistDir = path.join(tmpDir, 'pwa-dist');
   fs.mkdirSync(pwaDistDir, { recursive: true }); fs.writeFileSync(path.join(pwaDistDir, 'index.html'), '<!doctype html>', 'utf8');

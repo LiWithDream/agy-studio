@@ -3,15 +3,15 @@ import {
   bindEvent, consumeAction, dropAttr, elementById, eventGroup, findAll, findOne, h, iconCloud, nearest,
   pageElement, pageElements, readAttr, rectOf, setAttr, setChildren, stopEvent, ATTR_ARIA_EXPANDED,
   ATTR_SIDEBAR_SECTION_DROP_ID, SEL_BG_SIDEBAR, SEL_BUTTON_PROJECT_HEADER, SEL_CONVERSATION_LIST_SIDEBAR,
-  SEL_SIDEBAR_SECTION_DROP_ID, UI_AG_CLAUDE_RECENT_SECTION,
+  SEL_SIDEBAR_SECTION_DROP_ID, UI_AG_CLAUDE_RECENT_SECTION, UI_AG_CLAUDE_SUBCHAT_SECTION,
 } from '../core/dom.mjs';
 import { activeReactFiber, indexesOf, providerValues, summariesOf, summaryEntries, summaryGet } from '../core/env.mjs';
 import { hasIndexKey } from '../core/runtime-ctx.mjs';
 import { rpcReady } from '../core/ui-helpers.mjs';
 import { desktopRpc } from '../../studio/shared/rpc-client.mjs';
 import {
-  activeEnvironments, computeEnvBarModel, extractRawLocations, hasCloudInLocations,
-  isCloudLocation, isPaginationExpandedLabel, pendingSubkindOf, readMachineList,
+  activeEnvironments, buildRecentEntry, computeEnvBarModel, extractRawLocations, formatRecentAge,
+  hasCloudInLocations, isCloudLocation, isPaginationExpandedLabel, pendingSubkindOf, readMachineList,
 } from '../../studio/shared/sidebar-env.mjs';
 import { isRemoteProjectId, sameConversationMachine } from './projects/projection.mjs';
 import { machineDot, machineLabel, syncFolderStatusBadges, syncSidebarRowStatuses } from './projects/workspace-ui.mjs';
@@ -218,7 +218,7 @@ export function createSidebarRecentsModule(rt) {
     findSidebarBindings, attachConversationDragTransfer,
   });
   let cache, stopWatchingSidebar, stopHeaderClickWatch, nativeSidebar, unsubscribe, sidebarSyncTimer, envRefreshTimer = 0, controlsDirty = false, envSignature, bgDirty = false;
-  let recentExpanded = false, recentItems = new Map(), dragEnd = 0, lastActiveId = '';
+  let recentExpanded = false, recentItems = new Map(), dragEnd = 0, lastActiveId = '', lastRecentEnvKey = '';
   const expandedPaginationGroups = new Set(), recentlyResetPagination = new Map();
   const RESET_COOLDOWN_MS = 400;
   rtState.recentCollapsed = Boolean(CFG_UI_STATE.recentCollapsed);
@@ -297,7 +297,8 @@ export function createSidebarRecentsModule(rt) {
       bar = h('div', { id: envBarId, ...owned, role: 'group' });
       envSignature = '';
     }
-    mountBeforeHost(bar, host, host);
+    const envBefore = elementById(UI_AG_CLAUDE_RECENT_SECTION) || elementById(UI_AG_CLAUDE_SUBCHAT_SECTION) || host;
+    mountBeforeHost(bar, envBefore, host);
     const signature = JSON.stringify([FEAT.i18n, active, hasCloud, online.map(m => [m.id, m.label, m.counts.waiting])]);
     if (signature === envSignature) return;
     envSignature = signature;
@@ -578,19 +579,17 @@ export function createSidebarRecentsModule(rt) {
   function syncRecentSection(list, activeId, host) {
     if (!FEAT.recentSection || !list.length || !host?.parentElement) return removeRecentSection();
     const sec = elementById(UI_AG_CLAUDE_RECENT_SECTION) || createRecentSection();
-    const before = elementById(envBarId) || host;
+    const before = elementById(UI_AG_CLAUDE_SUBCHAT_SECTION) || host;
     mountBeforeHost(sec, before, host);
     const rename = getRecentRenamingId(), collapsed = rtState.recentCollapsed;
     if (rename && findOne(sec, '[data-ag-recent-rename-input]')) return;
     list.sort((a, b) => b.priority - a.priority || b.updatedAt - a.updatedAt);
-    const items = list.slice(0, recentExpanded ? 8 : 4);
+    const items = list.slice(0, recentExpanded ? 10 : 5);
     recentItems = new Map(items.map(item => [item.id, item]));
-    const ages = new Map();
+    const ages = new Map(), nowSec = Date.now() / 1000, nowLabel = L('刚刚', 'now');
     for (const item of items) {
-      const diff = Date.now() / 1000 - item.updatedAt;
-      const age = diff < 60 ? L('刚刚', 'now') : diff < 3600 ? Math.floor(diff / 60) + 'm'
-        : diff < 86400 ? Math.floor(diff / 3600) + 'h' : Math.floor(diff / 86400) + 'd';
-      ages.set(item.id, item.updatedAt && (!item.status || item.status.kind === 'unread') ? age : '');
+      const showAge = item.updatedAt && (!item.status || item.status.kind === 'unread');
+      ages.set(item.id, showAge ? formatRecentAge(item.updatedAt, nowSec, nowLabel) : '');
       if (!isRemoteProjectId(item.id)) item.branch = rt.projects?.getConversationBranchBadge?.(item.id);
     }
     const signature = JSON.stringify([FEAT.i18n, collapsed, recentExpanded, rename, list.length, items]);
@@ -615,7 +614,7 @@ export function createSidebarRecentsModule(rt) {
       renaming: rename === item.id, actions: !isRemoteProjectId(item.id),
     }));
     setChildren(sec, header, h('div', { className: 'ag-recent-list' }, rows),
-      list.length > 4 && h('button', {
+      list.length > 5 && h('button', {
         type: 'button', className: 'ag-recent-more', 'data-ag-recent-more': '',
         onClick() { recentExpanded = !recentExpanded; syncSidebarEnhancements(); },
       }, recentExpanded ? L('收起', 'Show less') : L('展开更多', 'Show more')));
@@ -658,6 +657,12 @@ export function createSidebarRecentsModule(rt) {
     const activity = rt.projects?.syncProjectActivity?.(state, native, bgDirty);
     bgDirty = false;
     syncEnvironmentBar(host, native.controls, activity?.environments, hasCloudInLocations(native));
+    const activeEnvKeys = native.controls ? activeEnvironments(native.controls) : [];
+    const envKey = activeEnvKeys.join('|');
+    if (envKey !== lastRecentEnvKey) {
+      lastRecentEnvKey = envKey;
+      recentExpanded = false;
+    }
     const activeId = getActiveCascadeId(), statuses = new Map(), candidates = [], list = [];
     const focused = document.hasFocus?.() ?? true;
     const pushBgCandidate = (id, status, sum) => {
@@ -681,15 +686,13 @@ export function createSidebarRecentsModule(rt) {
           if (status) statuses.set(id, status);
           pushBgCandidate(id, status, sum);
           if (!FEAT.recentSection || isSummaryPinned(id, sum, state)) continue;
-          const title = sum.annotations?.title || sum.summary;
-          if (!title && id !== activeId && !sum.stepCount && !['pending', 'running'].includes(status?.kind)) continue;
-          const projectId = chat?.projectId || sum.trajectoryMetadata?.projectId || '';
-          list.push({
-            id, title: title || L('新对话', 'New conversation'), projectId, status,
-            project: chat?.projectName || bindings?.projectLabels?.get(projectId) || '',
+          const entry = buildRecentEntry({
+            id, sum, chat, status, activeId, activeEnvKeys,
+            projectLabels: bindings?.projectLabels,
+            defaultTitle: L('新对话', 'New conversation'),
             updatedAt: Math.max(protoSeconds(sum.lastModifiedTime), protoSeconds(sum.createdTime)),
-            priority: status?.kind === 'pending' ? 3 : status?.kind === 'running' ? 2 : 1,
           });
+          if (entry) list.push(entry);
         }
       }
       if (activity?.statuses) {
@@ -705,7 +708,6 @@ export function createSidebarRecentsModule(rt) {
     syncFolderStatusBadges(FEAT.folderStatus && bindings, statuses, L, ancestors);
     const subchat = subchatUi.buildTrees(state, statuses, activeId, bindings);
     const recentsList = subchat.parentByChild.size ? list.filter(it => !subchat.parentByChild.has(it.id)) : list;
-    const activeEnvKeys = native.controls ? activeEnvironments(native.controls) : [];
     syncSidebarRowStatuses(FEAT.folderStatus && bindings, statuses, L, {
       environments: activity?.environments, activeEnvKeys,
       subchatTreesByParent: subchat.treeByParent, subchatParentByChild: subchat.parentByChild,

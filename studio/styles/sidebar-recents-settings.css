@@ -170,10 +170,11 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) .ag-row-status-glyph[data-
 }
 
 #ag-claude-recent-section {
-  padding: 0 8px; margin-bottom: 18px; border-bottom: none; flex-shrink: 0;
+  padding: 0 8px; margin-bottom: 10px; border-bottom: none; flex-shrink: 0;
   font-family: var(--font-sans);
 }
-#ag-claude-recent-section[data-collapsed="1"] { margin-bottom: 8px; }
+#ag-sb-env-bar + #ag-claude-recent-section { margin-top: 8px; }
+#ag-claude-recent-section[data-collapsed="1"] { margin-bottom: 4px; }
 #ag-claude-recent-section .ag-recent-hdr,
 #ag-claude-recent-section .ag-recent-hdr span {
   font-family: var(--font-sans); font-size: 12px; line-height: 16px; font-weight: 400;
@@ -242,6 +243,11 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-claude-recent-section 
 #ag-claude-recent-section .ag-recent-side,
 #ag-claude-recent-section .ag-recent-side span:not(.ag-run-ico):not(.ag-run-bg-dot):not(.ag-claude-folder-badge) {
   color: var(--agy-sidebar-label);
+}
+#ag-claude-recent-section .ag-recent-side .ag-recent-proj-tag {
+  font-size: 10.5px; line-height: 15px; padding: 0 5px; border-radius: 5px;
+  background: rgb(128 128 128 / 11%); color: var(--agy-sidebar-label); max-width: 72px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 0;
 }
 #ag-claude-recent-section .ag-recent-more {
   width: 100%; height: 28px; margin-top: 1px; padding: 0 8px;

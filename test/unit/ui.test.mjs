@@ -146,13 +146,14 @@ test('sidebar folder status badges & top Recents: aggregates collapsed folders, 
   assert.equal(badgesA[1].textContent.trim(), '1', 'hidden hideFromConversationList sessions do not count as ghost unread');
   assert.equal(badgesB.length, 0, 'expanded proj-b suppresses folder badges');
   const recentRows = h.doc.querySelectorAll('#ag-claude-recent-section .ag-recent-row'); assert.equal(recentRows.length, 3);
-  assert.deepEqual(Array.from(recentRows).map(r => r.getAttribute('data-ag-recent-id')), ['conv-pending', 'conv-running', 'conv-idle-unread'], 'sorted by pending > running > recent and excludes hidden workflow & already-pinned sessions');
+  assert.deepEqual(Array.from(recentRows).map(r => r.getAttribute('data-ag-recent-id')), ['conv-pending', 'conv-idle-unread', 'conv-running'], 'sorted by pending > unread > running > recent and excludes hidden workflow & already-pinned sessions');
   assert.equal(h.doc.documentElement.getAttribute('lang'), 'zh-CN', 'sets zh-CN root locale for CJK shaping & line-break rules');
-  assert.equal(h.find('#ag-claude-recent-section .ag-recent-row:nth-child(3) .ag-recent-title').textContent, '排查终端状态栏渲染异常', 'keeps raw title untouched so native CSS text-autospace provides uniform 1/8em spacing');
+  assert.equal(h.find('#ag-claude-recent-section .ag-recent-row:nth-child(2) .ag-recent-title').textContent, '排查终端状态栏渲染异常', 'keeps raw title untouched so native CSS text-autospace provides uniform 1/8em spacing');
   assert.equal(h.find('[data-testid="conversation-row-sidebar"] span.truncate').textContent, '排查终端状态栏渲染异常');
   assert.equal(h.doc.querySelectorAll('#ag-claude-recent-section .ag-recent-proj').length, 0, 'Variant A uses pure single-line rows');
-  assert.match(recentRows[1].getAttribute('title') || '', /Project: 项目B/, 'hover title exposes project name in default English UI');
-  recentRows[1].click();
+  assert.equal(recentRows[2].querySelector('.ag-recent-proj-tag')?.textContent, '项目B', 'renders compact inline project tag inside .ag-recent-side');
+  assert.match(recentRows[2].getAttribute('title') || '', /Project: 项目B/, 'hover title exposes project name in default English UI');
+  recentRows[2].click();
   assert.deepEqual(JSON.parse(JSON.stringify(navigatedTo)), { to: '/c/$cascadeId', params: { cascadeId: 'conv-running' } });
   h.dispose();
   assert.equal(h.doc.documentElement.hasAttribute('lang'), false, 'dispose restores original html lang state'); h.close();
@@ -611,12 +612,12 @@ test('compact Recents above native sidebar: shows four or eight project & standa
   assert.equal(sec.nextElementSibling, sbGrand);
   assert.equal(sb.querySelector('[data-testid="conversation-row-sidebar"]').textContent, 'Standalone 1');
   assert.equal(sb.querySelector('[data-ag-sb-hide-proj]'), null);
-  assert.equal(sec.querySelectorAll('.ag-recent-row').length, 4);
+  assert.equal(sec.querySelectorAll('.ag-recent-row').length, 5);
   sec.querySelector('[data-ag-recent-more]').click();
-  assert.equal(sec.querySelectorAll('.ag-recent-row').length, 8);
+  assert.equal(sec.querySelectorAll('.ag-recent-row').length, 10);
   sec.querySelector('[data-ag-recent-more]').click();
   const rows = [...sec.querySelectorAll('.ag-recent-row')];
-  assert.equal(rows.length, 4);
+  assert.equal(rows.length, 5);
   assert.equal(rows[0].getAttribute('data-ag-recent-id'), 'c-1');
   assert.match(rows[0].getAttribute('title') || '', /Project: 前端工程重构/, 'shows owning project name in tooltip');
   rows[0].querySelector('[data-ag-recent-pin="c-1"]').click(); await h.microtasks();
@@ -787,7 +788,9 @@ test('project <-> conversation relationship: machine switching, pending badge, s
     }
   };
   h.window.__t.syncStepStream(); await settle(h); await h.microtasks();
-  assert.equal(h.byId('ag-claude-recent-section'), null, 'preserves native Projects/Conversations sidebar split by default');
+  const recentsByDefault = h.byId('ag-claude-recent-section');
+  assert.ok(recentsByDefault, 'mounts #ag-claude-recent-section by default below #ag-sb-env-bar');
+  assert.equal(h.byId('ag-sb-env-bar')?.nextElementSibling, recentsByDefault, '#ag-sb-env-bar sits directly above #ag-claude-recent-section');
   assert.equal(h.find('#ag-claude-projects-nav-btn .ag-proj-nav-badge').textContent, '1');
   h.find('#ag-sb-env-bar [data-env="env:rc~work"]').click();
   assert.deepEqual(toggles, ['env:local', 'env:rc~work']);

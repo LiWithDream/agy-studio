@@ -637,12 +637,12 @@ test('[AGY 2.41.1 Sidebar Scroll Bounds] mounts #ag-sb-env-bar and Recents direc
     assert.ok(envBar && recents, 'mounts both #ag-sb-env-bar and #ag-claude-recent-section');
     assert.equal(envBar.parentElement, bg, '#ag-sb-env-bar evacuates nested l1 wrapper and mounts directly under .bg-sidebar');
     assert.equal(recents.parentElement, bg, '#ag-claude-recent-section mounts directly under .bg-sidebar');
-    assert.equal(recents.nextElementSibling, envBar, 'Recents sits immediately before #ag-sb-env-bar');
-    assert.equal(envBar.nextElementSibling, l3, '#ag-sb-env-bar sits immediately before l3');
+    assert.equal(envBar.nextElementSibling, recents, '#ag-sb-env-bar sits immediately before #ag-claude-recent-section');
+    assert.equal(recents.nextElementSibling, l3, '#ag-claude-recent-section sits immediately before l3');
     assert.equal(l3.scrollTop, 0, 'evacuating #ag-sb-env-bar resets stale l3.scrollTop to 0');
     assert.ok(l3ScrollEvents >= 1, 'dispatches scroll on l3 so host updates overflow/mask state');
 
     const hostOverridesCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'host-overrides.css'), 'utf8');
-    assert.match(hostOverridesCss, /:is\(#ag-claude-recent-section\[data-mode="compact"\],\s*#ag-sb-env-bar\)\s*\+\s*div:not\(#ag-sb-env-bar\)/);
+    assert.match(hostOverridesCss, /:is\(#ag-claude-recent-section\[data-mode="compact"\],\s*#ag-claude-subchat-section,\s*#ag-sb-env-bar\)\s*\+\s*div:not\(#ag-sb-env-bar\)/);
   } finally { window.close(); }
 });

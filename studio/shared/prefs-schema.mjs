@@ -146,7 +146,7 @@ const DEFAULT_UI_MODULES = Object.freeze({
   claudeUxRunningTimer: true,
   claudeUxInlineUndo: true,
   claudeUxFolderStatus: true,
-  claudeUxRecentSection: false,
+  claudeUxRecentSection: true,
   claudeUxOverviewPanel: true,
 });
 
@@ -601,7 +601,7 @@ function pickBooleans(raw, keys) {
 export function sanitizeUiPrefsPatch(raw = {}) {
   const patch = {
     uiModules: pickBooleans(raw?.uiModules, UI_MODULE_KEYS),
-    uiState: pickBooleans(raw?.uiState, ['recentCollapsed', 'subchatSectionCollapsed']),
+    uiState: pickBooleans(raw?.uiState, ['recentCollapsed', 'subchatSectionCollapsed', 'recentSectionDefaultMigrated']),
   };
   const scale = String(raw?.cjkFontScale ?? '').trim().replace(/%$/, '');
   if (VALID_CJK_SCALES.has(scale)) patch.cjkFontScale = scale;

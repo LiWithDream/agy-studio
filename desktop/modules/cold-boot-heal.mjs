@@ -16,6 +16,7 @@ const SEL_BUSY_UI =
   '[role="dialog"]:not([aria-hidden="true"]), #agy-maga-settings-drawer[data-open="true"], ' +
   '#agy-maga-settings-drawer[data-open="1"], #ag-claude-projects-view[data-open="true"], ' +
   'button[data-testid="input-cancel-button"]';
+const SEL_PICKER_HOSTS = '#agy-capsule-picker-host, [data-agy-capsule-host="1"], [data-agy-picker-host="1"]';
 
 function defaultReadCustomFlags(doc) {
   if (!doc) return null;
@@ -68,7 +69,16 @@ function hasComposerDraft(doc) {
   return false;
 }
 
-const isUserBusy = (doc) => !doc || hasComposerDraft(doc) || Boolean(doc.querySelector?.(SEL_BUSY_UI));
+function hasOpenCapsulePopover(doc) {
+  for (const host of doc?.querySelectorAll?.(SEL_PICKER_HOSTS) || []) {
+    try {
+      if (host.shadowRoot?.querySelector?.(':popover-open')) return true;
+    } catch {}
+  }
+  return false;
+}
+
+const isUserBusy = (doc) => !doc || hasComposerDraft(doc) || hasOpenCapsulePopover(doc) || Boolean(doc.querySelector?.(SEL_BUSY_UI));
 
 export function createColdBootHealRuntime({ studioPrefs, env = {} } = {}) {
   const win = env.windowObj ?? (typeof window !== 'undefined' ? window : null);

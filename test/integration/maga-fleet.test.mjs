@@ -73,8 +73,10 @@ test('maga-fleet agent frontmatter, tool allowlist, max_depth=1, rules <=1000B',
       equal(fm.model, 'flash'); equal(fm.tools.includes('search_web'), true);
       for (const pattern of [/命令与读取边界/, /客观证据与来源采集/, /git diff --name-only/i,
         /严禁出具 `PASS`、`✅`、`APPROVE` 或质量裁决/, /NotificationTimeoutSeconds/i, /通知超时不会终止挂起进程/, /6144/, /3500/,
-        /按问题收口/, /同一主机的多项只读检查合并为一个复合脚本/, /`Recipient` 填写原派单主会话的准确 UUID/]) match(raw, pattern);
+        /按问题收口/, /深查窄报/, /严禁只凭 `rg` 匹配行交差/, /<= 250/, /<= 450/,
+        /同一主机的多项只读检查合并为一个复合脚本/, /`Recipient` 填写原派单主会话的准确 UUID/]) match(raw, pattern);
       doesNotMatch(raw, /\b4096\b/); match(raw, /严禁写临时文件（`scratch`）/); doesNotMatch(raw, /write (?:bulky|full) .*scratch/i);
+      doesNotMatch(raw, /有核实的 `file:line` 证据即停/); doesNotMatch(raw, /即使要求详报也只列简短要点/);
     } else { equal(fm.model, 'inherit', `${file} must declare model: inherit`); }
     ok(Array.isArray(fm.tools) && fm.tools.length > 0, `${file}: non-empty tools allowlist required`);
     if (file === 'runner.md') {
@@ -99,6 +101,7 @@ test('maga-fleet agent frontmatter, tool allowlist, max_depth=1, rules <=1000B',
   doesNotMatch(delegateSkill, /\bverifier\b/i); doesNotMatch(delegateSkill, /pass an explicit Gemini model/i);
   for (const pattern of [/Orchestrator 两阶段切分/, /Step-0 编排切分/, /Orchestrator 规划者复核/, /`worker` 两种工作树模式/,
     /带定位的 `worker` 工单/, /精简上下文包/, /同波次复用回执/, /Reusable Evidence/i,
+    /深查窄报/, /复杂因果链.*显式升档/, /<= 250/, /<= 450/,
     /上下文强制交接门槛（`420k`）/, /子智能体致命故障清理/, /最终报告转述/]) match(delegateSkill, pattern);
   const autoCompactRule = fs.readFileSync(join(REPO, 'studio', 'plugin', 'maga-auto-compact', 'rules', 'AGENTS.md'), 'utf8');
   const autoCompactSkill = fs.readFileSync(join(REPO, 'studio', 'plugin', 'maga-auto-compact', 'skills', 'auto-compact', 'SKILL.md'), 'utf8');

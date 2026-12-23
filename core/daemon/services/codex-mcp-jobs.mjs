@@ -272,6 +272,7 @@ export async function initCodexMcpJobsBroker({
       : '');
 
   const jobsMap = new Map();
+  const localInterrupts = new Map();
   const lineageCache = new Map();
   const socketsByInstance = new Map();
   const allSockets = new Set();
@@ -662,6 +663,22 @@ export async function initCodexMcpJobsBroker({
         ? payload.reason.trim().slice(0, 120)
         : 'user_interrupt';
 
+    const localKey = `${instanceId}:${jobId}`;
+    const localFn = localInterrupts.get(localKey);
+    if (typeof localFn === 'function') {
+      localInterrupts.delete(localKey);
+      try { await Promise.resolve(localFn(reason)); } catch {}
+      const cur = jobsMap.get(localKey);
+      if (cur && (cur.status === 'starting' || cur.status === 'running')) {
+        const nowMs = Date.now();
+        jobsMap.set(localKey, {
+          ...cur, status: 'interrupted', canSteer: false, canInterrupt: false,
+          finishedAt: cur.finishedAt || nowMs, updatedAt: nowMs,
+        });
+        scheduleOnChange();
+      }
+      return { ok: true, jobId, status: 'interrupted' };
+    }
 
     const reply = await sendControl(instanceId, { cmd: 'interrupt', jobId, reason });
     if (reply?.ok === true) return { ok: true, jobId, status: reply.status || 'interrupted' };
@@ -688,9 +705,68 @@ export async function initCodexMcpJobsBroker({
     });
   }
 
+  function registerLocalJob(snapshot = {}, onInterrupt = null) {
+    const inst = typeof snapshot?.instanceId === 'string' && snapshot.instanceId.trim()
+      ? snapshot.instanceId.trim()
+      : 'daemon-local';
+    const rawId = typeof snapshot?.jobId === 'string' && snapshot.jobId.trim()
+      ? snapshot.jobId.trim()
+      : `local-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+    const snap = normalizeJobSnapshot({ ...snapshot, jobId: rawId }, inst);
+    if (!snap) return null;
+    const jobKey = `${snap.instanceId}:${snap.jobId}`;
+    if (snap.conversationId && !snap.parentConversationId && !snap.rootConversationId) {
+      const lineage = readConversationLineage(snap.conversationId);
+      if (lineage.parentConversationId) snap.parentConversationId = lineage.parentConversationId;
+      if (lineage.rootConversationId) snap.rootConversationId = lineage.rootConversationId;
+    }
+    jobsMap.set(jobKey, snap);
+    if (typeof onInterrupt === 'function') localInterrupts.set(jobKey, onInterrupt);
+    else localInterrupts.delete(jobKey);
+    pruneJobsRing();
+    scheduleOnChange();
+    return snap;
+  }
+
+  function updateLocalJob(jobId, patch = {}, instanceId = 'daemon-local') {
+    const cleanId = typeof jobId === 'string' ? jobId.trim() : '';
+    const inst = typeof instanceId === 'string' && instanceId.trim() ? instanceId.trim() : 'daemon-local';
+    const jobKey = `${inst}:${cleanId}`;
+    const prev = jobsMap.get(jobKey);
+    if (!prev) return null;
+    const next = normalizeJobSnapshot({ ...prev, ...patch, jobId: prev.jobId, updatedAt: Date.now() }, prev.instanceId);
+    if (!next) return null;
+    jobsMap.set(jobKey, next);
+    scheduleOnChange();
+    return next;
+  }
+
+  function finishLocalJob(jobId, patch = {}, instanceId = 'daemon-local') {
+    const cleanId = typeof jobId === 'string' ? jobId.trim() : '';
+    const inst = typeof instanceId === 'string' && instanceId.trim() ? instanceId.trim() : 'daemon-local';
+    const jobKey = `${inst}:${cleanId}`;
+    localInterrupts.delete(jobKey);
+    const prev = jobsMap.get(jobKey);
+    if (!prev) return null;
+    const nowMs = Date.now();
+    const next = normalizeJobSnapshot({
+      ...prev,
+      ...patch,
+      jobId: prev.jobId,
+      status: patch?.status || 'completed',
+      finishedAt: patch?.finishedAt || nowMs,
+      updatedAt: nowMs,
+    }, prev.instanceId);
+    if (!next) return null;
+    jobsMap.set(jobKey, next);
+    scheduleOnChange();
+    return next;
+  }
+
   function disconnectClients() {
     closed = true;
     clearOnChangeTimer();
+    localInterrupts.clear();
     for (const [, pending] of pendingControls.entries()) {
       clearTimeout(pending.timer);
       pending.resolve({ ok: false, code: 'broker_closed', message: 'Broker closed.' });
@@ -726,7 +802,10 @@ export async function initCodexMcpJobsBroker({
     removeIpcFiles();
   }
 
-  return { paths, list, steer, interrupt, openTui, close, closeSync };
+  return {
+    paths, list, steer, interrupt, openTui, close, closeSync,
+    registerLocalJob, updateLocalJob, finishLocalJob,
+  };
 }
 
 export async function initDefaultCodexMcpJobsBroker(opts = {}) {

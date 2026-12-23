@@ -358,7 +358,7 @@ export function readPickerState(trigger) {
   };
 }
 
-export function syncModelPicker(root, footer, prefsOrEnabled, labels, findFooterLeft, settingsLabels = labels) {
+export function syncModelPicker(root, footer, prefsOrEnabled, labels, findFooterLeft, settingsLabels = labels, hooks = null) {
   const enabled = typeof prefsOrEnabled === 'boolean' ? prefsOrEnabled : prefsOrEnabled?.modelEffortPicker === true;
   const hideTags = typeof prefsOrEnabled === 'object' ? prefsOrEnabled?.hideModelTags === true : false;
   const hideDefaultEffort = typeof prefsOrEnabled === 'object' ? prefsOrEnabled?.hideDefaultEffort === true : false;
@@ -384,9 +384,23 @@ export function syncModelPicker(root, footer, prefsOrEnabled, labels, findFooter
     }
     return next;
   };
+  const nextOnAfterRefresh = typeof hooks?.onAfterRefresh === 'function' ? hooks.onAfterRefresh : null;
+  const nextExternalLockedReason = typeof hooks?.externalLockedReason === 'string' ? hooks.externalLockedReason.trim() : '';
   const state = trigger && read();
-  if (previous && (!state || previous.trigger !== trigger || previous.id !== state.conversationId)) {
-    previous.dispose();
+  if (state && nextExternalLockedReason) state.lockedReason = nextExternalLockedReason;
+  if (previous) {
+    if (state) {
+      previous._emptyReads = 0;
+      if (previous.trigger !== trigger || previous.id !== state.conversationId) {
+        previous.dispose();
+      }
+    } else if (enabled && trigger && trigger.isConnected && previous.trigger === trigger) {
+      previous._emptyReads = (previous._emptyReads || 0) + 1;
+      if (previous._emptyReads >= 2) previous.dispose();
+      return;
+    } else {
+      previous.dispose();
+    }
   }
   if (!state) return;
 
@@ -397,6 +411,7 @@ export function syncModelPicker(root, footer, prefsOrEnabled, labels, findFooter
       : 'Selection unconfirmed. Check the native menu.');
 
   if (root._modelPicker) {
+    root._modelPicker.setHooks?.(hooks);
     root._modelPicker.setConfig(hiddenList, hideTags, hideDefaultEffort, effortCaption, effortOptions, showModelDots, defaultTierByFamily);
     root._modelPicker.refresh(state, resolveCaption(labels), resolveUnconfirmed(labels));
     return;
@@ -516,6 +531,13 @@ export function syncModelPicker(root, footer, prefsOrEnabled, labels, findFooter
   let queuedEffort = null;
   let currentCaption = resolveCaption(labels);
   let currentUnconfirmed = resolveUnconfirmed(labels);
+  let currentOnAfterRefresh = nextOnAfterRefresh;
+  let currentExternalLockedReason = nextExternalLockedReason;
+  const readWithLock = () => {
+    const next = read();
+    if (next && currentExternalLockedReason) next.lockedReason = currentExternalLockedReason;
+    return next;
+  };
   let currentHidden = [...hiddenList];
   let currentDefaultTiers = defaultTierByFamily ? { ...defaultTierByFamily } : null;
   let currentHideTags = hideTags;
@@ -793,6 +815,10 @@ export function syncModelPicker(root, footer, prefsOrEnabled, labels, findFooter
 
   const picker = {
     trigger, id: state.conversationId,
+    setHooks(nextHooks) {
+      currentOnAfterRefresh = typeof nextHooks?.onAfterRefresh === 'function' ? nextHooks.onAfterRefresh : null;
+      currentExternalLockedReason = typeof nextHooks?.externalLockedReason === 'string' ? nextHooks.externalLockedReason.trim() : '';
+    },
     setConfig(nextHidden, nextHideTags = false, nextHideDefaultEffort = false, nextEffortCaption = '', effortSettings = null, nextShowModelDots = true, nextDefaultTiers = null) {
       currentHidden = Array.isArray(nextHidden) ? [...nextHidden] : [];
       currentDefaultTiers = nextDefaultTiers && typeof nextDefaultTiers === 'object' ? { ...nextDefaultTiers } : null;
@@ -808,7 +834,7 @@ export function syncModelPicker(root, footer, prefsOrEnabled, labels, findFooter
     },
     sync() {
       if (root._modelPicker !== picker) return;
-      const next = isCurrent() ? read() : null;
+      const next = isCurrent() ? readWithLock() : null;
       if (next && next.conversationId === picker.id) picker.refresh(next, currentCaption, currentUnconfirmed);
       else picker.dispose();
     },
@@ -846,6 +872,9 @@ export function syncModelPicker(root, footer, prefsOrEnabled, labels, findFooter
       }
       if (panel.getAttribute('aria-label') !== currentCaption) {
         panel.setAttribute('aria-label', currentCaption);
+      }
+      if (currentOnAfterRefresh) {
+        try { currentOnAfterRefresh(); } catch {}
       }
       if (pending && (next.selected === pending || (pending === 'Orchestrator' && next.orchestrator?.active))) {
         clearTimeout(expiry);
@@ -1104,7 +1133,7 @@ export function syncModelPicker(root, footer, prefsOrEnabled, labels, findFooter
       if (fromEffort && currentEffortLabels.includes(pending)) queuedEffort = label === pending ? null : label;
       return;
     }
-    const current = read();
+    const current = readWithLock();
     if (!current || current.conversationId !== picker.id) {
       picker.dispose();
       return;
@@ -1129,7 +1158,7 @@ export function syncModelPicker(root, footer, prefsOrEnabled, labels, findFooter
       if (!currentEffortCaption) close();
       return;
     }
-    const lockedReason = current.lockedReason ||
+    const lockedReason = currentExternalLockedReason || current.lockedReason ||
       (trigger.disabled || trigger.getAttribute('aria-disabled') === 'true' ? 'locked' : '');
     if (lockedReason) {
       const isZh = /^zh\b/i.test(document.documentElement?.getAttribute?.('data-ag-ux-lang') || '') ||
@@ -1152,14 +1181,14 @@ export function syncModelPicker(root, footer, prefsOrEnabled, labels, findFooter
       pending = null;
       queuedEffort = null;
       setStatus(currentUnconfirmed, 'error', 4000);
-      const next = read();
+      const next = readWithLock();
       if (next && next.conversationId === picker.id) picker.refresh(next, currentCaption, currentUnconfirmed);
       else picker.dispose();
     };
     expiry = setTimeout(fail, 3000);
     const check = () => {
       if (root._modelPicker !== picker) return;
-      const next = read();
+      const next = readWithLock();
       if (isCurrent() && next?.conversationId === picker.id) picker.refresh(next, currentCaption, currentUnconfirmed);
       else picker.dispose();
     };

@@ -325,7 +325,7 @@ export function parseTranscriptEvidence(
 ) {
   const empty = {
     exists: false, transcriptBytes: 0, checkpointCount: 0, executionModel: '',
-    commands: [], edits: [], shellMutations: [], swarmReviews: [],
+    commands: [], edits: [], shellMutations: [], swarmReviews: [], codexReviews: [],
   };
   const cleanCid = typeof cid === 'string' ? cid.trim() : '';
   if (!cleanCid || !SAFE_CID_RE.test(cleanCid)) return empty;
@@ -381,6 +381,7 @@ export function parseTranscriptEvidence(
   const edits = [];
   const shellMutations = [];
   const swarmReviews = [];
+  const codexReviews = [];
 
   for (let i = 0; i < projected.length; i += 1) {
     const step = projected[i];
@@ -434,6 +435,21 @@ export function parseTranscriptEvidence(
         continue;
       }
 
+      if (tc.name === 'mcp_maga-codex_maga-codex_codex_review' || tc.name === 'codex_review') {
+        const model = String(tc.args?.model || 'codex').trim();
+        const mode = String(tc.args?.mode || 'code_review').trim();
+        const entry = {
+          stepIndex: step.stepIndex,
+          workerName: 'codex-review',
+          model: model || 'codex',
+          mode,
+          ts: matched?.completedAtMs || step.createdAtMs,
+        };
+        codexReviews.push(entry);
+        swarmReviews.push(entry);
+        continue;
+      }
+
       if (EDIT_TOOL_NAMES.has(tc.name)) {
         const rawPath = String(tc.args?.Path || tc.args?.TargetFile || tc.args?.path || '').trim();
         if (!rawPath) continue;
@@ -445,6 +461,21 @@ export function parseTranscriptEvidence(
           path: toRepoRelativePath(rawPath, worktreePath, repoRoot, platform),
           ts: matched?.completedAtMs || matched?.createdAtMs || step.createdAtMs,
         });
+        continue;
+      }
+
+      if (tc.name === 'mcp_maga-codex_maga-codex_codex_review' || tc.name === 'codex_review') {
+        const model = String(tc.args?.model || 'codex').trim();
+        const mode = String(tc.args?.mode || 'code_review').trim();
+        const entry = {
+          stepIndex: step.stepIndex,
+          workerName: 'codex-review',
+          model: model || 'codex',
+          mode,
+          ts: matched?.completedAtMs || step.createdAtMs,
+        };
+        codexReviews.push(entry);
+        swarmReviews.push(entry);
         continue;
       }
 
@@ -515,7 +546,7 @@ export function parseTranscriptEvidence(
     }
   }
 
-  return { exists: true, transcriptBytes: snapshot.stat.size, checkpointCount, executionModel, commands, edits, shellMutations, swarmReviews };
+  return { exists: true, transcriptBytes: snapshot.stat.size, checkpointCount, executionModel, commands, edits, shellMutations, swarmReviews, codexReviews };
 }
 
 function isAfterCommand(event, cmd) {

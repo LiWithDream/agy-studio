@@ -9,6 +9,7 @@ import {
 } from '../../desktop/core/dom.mjs';
 import { createProjectsModule } from '../../desktop/modules/projects/index.mjs';
 import { COLD_MENDEL_HEALED_KEY, createColdBootHealRuntime } from '../../desktop/modules/cold-boot-heal.mjs';
+import { syncModelPicker } from '../../vendor/agy-capsule/model_picker.mjs';
 
 const flushMicrotasks = async (n = 8) => {
   for (let i = 0; i < n; i += 1) await Promise.resolve();
@@ -329,6 +330,39 @@ test('createColdBootHealRuntime reloads once on active Mendel flags and respects
     heal.dispose();
   }
 
+  // 4d. Open capsule picker popover inside Shadow DOM blocks reload
+  {
+    const { window, doc } = setupDom(t, coldHtml);
+    const host = doc.createElement('span');
+    host.id = 'agy-capsule-picker-host';
+    host.setAttribute('data-agy-capsule-host', '1');
+    const shadow = host.attachShadow({ mode: 'open' });
+    const fakePanel = doc.createElement('div');
+    shadow.appendChild(fakePanel);
+    let popoverOpen = true;
+    shadow.querySelector = (sel) => (sel === ':popover-open' && popoverOpen ? fakePanel : null);
+    doc.body.appendChild(host);
+    const sched = createFakeScheduler();
+    let reloads = 0;
+    const heal = createColdBootHealRuntime({
+      studioPrefs: { get: () => ({ uiModules: { coldBootHealer: true } }) },
+      env: {
+        windowObj: window, documentObj: doc, fetchFn: activeResponse, nowFn: () => 500,
+        setTimeoutFn: sched.setTimeoutFn, clearTimeoutFn: sched.clearTimeoutFn,
+        reloadFn: () => { reloads += 1; }, readCustomFlagsFn: () => [],
+      },
+    });
+    heal.write(null, heal.read());
+    sched.fireNext();
+    await flushMicrotasks();
+    assert.equal(reloads, 0, 'open capsule popover in Shadow DOM blocks reload');
+    popoverOpen = false;
+    sched.fireNext();
+    await flushMicrotasks();
+    assert.equal(reloads, 1, 'reloads once capsule popover closes');
+    heal.dispose();
+  }
+
   // 5. Does NOT reload when automations-button appears before probe fires
   {
     const { window, doc } = setupDom(t, coldHtml);
@@ -396,4 +430,85 @@ test('createColdBootHealRuntime reloads once on active Mendel flags and respects
     assert.equal(sched.pending.size, 1, 'schedules probe when fiber FeatureManager customFlags is []');
     heal.dispose();
   }
+});
+
+test('syncModelPicker supports onAfterRefresh, externalLockedReason, and transient null-read tolerance', async (t) => {
+  const { window, doc } = setupDom(t, `<!doctype html><html data-ag-ux-lang="en"><body>
+    <div id="footer"><button data-testid="model-selector-trigger" type="button">Model</button></div>
+    <div id="root"></div>
+  </body></html>`);
+  const origMatches = window.HTMLElement.prototype.matches;
+  window.HTMLElement.prototype.matches = function matches(sel) {
+    if (sel === ':popover-open') return false;
+    return origMatches.call(this, sel);
+  };
+  withDomGlobals(t, { document: doc, innerWidth: 1280, innerHeight: 800, HTMLElement: window.HTMLElement });
+
+  const footer = doc.getElementById('footer');
+  const root = doc.getElementById('root');
+  const trigger = footer.querySelector('button[data-testid="model-selector-trigger"]');
+  const optA = { value: 1, modelId: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' };
+  const optB = { value: 2, modelId: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)' };
+  const chosen = [];
+  const selector = {
+    modelOptions: [optA, optB],
+    selectedModel: optA,
+    setSelectedModel(opt) {
+      chosen.push(opt);
+      selector.selectedModel = opt;
+    },
+  };
+  const fiber = {
+    memoizedProps: { placement: 'footer', conversationId: 'rc~host~123', value: selector },
+    return: null,
+  };
+  trigger.__reactFiber$test = fiber;
+
+  const afterRefreshCalls = [];
+  const hooks = {
+    onAfterRefresh: () => {
+      const btn = root.querySelector('button[data-el="modelPicker"]');
+      afterRefreshCalls.push(btn?.dataset?.label || '');
+    },
+    externalLockedReason: 'Synced remote chat — model locked',
+  };
+  const findFooterLeft = () => footer;
+
+  syncModelPicker(root, footer, { modelEffortPicker: true }, { modelEffortPicker: 'Model' }, findFooterLeft, undefined, hooks);
+  assert.ok(root._modelPicker, 'picker mounted');
+  assert.deepEqual(afterRefreshCalls, ['Gemini 4 Hydrogen (High)']);
+
+  // Clicking another option must be intercepted by externalLockedReason
+  const carbonRow = root.querySelector('button.dk-model-row[data-label="Gemini 4 Carbon (High)"]');
+  assert.ok(carbonRow);
+  carbonRow.click();
+  await flushMicrotasks();
+  assert.equal(chosen.length, 0, 'externalLockedReason blocks setSelectedModel');
+  assert.equal(root.querySelector('[role="status"]')?.textContent, 'Synced remote chat — model locked');
+
+  // Transient single null read must NOT dispose an already-mounted connected trigger
+  const savedSelected = selector.selectedModel;
+  selector.selectedModel = null;
+  syncModelPicker(root, footer, { modelEffortPicker: true }, { modelEffortPicker: 'Model' }, findFooterLeft, undefined, hooks);
+  assert.ok(root._modelPicker, 'first transient null read skips frame without disposing');
+  assert.equal(root._modelPicker._emptyReads, 1);
+
+  // Valid read resets _emptyReads counter and triggers onAfterRefresh synchronously on label change
+  selector.selectedModel = optB;
+  syncModelPicker(root, footer, { modelEffortPicker: true }, { modelEffortPicker: 'Model' }, findFooterLeft, undefined, {
+    ...hooks,
+    externalLockedReason: '',
+  });
+  assert.ok(root._modelPicker);
+  assert.equal(root._modelPicker._emptyReads, 0);
+  assert.deepEqual(afterRefreshCalls, ['Gemini 4 Hydrogen (High)', 'Gemini 4 Carbon (High)']);
+
+  // Two consecutive null reads DO dispose
+  selector.selectedModel = null;
+  syncModelPicker(root, footer, { modelEffortPicker: true }, { modelEffortPicker: 'Model' }, findFooterLeft, undefined, hooks);
+  assert.ok(root._modelPicker, '1st empty read after reset still keeps picker');
+  syncModelPicker(root, footer, { modelEffortPicker: true }, { modelEffortPicker: 'Model' }, findFooterLeft, undefined, hooks);
+  assert.equal(root._modelPicker, undefined, '2nd consecutive empty read disposes picker');
+
+  selector.selectedModel = savedSelected;
 });

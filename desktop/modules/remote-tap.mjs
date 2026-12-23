@@ -674,7 +674,6 @@ export function createRemoteTapModule(rt, modelApi = null) {
 
   const { listModels, selectModel } = createTapModelController({
     modelApi, locateHandles, safeCall, discoverSlashCommandItems, uuidRe: UUID_RE,
-    onManualModelPick: ({ cascadeId, selected }) => rt.sessionModelLock?.recordManualSelection?.(cascadeId, selected),
   });
   const queueManager = createTapQueueManager({
     streams, locateHandles, safeCall, readPresetInfo, discoverSlashCommandItems, emitEvent, flushSummaries,

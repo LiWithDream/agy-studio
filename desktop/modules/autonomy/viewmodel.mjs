@@ -56,6 +56,12 @@ export function resolveAutonomyPillViewModel(input = {}) {
     !isHandoffBlocked && cid && (input.prefs?.anchorsMode || 'semi') !== 'off' &&
     input.handoff?.enabled !== false && input.handoff?.recommended && !input.handoff?.dismissed && !input.handoff?.inFlight
   );
+  const vl = input.verifyLand || null;
+  const revResultAvail = Boolean(
+    !isBusy && cid && vl && !vl.dismissed && !vl.reviewStaleAfterEdit &&
+    (vl.reviewVerdict === 'REVISE' || vl.reviewVerdict === 'HOLD')
+  );
+  const revReadyAvail = Boolean(!isBusy && cid && vl && !vl.dismissed && vl.reviewReady && !vl.reviewRunning && !revResultAvail);
   const readyActionCount =
     (resumeAvail ? 1 : 0) + (boostAvail ? 1 : 0) + (compactAvail ? 1 : 0);
   const configuredReviewerModel = input.prefs?.opusGateModel || input.review?.configuredModel || input.review?.defaultModel || '';
@@ -112,6 +118,17 @@ export function resolveAutonomyPillViewModel(input = {}) {
     };
   }
 
+  if (revResultAvail) {
+    const n = Array.isArray(vl.reviewFindings) ? vl.reviewFindings.length : 0;
+    const isHold = vl.reviewVerdict === 'HOLD';
+    return {
+      ...base, state: 'review_result', tone: isHold ? 'danger' : 'review', icon: '✦', iconKind: 'review',
+      label: n > 0 ? tr(`Review 发现 ${n} 项`, `Review: ${n}`) : tr(isHold ? 'Review 暂停' : 'Review 需改', `Review: ${vl.reviewVerdict}`),
+      tightLabel: n > 0 ? `${n}` : 'Rev', tip: vl.reviewSummary || tr('查看审查结果', 'View review'),
+      canDismiss: true, dismissTarget: 'review', dismissPayload: null, reviewerModel: 'codex',
+    };
+  }
+
   if (handoffRec) {
     return {
       ...base,
@@ -120,6 +137,15 @@ export function resolveAutonomyPillViewModel(input = {}) {
       tightLabel: handoffGen > 0 ? `G${handoffGen}` : tr('新对话', 'New chat'),
       tip: tr(`当前对话已压缩 ${handoffGen} 次，点击携带高密度摘要在新对话继续`, `Compacted ${handoffGen} times — click to continue in a new chat`),
       canDismiss: true, dismissTarget: 'handoff', dismissPayload: handoffGen,
+    };
+  }
+
+  if (revReadyAvail) {
+    return {
+      ...base, state: 'review_ready', tone: 'ready', icon: '✦', iconKind: 'review',
+      label: tr('测试已过 · Review', 'Tests passed · Review'), tightLabel: 'Review',
+      tip: tr('发起跨模型审查', 'Start cross-model review'),
+      canDismiss: true, dismissTarget: 'review', dismissPayload: null,
     };
   }
   return {

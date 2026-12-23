@@ -2,8 +2,9 @@
  * Headless Turn-Settle Verify & Land Signal Controller (`desktop/modules/verify-land-signal.mjs`):
  * Single-observer MagaKernel citizen watching busy -> idle transitions on linked worktrees.
  */
+import { detectComposerWorkspaceRoot } from '../core/composer-dom.mjs';
 import { EVENT_OPEN_VERIFY_LAND_MENU, EVENT_VERIFY_LAND_STATUS } from '../core/dom.mjs';
-import { getActiveRouteCid, isComposerRunning, isConversationBusy, L, asList, asText, isArray, isCallable, trimText } from '../core/env.mjs';
+import { getActiveRouteCid, isComposerRunning, isConversationBusy, L, asList, asText, isArray, isCallable, resolveActiveWorkspacePath, trimText } from '../core/env.mjs';
 import { bindWindowEvent, createSignalEmitter, dispatchWindowCustomEvent, setBoundedMapEntry } from '../core/ui-helpers.mjs';
 import { createRpcClient, desktopRpc } from '../../studio/shared/rpc-client.mjs';
 
@@ -24,7 +25,7 @@ export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, call
   let disposed = false, prevCid = '', prevBusy = null, settleTimer = 0;
   let convMapCache = { ts: 0, promise: null, entries: {} };
   const statusByCid = new Map(), inFlightCids = new Set(), genByCid = new Map();
-  const pendingForceCids = new Set(), dismissedKeyByCid = new Map();
+  const pendingForceCids = new Set(), dismissedKeyByCid = new Map(), dismissedReviewKeyByCid = new Map();
 
   const clearSettle = () => { if (settleTimer) { clearTimeout(settleTimer); settleTimer = 0; } };
   const bumpCidGen = (cid) => { if (!cid) return 0; const n = (genByCid.get(cid) || 0) + 1; genByCid.set(cid, n); return n; };
@@ -36,10 +37,16 @@ export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, call
     return `${st?.headShortSha || st?.headSha || 'nosha'}:${st?.verificationState || ''}:${st?.canLand ? 1 : 0}:${scanFail}:${cols}`;
   }
 
-  const computeSignalSig = (sig) =>
-    sig?.active ? `${sig.cid}|${sig.statusKind}|${sig.branch}|${sig.baseBranch}|${sig.ahead}|${sig.filesChanged}|${sig.canLand ? 1 : 0}|${sig.collisionCount}|${sig.collisionScanFailed ? 1 : 0}` : '0';
+  function buildReviewDismissKey(st) {
+    return `${st?.headShortSha || st?.headSha || 'nosha'}:${st?.reviewStatus || ''}:${st?.reviewVerdict || ''}:${isArray(st?.reviewFindings) ? st.reviewFindings.length : 0}:${st?.reviewReady ? 1 : 0}`;
+  }
+
+  const computeSignalSig = (sig, rev) =>
+    `${sig?.active ? `${sig.cid}|${sig.statusKind}|${sig.branch}|${sig.baseBranch}|${sig.ahead}|${sig.filesChanged}|${sig.canLand ? 1 : 0}|${sig.collisionCount}|${sig.collisionScanFailed ? 1 : 0}` : '0'}#${rev?.active ? `${rev.reviewReady ? 1 : 0}|${rev.reviewStatus}|${rev.reviewVerdict}|${rev.reviewFindings?.length || 0}|${rev.reviewRunning ? 1 : 0}|${rev.reviewStaleAfterEdit ? 1 : 0}` : '0'}`;
   const { emit: emitChange, syncSig } = createSignalEmitter({
-    isDisposed: () => disposed, computeSig: () => computeSignalSig(getSignal(getActiveRouteCid())), onStateChange,
+    isDisposed: () => disposed,
+    computeSig: () => { const c = getActiveRouteCid(); return computeSignalSig(getSignal(c), getReviewSignal(c)); },
+    onStateChange,
   });
 
   async function resolveConvWorktree(cid, { force = false } = {}) {
@@ -72,18 +79,24 @@ export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, call
     try {
       const rec = await resolveConvWorktree(cid, { force });
       if (disposed || (genByCid.get(cid) || 0) !== reqGen) return null;
-      if (!isLinkedWorktreeRecord(rec)) { statusByCid.delete(cid); emitChange(); return null; }
-      const res = await rpc.git.landingStatus.get(
-        { cid, repoRoot: rec.repoRoot || '', dirPath: rec.repoRoot || '', worktreePath: rec.worktreePath, force: false },
-        { timeoutMs: 8000 }
-      );
+      const linked = isLinkedWorktreeRecord(rec);
+      const fallbackCwd = linked || rec ? '' : trimText(resolveActiveWorkspacePath(cid) || detectComposerWorkspaceRoot(cid) || '');
+      if (!linked && !fallbackCwd) { statusByCid.delete(cid); emitChange(); return null; }
+      const reqPayload = linked
+        ? { cid, repoRoot: rec.repoRoot || '', dirPath: rec.repoRoot || '', worktreePath: rec.worktreePath, force }
+        : { cid, dirPath: fallbackCwd, force };
+      const res = await rpc.git.landingStatus.get(reqPayload, { timeoutMs: 8000 });
       if (disposed || (genByCid.get(cid) || 0) !== reqGen) return null;
-      if (!res?.ok || !res.isLinkedWorktree) { statusByCid.delete(cid); emitChange(); return null; }
+      if (!res?.ok || (!res.isLinkedWorktree && !res.repoRoot && !res.worktreePath)) {
+        statusByCid.delete(cid); emitChange(); return null;
+      }
       setBoundedMapEntry(statusByCid, cid, { ts: nowFn(), data: res }, 32);
-      const repoRoot = res.repoRoot || rec.repoRoot || '';
-      dispatchWindowCustomEvent(EVENT_VERIFY_LAND_STATUS, {
-        dirPath: repoRoot, repoRoot, worktreePath: res.worktreePath || rec.worktreePath || '', cid, status: res, source: 'signal',
-      });
+      if (res.isLinkedWorktree) {
+        const repoRoot = res.repoRoot || rec?.repoRoot || '';
+        dispatchWindowCustomEvent(EVENT_VERIFY_LAND_STATUS, {
+          dirPath: repoRoot, repoRoot, worktreePath: res.worktreePath || rec?.worktreePath || '', cid, status: res, source: 'signal',
+        });
+      }
       emitChange();
       return res;
     } finally {
@@ -130,25 +143,22 @@ export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, call
     let pillLabel, headline, summary, badgeText;
     if (statusKind === 'collision') {
       const peers = collisions.map((c) => c.otherBranch).filter(Boolean).slice(0, 2).join(', ');
-      pillLabel = hasConflict ? L('分支冲突', 'Conflict') : L('重叠提醒', 'Overlap');
-      headline = hasConflict ? L(`检测到与 ${peers} 存在合并冲突`, `Merge conflict with ${peers}`) : L(`检测到与 ${peers} 修改了重叠文件`, `Overlapping changes with ${peers}`);
-      summary = L(`当前分支 ${branch} 与并行 worktree 存在共享文件改动，建议在顶栏碰撞雷达确认后合入。`, `Branch ${branch} touches files also modified in sibling worktrees. Inspect Collision Radar in Topbar.`);
-      badgeText = hasConflict ? L('冲突', 'Conflict') : L('重叠', 'Overlap');
+      pillLabel = badgeText = hasConflict ? L('冲突', 'Conflict') : L('重叠', 'Overlap');
+      headline = L(`${peers} 改动重叠`, `Overlap with ${peers}`);
+      summary = L(`${branch} 与其他 worktree 重叠，请查看顶栏雷达。`, `${branch} overlaps sibling worktrees.`);
     } else if (statusKind === 'scan_failed') {
-      pillLabel = L('检查失败', 'Scan failed');
-      headline = L(`分支 ${branch} 碰撞检查失败`, `Collision check failed for ${branch}`);
-      summary = L('无法确认其他 worktree 是否存在重叠或冲突，请打开顶栏刷新重试后再合入。', 'Could not verify sibling worktrees for overlaps or conflicts. Open Topbar and refresh before landing.');
-      badgeText = L('未确认', 'Unverified');
+      pillLabel = badgeText = L('未确认', 'Unverified');
+      headline = L(`${branch} 碰撞检查失败`, `Scan failed: ${branch}`);
+      summary = L('请打开顶栏刷新碰撞检查。', 'Refresh collision scan in Topbar.');
     } else if (statusKind === 'blocked') {
       pillLabel = st.verificationState === 'failed' ? L('测试未过', 'Tests failed') : !st.antiCheatPassed ? L('测试拦截', 'Integrity') : L('待重测', 'Retest');
-      headline = L(`分支 ${branch} 尚需复核后再合入`, `Branch ${branch} needs verification before landing`);
-      summary = L(`已积累 ${st.ahead} 个提交但验收未放行（${st.verificationState}），打开顶栏查看详情或重跑测试。`, `${st.ahead} commit(s) ahead (${st.verificationState}). Open Topbar Verify & Land for details.`);
+      headline = L(`${branch} 待验收`, `Verify ${branch}`);
+      summary = L(`${st.ahead} 提交待验收 (${st.verificationState})`, `${st.ahead} ahead (${st.verificationState})`);
       badgeText = L('需处理', 'Blocked');
     } else {
-      pillLabel = L('可合入', 'Ready to land');
-      headline = L(`工作树 ${branch} 已通过验收`, `Worktree ${branch} is ready to land`);
-      summary = L(`领先 ${baseBranch} ${st.ahead} 个提交（+${st.added}/-${st.deleted}，${st.filesChanged} 文件），测试与反作弊均通过，点击打开顶栏验收并合入。`, `${st.ahead} commit(s) ahead of ${baseBranch} (+${st.added}/-${st.deleted}, ${st.filesChanged} files). Open Topbar Verify & Land.`);
-      badgeText = L('可合入', 'Ready');
+      pillLabel = badgeText = L('可合入', 'Ready');
+      headline = L(`${branch} 已通过验收`, `${branch} ready`);
+      summary = L(`领先 ${baseBranch} ${st.ahead} 提交 (+${st.added}/-${st.deleted})`, `${st.ahead} ahead of ${baseBranch} (+${st.added}/-${st.deleted})`);
     }
 
     return {
@@ -157,6 +167,30 @@ export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, call
       canLand: Boolean(st.canLand), collisionCount: collisions.length, hasConflict, collisionScanFailed,
       repoRoot: st.repoRoot || '', worktreePath: st.worktreePath || '', pillLabel, headline, summary, badgeText,
     };
+  }
+
+  function getReviewSignal(cid = getActiveRouteCid()) {
+    const cleanCid = trimText(cid);
+    const st = cleanCid && getMode() !== 'off' && !isConversationBusy(cleanCid) ? statusByCid.get(cleanCid)?.data : null;
+    if (!st?.ok) return { active: false };
+    const reviewFindings = asList(st.reviewFindings), reviewVerdict = asText(st.reviewVerdict).toUpperCase();
+    const reviewReady = Boolean(st.reviewReady), reviewStaleAfterEdit = Boolean(st.reviewStaleAfterEdit);
+    const dismissed = dismissedReviewKeyByCid.get(cleanCid) === buildReviewDismissKey(st);
+    return {
+      active: !dismissed && (reviewReady || (!reviewStaleAfterEdit && (reviewVerdict === 'REVISE' || reviewVerdict === 'HOLD'))),
+      dismissed, cid: cleanCid, reviewReady, reviewStatus: asText(st.reviewStatus) || 'none', reviewVerdict,
+      reviewSummary: asText(st.reviewSummary), reviewFindings, reviewStaleAfterEdit, reviewRunning: Boolean(st.reviewRunning),
+      cwd: asText(st.worktreePath || st.repoRoot), headSha: asText(st.headSha), branch: asText(st.branch), baseBranch: asText(st.baseBranch),
+    };
+  }
+
+  function dismissReview(cid = getActiveRouteCid()) {
+    const cleanCid = trimText(cid || getActiveRouteCid());
+    const st = cleanCid ? statusByCid.get(cleanCid)?.data : null;
+    if (!st) return false;
+    dismissedReviewKeyByCid.set(cleanCid, buildReviewDismissKey(st));
+    emitChange(true);
+    return true;
   }
 
   function openLandMenu(cid = getActiveRouteCid()) {
@@ -187,7 +221,7 @@ export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, call
     if (cid !== prevCid) {
       prevCid = cid;
       clearSettle();
-      if (cid && !busy && getMode() !== 'off' && (!convMapCache.ts || isLinkedWorktreeRecord(convMapCache.entries?.[cid]))) {
+      if (cid && !busy && getMode() !== 'off') {
         refreshForCid(cid, { force: false });
       }
     } else if (prevBusy === true && busy === false && cid && getMode() !== 'off') {
@@ -200,7 +234,7 @@ export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, call
       }, SETTLE_DEBOUNCE_MS);
     }
     prevBusy = busy;
-    syncSig(computeSignalSig(getSignal(cid)), Boolean(snapshot));
+    syncSig(computeSignalSig(getSignal(cid), getReviewSignal(cid)), Boolean(snapshot));
   }
 
   function sync() { if (!disposed) { write(null, read(null)); emitChange(false); } }
@@ -211,8 +245,11 @@ export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, call
     offPrefs?.();
     clearSettle();
     offStatusEvent();
-    statusByCid.clear(); inFlightCids.clear(); genByCid.clear(); pendingForceCids.clear(); dismissedKeyByCid.clear();
+    statusByCid.clear(); inFlightCids.clear(); genByCid.clear(); pendingForceCids.clear(); dismissedKeyByCid.clear(); dismissedReviewKeyByCid.clear();
   }
 
-  return { topics: ['composer', 'route', 'prefs', 'metrics', 'subagent'], read, write, sync, dispose, refreshForCid, getSignal, openLandMenu, dismiss };
+  return {
+    topics: ['composer', 'route', 'prefs', 'metrics', 'subagent'], read, write, sync, dispose,
+    refreshForCid, getSignal, getReviewSignal, openLandMenu, dismiss, dismissReview,
+  };
 }

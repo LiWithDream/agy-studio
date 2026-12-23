@@ -58,7 +58,7 @@ let nextQuotaGen = 0;
 export const CODEX_ACTIONS = new Set([
   'codex.plugin.sync', 'codex.status', 'codex.config.save', 'codex.login.start',
   'codex.mcpJobs.list', 'codex.mcpJobs.steer', 'codex.mcpJobs.interrupt',
-  'codex.mcpJobs.openTui',
+  'codex.mcpJobs.openTui', 'codex.review.start', 'codex.review.latest',
 ]);
 
 function resolveCodexHome(opts = {}) {

@@ -1,10 +1,10 @@
 /** Worktree switcher and cached conversation branch badges without per-row RPCs. */
 import {
   consumeAction, appendNode, bindEvent, elementById, findOne, nearest, newElement, pageElement, readAttr, rectOf,
-  stopEvent, unbindEvent, actionButton, classDiv, classSpan, ATTR_AG_I18N_IGNORE, ATTR_MAGA_OWN, EVENT_VERIFY_LAND_STATUS,
+  stopEvent, unbindEvent, actionButton, classDiv, classSpan, ATTR_AG_I18N_IGNORE, ATTR_MAGA_OWN, EVENT_OPEN_REVIEW_POPOVER, EVENT_VERIFY_LAND_STATUS,
   UI_AGY_WT_MENU, UI_AG_CPB_MENU_SEP, h, setChildren, strokeSvg,
 } from '../../core/dom.mjs';
-import { rpcReady } from '../../core/ui-helpers.mjs';
+import { dispatchWindowCustomEvent, rpcReady } from '../../core/ui-helpers.mjs';
 import { asList, asText, hasWindow, isArray, isCallable, isRecord, isString, lowerText, trimText, summaryGet } from '../../core/env.mjs';
 import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
 
@@ -404,6 +404,13 @@ export function createWorktreeUiController(ctx) {
           }
           return;
         }
+        if (consumeAction(ev, '[data-ag-wt-review]')) {
+          closeTopbarWorktreeMenu();
+          dispatchWindowCustomEvent(EVENT_OPEN_REVIEW_POPOVER, {
+            cid: curConvId || '', cwd: curDisplay.worktreePath || curProj.dirPath || '',
+          });
+          return;
+        }
         if (consumeAction(ev, '[data-ag-wt-pr-summary]')) {
           if (!rpcReady()) return;
           desktopRpc.git.receipt
@@ -702,6 +709,7 @@ export function createWorktreeUiController(ctx) {
           h('label', { doc, className: 'ag-wt-push-row' }, h('input', { doc, type: 'checkbox', 'data-ag-wt-push-toggle': 'true', checked: pushOriginPref }), h('span', { doc }, L('合入后同步 push origin', 'Also push origin after landing'))),
           classDiv(h, 'ag-wt-land-actions', doc,
             actionButton(h, { doc, className: 'ag-wt-land-btn', 'data-ag-wt-land': 'true', disabled: !st.canLand || landBusy }, landLabel),
+            actionButton(h, { doc, className: 'ag-wt-pr-btn', 'data-ag-wt-review': 'true', title: L('跨模型代码审查', 'Cross-model review') }, L('跨模型 Review', 'Review')),
             actionButton(h, { doc, className: 'ag-wt-pr-btn', 'data-ag-wt-pr-summary': 'true', title: L('复制 Markdown PR 摘要', 'Copy Markdown PR summary') }, L('复制 PR 摘要', 'Copy PR Summary'))
           )
         );

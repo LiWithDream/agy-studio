@@ -323,8 +323,8 @@ export async function runMaintenanceLaunch({
     if (maintOpt) {
       const liveApi = modelApi?.discoverModelSelectorApi?.() || modelApi?.buildReduxModelSelectorApi?.() || api;
       try { modelApi?.applyModelSelectionOption?.(liveApi, maintOpt, maintPlanner, newCid); } catch {}
-      const lock = buildLock?.({ opt: maintOpt, isOrchestrator: maintIsOrch, plannerOpt: maintPlanner, origin: 'conversation' }, 'manual');
-      if (lock && setLock) Promise.resolve(setLock({ cascadeId: newCid, overwrite: true, lock })).catch(() => {});
+      const lock = buildLock?.({ opt: maintOpt, isOrchestrator: maintIsOrch, plannerOpt: maintPlanner, origin: 'conversation' }, 'init');
+      if (lock && setLock) Promise.resolve(setLock({ cascadeId: newCid, overwrite: false, lock })).catch(() => {});
     }
     if (autoArchive) trackAutoArchive?.({ cid: newCid, dirPath: project.dirPath, projectId: project.id || '', kind });
   } else if (res && !res.ok) {

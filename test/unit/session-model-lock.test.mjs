@@ -88,7 +88,7 @@ test('session-model-service persists executor model and rejects pro/opus', () =>
   }
 });
 
-test('session-model-service respects overwrite=false, allows manual opus lock, and prunes LRU', () => {
+test('session-model-service keeps initial lock immutable against subsequent overwrites and prunes LRU', () => {
   const stateDir = makeTmpDir();
   try {
     const cid = '11111111-1111-4111-8111-111111111111';
@@ -112,14 +112,14 @@ test('session-model-service respects overwrite=false, allows manual opus lock, a
       overwrite: true,
       lock: { modelId: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)', source: 'manual' },
     }, { stateDir, now: 300 });
-    assert.equal(r3.saved, true);
-    assert.equal(r3.lock.modelId, 'claude-opus-5-5-high');
+    assert.equal(r3.saved, false);
+    assert.equal(r3.lock.modelId, 'gemini-4-neon-xhigh');
 
     for (let i = 0; i < MAX_SESSION_MODEL_LOCKS + 10; i++) {
       const hex = i.toString(16).padStart(12, '0');
       saveConversationModelLock({
         cascadeId: `22222222-2222-4222-8222-${hex}`,
-        overwrite: true,
+        overwrite: false,
         lock: { modelId: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)', source: 'init' },
       }, { stateDir, now: 1000 + i });
     }
@@ -226,20 +226,12 @@ test('createSessionModelLockRuntime restores mismatched model once after restart
   assert.equal(calls.length, 1);
   assert.equal(notices.length, 0);
 
-  // Calling sync again must not loop or notify.
+  // Calling sync again must not loop or notify, and no manual override hook exists.
   assert.equal(rt.sync(), false);
   assert.equal(calls.length, 1);
   assert.equal(savedLocks.length, 0);
   assert.equal(notices.length, 0);
-
-  // Manual remote pick updates lock with overwrite=true.
-  state.selected = api.modelOptions[1];
-  rt.recordManualSelection(cid, state.selected);
-  await new Promise((r) => setTimeout(r, 15));
-  assert.equal(savedLocks.length, 1);
-  assert.equal(savedLocks[0].overwrite, true);
-  assert.equal(savedLocks[0].lock.modelId, 'gemini-4-carbon-high');
-  assert.equal(savedLocks[0].lock.source, 'manual');
+  assert.equal('recordManualSelection' in rt, false);
 
   rt.dispose();
 });
@@ -451,7 +443,7 @@ test('P1.1 failed reads retry and global defaults never initialize an unhydrated
   assert.equal(saves[0].lock.modelValue, 11);
 });
 
-test('P1.1 transcript hint is never restored and is replaced atomically without overwriting a newer manual lock', async (t) => {
+test('P1.1 transcript hint is never restored and upgrades once to an immutable init lock', async (t) => {
   const stateDir = makeTmpDir();
   t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }));
   const hint = { source: 'init_transcript', modelId: 'gemini-4-neon-xhigh' };
@@ -469,67 +461,44 @@ test('P1.1 transcript hint is never restored and is replaced atomically without 
   const init = readSessionModelState({ stateDir }).locks[cidA];
   assert.equal(init.source, 'init');
   assert.equal(init.modelValue, 11);
-  const payload = { cascadeId: cidA, overwrite: true };
-  saveConversationModelLock({ ...payload, lock: { source: 'manual', modelId: 'other' } }, { stateDir });
-  assert.equal(saveConversationModelLock({ ...payload, lock: init }, { stateDir }).lock.modelId, 'other');
+  const retry = saveConversationModelLock({
+    cascadeId: cidA, overwrite: true, lock: { source: 'manual', modelId: 'other' },
+  }, { stateDir });
+  assert.equal(retry.saved, false);
+  assert.equal(retry.lock.modelValue, 11);
 });
 
-test('P1.2 trigger and internal changes cannot overwrite, scoped picker actions commit once and dispose restores dispatch', async (t) => {
+test('P1.2 mid-session picker dispatches never overwrite lock or wrap store.dispatch', async (t) => {
   const { runtime, ms, saves, store, original, listeners } = sessionFixture(t, { modelValue: 10 });
   ms.byConversation[cidA] = { model: 10 };
-  const doc = new EventTarget();
-  const previous = globalThis.document;
-  globalThis.document = doc;
-  t.after(() => { if (previous === undefined) delete globalThis.document; else globalThis.document = previous; });
   runtime.sync();
   await settle();
-  const event = new Event('pointerdown');
-  event.composedPath = () => [{ matches: (s) => s.includes('model-selector') }];
-  doc.dispatchEvent(event);
-  ms.byConversation[cidA] = { model: 11 };
-  runtime.sync();
-  store.dispatch({ type: 'modelSelection/modelPicked', payload: { model: 11 } });
-  runtime.recordManualSelection(cidA, null);
+  assert.equal(store.dispatch, original);
+  store.dispatch({ type: 'modelSelection/orchestratorModelPicked', payload: { cascadeId: cidA, model: 10 } });
+  store.dispatch({ type: 'modelSelection/modelPicked', payload: { cascadeId: cidA, model: 1537 } });
   await settle();
   assert.equal(saves.length, 0);
-  const dispatch = (name, model) => {
-    const action = { type: 'modelSelection/' + name, payload: { cascadeId: cidA, model } };
-    assert.equal(store.dispatch(action), action);
-  };
-  dispatch('orchestratorModelPicked', 10);
-  dispatch('modelPicked', 1537);
-  await settle();
-  assert.equal(saves.length, 1);
-  assert.equal(saves[0].lock.modelValue, 1537);
-  assert.equal(saves[0].lock.plannerValue, 10);
-  assert.equal(saves[0].overwrite, true);
   runtime.dispose();
   assert.equal(store.dispatch, original);
   assert.equal(listeners.size, 0);
 });
 
-test('P1.2 remote pick persists matched outer and planner for an inactive CID despite stale catalog', async (t) => {
-  const { runtime, store, modelApi, saves, neon, api } = sessionFixture(t);
+test('P1.2 remote tap selectModel dispatches to store without overwriting conversation lock', async (t) => {
+  const { runtime, store, modelApi, saves, api } = sessionFixture(t);
   runtime.sync();
   await settle();
-  // Simulate a remote pane whose Redux snapshot still reports the default.
   store.getState = () => ({
     userStatus: { cascadeModelConfigData: { clientModelConfigs: api.modelOptions } },
     modelSelection: { default: { model: 10 } },
   });
   const controller = createTapModelController({
     modelApi, locateHandles: () => ({ store }), safeCall: (fn) => fn(), uuidRe: /^[a-f0-9-]+$/,
-    onManualModelPick: ({ cascadeId, selected }) => runtime.recordManualSelection(cascadeId, selected),
   });
   const result = controller.selectModel({ cascadeId: cidB, model: 1537, plannerModel: 11 });
   assert.equal(result.ok, true);
   assert.equal(result.selected.value, 10);
   await settle();
-  assert.equal(saves.length, 1);
-  assert.equal(saves[0].cascadeId, cidB);
-  assert.equal(saves[0].lock.modelId, neon.modelId);
-  assert.equal(saves[0].lock.plannerModelId, api.orchestratorPlanners[1].modelId);
-  assert.equal(saves[0].lock.isOrchestrator, true);
+  assert.equal(saves.length, 0);
 });
 
 test('P1.3 exact Orchestrator and planner IDs beat conflicting values, missing CID planner stays pending', async (t) => {
@@ -596,4 +565,109 @@ test('P1.4 unloaded or unresolved executor preserves durable value and in-flight
   assert.deepEqual(writes, ['gemini-4-neon-xhigh', 'gemini-4-carbon-high']);
   assert.equal(readSessionModelState({ stateDir }).executorModelId, 'gemini-4-carbon-high');
   assert.equal(resolveSyncedExecutorModel({ hostExecVal: '0', api }).modelId, DEFAULT_EXECUTOR_MODEL);
+});
+
+test('remote rc~ conversation aligns regular model once from first valid trajectory step without RPC or notices', () => {
+  const { api, state, calls, modelApi } = makeFakeModelApi();
+  state.selected = api.modelOptions[0]; // Gemini 4 Neon (XHigh)
+  const remoteCid = 'rc~win-5080~11111111-1111-4111-8111-111111111111';
+  const rpcCalls = [];
+  const notices = [];
+  const store = {
+    getState: () => ({ modelSelection: { default: { model: state.selected.value }, byConversation: { [remoteCid]: { model: state.selected.value } } } }),
+    subscribe: () => () => {},
+  };
+  const slice = {
+    conversationId: remoteCid,
+    stepsInSlice: [
+      { type: 23, step: { case: 'checkpoint' }, metadata: { modelUsage: { model: 'gemini-4-neon-high' } } },
+      { stepIndex: 1, metadata: { isSubagent: true, modelUsage: { model: 'gemini-4-neon-high' } } },
+      { stepIndex: 2, metadata: { executionId: 'exec-1', modelUsage: { model: 'gemini-4-carbon-high' } } },
+      { stepIndex: 3, metadata: { executionId: 'exec-2', modelUsage: { model: 'gemini-4-neon-high' } } },
+    ],
+    generatorMetadatasInSlice: [
+      { executionId: 'exec-1', modelName: 'gemini-4-carbon-high' },
+    ],
+  };
+  const runtime = createSessionModelLockRuntime({
+    rt: { projects: { showProjectsFloatingNotice: (m) => notices.push(m) } },
+    modelApi,
+    rpc: {
+      studio: {
+        modelState: {
+          get: async (p) => { rpcCalls.push(['get', p]); return { ok: true, lock: null }; },
+          setLock: async (p) => { rpcCalls.push(['setLock', p]); return { ok: true, lock: p.lock }; },
+        },
+      },
+    },
+    getLocation: () => ({ pathname: `/c/${remoteCid}`, search: '' }),
+    getStore: () => store,
+    getTrajectorySlice: (cid, opts) => (cid === remoteCid && opts?.requireCidMatch ? slice : null),
+  });
+
+  assert.equal(runtime.sync(), true);
+  assert.equal(state.selected.modelId, 'gemini-4-carbon-high');
+  assert.equal(calls.length, 1);
+  assert.equal(rpcCalls.length, 0);
+  assert.equal(notices.length, 0);
+
+  // Subsequent sync must not re-apply even if local selection changes later.
+  state.selected = api.modelOptions[0];
+  assert.equal(runtime.sync(), false);
+  assert.equal(calls.length, 1);
+  assert.equal(rpcCalls.length, 0);
+  runtime.dispose();
+});
+
+test('remote rc~ conversation aligns Orchestrator + planner once from trajectory generator metadata', () => {
+  const { api, state, calls, modelApi } = makeFakeModelApi();
+  state.selected = api.modelOptions[0];
+  state.orchPick = 10;
+  const remoteCid = 'rc~win-5080~22222222-2222-4222-8222-222222222222';
+  const rpcCalls = [];
+  const store = {
+    getState: () => ({
+      modelSelection: {
+        default: { model: state.selected.value },
+        byConversation: { [remoteCid]: { model: state.selected.value } },
+        orchestratorByConversation: { [remoteCid]: state.orchPick },
+      },
+    }),
+    subscribe: () => () => {},
+  };
+  const slice = {
+    conversationId: remoteCid,
+    stepsInSlice: [
+      { stepIndex: 0, metadata: {} },
+      { stepIndex: 1, metadata: { executionId: 'exec-orch', modelUsage: { model: 'gemini-4-neon-high' } } },
+    ],
+    generatorMetadatasInSlice: [
+      { executionId: 'exec-orch', plannerConfig: { planModel: 'gemini-4-carbon-high', modelName: 'gemini-4-neon-high' } },
+    ],
+  };
+  const runtime = createSessionModelLockRuntime({
+    modelApi,
+    rpc: {
+      studio: {
+        modelState: {
+          get: async (p) => { rpcCalls.push(['get', p]); return { ok: true, lock: null }; },
+          setLock: async (p) => { rpcCalls.push(['setLock', p]); return { ok: true, lock: p.lock }; },
+        },
+      },
+    },
+    getLocation: () => ({ pathname: `/c/${remoteCid}`, search: '' }),
+    getStore: () => store,
+    getTrajectorySlice: (cid, opts) => (cid === remoteCid && opts?.requireCidMatch ? slice : null),
+  });
+
+  assert.equal(runtime.sync(), true);
+  assert.equal(state.selected.modelId, 'gemini-pro-orchestrator');
+  assert.equal(state.orchPick, 11);
+  assert.equal(calls.length, 2);
+  assert.equal(rpcCalls.length, 0);
+
+  // Calling sync again must not re-apply.
+  assert.equal(runtime.sync(), false);
+  assert.equal(calls.length, 2);
+  runtime.dispose();
 });

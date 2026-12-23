@@ -13,11 +13,11 @@ description: 按 Orchestrator 两阶段分工并行派发 `scout`、`runner`、`
 
 | 角色 | 模型 | 并发 | 职责 |
 | --- | --- | --- | --- |
-| `scout` | `flash` | 通常 `2–6`，并发上限 `6–8` | 首轮并查路径、样式、调用方、历史、日志、`search_web` 文档或只读 SSH。每人一问，只取证，严禁出具 `PASS`、`✅` 或 `APPROVE`。 |
+| `scout` | `flash`（默认） | 通常 `2–6`，并发上限 `6–8` | 首轮并查路径、样式、调用方、历史、日志、`search_web` 文档或只读 SSH。每人一问，遵循「深查窄报：探索不省步、回执才精炼」，只取证，严禁出具 `PASS`、`✅` 或 `APPROVE`；复杂因果链/跨模块根因排查允许主会话显式升档。 |
 | `runner` | `inherit` | `1–2` | 单线程运行修复循环（预计 `>= 3` 次或日志量大），含远程 SSH、容器或批量联调自检、环境排错、构建和测试修复。长异步等待由主会话用原生定时器接管。 |
 | `worker` | `inherit` | `2–6` | 按互斥的 `Owned files` 并行实现小范围 UI、衔接代码、测试或配置。 |
 
-模型以自定义代理 YAML 的 `model` 为准，禁止依赖 `invoke_subagent(Model)` 覆盖。`scout` 固定 `flash`，`runner` 和 `worker` 继承当前主会话或执行器。Claude Opus 主会话派发会触发确认或保护，避免在其下运行重型 `inherit` 任务。启用 `maga-codex` 时可用 `codex_review` 跨模型审查后端。
+模型以自定义代理 YAML 的 `model` 为准，默认不通过 `invoke_subagent(Model)` 覆盖；`scout` 默认 `flash`（复杂因果链/跨模块根因排查允许主会话显式升档），`runner` 和 `worker` 继承当前主会话或执行器。Claude Opus 主会话派发会触发确认或保护，避免在其下运行重型 `inherit` 任务。启用 `maga-codex` 时可用 `codex_review` 跨模型审查后端。
 
 ### Orchestrator 两阶段切分
 
@@ -74,11 +74,11 @@ description: 按 Orchestrator 两阶段分工并行派发 `scout`、`runner`、`
 - **同波次复用回执**。`>= 2` 个子智能体在同一波次先后检查或接触相同文件时（如 `scout` 到 `worker`），协调者仅可将带精确 `file:line` 或命令退出码锚点的 `scout` 记录提升为后续工单的 `Reusable Evidence (Revision-Bound)`（附 `<rev>` 与签名），避免重复全读；若核心契约前提经核实不成立，`worker` 须立即回报 `BRIEF_GAP`。
 - `worker` 写明 `Owned / Do-NOT-touch`、上述可复用证据与可复用函数、精确验证命令、契约、大小和不变量。无需强制先跑 `scout` 或另设文件数上限。
 - `runner` 指定 `Verify/Smoke` 或 `Iterative/Multi-Probe/E2E`、`Editable harness files`、`Exit-on-Core-Failure`（环境、依赖、支撑文件问题仍归执行员）、主机、复现条件、环境限制、阶段和完成标准。
-- `scout` 提供编号问题和停止条件，或运行后取证清单（Git 版本、差异、状态、`run_id` 对应原文和未核实验收项）。回执必含 `Observations` 与 `Coverage`（已查路径/分支与未查缺口），仅收事实与路径，严禁要求裁决、编辑或长篇报告。独立巡查波次优先新派，紧密追问可在上限内复用。
+- `scout` 提供编号问题和核实边界，或运行后取证清单（Git 版本、差异、状态、`run_id` 对应原文和未核实验收项），要求「深查窄报：探索不省步、回执才精炼」（必须实读关键实现体与调用/写入链，严禁只凭 `rg` 匹配行交差）。回执必含 `Observations` 与 `Coverage`（已查路径/分支与未查缺口），仅收事实与路径，严禁要求裁决或编辑。独立巡查波次优先新派，紧密追问可在上限内复用。
 
 ### 回执与送达
 
-- `scout` 目标 `<= 150` 词，硬上限 `<= 250` 词。`worker` 限 `<= 150` 词，`runner` 限 `<= 180` 词。后两者按需列 `Verdict/Conclusion`、`Green Command / Repro`（执行员）、`Changes / Evidence`（`file:line` 或符号、差异段）、`Learned Env Facts`、`Checks`（通过和失败数）和 `Risks / Core-Code Findings`。
+- `scout` 定点查询目标 `<= 250` 词，复杂跨文件链路目标 `<= 450` 词。`worker` 限 `<= 150` 词，`runner` 限 `<= 180` 词。后两者按需列 `Verdict/Conclusion`、`Green Command / Repro`（执行员）、`Changes / Evidence`（`file:line` 或符号、差异段）、`Learned Env Facts`、`Checks`（通过和失败数）和 `Risks / Core-Code Findings`。
 - 首次 `send_message` 目标 `<= 3500` 字符，硬上限 `<= 6144` 字符。超限被拒后一次重写到 `<= 3500` 字符，禁止反复微调或拆成 `[1/2][2/2]`。
 - `scout` 严禁写临时文件，只引已有路径和可复现的只读命令。`worker` 和 `runner` 将大日志或原始 JSON 写入临时目录，只传路径和摘要。
 - `Recipient` 填写原派单主会话的准确 UUID。每单只成功发送一次终结回执，最终回复不得重复。发送连续失败则用简短结构化最终回复交由宿主空闲通知送达。

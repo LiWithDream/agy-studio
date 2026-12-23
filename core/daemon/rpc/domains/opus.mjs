@@ -11,3 +11,7 @@ defineLazyService([
   'codex.plugin.sync', 'codex.status', 'codex.config.save', 'codex.login.start',
   'codex.mcpJobs.list', 'codex.mcpJobs.steer', 'codex.mcpJobs.interrupt', 'codex.mcpJobs.openTui',
 ], () => import('../../services/codex-service.mjs'), 'handleCodexRpc');
+
+defineLazyService([
+  'codex.review.start', 'codex.review.latest',
+], () => import('../../services/codex-review-runner.mjs'), 'handleCodexReviewRpc');

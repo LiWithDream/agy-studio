@@ -79,6 +79,7 @@ export const ATTR_TONE = 'data-tone';
 export const ATTR_VISIBLE = 'data-visible';
 export const EVENT_CODEX_STATUS_UPDATED = 'agy:codex-status-updated';
 export const EVENT_GUIDELINES_UPDATED = 'agy:guidelines-updated';
+export const EVENT_OPEN_REVIEW_POPOVER = 'agy:open-review-popover';
 export const EVENT_OPEN_VERIFY_LAND_MENU = 'agy:open-verify-land-menu';
 export const EVENT_OVERVIEW_RENDERED = 'agy:overview-rendered';
 export const EVENT_PROJECTS_RENDERED = 'agy:projects-rendered';
@@ -224,6 +225,7 @@ export const UI_AGY_MS_ROW_DESC = 'agy-ms-row-desc';
 export const UI_AGY_MS_ROW_TEXT = 'agy-ms-row-text';
 export const UI_AGY_MS_ROW_TITLE = 'agy-ms-row-title';
 export const UI_AGY_MS_STATUS_LINE = 'agy-ms-status-line';
+export const UI_AGY_REVIEW_POPOVER = 'agy-review-popover';
 export const UI_AGY_STEP_PLAN_BAR = 'agy-step-plan-bar';
 export const UI_AGY_SUBCHAT_MENU = 'agy-subchat-menu';
 export const UI_AGY_WT_MENU = 'agy-wt-menu';
@@ -236,7 +238,7 @@ export const OWN_FOOTER_PILL_IDS = new Set([
 ]);
 
 export const OWN_HOST_IDS = new Set([
-  UI_AGY_CAPSULE_PICKER_HOST, UI_AGY_AUTONOMY_PILL, UI_AGY_MAIN_SUBAGENT_PILL, 'agy-subagent-menu',
+  UI_AGY_CAPSULE_PICKER_HOST, UI_AGY_AUTONOMY_PILL, UI_AGY_REVIEW_POPOVER, UI_AGY_MAIN_SUBAGENT_PILL, 'agy-subagent-menu',
   UI_AGY_CODEX_LIVE_PILL,
   // Legacy Row-1 pill IDs retained temporarily in OWN_HOST_IDS for hot-reload cleanup window safety
   'agy-resume-pill', 'agy-opus-gate-pill', 'agy-opus-gate-menu', 'agy-auto-compact-pill', 'agy-anchors-pill',

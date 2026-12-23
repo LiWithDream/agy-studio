@@ -330,25 +330,31 @@ describe('createNewChatDefaultsRuntime state machine', () => {
     assert.equal(appliedEvents.length, 1);
     assert.equal(appliedEvents[0].scope, 'project');
 
-    // 4. Anti-fight: user manually picks Carbon in the same draft (dispatches to store)
-    api.selectedModel = carbonHigh;
-    store.dispatch({ type: 'modelSelection/modelPicked', payload: { model: carbonHigh.value } });
-    runtime.write(null, runtime.read(null));
-    assert.equal(modelApi.calls.length, 1);
-    assert.equal(api.selectedModel, carbonHigh);
-
-    // 5. Switch draft scope project -> standalone -> applies standalone model
+    // 4. Switch draft scope project -> standalone (before any manual model pick) -> applies standalone model
     store.setState({ newConvoResourceSelector: { isPseudoProjectSelected: true, lastSelectedProjectId: 'p1' } });
     assert.equal(modelApi.calls.length, 2);
     assert.equal(modelApi.calls[1].opt, hydrogenHigh);
     assert.equal(modelApi.calls[1].plannerOpt, null);
     assert.equal(api.selectedModel, hydrogenHigh);
 
-    // 6. Switch back standalone -> project -> re-applies project model
+    // 5. Switch back standalone -> project -> re-applies project model
     store.setState({ newConvoResourceSelector: { isPseudoProjectSelected: false, lastSelectedProjectId: 'p1' } });
     assert.equal(modelApi.calls.length, 3);
     assert.equal(modelApi.calls[2].opt, orchOpt);
     assert.equal(modelApi.calls[2].plannerOpt, neonXhigh);
+
+    // 6. Anti-fight: user manually picks Carbon in the same draft -> locks current Home visit against late scope/pref changes
+    api.selectedModel = carbonHigh;
+    store.dispatch({ type: 'modelSelection/modelPicked', payload: { model: carbonHigh.value } });
+    runtime.write(null, runtime.read(null));
+    assert.equal(modelApi.calls.length, 3);
+    assert.equal(api.selectedModel, carbonHigh);
+    store.setState({ newConvoResourceSelector: { isPseudoProjectSelected: true, lastSelectedProjectId: 'p1' } });
+    studioPrefs.patch({ newChatStandaloneModel: 'gemini-4-hydrogen-high' });
+    runtime.write(null, runtime.read(null));
+    assert.equal(modelApi.calls.length, 3);
+    assert.equal(api.selectedModel, carbonHigh);
+    store.setState({ newConvoResourceSelector: { isPseudoProjectSelected: false, lastSelectedProjectId: 'p1' } });
 
     // 7. Navigate to existing conversation /c/1 -> untouched, manual change there stays untouched
     loc = { pathname: '/c/1', search: '' };
@@ -588,6 +594,51 @@ describe('createNewChatDefaultsRuntime state machine', () => {
     assert.equal(modelApi.calls.length, 1);
     assert.equal(api.selectedModel, orchOpt);
     assert.equal(api.orchestratorPick.model, neonXhigh.value);
+    runtime.dispose();
+  });
+
+  it('detects native selectedModel switch without ms.default update and locks visit against late scope/pref hydration', () => {
+    const store = createFakeStore({
+      newConvoResourceSelector: { isPseudoProjectSelected: true },
+      modelSelection: { default: { model: 10 }, orchestratorByConversation: {} },
+    });
+    const studioPrefs = createFakeStudioPrefs({
+      newChatStandaloneModel: 'gemini-4-hydrogen-high',
+      newChatProjectModel: 'orchestrator:gemini-4-neon-xhigh',
+    });
+    const { api, carbonHigh } = buildDynamicCatalog({ selectedValue: 10, orchPickModel: 0 });
+    const modelApi = createFakeModelApi(() => api, store);
+    let loc = { pathname: '/', search: '' };
+
+    const runtime = createNewChatDefaultsRuntime({
+      studioPrefs,
+      modelApi,
+      getLocation: () => loc,
+      getStore: () => store,
+    });
+
+    // Initial visit on standalone: hydrogenHigh (10) already selected
+    runtime.write(null, runtime.read(null));
+    assert.equal(modelApi.calls.length, 0);
+
+    // User switches native selectedModel to carbonHigh WITHOUT updating store.modelSelection.default
+    api.selectedModel = carbonHigh;
+    // Late resourceSelector hydration switches scope to project p1, and daemon-hydrate updates prefs
+    store.setState((prev) => ({ ...prev, newConvoResourceSelector: { isPseudoProjectSelected: false, lastSelectedProjectId: 'p1' } }));
+    studioPrefs.patch({ newChatProjectModel: 'gemini-4-neon-xhigh' });
+    runtime.write(null, runtime.read(null));
+
+    // Must never overwrite the manual native pick within the same Home visit
+    assert.equal(modelApi.calls.length, 0);
+    assert.equal(api.selectedModel, carbonHigh);
+
+    // Leaving Home and returning starts a new visit and applies project default again
+    loc = { pathname: '/c/other', search: '' };
+    runtime.write(null, runtime.read(null));
+    loc = { pathname: '/', search: '' };
+    runtime.write(null, runtime.read(null));
+    assert.equal(modelApi.calls.length, 1);
+    assert.equal(api.selectedModel.modelId, 'gemini-4-neon-xhigh');
     runtime.dispose();
   });
 });

@@ -208,12 +208,11 @@ export function saveConversationModelLock(payload = {}, opts = {}) {
   const now = resolveNow(opts);
   const entry = sanitizeLockEntry(payload.lock || payload, now);
   if (!entry) return { ok: false, error: 'invalid_lock' };
-  const overwrite = payload.overwrite === true && entry.source === 'manual';
   const state = readSessionModelState(opts);
   const existing = state.locks[cid] || null;
   // Replace a historical hint in the same read/modify/write as initialization.
   const replaceHint = existing?.source === 'init_transcript' && entry.source !== 'init_transcript';
-  if (existing && !overwrite && !replaceHint) {
+  if (existing && !replaceHint) {
     return { ok: true, saved: false, lock: existing, executorModelId: state.executorModelId || DEFAULT_EXECUTOR_MODEL };
   }
   state.locks[cid] = entry;

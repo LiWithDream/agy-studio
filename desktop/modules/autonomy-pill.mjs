@@ -15,6 +15,7 @@ import { renderAutonomyIconInto } from '../../studio/shared/autonomy-icons.mjs';
 import { resolveAutonomyProfileState } from '../../studio/shared/prefs-schema.mjs';
 import { createAutonomyActions } from './autonomy/actions.mjs';
 import { createAutonomyFxController } from './autonomy/fx.mjs';
+import { createReviewPopover } from './autonomy/review-popover.mjs';
 import { AUTONOMY_PILL_ID, LEGACY_ROW1_NODE_IDS, cleanupLegacyRow1Pills, getProfileDisplayLabel, resolveAutonomyPillViewModel } from './autonomy/viewmodel.mjs';
 
 export {
@@ -24,14 +25,16 @@ export {
 
 export function createAutonomyPillRuntime({
   studioPrefs, motionThemes, resumeController, reviewController, compactController, handoffController,
-  onPillVisualChange,
+  verifyLandSignal, onPillVisualChange,
 } = {}) {
   const PILL_ID = AUTONOMY_PILL_ID;
   let disposed = false, prevCid = '', lastViewModel = null;
   const fxCtl = createAutonomyFxController({ studioPrefs, motionThemes, isDisposed: () => disposed });
+  const reviewPopover = createReviewPopover({ verifyLandSignal });
   const actions = createAutonomyActions({
-    resumeController, reviewController, compactController, handoffController, onPillVisualChange,
-    isDisposed: () => disposed, collectSignals, getLastViewModel: () => lastViewModel, syncPill: () => sync(),
+    resumeController, reviewController, compactController, handoffController, verifyLandSignal, reviewPopover,
+    onPillVisualChange, isDisposed: () => disposed, collectSignals, getLastViewModel: () => lastViewModel,
+    syncPill: () => sync(),
   });
 
   function collectSignals(
@@ -45,16 +48,17 @@ export function createAutonomyPillRuntime({
     const review = reviewController?.getSignal?.(cid) || null;
     const compact = compactController?.getSignal?.(cid) || null;
     const handoff = handoffController?.getSignal?.(cid) || null;
+    const verifyLand = verifyLandSignal?.getReviewSignal?.(cid) || null;
     const isZh = isZhUi();
     const isRunning = isRunningArg !== undefined ? Boolean(isRunningArg) : isComposerRunning();
     const isBusy = isBusyArg !== undefined ? Boolean(isBusyArg || isRunning) : isConversationBusy(cid, { isRunning });
     const handoffBusy =
       isHandoffBusyArg !== undefined ? Boolean(isHandoffBusyArg || isRunning) : isHandoffBusy(cid, { isRunning });
     const vm = resolveAutonomyPillViewModel({
-      cid, prefs, profileState, isZh, isRunning, isBusy, isHandoffBusy: handoffBusy, resume, review, compact, handoff,
+      cid, prefs, profileState, isZh, isRunning, isBusy, isHandoffBusy: handoffBusy, resume, review, compact, handoff, verifyLand,
     });
     return {
-      cid, prefs, profileState, resume, review, compact, handoff, isZh, isRunning, isBusy, isHandoffBusy: handoffBusy,
+      cid, prefs, profileState, resume, review, compact, handoff, verifyLand, isZh, isRunning, isBusy, isHandoffBusy: handoffBusy,
       vm,
     };
   }
@@ -188,6 +192,7 @@ export function createAutonomyPillRuntime({
     if (disposed) return;
     disposed = true;
     fxCtl.dispose();
+    reviewPopover.dispose();
     actions.dispose();
     offStudioPrefs?.();
     if (hasDocument()) { elementById(PILL_ID)?.remove(); }

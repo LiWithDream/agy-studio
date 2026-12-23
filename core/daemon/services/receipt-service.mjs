@@ -26,6 +26,7 @@ import {
   listRepoWorktreesAsync, loadConversationWorktreeMap,
 } from '../worktrees.mjs';
 import { getRealPathPreserveCase, normalizeRealPath } from '../../shared/git-paths.mjs';
+import { readDaemonReviewResults, verdictToReviewStatus } from '../../shared/codex-review-core.mjs';
 import { compileAcceptanceProbePatterns, loadAcceptanceConfig } from '../../shared/acceptance-config.mjs';
 import { readDeployMeta } from '../../../studio/deploy-meta.mjs';
 import { auditTestDiffAntiCheat } from './test-anticheat.mjs';
@@ -132,7 +133,7 @@ function scanScratchObservationArtifacts(
   return { latestArtifactMtimeMs, matchedArtifactMtimeMs, freshArtifactsCount, matchedArtifactsCount };
 }
 
-function readOpusReviewStamp(cid, transcript, { stateDir = STATE_DIR, pluginDataDir } = {}) {
+function readOpusReviewStamp(cid, transcript, { stateDir = STATE_DIR, pluginDataDir, headSha = '' } = {}) {
   const swarmReviews = Array.isArray(transcript?.swarmReviews) ? transcript.swarmReviews : [];
   const buildReviewHistory = (convState, fallbackEntry = null) => {
     const items = [];
@@ -173,7 +174,8 @@ function readOpusReviewStamp(cid, transcript, { stateDir = STATE_DIR, pluginData
   };
 
   const empty = {
-    status: 'none', reviewer: '', kind: '', auditedAt: null, staleAfterEdit: false,
+    status: 'none', verdict: '', summary: '', findings: [], reviewer: '', kind: '',
+    auditedAt: null, reviewedAt: null, staleAfterEdit: false, running: false,
     pendingProposal: null, detail: '', history: [],
   };
   const cleanCid = typeof cid === 'string' ? cid.trim() : '';
@@ -189,6 +191,7 @@ function readOpusReviewStamp(cid, transcript, { stateDir = STATE_DIR, pluginData
     if (st?.isFile()) convMtimeMs = Math.floor(st.mtimeMs);
   } catch {}
 
+  const daemonReview = readDaemonReviewResults(stateDir).entries?.[cleanCid] || null;
   const lastSwarm = swarmReviews.length > 0 ? swarmReviews[swarmReviews.length - 1] : null;
   const lastEdit =
     Array.isArray(transcript?.edits) && transcript.edits.length > 0
@@ -204,10 +207,38 @@ function readOpusReviewStamp(cid, transcript, { stateDir = STATE_DIR, pluginData
         convState.lastAuditedPlanHash)
   );
 
-  const auditedAt = hasAuditedBaseline
+  const opusAuditedAt = hasAuditedBaseline
     ? Number(convState?.lastAuditedAt || lastSwarm?.ts || convMtimeMs || 0) || null
     : lastSwarm?.ts || null;
 
+  const daemonReviewedAt = Number(daemonReview?.reviewedAt || daemonReview?.updatedAt || 0) || null;
+  const useDaemon = Boolean(
+    daemonReview &&
+      daemonReview.verdict &&
+      (!opusAuditedAt || (daemonReviewedAt && daemonReviewedAt >= opusAuditedAt))
+  );
+
+  if (useDaemon) {
+    const verdict = String(daemonReview.verdict || '').trim().toUpperCase();
+    const status = daemonReview.status || verdictToReviewStatus(verdict);
+    const staleAfterEdit = Boolean(
+      daemonReview.staleAfterEdit ||
+      (headSha && daemonReview.headSha && headSha !== daemonReview.headSha) ||
+      (lastEdit && daemonReviewedAt && lastEdit.ts > daemonReviewedAt + 1500)
+    );
+    const reviewer = sanitizeInline(daemonReview.reviewer || 'codex', 64);
+    const findings = Array.isArray(daemonReview.findings) ? daemonReview.findings.slice(0, 20) : [];
+    const summary = sanitizeInline(daemonReview.summary || '', 600);
+    return {
+      status, verdict, summary, findings, reviewer, kind: 'daemon_codex',
+      auditedAt: daemonReviewedAt, reviewedAt: daemonReviewedAt, staleAfterEdit,
+      running: Boolean(daemonReview.running), pendingProposal: null,
+      detail: summary || `Reviewed by ${reviewer} (${verdict})`,
+      history: buildReviewHistory(convState, { kind: 'daemon_codex', reviewer, verdict, ts: daemonReviewedAt }),
+    };
+  }
+
+  const auditedAt = opusAuditedAt;
   const reviewer = String(
     convState?.lastReviewerModel ||
       lastSwarm?.model ||
@@ -233,7 +264,8 @@ function readOpusReviewStamp(cid, transcript, { stateDir = STATE_DIR, pluginData
           ? 'risk'
           : convState?.lastAuditedPlanHash ? 'plan' : 'review';
     return {
-      status, reviewer, kind, auditedAt, staleAfterEdit, pendingProposal: null,
+      status, verdict: rawVerdict, summary: '', findings: [], reviewer, kind,
+      auditedAt, reviewedAt: auditedAt, staleAfterEdit, running: false, pendingProposal: null,
       detail: hasAuditedBaseline ? `Audited (${kind})` : `Reviewed by ${reviewer}`,
       history: buildReviewHistory(convState, { kind, reviewer, verdict: status, ts: auditedAt }),
     };
@@ -661,7 +693,7 @@ export async function buildEvidenceReceipt(
   });
 
   const reviewVerdict = readOpusReviewStamp(cleanCid, transcript, {
-    stateDir: opts.stateDir || STATE_DIR, pluginDataDir: opts.pluginDataDir,
+    stateDir: opts.stateDir || STATE_DIR, pluginDataDir: opts.pluginDataDir, headSha: gitSnap.headSha,
   });
 
   const antiCheat = gitSnap.antiCheat || emptyAudit();

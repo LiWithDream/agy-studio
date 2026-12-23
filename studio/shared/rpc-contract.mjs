@@ -84,6 +84,8 @@ export const RPC_CONTRACT = Object.freeze({
   'codex.mcpJobs.steer': action(8000),
   'codex.mcpJobs.interrupt': action(6000),
   'codex.mcpJobs.openTui': action(8000),
+  'codex.review.start': action(8000),
+  'codex.review.latest': action(4000),
   'compact.status.get': action(3000),
   'compact.request.claim': action(),
   'compact.request.commit': action(),

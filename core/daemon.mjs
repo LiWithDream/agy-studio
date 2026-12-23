@@ -65,6 +65,10 @@ import {
   shutdownDefaultCodexMcpJobsBroker,
 } from './daemon/services/codex-mcp-jobs.mjs';
 import {
+  initDefaultCodexReviewRunner,
+  shutdownDefaultCodexReviewRunner,
+} from './daemon/services/codex-review-runner.mjs';
+import {
   initDefaultAutomationBroker,
   shutdownDefaultAutomationBroker,
 } from './daemon/services/automation/index.mjs';
@@ -163,6 +167,9 @@ if (isMainModule) {
           autoCompactRunner.stop();
         } catch {}
         try {
+          shutdownDefaultCodexReviewRunner();
+        } catch {}
+        try {
           shutdownDefaultCodexMcpJobsBroker();
         } catch {}
         try {
@@ -172,7 +179,7 @@ if (isMainModule) {
           shutdownRemoteBridgeSync();
         } catch {}
       });
-      await initDefaultCodexMcpJobsBroker({
+      const codexJobsBroker = await initDefaultCodexMcpJobsBroker({
         stateDir: STATE_DIR,
         onChange: () => {
           for (const entry of attachedTargets.values()) {
@@ -181,7 +188,9 @@ if (isMainModule) {
         },
       }).catch((err) => {
         console.warn(`[Anti-Claude Daemon] Codex MCP jobs broker init failed: ${err?.message || err}`);
+        return null;
       });
+      initDefaultCodexReviewRunner({ stateDir: STATE_DIR, codexJobs: codexJobsBroker });
       await initDefaultAutomationBroker({
         stateDir: STATE_DIR,
         autoApproveBrowserAmber: true,

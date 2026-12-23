@@ -170,6 +170,19 @@ export async function getTopbarVerifyLandStatus(payload = {}, opts = {}) {
       blockReasons.push(scanReason);
     }
   }
+  const reviewStatus = receipt.reviewVerdict?.status || 'none';
+  const reviewVerdict = receipt.reviewVerdict?.verdict || '';
+  const reviewSummary = receipt.reviewVerdict?.summary || '';
+  const reviewFindings = Array.isArray(receipt.reviewVerdict?.findings) ? receipt.reviewVerdict.findings : [];
+  const reviewStaleAfterEdit = Boolean(receipt.reviewVerdict?.staleAfterEdit);
+  const reviewRunning = Boolean(receipt.reviewVerdict?.running);
+  const filesChanged = Number(receipt.diffStat?.filesChanged || 0);
+  const dirtyCount = Number(receipt.dirtyCount || 0);
+  const reviewReady = Boolean(
+    receipt.verificationState === 'passed' &&
+    (filesChanged > 0 || dirtyCount > 0) &&
+    !(reviewStatus === 'approved' && !reviewStaleAfterEdit)
+  );
   const out = {
     ok: true,
     cid: receipt.cid || '',
@@ -180,10 +193,10 @@ export async function getTopbarVerifyLandStatus(payload = {}, opts = {}) {
     baseBranch: receipt.baseBranch || '',
     headSha: receipt.headSha || '',
     headShortSha: receipt.headShortSha || '',
-    dirtyCount: Number(receipt.dirtyCount || 0),
+    dirtyCount,
     ahead: Number(receipt.ahead || 0),
     behind: Number(receipt.behind || 0),
-    filesChanged: Number(receipt.diffStat?.filesChanged || 0),
+    filesChanged,
     added: Number(receipt.diffStat?.added || 0),
     deleted: Number(receipt.diffStat?.deleted || 0),
     verificationState: receipt.verificationState || 'no_tests',
@@ -192,6 +205,13 @@ export async function getTopbarVerifyLandStatus(payload = {}, opts = {}) {
     antiCheatAvailable: Boolean(receipt.antiCheat?.available),
     antiCheatPassed,
     antiCheatViolations,
+    reviewStatus,
+    reviewVerdict,
+    reviewSummary,
+    reviewFindings,
+    reviewStaleAfterEdit,
+    reviewRunning,
+    reviewReady,
     canLand: Boolean(receipt.landEligibility?.canLand) && !collisionScanFailed,
     recommendedMode: receipt.landEligibility?.recommendedMode === 'squash' ? 'squash' : 'merge',
     blockReasons,

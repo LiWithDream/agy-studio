@@ -2,7 +2,7 @@ import {
   bindEvent, hasAttr, ATTR_AGY_PERF, ATTR_AGY_PLATFORM, dropAttr, elementById, nearest, pageElement, pageElements, unbindEvent, writeAttr,
   ATTR_AG_CJK_SCALE, ATTR_AG_UX_LANG, ATTR_ARIA_EXPANDED, SEL_SETTINGS_SIDEBAR,
 } from './core/dom.mjs';
-import { hasDocument, hasWindow, isArray, isRecord, summariesOf, summaryGet, trimText } from './core/env.mjs';
+import { getActiveRouteCid, hasDocument, hasWindow, isArray, isRecord, summariesOf, summaryGet, trimText } from './core/env.mjs';
 import { AGENT_ENTRY_CSS } from '../vendor/agy-capsule/agent_entry.mjs';
 import { createDomFlagsFeature } from './core/dom-flags.mjs';
 import { CAPSULE_LABELS } from '../studio/shared/capsule-labels.mjs';
@@ -86,7 +86,12 @@ function registerFeatures(rt, desktop, setCodexJobsNotifier, setAutomationNotifi
     onLayoutChange: () => kernel.markDirty('composer', false),
   });
   const codexLive = createCodexLiveCapsuleRuntime({ onLayoutChange: () => kernel.markDirty('composer', false) });
-  setCodexJobsNotifier?.(codexLive.notifyChanged);
+  let verifyLandSignal = null;
+  setCodexJobsNotifier?.(() => {
+    codexLive.notifyChanged();
+    const activeCid = getActiveRouteCid();
+    if (activeCid) void verifyLandSignal?.refreshForCid?.(activeCid, { force: true });
+  });
   let automationPill = null;
   const automationPreview = createAutomationPreviewRuntime({
     onOpenChange: () => { automationPill?.write?.(); },
@@ -100,11 +105,13 @@ function registerFeatures(rt, desktop, setCodexJobsNotifier, setAutomationNotifi
   });
   const autoCompact = createAutoCompactRuntime({ compact: metricsQuota, studioPrefs, onStateChange: onAutonomySignalChange });
   const anchorsPill = rt.anchors = createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange: onAutonomySignalChange });
-  const verifyLandSignal = createVerifyLandSignalRuntime({ studioPrefs, loadWorktreeBindings: rt.projects?.loadConvWorktreeMap });
+  verifyLandSignal = createVerifyLandSignalRuntime({
+    studioPrefs, loadWorktreeBindings: rt.projects?.loadConvWorktreeMap, onStateChange: onAutonomySignalChange,
+  });
   const stepPlanBar = createStepPlanBarRuntime({ studioPrefs });
   autonomyPill = createAutonomyPillRuntime({
     studioPrefs, motionThemes, resumeController: resumeBanner, reviewController: opusGatePill,
-    compactController: autoCompact, handoffController: anchorsPill,
+    compactController: autoCompact, handoffController: anchorsPill, verifyLandSignal,
     onPillVisualChange: () => kernel.markDirty('composer', false),
   });
   const scrollbarClamp = createScrollbarClampRuntime(), appearance = createAppearanceRuntime({ studioPrefs });

@@ -52,7 +52,7 @@ function isOrchestratorOption(opt, modelApi = null) {
   return /orchestrator|编排器/i.test(asText(opt.label));
 }
 
-export function createTapModelController({ modelApi, locateHandles, safeCall, discoverSlashCommandItems, uuidRe, onManualModelPick = null }) {
+export function createTapModelController({ modelApi, locateHandles, safeCall, discoverSlashCommandItems, uuidRe }) {
   function normalizeModelCatalog(store, cid = '') {
     const st = safeCall(() => store.getState()) || {};
     const api = safeCall(() => modelApi?.discoverModelSelectorApi?.()) || null;
@@ -235,12 +235,6 @@ export function createTapModelController({ modelApi, locateHandles, safeCall, di
           ...(matched.customLabel || customLabel ? { customLabel: matched.customLabel || customLabel } : {}),
         },
       });
-    }
-    if (rawCid && isCallable(onManualModelPick)) {
-      const selected = {
-        opt: matched, plannerOpt: matchedPlanner, isOrchestrator: isOrchestratorOption(matched, modelApi),
-      };
-      try { onManualModelPick({ cascadeId: rawCid, selected }); } catch {}
     }
     const catalog = normalizeModelCatalog(store, rawCid);
     return { ok: true, cascadeId: rawCid || '', selected: catalog.selected, catalog };

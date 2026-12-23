@@ -5,8 +5,8 @@ import { elementById } from '../../core/dom.mjs';
 import { getActiveRouteCid, hasDocument, isCallable } from '../../core/env.mjs';
 
 export function createAutonomyActions({
-  resumeController, reviewController, compactController, handoffController, onPillVisualChange, isDisposed,
-  collectSignals, getLastViewModel, syncPill,
+  resumeController, reviewController, compactController, handoffController, verifyLandSignal, reviewPopover,
+  onPillVisualChange, isDisposed, collectSignals, getLastViewModel, syncPill,
 } = {}) {
   function notifyFailure(msg) { if (!msg) return; try { window?.__agyStudio?.showProjectsFloatingNotice?.(msg); } catch {} }
 
@@ -44,6 +44,12 @@ export function createAutonomyActions({
         if (!cid || snap?.isHandoffBusy || snap?.handoff?.inFlight) return false;
         void handoffController?.executeHandoff?.({ cid, copyOnly: false });
         return true;
+      case 'review_result':
+      case 'review_ready':
+        return Boolean(reviewPopover?.toggle?.({
+          cid, cwd: snap?.verifyLand?.cwd || '', signal: snap?.verifyLand || null,
+          anchorEl: hasDocument() ? elementById('agy-autonomy-pill') : null,
+        }));
       default:
         return false;
     }
@@ -59,6 +65,9 @@ export function createAutonomyActions({
       compactController?.dismissCompact?.(cid, vm.dismissPayload || null, { persist: true });
     } else if (vm.dismissTarget === 'handoff') {
       handoffController?.dismissHandoff?.(cid);
+    } else if (vm.dismissTarget === 'review') {
+      verifyLandSignal?.dismissReview?.(cid);
+      reviewPopover?.close?.();
     } else { return false; }
     const pillChanged = syncPill?.();
     if (pillChanged) onPillVisualChange?.();

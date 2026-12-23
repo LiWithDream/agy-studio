@@ -13,6 +13,7 @@ import {
   UI_AGY_CAPSULE_PICKER_HOST,
 } from '../core/dom.mjs';
 import { getActiveRouteCid, isZhUi, asText, isCallable, isString, trimText } from '../core/env.mjs';
+import { isRemoteCascadeId } from '../../studio/shared/context-limit.mjs';
 
 const SEL_BUTTON_AG_PD_MODEL_TRIGGER_TRUE = 'button[data-ag-pd-model-trigger="true"]';
 const SEL_BUTTON_DECK_MODEL_BUBBLE = 'button[data-deck-model-bubble]';
@@ -584,7 +585,7 @@ export function createCapsulePickerRuntime({
     const curRoute = `${curPath}|${curCid}`, eligible = findEligibleFooterLefts(curRoute);
     const curLang = snapshot ? snapshot.langTag : (readAttr(document.documentElement, ATTR_AG_UX_LANG) || '');
     const now = snapshot ? snapshot.now : Date.now();
-    return { disabled: false, eligible, curRoute, curLang, now, curPrefs, labelsPack: getActiveLabels() };
+    return { disabled: false, eligible, curCid, curRoute, curLang, now, curPrefs, labelsPack: getActiveLabels() };
   }
 
   function write(snapshot = null, planArg = undefined, scheduleParent = lastScheduleParent) {
@@ -595,7 +596,7 @@ export function createCapsulePickerRuntime({
     if (plan.disabled) { if (plan.shouldTeardownAll) teardownAll(); return; }
     ensureNativeStyle();
     seedEffortPrefsOnce();
-    const { eligible, curRoute, curLang, now, curPrefs, labelsPack } = plan;
+    const { eligible, curCid, curRoute, curLang, now, curPrefs, labelsPack } = plan;
     const { labels, settingsLabels } = labelsPack;
     const activeSet = new Set(eligible.map((item) => item.el));
     for (const prevFooter of Array.from(instances.keys())) { if (!activeSet.has(prevFooter)) teardownInstance(prevFooter); }
@@ -618,8 +619,14 @@ export function createCapsulePickerRuntime({
         (panelOpen && now - inst.lastPickerSyncTs >= 800);
       if (needsPickerSync) {
         const scopedFind = () => (isFooterLeftVisible(footerLeft, curRoute) ? footerLeft : null);
+        const externalLockedReason = !isProjectDetail && isRemoteCascadeId(curCid)
+          ? (isZhUi() ? '跨端同步对话已锁定创建时模型' : 'Synced remote chat — model locked')
+          : '';
         try {
-          syncModelPicker(inst.rootEl, footerLeft, curPrefs, labels, scopedFind, settingsLabels);
+          syncModelPicker(inst.rootEl, footerLeft, curPrefs, labels, scopedFind, settingsLabels, {
+            onAfterRefresh: () => decorateModelCapsule(inst.rootEl, footerLeft),
+            externalLockedReason,
+          });
           if (inst.rootEl._modelPicker) inst.rootEl._modelPicker.setBubble(true);
           decorateModelCapsule(inst.rootEl, footerLeft);
         } catch (err) { console.warn('[agy-studio/picker] sync failed:', err); }

@@ -671,3 +671,13 @@ test('remote rc~ conversation aligns Orchestrator + planner once from trajectory
   assert.equal(calls.length, 2);
   runtime.dispose();
 });
+
+test('cross-device externalLockedReason makes model capsule directly read-only without opening dropdown', async () => {
+  const src = fs.readFileSync(new URL('../../vendor/agy-capsule/model_picker.mjs', import.meta.url), 'utf8');
+  const cssSrc = fs.readFileSync(new URL('../../desktop/modules/capsule-picker.mjs', import.meta.url), 'utf8');
+  assert.equal(src.includes('readWithLock'), false, 'no dangling readWithLock references');
+  assert.match(src, /button\.popoverTargetElement\s*=\s*locked\s*\?\s*null\s*:\s*panel/);
+  assert.match(src, /button\.dataset\.locked\s*=\s*'1'/);
+  assert.match(src, /if\s*\(currentExternalLockedReason\)\s*\{\s*close\(\);\s*return;\s*\}/);
+  assert.match(cssSrc, /\[data-el="modelPicker"\]\[data-locked="1"\]\s*\.dk-mp-down\s*\{\s*display:\s*none/);
+});

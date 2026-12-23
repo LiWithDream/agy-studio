@@ -533,10 +533,19 @@ export function syncModelPicker(root, footer, prefsOrEnabled, labels, findFooter
   let currentUnconfirmed = resolveUnconfirmed(labels);
   let currentOnAfterRefresh = nextOnAfterRefresh;
   let currentExternalLockedReason = nextExternalLockedReason;
-  const readWithLock = () => {
-    const next = read();
-    if (next && currentExternalLockedReason) next.lockedReason = currentExternalLockedReason;
-    return next;
+  const syncExternalLock = () => {
+    const locked = Boolean(currentExternalLockedReason);
+    button.popoverTargetElement = locked ? null : panel;
+    if (locked) {
+      button.setAttribute('aria-disabled', 'true');
+      button.dataset.locked = '1';
+      button.title = currentExternalLockedReason;
+      close();
+    } else {
+      button.removeAttribute('aria-disabled');
+      delete button.dataset.locked;
+      button.removeAttribute('title');
+    }
   };
   let currentHidden = [...hiddenList];
   let currentDefaultTiers = defaultTierByFamily ? { ...defaultTierByFamily } : null;
@@ -818,6 +827,7 @@ export function syncModelPicker(root, footer, prefsOrEnabled, labels, findFooter
     setHooks(nextHooks) {
       currentOnAfterRefresh = typeof nextHooks?.onAfterRefresh === 'function' ? nextHooks.onAfterRefresh : null;
       currentExternalLockedReason = typeof nextHooks?.externalLockedReason === 'string' ? nextHooks.externalLockedReason.trim() : '';
+      syncExternalLock();
     },
     setConfig(nextHidden, nextHideTags = false, nextHideDefaultEffort = false, nextEffortCaption = '', effortSettings = null, nextShowModelDots = true, nextDefaultTiers = null) {
       currentHidden = Array.isArray(nextHidden) ? [...nextHidden] : [];
@@ -834,7 +844,7 @@ export function syncModelPicker(root, footer, prefsOrEnabled, labels, findFooter
     },
     sync() {
       if (root._modelPicker !== picker) return;
-      const next = isCurrent() ? readWithLock() : null;
+      const next = isCurrent() ? read() : null;
       if (next && next.conversationId === picker.id) picker.refresh(next, currentCaption, currentUnconfirmed);
       else picker.dispose();
     },
@@ -861,8 +871,8 @@ export function syncModelPicker(root, footer, prefsOrEnabled, labels, findFooter
       if (labelChanged) {
         button.dataset.label = next.selected;
         setFormattedLabel(button, next.selected, next.orchestrator);
-        if (button.hasAttribute('title')) button.removeAttribute('title');
       }
+      syncExternalLock();
       const nextBtnAria = currentCaption + ': ' +
         (next.orchestrator?.active
           ? (next.orchestrator.current ? 'Orchestrator ' + plannerText(next.orchestrator.current) : 'Orchestrator')
@@ -1133,7 +1143,7 @@ export function syncModelPicker(root, footer, prefsOrEnabled, labels, findFooter
       if (fromEffort && currentEffortLabels.includes(pending)) queuedEffort = label === pending ? null : label;
       return;
     }
-    const current = readWithLock();
+    const current = read();
     if (!current || current.conversationId !== picker.id) {
       picker.dispose();
       return;
@@ -1158,7 +1168,8 @@ export function syncModelPicker(root, footer, prefsOrEnabled, labels, findFooter
       if (!currentEffortCaption) close();
       return;
     }
-    const lockedReason = currentExternalLockedReason || current.lockedReason ||
+    if (currentExternalLockedReason) return;
+    const lockedReason = current.lockedReason ||
       (trigger.disabled || trigger.getAttribute('aria-disabled') === 'true' ? 'locked' : '');
     if (lockedReason) {
       const isZh = /^zh\b/i.test(document.documentElement?.getAttribute?.('data-ag-ux-lang') || '') ||
@@ -1181,14 +1192,14 @@ export function syncModelPicker(root, footer, prefsOrEnabled, labels, findFooter
       pending = null;
       queuedEffort = null;
       setStatus(currentUnconfirmed, 'error', 4000);
-      const next = readWithLock();
+      const next = read();
       if (next && next.conversationId === picker.id) picker.refresh(next, currentCaption, currentUnconfirmed);
       else picker.dispose();
     };
     expiry = setTimeout(fail, 3000);
     const check = () => {
       if (root._modelPicker !== picker) return;
-      const next = readWithLock();
+      const next = read();
       if (isCurrent() && next?.conversationId === picker.id) picker.refresh(next, currentCaption, currentUnconfirmed);
       else picker.dispose();
     };
@@ -1201,6 +1212,7 @@ export function syncModelPicker(root, footer, prefsOrEnabled, labels, findFooter
 
   panel.addEventListener('beforetoggle', event => {
     if (event.newState !== 'open') { setStatus(''); hideTip(); hideSub(); orchestratorControl.setOpen(false); effortBar?.setOpen(false); return; }
+    if (currentExternalLockedReason) { close(); return; }
     picker.sync();
     if (root._modelPicker !== picker) return;
     const rect = button.getBoundingClientRect();

@@ -43,7 +43,6 @@ export function buildPickerShadowCss({ effortBarCss, agentEntryCss }) {
   -webkit-font-smoothing: antialiased;
 }
 
-/* Pill 1: Unified Model + Effort Capsule (harmonized with Context, Speed & Subagent pills) */
 #deck-metrics-strip button.dk-pill[data-el="modelPicker"] {
   --agy-model-accent: #7c5ce6; display: inline-flex; align-items: center; gap: 5px; height: 26px;
   min-width: 0; max-width: min(20em, 100%); padding: 0 6.5px 0 7.5px; margin-right: 0;
@@ -87,16 +86,15 @@ export function buildPickerShadowCss({ effortBarCss, agentEntryCss }) {
 #deck-metrics-strip button.dk-pill[data-el="modelPicker"] .agy-mp-effort-short { display: none; }
 #deck-metrics-strip button.dk-pill[data-el="modelPicker"] .dk-mp-effort:empty,
 #deck-metrics-strip button.dk-pill[data-el="modelPicker"] .agy-mp-effort-short:empty { display: none; }
+#deck-metrics-strip button.dk-pill[data-el="modelPicker"][data-locked="1"]{cursor:default;opacity:.78;transform:none}
+#deck-metrics-strip button.dk-pill[data-el="modelPicker"][data-locked="1"] .dk-mp-down{display:none}
 #deck-metrics-strip button.dk-pill[data-el="modelPicker"] .dk-mp-down {
   width: 12.5px; height: 12.5px; flex-shrink: 0; display: block;
   color: var(--muted-foreground, #787774); opacity: 0.85; margin-left: -1px;
 }
 
-/* Always keep Orchestrator planner badge compact even in full tier */
 #deck-metrics-strip button.dk-pill[data-el="modelPicker"][data-is-orch="1"] .dk-mp-effort { display: none; }
 #deck-metrics-strip button.dk-pill[data-el="modelPicker"][data-is-orch="1"] .agy-mp-effort-short { display: inline-block; }
-
-/* 4-Tier Progressive Compression for Model Capsule */
 #deck-metrics-strip[data-dock-tier="compact"] button.dk-pill[data-el="modelPicker"] { max-width: min(16em, 100%); }
 #deck-metrics-strip[data-dock-tier="compact"] button.dk-pill[data-el="modelPicker"] .dk-mp-name,
 #deck-metrics-strip[data-dock-tier="compact"] button.dk-pill[data-el="modelPicker"] .dk-mp-effort { display: none; }
@@ -129,7 +127,6 @@ export function buildPickerShadowCss({ effortBarCss, agentEntryCss }) {
 #deck-metrics-strip[data-dock-tier="icon"] button.dk-pill[data-el="modelPicker"][data-has-effort="1"] .agy-mp-effort-short {
   margin-left: 0;
 }
-/* Fallback for models without effort tiers: display short model name instead of empty button */
 #deck-metrics-strip[data-dock-tier="tight"] button.dk-pill[data-el="modelPicker"][data-has-effort="0"] .agy-mp-short,
 #deck-metrics-strip[data-dock-tier="icon"] button.dk-pill[data-el="modelPicker"][data-has-effort="0"] .agy-mp-short {
   display: inline; max-width: 5.5em;

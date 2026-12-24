@@ -20,10 +20,14 @@ import { collectStudioOverview } from '../../core/daemon/remote/studio-bridge.mj
 import { renderOverviewPanel as renderRemoteOverviewPanel } from '../../remote/pwa/src/overview-panel.mjs';
 import { renderComposerFooterBar } from '../../remote/pwa/src/composer-bar.mjs';
 
+import { loadCustomJsSourceSync, loadCustomJsScriptSync, evalCustomJsInDom } from '../helpers/custom-js.mjs';
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-function desktop(html, options) { const dom = new JSDOM(html, options); return { window: dom.window, doc: dom.window.document }; }
-const customJsSrc = fs.readFileSync(path.join(REPO, 'user', 'custom.js'), 'utf8');
+const domByWindow = new WeakMap();
+function desktop(html, options) { const dom = new JSDOM(html, options); domByWindow.set(dom.window, dom); return { dom, window: dom.window, doc: dom.window.document }; }
+const customJsSrc = loadCustomJsSourceSync();
+const customJsScript = loadCustomJsScriptSync();
+const evalCustomJs = (winOrDom) => evalCustomJsInDom(domByWindow.get(winOrDom) || winOrDom, customJsScript);
 
 function checkFields(actual, expected) { for (const [key, value] of Object.entries(expected)) assert.equal(actual[key], value, key); }
 
@@ -76,7 +80,7 @@ test('[Code Fold & Sticky Header] collapses native code blocks over 40 lines, re
   const longHtml = makeCodeBlockHtml('js', 60, 'const alpha ='); const shortHtml = makeCodeBlockHtml('js', 5, 'const beta =');
   const dom = new JSDOM(`<!doctype html><html><body><div id="root"><div data-testid="planner-response-text" id="resp">${longHtml}${shortHtml}</div></div></body></html>`, { url: 'https://127.0.0.1:62683/c/c-code', pretendToBeVisual: true, runScripts: 'outside-only' });
   const { window } = dom; const doc = window.document; window.ctx = { modules: { i18n: false, claudeUxCodeFold: true }, onCleanup: () => {} };
-  window.eval(customJsSrc);
+  evalCustomJs(dom);
   try {
     await delay(30); const resp = doc.getElementById('resp'); const longWrap = resp.children[0]; const shortWrap = resp.children[1];
     assert.equal(longWrap.getAttribute('data-ag-code-wrap'), 'true'); assert.equal(longWrap.getAttribute('data-ag-code-long'), 'true');
@@ -102,7 +106,7 @@ test('[Native Pass-through · sidebar] Coordinators, Pinned and Conversations st
     <div data-index="4" style="position: absolute; transform: translateY(138px);"><div data-testid="section-header" data-title="Conversations">对话</div></div>
     <div data-index="5" style="position: absolute; transform: translateY(162px);"><div data-testid="conversation-row-sidebar"><a href="/c/c-plain-1"></a></div></div> </div> </div> </div>
     </body></html>`, { url: 'http://127.0.0.1/', pretendToBeVisual: true, runScripts: 'outside-only' });
-  window.ctx = { modules: { i18n: true, claudeUxHideSidebarProjects: true }, onCleanup: () => {} }; window.eval(customJsSrc);
+  window.ctx = { modules: { i18n: true, claudeUxHideSidebarProjects: true }, onCleanup: () => {} }; evalCustomJs(window);
   try {
     assert.equal(doc.querySelectorAll('[data-index]').length, 6);
     assert.equal(doc.querySelector('[data-ag-sb-hide-proj], [data-ag-sb-shift-up], [data-ag-sb-unified]'), null);
@@ -116,7 +120,7 @@ test('[Audit-2026-11-21 · Pill & Checklists] pill restore preserves streamed su
       <li><input type="checkbox" checked /> Step A</li> <li>[/] Step B</li> <li><input type="checkbox" /> Step C</li> </ul> </div> <div data-testid="agent-response" id="turn-2">
       <div data-markdown-root><p><code>foo</code> ，开头</p></div> <ul class="contains-task-list" id="ordinary-checked"> <li><input type="checkbox" checked /> Buy milk</li>
       <li><input type="checkbox" checked /> Walk dog</li> </ul> </div> <div id="antigravity.agentSidePanelInputBox"></div> </div> </div></body></html>`, { url: 'https://127.0.0.1:62683/c/c-pill', pretendToBeVisual: true, runScripts: 'outside-only' });
-    window.ctx = { modules: { i18n: false }, onCleanup: () => {} }; window.eval(customJsSrc);
+    window.ctx = { modules: { i18n: false }, onCleanup: () => {} }; evalCustomJs(window);
     try {
       const ordinaryUl = doc.getElementById('ordinary-checked');
       assert.equal(ordinaryUl.hasAttribute('data-ag-todo-merged'), false, 'ordinary checklist stays native and visible');
@@ -133,7 +137,7 @@ test('[Audit-2026-11-21 · Sidebar & Settings Safety] refuses to hide sidebar or
     <div data-index="1"><div data-testid="conversation-row-sidebar"><a href="/c/c-1">Chat 1</a></div></div> </div> </div> </div> <div data-testid="settings-sidebar">
     <div class="px-4 mt-2"><h2>Renamed Unknown Section</h2></div> <div class="flex flex-col gap-0.5"><button>Item 1</button></div> </div> </div></body></html>`, { url: 'https://127.0.0.1:62683/c/c-1', pretendToBeVisual: true, runScripts: 'outside-only' });
   const scrollBox = doc.querySelector('[data-testid="conversation-list-sidebar"]'); scrollBox.scrollTop = 120;
-  window.ctx = { modules: { i18n: false, claudeUxRecentSection: true }, onCleanup: () => {} }; window.eval(customJsSrc);
+  window.ctx = { modules: { i18n: false, claudeUxRecentSection: true }, onCleanup: () => {} }; evalCustomJs(window);
   try {
     assert.equal(doc.querySelector('[data-index="1"]').hasAttribute('data-ag-sb-hide-proj'), false, 'native rows stay visible when Recents cannot mount');
     assert.equal(scrollBox.scrollTop, 120, 'native scroll position is preserved');
@@ -201,7 +205,7 @@ test('[claudeUxOverviewPanel] enhances right Overview panel with Google Blue Use
     return { ok: true };
   };
   window.ctx = { modules: { i18n: false, claudeUxContextRing: true, claudeUxOverviewPanel: true }, onCleanup: () => {} };
-  window.eval(customJsSrc);
+  evalCustomJs(window);
   try {
     window.__agyStudio.renderMetrics({
       cascadeId: cid, hasData: true, inlineHtml: '<span>120 tok/s</span>', tooltipHtml: '<div></div>',
@@ -379,7 +383,7 @@ test('[Overview quick bar] opens Memory and Terminal, jumps via Outline and expo
   });
   window.__AG_ENABLE_TEST_HOOKS__ = true;
   window.ctx = { modules: { i18n: false, claudeUxOverviewPanel: true } };
-  window.eval(customJsSrc);
+  evalCustomJs(window);
   window.__t.syncStepStream();
   assert.equal(window.getComputedStyle(find('[data-ag-ov-shortcuts]')).display, 'none');
   assert.equal(window.getComputedStyle(find('.ag-ov-quick-grid')).display, 'grid');
@@ -486,7 +490,7 @@ test('[v3.1.4 · v2.34 Models i18n & Clean Titlebar] omits titlebar theme pill, 
     } },
     return: null
   };
-  window.ctx = { dict: i18nDict, modules: { i18n: true }, onCleanup: () => {} }; window.eval(customJsSrc);
+  window.ctx = { dict: i18nDict, modules: { i18n: true }, onCleanup: () => {} }; evalCustomJs(window);
   try {
     await delay(30); assert.equal(doc.getElementById('ag-claude-topbar-theme'), null, 'topbar theme toggle is not mounted');
     assert.equal(doc.querySelector('#settings-models-mock h2').textContent, '编排器设置');
@@ -512,7 +516,7 @@ test('[Mendel Whitelist · Orchestrator Executor BaseIds] exposes orchestrator-m
     }
   };
   doc.getElementById('root').__reactContainer$test = { memoizedProps: { value: lsClient }, child: null, sibling: null };
-  window.ctx = { dict: {}, modules: { i18n: false }, onCleanup: () => {} }; window.eval(customJsSrc);
+  window.ctx = { dict: {}, modules: { i18n: false }, onCleanup: () => {} }; evalCustomJs(window);
   try {
     assert.ok(window.__agyStudio, '__agyStudio available'); assert.equal(window.__agyStudio.getExecutorBaseIds(), null);
     assert.equal(mendelCalls, 1, 'fetches official orchestrator-model-roles directly from root fiber lsClient'); await delay(30);
@@ -555,7 +559,7 @@ test('[Native Context Menu i18n] localizes macOS native showContextMenu on pinne
   };
   const midFiber = { memoizedProps: { onContextMenu: () => {} }, child: null, return: contextWrapperFiber };
   contextWrapperFiber.child = midFiber; pinnedRow.__reactFiber$test = { memoizedProps: {}, return: midFiber };
-  window.ctx = { dict: i18nDict, modules: { i18n: true }, onCleanup: () => {} }; window.eval(customJsSrc);
+  window.ctx = { dict: i18nDict, modules: { i18n: true }, onCleanup: () => {} }; evalCustomJs(window);
   try {
     const ev = new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }); pinnedRow.querySelector('span').dispatchEvent(ev);
     assert.equal(ev.defaultPrevented, true, 'intercepts native English menu when i18n is enabled'); await delay(20);
@@ -610,9 +614,14 @@ test('[Live Auto Quota Refresh] bypasses stale forceRefresh:false server cache a
   };
   window.__agProjectCall = async () => ({ ok: true, workspace: null, rules: [], skills: { total: 0, items: [] }, agents: { total: 0, items: [] }, connectors: [] });
   window.ctx = { modules: { i18n: false, claudeUxContextRing: true, claudeUxOverviewPanel: true }, onCleanup: () => {} };
-  window.eval(customJsSrc);
+  let clockOffsetMs = 0;
+  const origDateNow = window.Date.now;
+  window.Date.now = () => origDateNow() + clockOffsetMs;
+  const origSetTimeout = window.setTimeout.bind(window);
+  window.setTimeout = (fn, ms, ...args) => origSetTimeout(fn, typeof ms === 'number' && ms > 20 ? 15 : ms, ...args);
+  evalCustomJs(window);
   try {
-    await delay(60); const sec = doc.getElementById('ag-claude-ov-sections');
+    await waitFor(() => callsLog.length >= 1 && /27\.3% used/.test(doc.getElementById('ag-claude-ov-sections')?.textContent || ''), { timeout: 1000, interval: 5, label: 'initial quota fetch' }); const sec = doc.getElementById('ag-claude-ov-sections');
     assert.ok(callsLog.length >= 1 && callsLog[0] === true, 'initial Overview mount fetches with forceRefresh:true instead of stale false');
     assert.match(sec.textContent || '', /27\.3% used/, 'displays live 27.3% (0.1% precision) instead of frozen 20%');
     assert.match(sec.textContent || '', /11\.2% used/);
@@ -622,8 +631,9 @@ test('[Live Auto Quota Refresh] bypasses stale forceRefresh:false server cache a
     });
     window.__agyStudio.renderMetrics({ cascadeId: cid, hasData: true, inlineHtml: '<span>90 tok/s</span>', tooltipHtml: '<div></div>', stats: mkStats(10) });
     liveRem5h = 0.716; liveRemWk = 0.88; const beforeCalls = callsLog.length;
+    clockOffsetMs += 5500;
     window.__agyStudio.renderMetrics({ cascadeId: cid, hasData: true, inlineHtml: '<span>95 tok/s</span>', tooltipHtml: '<div></div>', stats: mkStats(11) });
-    await waitFor(() => callsLog.length > beforeCalls, { timeout: 6500, label: 'auto quota refresh' });
+    await waitFor(() => callsLog.length > beforeCalls && /28\.4% used/.test(sec.textContent || ''), { timeout: 1500, interval: 5, label: 'auto quota refresh' });
     assert.ok(callsLog.length > beforeCalls, 'incrementing stats.calls automatically triggers background forceRefresh:true');
     assert.equal(callsLog[callsLog.length - 1], true);
     assert.match(sec.textContent || '', /28\.4% used/, 'Overview quota automatically updates to 28.4% without clicking refresh');
@@ -650,7 +660,7 @@ test('[Windows Projects Overlay] skips full-width top menu bar .bg-sidebar, trac
   leftSb.__reactFiber$test = { memoizedProps: { sidebarStore: fakeStore, sidebarRouter: mockRouter }, dependencies: { firstContext: { memoizedValue: { store: fakeStore }, next: null } }, return: null };
   doc.querySelector('[data-testid="project-header"]').__reactFiber$test = leftSb.__reactFiber$test;
   window.__agProjectCall = async () => ({ ok: true, contexts: {}, instructions: '', files: [], extraFolders: [], scheduledTasks: [] });
-  window.ctx = { modules: { i18n: true }, boot: { platform: 'win32' }, onCleanup: () => {} }; window.eval(customJsSrc);
+  window.ctx = { modules: { i18n: true }, boot: { platform: 'win32' }, onCleanup: () => {} }; evalCustomJs(window);
   try {
     doc.getElementById('ag-claude-projects-nav-btn').click(); const view = doc.getElementById('ag-claude-projects-view');
     assert.ok(view, 'projects overlay mounted'); assert.equal(view.style.left, '256px');

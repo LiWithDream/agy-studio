@@ -9,11 +9,11 @@ import { JSDOM } from 'jsdom';
 import { loadStudioPrefs, saveStudioPrefs } from '../../core/daemon/prefs-bundle.mjs';
 import { getWorkingGuidelines } from '../../core/daemon/services/memory-rules-service.mjs';
 import { DEFAULT_PROJECT_HUB, validateProjectHubPrefs } from '../../studio/shared/project-hub-schema.mjs';
-import { buildUserCustomJs } from '../../studio/build.mjs';
+import { loadCustomJsScript, evalCustomJsInDom } from '../helpers/custom-js.mjs';
 import { waitFor } from '../helpers/wait.mjs';
 
 const read = file => readFileSync(new URL('../../' + file, import.meta.url), 'utf8');
-const { code: bundle } = await buildUserCustomJs({ writeToRepo: false });
+const bundleScript = await loadCustomJsScript();
 
 const styles = read('studio/styles/00-tokens.css') + read('studio/styles/projects-grid-modal.css');
 const view = '#ag-claude-projects-view';
@@ -35,11 +35,12 @@ function launch(t, { usage, guidelines, rpcHandler, sidebarActions, sidebarRoute
     t.after(() => rmSync(stateDir, { recursive: true, force: true }));
   }
   const prefs = () => ({ ...loadStudioPrefs({ stateDir }), modelEffortPicker });
-  const { window } = new JSDOM('<!doctype html><aside class="bg-sidebar">' +
+  const dom = new JSDOM('<!doctype html><aside class="bg-sidebar">' +
     '<button data-testid="automations-button"></button><button data-testid="customize-sidebar-button"></button>' +
     '<div data-testid="conversation-list-sidebar"></div></aside>', {
     url: 'https://127.0.0.1/', runScripts: 'outside-only', pretendToBeVisual: true,
   });
+  const { window } = dom;
   t.after(() => { window.__agyStudio?.dispose(); window.close(); });
   if (savedDismissals) window.localStorage.setItem(dismissalStore, savedDismissals);
   const doc = window.document;
@@ -79,7 +80,7 @@ function launch(t, { usage, guidelines, rpcHandler, sidebarActions, sidebarRoute
     if (name === 'studio.prefs.save') return saveStudioPrefs(payload, { stateDir });
     return { ok: false, error: 'unknown_action' };
   };
-  window.eval(bundle);
+  evalCustomJsInDom(dom, bundleScript);
   const open = () => click('#ag-claude-projects-nav-btn');
   open();
   return { window, doc, find, all, click, escape, open, state, controls, requests, stateDir, hub: () => prefs().projectHub };

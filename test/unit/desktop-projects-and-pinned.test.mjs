@@ -5,13 +5,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildUserCustomJs } from '../../studio/build.mjs';
+import { loadCustomJsScript, evalCustomJsInDom } from '../helpers/custom-js.mjs';
 import { buildSummariesProjectIndex, projectMultideviceState } from '../../desktop/modules/projects/projection.mjs';
 import { waitFor } from '../helpers/wait.mjs';
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-function desktop(html, options) { const dom = new JSDOM(html, options); return { window: dom.window, doc: dom.window.document }; }
-const { code: customJsSrc } = await buildUserCustomJs({ writeToRepo: false });
+const domByWindow = new WeakMap();
+function desktop(html, options) { const dom = new JSDOM(html, options); domByWindow.set(dom.window, dom); return { dom, window: dom.window, doc: dom.window.document }; }
+const customJsScript = await loadCustomJsScript();
+const evalCustomJs = (winOrDom) => evalCustomJsInDom(domByWindow.get(winOrDom) || winOrDom, customJsScript);
 
 test('Projects count only manual roots and roll up active children into parent triage', () => {
   const project = { id: 'demo' };
@@ -97,7 +99,7 @@ test('Cockpit terminal collapse, Room triage and two-step Escape preserve the pr
   };
   window.ctx = { modules: { i18n: false, claudeUxProjects: true }, onCleanup() {} };
   try {
-    window.eval(customJsSrc);
+    evalCustomJs(window);
     doc.getElementById('ag-claude-projects-nav-btn').click();
     const view = doc.getElementById('ag-claude-projects-view');
     assert.equal(view.dataset.agProjView, 'hub');
@@ -142,7 +144,7 @@ test('environment dropdown replaces only native machine filters for Array, Set a
   doc.querySelector('[data-testid="customize-sidebar-button"]').__reactFiber$ctrl = { memoizedProps: controls };
   window.ctx = { modules: { claudeUxProjects: true }, onCleanup() {} };
   try {
-    window.eval(customJsSrc);
+    evalCustomJs(window);
     const bar = doc.getElementById('ag-sb-env-bar');
     assert.equal(bar.dataset.magaOwn, '1');
     assert.equal(bar.querySelector('.ag-sb-env-menu').hidden, true);
@@ -219,7 +221,7 @@ test('[v2.33 New Project] clicking New project bypasses sidebar multi-item popov
   };
   window.__agProjectCall = async () => ({ ok: true, contexts: {}, instructions: '', files: [], extraFolders: [], scheduledTasks: [] });
   window.ctx = { modules: { i18n: false }, onCleanup: () => {} };
-  window.eval(customJsSrc);
+  evalCustomJs(window);
   try {
     doc.getElementById('ag-claude-projects-nav-btn').click();
     const view = doc.getElementById('ag-claude-projects-view');
@@ -298,7 +300,7 @@ test('[Projects Menu & Topbar] local projects support rename and confirmed delet
   doc.querySelector('[data-testid="project-header"]').__reactFiber$test = sidebarEl.__reactFiber$test;
   window.__agProjectCall = async () => ({ ok: true, contexts: {}, instructions: '', files: [], extraFolders: [], scheduledTasks: [] });
   window.ctx = { modules: { i18n: true }, onCleanup: () => {} };
-  window.eval(customJsSrc);
+  evalCustomJs(window);
   try {
     doc.getElementById('ag-claude-projects-nav-btn').click();
     const view = doc.getElementById('ag-claude-projects-view');
@@ -395,7 +397,7 @@ test('[v2.34 Conversation Drag, URL Auto-Link & Skill Pill] supports dragging co
   window.ctx = {
     modules: { i18n: true, claudeUxProjects: true, claudeUxRecentSection: true }, dict: { Browse: '分类浏览', Skills: '技能' }, onCleanup: () => {}
   };
-  window.eval(customJsSrc);
+  evalCustomJs(window);
   try {
     await delay(40);
     const skillPill = doc.querySelector('[data-testid="skill-scope-item-pill"]');
@@ -437,7 +439,7 @@ test('[Pinned Drag Drop Animation] dispatches layout/setDragOverChatCascadeId ac
   const viewEl = doc.querySelector('[data-testid="conversation-view"]');
   viewEl.getBoundingClientRect = () => ({ left: 260, top: 40, right: 1200, bottom: 900, width: 940, height: 860 });
   window.ctx = { modules: { i18n: false }, onCleanup: () => {} };
-  window.eval(customJsSrc);
+  evalCustomJs(window);
   try {
     const pinnedRow = doc.querySelector('[data-testid="conversation-row-sidebar"][data-cascade-id="c-pin-other"]');
     pinnedRow.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 80, clientY: 100 }));
@@ -464,7 +466,7 @@ test('Add Skill modal survives sync and responds to Escape with Projects disable
   const domOff = new JSDOM(`<!doctype html><html><body> <div id="root"> <div class="sticky top-0"><div><input data-testid="customizations-search" type="search" /></div></div>
     <div><section><div><h3>Skills &amp; Rules</h3><button data-testid="skills-rules-filter">All</button></div></section></div> </div> </body></html>`, { url: 'https://127.0.0.1:62683/customizations/installed', pretendToBeVisual: true, runScripts: 'outside-only' });
   domOff.window.ctx = { modules: { i18n: false, claudeUxProjects: false, claudeUxCustomizations: true }, onCleanup: () => {} };
-  domOff.window.eval(customJsSrc);
+  evalCustomJs(domOff);
   try {
     const docOff = domOff.window.document;
     docOff.getElementById('ag-cust-add-skill-btn').click();
@@ -545,7 +547,7 @@ test('[AGY 2.41.1 Sidebar Environment Bar] discovers sibling Rhe toggleFilter un
   };
   window.TextEncoder = TextEncoder;
   window.ctx = { modules: { i18n: true, claudeUxProjects: true }, onCleanup: () => {} };
-  window.eval(customJsSrc);
+  evalCustomJs(window);
   try {
     await delay(120);
     const envBar = doc.getElementById('ag-sb-env-bar');
@@ -628,7 +630,7 @@ test('[AGY 2.41.1 Sidebar Scroll Bounds] mounts #ag-sb-env-bar and Recents direc
   };
   window.TextEncoder = TextEncoder;
   window.ctx = { modules: { i18n: true, claudeUxProjects: true, claudeUxRecentSection: true }, onCleanup: () => {} };
-  window.eval(customJsSrc);
+  evalCustomJs(window);
   try {
     await delay(120);
     const bg = doc.querySelector('.bg-sidebar');

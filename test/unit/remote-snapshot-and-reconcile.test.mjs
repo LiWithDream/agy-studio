@@ -545,7 +545,7 @@ test('remote-tap and disk-fallback record authoritative totalSteps and lastStepI
   } finally { fs.rmSync(tmpDir, { recursive: true, force: true }); }
 });
 
-test('1,000-step convo with 60-step tail receiving 100 same-step stream chunks triggers ZERO redundant convo.snapshot fetches and coalesces rAF renders', async () => {
+test('1,000-step convo with 60-step tail receiving 100 same-step stream chunks triggers ZERO redundant convo.snapshot fetches and coalesces rAF renders', async (t) => {
   const identity = await generateTestIdentity(); const snapReqs = [];
   const env = installBrowserMockEnv({
     withRaf: true,
@@ -560,13 +560,14 @@ test('1,000-step convo with 60-step tail receiving 100 same-step stream chunks t
     controller.startWorkspaceSession(); await waitFor(() => state.wsStatus === 'connected', { timeout: 2000 }); const selP = controller.selectConversation(CID_1);
     await waitFor(() => snapReqs.length === 1, { timeout: 2000 }); const initReq = snapReqs.shift();
     initReq.sock.emitJson({ type: 'res', reqId: initReq.reqId, ok: true, result: makeSnap(1000) }); await selP; renderCalls = 0;
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     let offset = 0;
     for (let i = 0; i < 100; i += 1) {
       const chunk = `tok${i} `; controller.handleTapDelta({ kind: 'stream', data: { cascadeId: CID_1, stepIdx: 999, offset, chunk, reset: i === 0, status: 'RUNNING', stepCount: 1000 } });
       offset += chunk.length;
     }
     equal(renderCalls, 0); const flushed = env.flushRaf(); equal(flushed, 1);
-    equal(renderCalls, 1); equal(state.streams.get(CID_1)?.text.length, offset); await delay(520);
+    equal(renderCalls, 1); equal(state.streams.get(CID_1)?.text.length, offset); t.mock.timers.tick(520); await Promise.resolve();
     equal(snapReqs.length, 0);
     const legacySnap = { cascadeId: CID_1, status: 'RUNNING', steps: makeTailSteps(940, 60), hasMore: true, nextBeforeIdx: 940, waitingSteps: [], streamingText: '' };
     state.snapshots.set(CID_1, legacySnap);
@@ -574,7 +575,7 @@ test('1,000-step convo with 60-step tail receiving 100 same-step stream chunks t
       const chunk = `leg${i} `; controller.handleTapDelta({ kind: 'stream', data: { cascadeId: CID_1, stepIdx: 999, offset, chunk, reset: false, status: 'RUNNING', stepCount: 1000 } });
       offset += chunk.length;
     }
-    env.flushRaf(); await delay(520); equal(snapReqs.length, 0);
+    env.flushRaf(); t.mock.timers.tick(520); await Promise.resolve(); equal(snapReqs.length, 0);
   } finally { controller.dispose(); env.restore(); }
 });
 

@@ -18,6 +18,7 @@ import {
 } from '../../.githooks/guard-main-branch.mjs';
 import { evaluateHookPayloadWithOptions } from '../../studio/plugin/maga-git-workflow/hooks/git-guard.mjs';
 import { checkStaleMerge } from '../../.githooks/guard-stale-merge.mjs';
+import { seedGitRepo } from '../helpers/git.mjs';
 import {
   checkReleaseTagPush,
   parseGitHubRepoSlug as parseTagGuardRepoSlug,
@@ -53,13 +54,7 @@ function gitResult(cwd, args, extraEnv = {}) {
 
 function createTempRepo(branch = 'main') {
   const dir = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-guardrails-')));
-  execFileSync('git', ['init', '-b', branch, dir], { stdio: 'ignore' });
-  git(dir, ['config', 'user.name', 'MAGA Test']);
-  git(dir, ['config', 'user.email', 'test@maga.local']);
-  fs.writeFileSync(path.join(dir, 'README.md'), '# temp repo\n', 'utf8');
-  git(dir, ['add', 'README.md']);
-  git(dir, ['commit', '-m', 'init']);
-  return dir;
+  return seedGitRepo(dir, { branch, files: { 'README.md': '# temp repo\n' }, initialCommit: 'init' });
 }
 
 test('shell segment splitter and tokenizer handle quotes, escapes, and operators', () => {

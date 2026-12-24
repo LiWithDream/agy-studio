@@ -215,16 +215,18 @@ test('SNR2 scheduled projects need two live chats and eval prompts need repetiti
   }
 });
 
-const { code: bundle } = await buildUserCustomJs({ writeToRepo: false });
+const bundleScript = await (await import('../helpers/custom-js.mjs')).loadCustomJsScript();
+const { evalCustomJsInDom } = await import('../helpers/custom-js.mjs');
 
 function desktop(t, summaries, {
   locations = machines(), filterBy = ['pinned', 'env:local'], prefs, bridge, i18n = false, projects,
 } = {}) {
-  const { window } = new JSDOM(
+  const dom = new JSDOM(
     '<aside class="bg-sidebar"><button data-testid="automations-button"></button>' +
     '<button data-testid="customize-sidebar-button"></button><div data-testid="conversation-list-sidebar"></div></aside>',
     { url: 'https://127.0.0.1/', runScripts: 'outside-only', pretendToBeVisual: true }
   );
+  const { window } = dom;
   const doc = window.document, find = selector => doc.querySelector(selector);
   const calls = [], state = stateOf(summaries, projects);
   const controls = {
@@ -244,7 +246,7 @@ function desktop(t, summaries, {
   window.ctx = { modules: { i18n, claudeUxProjects: true }, studioPrefs: prefs, onCleanup() {} };
   if (bridge) window.__agProjectCall = bridge;
   t.after(() => { window.__agyStudio?.dispose(); window.close(); });
-  window.eval(bundle);
+  evalCustomJsInDom(dom, bundleScript);
   function sync(next) {
     if (next) state.trajectorySummaries = { ...state.trajectorySummaries, summaries: next };
     window.__agyStudio.kernel.flush(true);

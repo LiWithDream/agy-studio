@@ -44,32 +44,60 @@ function writeFile(root, rel, content) {
   return abs;
 }
 
-function createTempDevRepo(t) {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-dev-land-'));
-  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+let devRepoTemplateDir = null;
+const toPosix = (p) => String(p).replace(/\\/g, '/');
 
-  const bareDir = path.join(base, 'origin.git');
-  const repoDir = path.join(base, 'repo');
-  const peerDir = path.join(base, 'peer');
-  const stateDir = path.join(base, 'state');
+function ensureDevRepoTemplate() {
+  if (devRepoTemplateDir && fs.existsSync(devRepoTemplateDir)) return devRepoTemplateDir;
+  const tplBase = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agy-dev-land-tpl-')));
+  process.once('exit', () => {
+    try { fs.rmSync(tplBase, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch {}
+  });
+  const bareDir = path.join(tplBase, 'origin.git');
+  const repoDir = path.join(tplBase, 'repo');
+  const peerDir = path.join(tplBase, 'peer');
   fs.mkdirSync(bareDir, { recursive: true });
   fs.mkdirSync(repoDir, { recursive: true });
-  fs.mkdirSync(stateDir, { recursive: true });
 
   git(bareDir, ['init', '--bare', '-b', 'dev']);
   git(repoDir, ['init', '-b', 'dev']);
   git(repoDir, ['config', 'user.name', 'Test Author']);
   git(repoDir, ['config', 'user.email', 'test@example.com']);
-  git(repoDir, ['remote', 'add', 'origin', bareDir]);
+  git(repoDir, ['remote', 'add', 'origin', toPosix(bareDir)]);
   writeFile(repoDir, 'core/daemon/services/sample.mjs', 'export const v = 1;\n');
   writeFile(repoDir, 'README.md', '# Sample\n');
   git(repoDir, ['add', '-A']);
   git(repoDir, ['commit', '-m', 'chore: initial']);
   git(repoDir, ['push', '-u', 'origin', 'dev']);
 
-  git(base, ['clone', '-b', 'dev', bareDir, peerDir]);
+  git(tplBase, ['clone', '-b', 'dev', toPosix(bareDir), peerDir]);
   git(peerDir, ['config', 'user.name', 'Test Author']);
   git(peerDir, ['config', 'user.email', 'test@example.com']);
+
+  devRepoTemplateDir = tplBase;
+  return tplBase;
+}
+
+function createTempDevRepo(t) {
+  const tplBase = ensureDevRepoTemplate();
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agy-dev-land-')));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+
+  const bareDir = path.join(base, 'origin.git');
+  const repoDir = path.join(base, 'repo');
+  const peerDir = path.join(base, 'peer');
+  const stateDir = path.join(base, 'state');
+  fs.cpSync(tplBase, base, { recursive: true, force: true });
+  fs.mkdirSync(stateDir, { recursive: true });
+
+  const tplBare = path.join(tplBase, 'origin.git');
+  const tplBarePosix = toPosix(tplBare);
+  const bareDirPosix = toPosix(bareDir);
+  for (const dir of [repoDir, peerDir]) {
+    const cfgPath = path.join(dir, '.git', 'config');
+    const cfg = fs.readFileSync(cfgPath, 'utf8');
+    fs.writeFileSync(cfgPath, cfg.replaceAll(tplBarePosix, bareDirPosix), 'utf8');
+  }
 
   const realRepo = fs.realpathSync.native(repoDir);
   const realPeer = fs.realpathSync.native(peerDir);

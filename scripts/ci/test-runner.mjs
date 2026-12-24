@@ -581,15 +581,58 @@ function runBuildTarget(repoRoot, targetName) {
   return res.status ?? 1;
 }
 
+// Longest-processing-time-first priority order so slow integration/unit suites launch at t=0
+// instead of creating a long serial tail at the end of parallel `node --test` runs.
+const SLOW_TEST_PRIORITY = Object.freeze([
+  'test/integration/dev-land.test.mjs',
+  'test/integration/worktrees.test.mjs',
+  'test/integration/maga-codex-exec.test.mjs',
+  'test/integration/codex-review-and-guards.test.mjs',
+  'test/integration/git-guardrails.test.mjs',
+  'test/integration/install-kit.test.mjs',
+  'test/integration/opus-gate.test.mjs',
+  'test/integration/git-workflow.test.mjs',
+  'test/integration/maga-codex.test.mjs',
+  'test/integration/daemon-and-install-lifecycle.test.mjs',
+  'test/integration/codex-mcp-jobs.test.mjs',
+  'test/integration/remote-bridge-and-gateway.test.mjs',
+  'test/integration/host-resilience.test.mjs',
+  'test/integration/core-shared.test.mjs',
+  'test/integration/codex-gateway.test.mjs',
+  'test/integration/daemon-core-concurrency.test.mjs',
+  'test/integration/probe-live.test.mjs',
+  'test/integration/studio-update.test.mjs',
+  'test/unit/ui.test.mjs',
+  'test/unit/desktop-overview-and-quota.test.mjs',
+  'test/unit/codex-mobile-sync.test.mjs',
+  'test/unit/sidebar-overview-stream.test.mjs',
+  'test/unit/remote-snapshot-and-reconcile.test.mjs',
+  'test/unit/desktop-projects-and-pinned.test.mjs',
+  'test/unit/project-hub-m2-inbox.test.mjs',
+  'test/unit/project-hub-w2-integration.test.mjs',
+]);
+const SLOW_TEST_RANK = new Map(SLOW_TEST_PRIORITY.map((rel, idx) => [rel, idx]));
+
+export function orderTestFilesForExecution(testFiles) {
+  if (!Array.isArray(testFiles) || testFiles.length <= 1) return testFiles || [];
+  return [...testFiles].sort((a, b) => {
+    const ra = SLOW_TEST_RANK.has(a) ? SLOW_TEST_RANK.get(a) : Number.MAX_SAFE_INTEGER;
+    const rb = SLOW_TEST_RANK.has(b) ? SLOW_TEST_RANK.get(b) : Number.MAX_SAFE_INTEGER;
+    if (ra !== rb) return ra - rb;
+    return a.localeCompare(b);
+  });
+}
+
 function runNodeTests(repoRoot, testFiles) {
   if (!testFiles || testFiles.length === 0) return 0;
+  const orderedFiles = orderTestFilesForExecution(testFiles);
   const childEnv = { ...process.env };
   for (const key of HERMETIC_SCRUB_ENV_KEYS) {
     delete childEnv[key];
   }
   const preloadAbs = path.join(repoRoot, 'test', 'hermetic-preload.mjs');
   const preloadArg = fs.existsSync(preloadAbs) ? ['--import', './test/hermetic-preload.mjs'] : [];
-  const res = spawnSync(process.execPath, [...preloadArg, '--test', ...testFiles], {
+  const res = spawnSync(process.execPath, [...preloadArg, '--test', ...orderedFiles], {
     cwd: repoRoot,
     env: childEnv,
     stdio: 'inherit',
@@ -649,7 +692,12 @@ export function buildExecutionPlan(opts, repoRoot = REPO_ROOT) {
   } else {
     const tier = opts.tier || 'all';
     const testFiles = discoverTestFiles(repoRoot, tier);
-    const buildTargets = tier === 'integration' || tier === 'all' ? ['build:hooks', 'build:user', 'build:remote'] : ['build:hooks'];
+    const buildTargets =
+      tier === 'integration' || tier === 'all'
+        ? ['build:hooks', 'build:user', 'build:remote']
+        : tier === 'unit'
+          ? ['build:hooks', 'build:user']
+          : ['build:hooks'];
     plan = {
       mode: `tier:${tier}`,
       escalateReason: null,

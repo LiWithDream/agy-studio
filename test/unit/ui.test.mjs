@@ -5,8 +5,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { waitFor } from '../helpers/wait.mjs';
+import { loadCustomJsScriptSync, evalCustomJsInDom } from '../helpers/custom-js.mjs';
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const SRC = fs.readFileSync(path.join(REPO, 'user', 'custom.js'), 'utf8');
+const customJsScript = loadCustomJsScriptSync();
 const liveWindows = new Set();
 test.afterEach(() => { for (const win of liveWindows) { win.__agyStudio?.dispose(); win.close(); } liveWindows.clear(); });
 
@@ -15,7 +16,7 @@ function mount(html, { modules = {}, dict = null } = {}) {
   const { window } = dom; liveWindows.add(window); const queue = new Map(); let nextId = 1;
   window.requestAnimationFrame = cb => { const id = nextId++; queue.set(id, cb); return id; };
   window.cancelAnimationFrame = id => queue.delete(id); const cleanups = []; window.__AG_ENABLE_TEST_HOOKS__ = true;
-  window.ctx = { modules, dict: dict || undefined, onCleanup: fn => cleanups.push(fn) }; window.eval(SRC);
+  window.ctx = { modules, dict: dict || undefined, onCleanup: fn => cleanups.push(fn) }; evalCustomJsInDom(dom, customJsScript);
   const flushFrames = () => { for (let i = 0; i < 10 && queue.size; i++) { const cbs = [...queue.values()]; queue.clear(); cbs.forEach(cb => cb(0)); } };
   const microtasks = () => new Promise(r => setTimeout(r, 0));
   return {

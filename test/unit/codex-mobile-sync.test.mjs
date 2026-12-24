@@ -117,7 +117,8 @@ test('Codex mobile fills missing threads on sparse events, sidebar changes and p
   h.state.wsStatus = 'connected'; h.state.sidebarGroupBy = 'project'; await h.codexCtrl.onConnected();
   const old = codex.threads[0]; let reads = 0;
   h.wsClient.codexListThreads = async () => { const id = 'new-' + (++reads); return { threads: [{ ...old, id, title: 'Remote ' + id }, { ...old, title: 'Stale' }] }; };
-  const wait = () => new Promise(resolve => setTimeout(resolve, 250));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const wait = async () => { t.mock.timers.tick(250); await Promise.resolve(); await Promise.resolve(); };
   h.codexCtrl.handleDelta({ kind: 'codex_summaries', data: { changed: [{ id: 'new-1', title: 'Incomplete' }, { id: 'new-1', status: 'RUNNING' }] } }); equal(codex.threads.length, 1);
   await wait(); equal(reads, 1); check(refs.sidebarList.textContent.includes('Remote new-1'));
   const projects = codex.projects.map(p => ({ ...p, collapsed: false, firstThreadId: 'new-2' })); h.codexCtrl.handleDelta({ kind: 'codex_projects', data: { projects } }); await wait();

@@ -226,7 +226,7 @@ test('runCodexSessionCliAction validates IDs, resolves Windows cmd shims and abs
 
 test('createCodexAppWorker marks initialize incompatibility as preSubmission=true and never marks post-turn/start failure as preSubmission', async () => {
   const incompatibleChild = createFakeAppServerProcess({ failInitialize: { code: -32601, message: 'Method not found' } });
-  await assert.rejects(() => createCodexAppWorker({ spawnFn: () => incompatibleChild, killFn: () => {}, platform: 'darwin' }), (err) => err && err.preSubmission === true && err.code === 'app_server_incompatible');
+  await assert.rejects(() => createCodexAppWorker({ spawnFn: () => incompatibleChild, killFn: () => {}, killGraceMs: 0, platform: 'darwin' }), (err) => err && err.preSubmission === true && err.code === 'app_server_incompatible');
   const crashAfterSubmitChild = createFakeAppServerProcess({ onRequest(msg, proc) {
     if (msg.method === 'thread/start') { proc.pushWire({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'th-crash' } } }); }
     else if (msg.method === 'turn/start') {
@@ -234,7 +234,7 @@ test('createCodexAppWorker marks initialize incompatibility as preSubmission=tru
       queueMicrotask(() => { proc.emit('exit', 1, null); proc.emit('close', 1, null); });
     }
   } });
-  const worker = await createCodexAppWorker({ spawnFn: () => crashAfterSubmitChild, killFn: () => {}, platform: 'darwin' });
+  const worker = await createCodexAppWorker({ spawnFn: () => crashAfterSubmitChild, killFn: () => {}, killGraceMs: 0, platform: 'darwin' });
   const res = await worker.runTurn({ cwd: '/repo', model: 'gpt-6.3-astra', prompt: 'run' }); equal(res.ok, false); equal(res.preSubmission, false);
   equal(res.workerDied, true);
 });
@@ -242,7 +242,7 @@ test('createCodexAppWorker marks initialize incompatibility as preSubmission=tru
 test('createCodexAppPool reuses warm workers, enforces maxWorkers=2, and drains stale configFingerprint workers', async () => {
   let pidSeq = 51000; const createdChildren = [];
   const pool = createCodexAppPool({
-    maxWorkers: 2, idleTtlMs: 60_000, platform: 'darwin', killFn: () => {},
+    maxWorkers: 2, idleTtlMs: 60_000, platform: 'darwin', killFn: () => {}, killGraceMs: 0,
     spawnFn: () => {
       const c = createFakeAppServerProcess({
         pid: ++pidSeq,

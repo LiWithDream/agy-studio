@@ -13,7 +13,8 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO = path.resolve(__dirname, '..', '..');
-const customJsSrc = fs.readFileSync(path.join(REPO, 'user', 'custom.js'), 'utf8');
+import { loadCustomJsScriptSync, evalCustomJsInDom } from '../helpers/custom-js.mjs';
+const customJsScript = loadCustomJsScriptSync();
 
 async function waitFor(condition, timeout = 1500) {
   const deadline = Date.now() + timeout;
@@ -363,7 +364,7 @@ test('built user/custom.js preserves native Pinned and Projects rows alongside o
     },
   };
   window.ctx = { modules: { i18n: true, claudeUxProjects: true }, onCleanup: () => {} };
-  window.eval(customJsSrc);
+  evalCustomJsInDom(dom, customJsScript);
   assert.ok(doc.querySelector('[data-pinned="true"] a[href="/c/pin-1"]'));
   assert.ok(doc.querySelector('[data-testid="sidebar-add-project-button"]'));
   assert.equal(doc.querySelector('[data-ag-sb-hide-proj], #ag-claude-sidebar-projects'), null);
@@ -421,7 +422,7 @@ test('compact Recents restores native CUd rows and updates collapsed folder badg
     sidebarGroups: [{ id: 'p1', label: 'Alpha', conversationIds: ['chat'] }],
   } };
   window.ctx = { modules: { claudeUxRecentSection: true, claudeUxHideSidebarProjects: true } };
-  window.eval(customJsSrc);
+  evalCustomJsInDom(dom, customJsScript);
   const wrap = doc.getElementById('wrap');
   assert.equal(wrap.style.getPropertyValue('--ag-sb-pinned-height'), '');
   assert.equal(doc.querySelector('#ag-claude-sidebar-projects, #ag-sbp-sort-menu'), null);
@@ -707,7 +708,7 @@ test('compact Recents keeps five running icons, worktree tooltips, row actions a
   const copiedTexts = [];
   Object.defineProperty(window.navigator, 'clipboard', { value: { writeText: async text => { copiedTexts.push(String(text)); } }, configurable: true });
   window.ctx = { modules: { i18n: true, claudeUxRecentSection: true, claudeUxProjects: true }, onCleanup: () => {} };
-  window.eval(customJsSrc);
+  evalCustomJsInDom(dom, customJsScript);
   const sbSec = doc.querySelector('#ag-claude-recent-section[data-mode="compact"]');
   assert.ok(sbSec);
   assert.equal(sbSec.querySelectorAll('.ag-recent-row').length, 5, 'Top 5 shows all 5 running chats without needing Show more');
@@ -782,7 +783,7 @@ test('Compact Recents sidebar updates data-active in-place across conversation s
   };
   const store = { getState: () => storeState, subscribe: () => () => {}, dispatch: () => {} };
   doc.querySelector('[data-testid="conversation-list-sidebar"]').firstElementChild.__reactFiber$rec = { memoizedProps: { sidebarStore: store, sidebarRouter: { state: { location: { pathname: `/c/${c1}` } }, navigate: () => {} }, sidebarActions: {} } };
-  window.ctx = { modules: { i18n: true, claudeUxRecentSection: true }, onCleanup: () => {} }; window.eval(customJsSrc);
+  window.ctx = { modules: { i18n: true, claudeUxRecentSection: true }, onCleanup: () => {} }; evalCustomJsInDom(dom, customJsScript);
   await waitFor(() => Boolean(doc.querySelector(`#ag-claude-recent-section [data-ag-recent-id="${c1}"]`)), 1200);
   const row1 = doc.querySelector(`#ag-claude-recent-section [data-ag-recent-id="${c1}"]`);
   const row2 = doc.querySelector(`#ag-claude-recent-section [data-ag-recent-id="${c2}"]`); assert.equal(row1.getAttribute('data-active'), 'true');
@@ -828,7 +829,7 @@ test('AGY 2.41.1 native sidebar resets expanded pagination back to compact on pr
   sidebarEl.__reactFiber$v241 = { memoizedProps: { sidebarStore: fakeStore }, return: listWrapFiber };
   sidebarEl.firstElementChild.__reactFiber$v241 = sidebarEl.__reactFiber$v241;
   window.ctx = { modules: { i18n: false, claudeUxFolderStatus: true }, onCleanup: () => {} };
-  window.eval(customJsSrc);
+  evalCustomJsInDom(dom, customJsScript);
   const headerBtn = doc.querySelector('button[data-testid="project-header"]');
   headerBtn.addEventListener('click', () => {
     isCollapsed = !isCollapsed;
@@ -909,7 +910,7 @@ test('AGY 2.41.1 native sidebar rows replace native spinners/dots with 5-state r
   const fakeStore = { getState: () => storeState, subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn); }, dispatch: () => {} };
   doc.querySelector('[data-testid="conversation-list-sidebar"]').firstElementChild.__reactFiber$v241 = { memoizedProps: { sidebarStore: fakeStore }, return: null };
   window.ctx = { modules: { i18n: true, claudeUxFolderStatus: true }, onCleanup: () => {} };
-  window.eval(customJsSrc);
+  evalCustomJsInDom(dom, customJsScript);
   const slotOf = cid => doc.querySelector(`[data-cascade-id="${cid}"] .agy-row-status`);
   await waitFor(() => Boolean(slotOf(cCmd)?.querySelector('.ag-run-ico-command svg')), 1500);
 
@@ -987,7 +988,7 @@ test('AGY 2.41.1 standalone rows hide machine-only 2nd line and show compact rem
   const fakeStore = { getState: () => storeState, subscribe: () => () => {}, dispatch: () => {} };
   doc.querySelector('[data-testid="conversation-list-sidebar"]').firstElementChild.__reactFiber$st = { memoizedProps: { sidebarStore: fakeStore }, return: null };
   window.ctx = { modules: { i18n: true, claudeUxProjects: true, claudeUxFolderStatus: true }, onCleanup: () => {} };
-  window.eval(customJsSrc);
+  evalCustomJsInDom(dom, customJsScript);
   await delay(60);
 
   const rowLocal = doc.querySelector(`[data-cascade-id="${cLocal}"]`);
@@ -1065,7 +1066,7 @@ test('per-terminal Recents ranks pending first then latest update (no idle-timer
     memoizedProps: { sidebarStore: fakeStore }, return: null,
   };
   window.ctx = { modules: { i18n: true, claudeUxProjects: true }, onCleanup: () => {} };
-  window.eval(customJsSrc);
+  evalCustomJsInDom(dom, customJsScript);
   await waitFor(() => Boolean(doc.querySelector('#ag-claude-recent-section .ag-recent-row')), 1000);
 
   const envBar = doc.getElementById('ag-sb-env-bar');

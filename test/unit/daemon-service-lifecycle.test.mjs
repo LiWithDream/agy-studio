@@ -491,13 +491,13 @@ test('install/service: ensureCoreDaemon, disableCoreDaemon & inspectCoreDaemon a
   const xmlScript = '/opt/a&b"c<d>/core/daemon.mjs';
   assert.equal(ensureCoreDaemon({
     platform: 'darwin', noLaunchd: false, repoRoot: '/opt/a&b"c<d>', tmpDir: fakeTmp, stateDir, userDir, daemonPlist: xmlPlist, daemonLabel: 'test.xml', daemonScript: xmlScript,
-    nodePathOverride: xmlNode, uidOverride: 501, sleepFn: () => {}, execFileSyncFn: () => ''
+    nodePathOverride: xmlNode, uidOverride: 501, nowFn: () => fakeNow, sleepFn: ms => { fakeNow += ms; }, execFileSyncFn: () => ''
   }).ok, true);
   const xmlInsp = inspectCoreDaemon({ platform: 'darwin', pidFile, daemonPlist: xmlPlist }); assert.equal(xmlInsp.nodePath, xmlNode);
   assert.equal(xmlInsp.scriptPath, xmlScript); let kickstarted = false;
   assert.equal(ensureCoreDaemon({
     platform: 'darwin', noLaunchd: false, repoRoot: permRepo, tmpDir: fakeTmp, stateDir, userDir, daemonPlist, daemonLabel: 'test.daemon', daemonScript: fakeScript, nodePathOverride: fakeNode,
-    uidOverride: 501, sleepFn: () => {},
+    uidOverride: 501, nowFn: () => fakeNow, sleepFn: ms => { fakeNow += ms; },
     execFileSyncFn: (_b, args) => {
       if (args[0] === 'print') throw new Error('unloaded');
       if (args[0] === 'bootstrap') throw Object.assign(new Error('already'), { stderr: 'already loaded' });
@@ -513,12 +513,12 @@ test('install/service: ensureCoreDaemon, disableCoreDaemon & inspectCoreDaemon a
   };
   const macFallback = ensureCoreDaemon({
     platform: 'darwin', noLaunchd: false, repoRoot: permRepo, tmpDir: fakeTmp, stateDir, userDir, daemonPlist, daemonLabel: 'test.daemon', daemonScript: fakeScript, nodePathOverride: fakeNode,
-    uidOverride: 501, sleepFn: () => {}, spawnDetachedFn: () => 88002, execFileSyncFn: failExec
+    uidOverride: 501, nowFn: () => fakeNow, sleepFn: ms => { fakeNow += ms; }, spawnDetachedFn: () => 88002, execFileSyncFn: failExec
   });
   assert.equal(macFallback.fallbackDetached, true); assert.equal(macFallback.pid, 88002);
   const macHardFail = ensureCoreDaemon({
     platform: 'darwin', noLaunchd: false, repoRoot: permRepo, tmpDir: fakeTmp, stateDir, userDir, daemonPlist, daemonLabel: 'test.daemon', daemonScript: fakeScript, nodePathOverride: fakeNode,
-    uidOverride: 501, sleepFn: () => {}, spawnDetachedFn: () => null, execFileSyncFn: failExec
+    uidOverride: 501, nowFn: () => fakeNow, sleepFn: ms => { fakeNow += ms; }, spawnDetachedFn: () => null, execFileSyncFn: failExec
   });
   assert.equal(macHardFail.ok, false); assert.match(macHardFail.reason, /launchctl_bootstrap_failed/); const linuxUnit = getLinuxSystemdUnitPath(home);
   fs.mkdirSync(path.dirname(linuxUnit), { recursive: true }); fs.writeFileSync(linuxUnit, '[Unit]\n', 'utf8'); const killedPids = [];

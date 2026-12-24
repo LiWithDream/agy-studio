@@ -435,7 +435,11 @@ test('createVerifyLandSignalRuntime settles on busy->idle, enforces fleetVerifyM
   });
   try {
     vl.write(null, { cid: 'conv-vl-1', running: true, busy: true }); assert.equal(vl.getSignal('conv-vl-1').active, false);
-    vl.write(null, { cid: 'conv-vl-1', running: false, busy: false }); await new Promise(r => setTimeout(r, 900));
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    vl.write(null, { cid: 'conv-vl-1', running: false, busy: false });
+    t.mock.timers.tick(900);
+    t.mock.timers.reset();
+    await new Promise(r => setImmediate(r));
     const sigReady = vl.getSignal('conv-vl-1'); assert.equal(sigReady.active, true);
     assert.equal(sigReady.statusKind, 'ready'); assert.ok(stateChanges >= 1);
     assert.ok(broadcastEvents.some(d => d.source === 'signal' && d.cid === 'conv-vl-1'));

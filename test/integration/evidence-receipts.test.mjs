@@ -16,7 +16,7 @@ import { getRemoteConversationReceipt } from '../../core/daemon/remote/studio-br
 import { OWN_HOST_IDS } from '../../desktop/core/dom.mjs';
 import { createInitialViewerState, renderViewerDrawer } from '../../remote/pwa/src/viewer-drawer.mjs';
 import { makeTempDir as fixtureDir } from '../helpers/tmp.mjs';
-import { git as fixtureGit } from '../helpers/git.mjs';
+import { git as fixtureGit, seedGitRepo } from '../helpers/git.mjs';
 
 const ensureDir = dir => fs.mkdirSync(dir, { recursive: true });
 const writeJson = (file, data) => fs.writeFileSync(file, JSON.stringify(data));
@@ -29,10 +29,8 @@ const gitIdentity = { GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.i
 const gitSync = (cwd, args) => fixtureGit(cwd, args, { env: gitIdentity });
 function setupSandboxRepoWithWorktree(tmpRoot, { branch = 'feat/demo-receipt', withPreCommitMainGuard = false } = {}) {
   const repoDir = join(tmpRoot, 'demo-repo'), wtParent = join(tmpRoot, 'demo-repo-wt');
-  const wtDir = join(wtParent, 'demo-receipt'); ensureDir(repoDir); ensureDir(wtParent); gitSync(repoDir, ['init', '-b', 'main']);
-  gitSync(repoDir, ['config', 'user.email', 'test@example.com']); gitSync(repoDir, ['config', 'user.name', 'Test Author']);
-  fs.writeFileSync(join(repoDir, 'README.md'), '# Demo Repo\n'); fs.writeFileSync(join(repoDir, 'app.mjs'), 'export const v = 1;\n');
-  gitSync(repoDir, ['add', '.']); gitSync(repoDir, ['commit', '-m', 'chore: initial commit']);
+  const wtDir = join(wtParent, 'demo-receipt'); ensureDir(repoDir); ensureDir(wtParent);
+  seedGitRepo(repoDir, { branch: 'main', files: { 'README.md': '# Demo Repo\n', 'app.mjs': 'export const v = 1;\n' }, initialCommit: 'chore: initial commit' });
   if (withPreCommitMainGuard) {
     const hooksDir = join(repoDir, '.githooks'); ensureDir(hooksDir);
     const hookFile = join(hooksDir, 'pre-commit');
@@ -63,12 +61,14 @@ function makeTempWorkspace(prefix = 'agy-pw-') {
 }
 
 function initGitRepo(repoDir) {
-  ensureDir(repoDir); execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repoDir, stdio: 'ignore' }); ensureDir(join(repoDir, 'test'));
-  fs.writeFileSync(join(repoDir, 'app.mjs'), 'export const val = 1;\n');
-  fs.writeFileSync(join(repoDir, 'test', 'app.test.mjs'), "import assert from 'node:assert/strict';\nimport test from 'node:test';\ntest('ok', () => { assert.strictEqual(1, 1); });\n");
-  execFileSync('git', ['add', '.'], { cwd: repoDir, stdio: 'ignore' }); execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir, stdio: 'ignore' });
+  seedGitRepo(repoDir, {
+    branch: 'main',
+    files: {
+      'app.mjs': 'export const val = 1;\n',
+      'test/app.test.mjs': "import assert from 'node:assert/strict';\nimport test from 'node:test';\ntest('ok', () => { assert.strictEqual(1, 1); });\n",
+    },
+    initialCommit: 'init',
+  });
 }
 
 test('analyzeShellCommand detects test runners, masked exit codes, worktree scoping & secret redaction', () => {

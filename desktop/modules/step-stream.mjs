@@ -37,17 +37,57 @@ export function createStepStreamModule(rt) {
   const autoCollapsedToolGroupRefs = new Set(), seenRunningToolGroups = new WeakSet();
   let stepRowCache = new WeakMap(), hasToolsRowCache = new WeakMap(), settledTurnActionCache = new WeakMap();
   let settledWorkedCache = new WeakMap(), lastStepTriggers = new Set();
+  const dirtyRoots = new Set(), dirtyStepRoots = new Set(), seenTurns = new WeakSet();
+  let hasSyncedOnce = false, needFullScan = true, prevPaneRoots = new Set(), prevPanes = null, prevActiveCount = 0, hadBrowserHole = false, paneDirty = true;
   const codeFold = createCodeFoldController({ FEAT, L, hasDomInvalidator: () => Boolean(rtState.hasDomInvalidator) });
+
+  const descCountOf = (el) => el?.getElementsByTagName ? el.getElementsByTagName('*').length : 0;
+  function probeWorkedBtn(btn, panes) {
+    if (pendingProbes.has(btn)) return;
+    pendingProbes.add(btn);
+    if (tryToggleWorkedBtn(btn)) {
+      frame(() => {
+        pendingProbes.delete(btn);
+        if (!rtState.disposed && FEAT.stepUnfold && btn.isConnected) classifyAndReconcileWorkedBtn(btn, panes);
+      });
+    } else pendingProbes.delete(btn);
+  }
+
+  function queryScoped(roots, sel) {
+    if (!roots) return pageElements(sel);
+    const out = [], seen = new Set();
+    for (const r of roots) {
+      if (!r?.isConnected) continue;
+      if (r.matches?.(sel) && !seen.has(r)) { seen.add(r); out.push(r); }
+      if (r.querySelectorAll) for (const el of findAll(r, sel)) if (!seen.has(el)) { seen.add(el); out.push(el); }
+    }
+    return out;
+  }
+
+  function syncScopedAttr(attr, desiredSet, scopeRoots) {
+    if (!scopeRoots) { syncAttrTargetSet(attr, desiredSet); return; }
+    for (const r of scopeRoots) {
+      if (!r?.isConnected) continue;
+      if (r.getAttribute && hasAttr(r, attr) && !desiredSet.has(r)) dropAttr(r, attr);
+      if (r.querySelectorAll) for (const el of findAll(r, `[${attr}]`)) if (!desiredSet.has(el)) dropAttr(el, attr);
+    }
+    for (const el of desiredSet) if (el && readAttr(el, attr) !== '1') writeAttr(el, attr, '1');
+  }
 
   function invalidateCachesForNode(node) {
     const el = node && node.nodeType === 1 ? node : node && node.parentElement;
     if (!el || !el.closest) return;
     const stepEl = nearest(el, SEL_STEP_ROWS_TRUE_STEP_INDEX);
-    if (stepEl) stepRowCache.delete(stepEl);
+    if (stepEl) { stepRowCache.delete(stepEl); dirtyStepRoots.add(stepEl); }
     const stepRows = nearest(el, SEL_STEP_ROWS_TRUE);
     if (stepRows) hasToolsRowCache.delete(stepRows);
     const turn = nearest(el, SEL_AGENT_RESPONSE);
-    if (turn) settledTurnActionCache.delete(turn);
+    if (turn) {
+      settledTurnActionCache.delete(turn); dirtyRoots.add(turn);
+      if (prevPaneRoots.size && !Array.from(prevPaneRoots).some((r) => r.contains?.(turn))) paneDirty = true;
+    } else if (el === document.body || el.id === 'root' || (el.querySelector && findOne(el, SEL_AGENT_RESPONSE))) {
+      needFullScan = true; paneDirty = true;
+    } else { dirtyRoots.add(el); paneDirty = true; }
     const workedWrap = nearest(el, '[data-ag-inline-stream="true"]');
     const workedBtn =
       (workedWrap && findOne(workedWrap, SEL_BUTTON_WORKED_FOR_COLLAPSIBLE)) || nearest(el, SEL_BUTTON_WORKED_FOR_COLLAPSIBLE);
@@ -109,14 +149,11 @@ export function createStepStreamModule(rt) {
     } catch { return null; }
   }
 
-  const ACTIVE_STEP_STATUS_STR = new Set([
-    'PENDING', 'RUNNING', 'GENERATING', 'QUEUED', 'CORTEX_STEP_STATUS_PENDING', 'CORTEX_STEP_STATUS_RUNNING',
-    'CORTEX_STEP_STATUS_GENERATING', 'CORTEX_STEP_STATUS_QUEUED',
-  ]);
+  const ACTIVE_STEP_STATUS_RE = /^(?:CORTEX_STEP_STATUS_)?(?:PENDING|RUNNING|GENERATING|QUEUED)$/;
 
   function toolGroupHasActiveRunningStep(btn) {
     const steps = findToolGroupFiberSteps(btn);
-    if (steps?.some(step => [1, 2, 8].includes(step?.status) || ACTIVE_STEP_STATUS_STR.has(step?.status))) return true;
+    if (steps?.some(s => [1, 2, 8].includes(s?.status) || ACTIVE_STEP_STATUS_RE.test(s?.status || ''))) return true;
     const panel = btn?.nextElementSibling;
     if (panel && (!panel.classList || !panel.classList.contains(UI_AG_COLLAPSE_GHOST)) && panel.querySelector) {
       if (findOne(panel, SEL_EPHEMERAL_TOOL_STATUS_AG_ORBIT_DOTS_MAGA_RUNNING_1)) { return true; }
@@ -127,24 +164,11 @@ export function createStepStreamModule(rt) {
   function toolGroupHasWaitingStep(btn) {
     if (!btn) return false;
     const steps = findToolGroupFiberSteps(btn), foundFiberSteps = Boolean(steps);
-    if (steps) {
-      for (const s of steps) {
-        if (!s) continue;
-        const st = s.status;
-        if (
-          st === 9 || st === 'WAITING' || st === 'CORTEX_STEP_STATUS_WAITING' ||
-          (Boolean(s.requestedInteraction) && (st == null || st === 1 || st === 2 || st === 8))
-        ) { return true; }
-      }
-    }
+    if (steps?.some((s) => s && (s.status === 9 || s.status === 'WAITING' || s.status === 'CORTEX_STEP_STATUS_WAITING' || (s.requestedInteraction && (s.status == null || [1, 2, 8].includes(s.status)))))) return true;
     const panel = btn.nextElementSibling;
-    if (panel && (!panel.classList || !panel.classList.contains(UI_AG_COLLAPSE_GHOST)) && panel.querySelector) {
-      if (
-        findOne(panel,
-          'button[data-testid*="accept"], button[data-testid*="allow"], button[data-testid*="approve"], button[data-testid*="reject"], button[data-testid*="deny"], button[data-testid*="confirm"], button[data-testid*="submit"], [role="radiogroup"]'
-        )
-      ) { return true; }
-      if (!foundFiberSteps && findOne(panel, 'textarea, input:not([type="hidden"]):not([type="checkbox"])')) { return true; }
+    if (panel && !panel.classList?.contains(UI_AG_COLLAPSE_GHOST) && panel.querySelector) {
+      if (findOne(panel, 'button:is([data-testid*="accept"],[data-testid*="allow"],[data-testid*="approve"],[data-testid*="reject"],[data-testid*="deny"],[data-testid*="confirm"],[data-testid*="submit"]),[role="radiogroup"]')) return true;
+      if (!foundFiberSteps && findOne(panel, 'textarea, input:not([type="hidden"]):not([type="checkbox"])')) return true;
     }
     return false;
   }
@@ -174,29 +198,23 @@ export function createStepStreamModule(rt) {
 
   function reconcileToolGroupButtons(root = document) {
     if (rtState.disposed || !isCollapseToolDetailsEnabled() || !root) return;
-    if (root.matches && root.matches(SEL_BUTTON_TOOL_GROUP_COLLAPSIBLE)) {
-      const exp = readAttr(root, ATTR_ARIA_EXPANDED);
-      if (exp === 'true') { tryAutoCollapseToolGroup(root); } else if (
-        exp === 'false' && autoCollapsedToolGroups.has(root) && !isToolGroupManuallyCollapsed(root) &&
-        toolGroupHasWaitingStep(root)
-      ) {
-        autoCollapsedToolGroups.delete(root);
-        autoCollapsedToolGroupRefs.delete(root);
-        root.click();
+    const reopenIfWaiting = (btn) => {
+      if (autoCollapsedToolGroups.has(btn) && !isToolGroupManuallyCollapsed(btn) && toolGroupHasWaitingStep(btn)) {
+        autoCollapsedToolGroups.delete(btn); autoCollapsedToolGroupRefs.delete(btn); btn.click();
       }
+    };
+    if (root.matches?.(SEL_BUTTON_TOOL_GROUP_COLLAPSIBLE)) {
+      const exp = readAttr(root, ATTR_ARIA_EXPANDED);
+      if (exp === 'true') tryAutoCollapseToolGroup(root);
+      else if (exp === 'false') reopenIfWaiting(root);
     }
     if (!root.querySelectorAll) return;
-    const openBtns = findAll(root, SEL_BUTTON_TOOL_GROUP_COLLAPSIBLE_ARIA_EXPANDED_TRUE);
-    for (const btn of openBtns) { tryAutoCollapseToolGroup(btn); }
+    for (const btn of findAll(root, SEL_BUTTON_TOOL_GROUP_COLLAPSIBLE_ARIA_EXPANDED_TRUE)) tryAutoCollapseToolGroup(btn);
     for (const btn of Array.from(autoCollapsedToolGroupRefs)) {
-      if (!btn || !btn.isConnected) { autoCollapsedToolGroupRefs.delete(btn); continue; }
+      if (!btn?.isConnected) { autoCollapsedToolGroupRefs.delete(btn); continue; }
       if (root !== document && isCallable(root.contains) && !root.contains(btn)) continue;
       if (readAttr(btn, ATTR_ARIA_EXPANDED) !== 'false') { autoCollapsedToolGroupRefs.delete(btn); continue; }
-      if (autoCollapsedToolGroups.has(btn) && !isToolGroupManuallyCollapsed(btn) && toolGroupHasWaitingStep(btn)) {
-        autoCollapsedToolGroups.delete(btn);
-        autoCollapsedToolGroupRefs.delete(btn);
-        btn.click();
-      }
+      reopenIfWaiting(btn);
     }
   }
 
@@ -240,23 +258,13 @@ export function createStepStreamModule(rt) {
     return (el.textContent || '').replace(/\s+/g, ' ').trim();
   }
 
+  const PROSE_EXCL_SEL = `button, [role="button"], ${SEL_SYSTEM_MESSAGE_ROW}, ${SEL_THINKING_COLLAPSIBLE_TRIGGER_DIV}, ${SEL_TOOL_GROUP_COLLAPSIBLE_DIV}, [data-maga-step-trigger="1"] + div, [data-step-rows="true"] > [data-step-index] > div > div > div[role="button"][aria-expanded] + div`;
   function panelHasIntermediateProse(panel) {
-    if (!panel || !panel.querySelectorAll) return false;
-    const nodes = findAll(panel, '[data-testid="planner-response-text"], [data-markdown-root], .select-text, .prose, .markdown' );
-    for (const el of nodes) {
+    if (!panel?.querySelectorAll) return false;
+    for (const el of findAll(panel, '[data-testid="planner-response-text"], [data-markdown-root], .select-text, .prose, .markdown')) {
       if (!(el.textContent || '').trim()) continue;
-      const btnAncestor = nearest(el, 'button, [role="button"]');
-      if (btnAncestor && panel.contains(btnAncestor)) continue;
-      const sys = nearest(el, SEL_SYSTEM_MESSAGE_ROW);
-      if (sys && panel.contains(sys)) continue;
-      const thinkPanel = nearest(el, SEL_THINKING_COLLAPSIBLE_TRIGGER_DIV);
-      if (thinkPanel && panel.contains(thinkPanel)) continue;
-      const toolPanel = nearest(el, SEL_TOOL_GROUP_COLLAPSIBLE_DIV);
-      if (toolPanel && panel.contains(toolPanel)) continue;
-      const stepPanel = nearest(el,
-        '[data-maga-step-trigger="1"] + div, [data-step-rows="true"] > [data-step-index] > div > div > div[role="button"][aria-expanded] + div'
-      );
-      if (stepPanel && panel.contains(stepPanel)) continue;
+      const excl = nearest(el, PROSE_EXCL_SEL);
+      if (excl && panel.contains(excl)) continue;
       return true;
     }
     return false;
@@ -409,10 +417,8 @@ export function createStepStreamModule(rt) {
   };
   bindEvent(document, 'click', onDocClick, true);
 
-  function captureOpenToolPanels() {
-    /* Keep a reference to the live panel node (no markup serialization per frame).
-       It is cloned only at the moment React collapses it. */
-    const openBtns = pageElements(SEL_BUTTON_TOOL_GROUP_COLLAPSIBLE_ARIA_EXPANDED_TRUE);
+  function captureOpenToolPanels(scopeRoots = null) {
+    const openBtns = queryScoped(scopeRoots, SEL_BUTTON_TOOL_GROUP_COLLAPSIBLE_ARIA_EXPANDED_TRUE);
     for (const btn of openBtns) {
       const panel = btn.nextElementSibling;
       if (!panel || panel.classList.contains(UI_AG_COLLAPSE_GHOST)) continue;
@@ -467,21 +473,26 @@ export function createStepStreamModule(rt) {
   }
 
   const { collectPanes, turnHasWorkingHeading, syncRunningToolIndicators, syncInlinePillBoundaries,
-    restoreInlinePillBoundaries, stopTimers } = createStreamIndicators(rt, invalidateCachesForNode, STANDALONE_STEP_TRIGGER_SEL, readStepRowText);
+    restoreInlinePillBoundaries, stopTimers } = createStreamIndicators(rt, invalidateCachesForNode, STANDALONE_STEP_TRIGGER_SEL, readStepRowText, queryScoped);
 
   /* ==========================================================================
    * 4b. Long Code Block Folding & Sticky Header (delegated to step-stream-code-fold.mjs)
    * ========================================================================== */
   const { syncCodeBlocks, teardownCodeBlocks } = codeFold;
 
+  const SKIP_ACTION_TIDS = new Set([
+    'worked-for-collapsible', 'tool-group-collapsible', 'progress-updates-collapsible',
+    'step-plan-chip', 'changed-files-card-review', 'markdown-table-menu', 'thinking-collapsible-trigger',
+  ]);
+
   const generatingTurns = panes => new Set(panes.filter(p => p.isGenerating && p.lastTurn).map(p => p.lastTurn));
 
-  function syncActionCardFlags(panesArg, stepTriggersArg) {
+  function syncActionCardFlags(panesArg, stepTriggersArg, scopeRoots = null) {
     const panes = panesArg || collectPanes(), stepTriggers = stepTriggersArg || lastStepTriggers;
     const activeLastTurns = generatingTurns(panes), actionCards = new Set(), actionCardWraps = new Set();
     const CHROME_RE = /\b(?:border|rounded-(?:md|lg|xl)|bg-(?:muted|secondary|card|accent|background|zinc|neutral|stone|slate))\b/;
     const ACTION_CARD_RE = /(?:^|\b)(?:Ran|Running)\b|已运行|正在运行|Exited with code/i;
-    const turns = pageElements(SEL_AGENT_RESPONSE), tailTurns = buildPerPaneTailSet(turns, panes, 2);
+    const turns = queryScoped(scopeRoots, SEL_AGENT_RESPONSE), tailTurns = buildPerPaneTailSet(turns, panes, 2);
     const trustDomInvalidator = Boolean(rtState.hasDomInvalidator);
     for (let ti = 0; ti < turns.length; ti += 1) {
       const turn = turns[ti];
@@ -497,7 +508,7 @@ export function createStepStreamModule(rt) {
           cached.cards.every((c) => c.isConnected && !hasAttr(c, ATTR_MAGA_OWN) && !stepTriggers.has(c))
       );
       if (!trustDomInvalidator) {
-        descCount = turn.getElementsByTagName ? turn.getElementsByTagName('*').length : 0;
+        descCount = descCountOf(turn);
         textLen = (turn.textContent || '').length;
         cacheHit = cacheHit && cached.descCount === descCount && cached.textLen === textLen;
       }
@@ -513,14 +524,7 @@ export function createStepStreamModule(rt) {
       const turnCards = [], turnWrapCandidates = new Set();
       findAll(turn, ':is(button, [role="button"])').forEach((btn) => {
         if (hasAttr(btn, ATTR_MAGA_OWN) || stepTriggers.has(btn)) return;
-        const tid = readAttr(btn, ATTR_TESTID);
-        if (
-          tid === 'worked-for-collapsible' || tid === 'tool-group-collapsible' || tid === 'progress-updates-collapsible' ||
-          tid === 'step-plan-chip' ||
-          tid === 'changed-files-card-review' ||
-          tid === 'markdown-table-menu' ||
-          tid === 'thinking-collapsible-trigger'
-        ) { return; }
+        if (SKIP_ACTION_TIDS.has(readAttr(btn, ATTR_TESTID))) return;
         if (btn.matches(SEL_ROLE_COMBOBOX_ARIA_HASPOPUP)) return;
         if (
           nearest(btn,
@@ -551,22 +555,25 @@ export function createStepStreamModule(rt) {
         });
       } else { settledTurnActionCache.delete(turn); }
     }
-    syncAttrTargetSet('data-maga-action-card', actionCards);
-    syncAttrTargetSet('data-maga-action-card-wrap', actionCardWraps);
+    syncScopedAttr('data-maga-action-card', actionCards, scopeRoots);
+    syncScopedAttr('data-maga-action-card-wrap', actionCardWraps, scopeRoots);
   }
 
-  function syncCustomDomFlags({ composerOnly = false, panes: panesArg = null, deferActionCards = false } = {}) {
-    const editorWraps = new Set();
-    pageElements('#antigravity\\.agentSidePanelInputBox [data-lexical-editor="true"]').forEach((ed) => {
-      if (ed.parentElement && ed.parentElement.tagName === 'DIV') editorWraps.add(ed.parentElement);
-    });
-    syncAttrTargetSet(ATTR_MAGA_EDITOR_WRAP, editorWraps);
+  function syncCustomDomFlags({ composerOnly = false, panes: panesArg = null, deferActionCards = false, scopeRoots = null, stepScope = null } = {}) {
+    if (!scopeRoots) {
+      const editorWraps = new Set();
+      pageElements('#antigravity\\.agentSidePanelInputBox [data-lexical-editor="true"]').forEach((ed) => {
+        if (ed.parentElement && ed.parentElement.tagName === 'DIV') editorWraps.add(ed.parentElement);
+      });
+      syncAttrTargetSet(ATTR_MAGA_EDITOR_WRAP, editorWraps);
+    }
     if (composerOnly) return;
     const panes = panesArg || collectPanes(), activeLastTurns = generatingTurns(panes), qIcons = new Set();
-    pageElements('.rounded-xl.border > div.border-b > svg > path[d^="M477.92-295.77"]').forEach((p) => {
+    const qScope = stepScope || scopeRoots;
+    queryScoped(qScope, '.rounded-xl.border > div.border-b > svg > path[d^="M477.92-295.77"]').forEach((p) => {
       if (p.parentElement) qIcons.add(p.parentElement);
     });
-    syncAttrTargetSet(ATTR_MAGA_Q_ICON, qIcons);
+    syncScopedAttr(ATTR_MAGA_Q_ICON, qIcons, qScope);
     const stepTriggers = new Set(), stepStatics = new Set();
     function findStepRow(step, trigger) {
       const selector = trigger ? 'div[role="button"][aria-expanded]' : 'div.flex-col > div.group.select-none';
@@ -585,13 +592,12 @@ export function createStepStreamModule(rt) {
     }
     const STEP_EXCLUDE_ANCESTOR_SEL =
       '[data-markdown-root], [data-testid="planner-response-text"], [data-testid="changed-files-card"], [data-testid="system-message-row"], [data-testid="tool-group-collapsible"] + div, .context-scope-mention, [data-maga-own]';
-    const stepNodes = pageElements(SEL_STEP_ROWS_TRUE_STEP_INDEX);
+    const stepNodes = queryScoped(stepScope || scopeRoots, SEL_STEP_ROWS_TRUE_STEP_INDEX);
     const tailSteps = buildPerPaneTailSet(stepNodes, panes, 4);
     const trustDomInvalidator = Boolean(rtState.hasDomInvalidator);
     for (let i = 0; i < stepNodes.length; i += 1) {
-      const stepEl = stepNodes[i], childCount = stepEl.childElementCount;
-      const firstChild = stepEl.firstElementChild;
-      const descCount = trustDomInvalidator ? 0 : (stepEl.getElementsByTagName ? stepEl.getElementsByTagName('*').length : 0);
+      const stepEl = stepNodes[i], childCount = stepEl.childElementCount, firstChild = stepEl.firstElementChild;
+      const descCount = trustDomInvalidator ? 0 : descCountOf(stepEl);
       const isTail = tailSteps.has(stepEl), cached = !isTail ? stepRowCache.get(stepEl) : null;
       if (
         cached && cached.childCount === childCount && cached.firstChild === firstChild &&
@@ -624,22 +630,27 @@ export function createStepStreamModule(rt) {
       if (row) { stepStatics.add(row); stepRowCache.delete(stepEl); }
       else stepRowCache.set(stepEl, { kind: 'none', node: null, ...base });
     }
-    lastStepTriggers = stepTriggers;
-    syncAttrTargetSet('data-maga-step-trigger', stepTriggers);
-    syncAttrTargetSet('data-maga-step-static', stepStatics);
+    if (stepScope || scopeRoots) {
+      const sc = stepScope || scopeRoots;
+      for (const t of Array.from(lastStepTriggers)) {
+        if (!t.isConnected || Array.from(sc).some((r) => r.contains?.(t))) lastStepTriggers.delete(t);
+      }
+      for (const t of stepTriggers) lastStepTriggers.add(t);
+    } else { lastStepTriggers = stepTriggers; }
+    syncScopedAttr('data-maga-step-trigger', stepTriggers, stepScope || scopeRoots);
+    syncScopedAttr('data-maga-step-static', stepStatics, stepScope || scopeRoots);
     const rowsWithStepTrigger = new Set();
-    for (const tr of stepTriggers) {
+    for (const tr of lastStepTriggers) {
       const sr = tr.closest && nearest(tr, SEL_STEP_ROWS_TRUE);
       if (sr) rowsWithStepTrigger.add(sr);
     }
-    const hasToolsRows = new Set(), stepRowContainers = pageElements(SEL_STEP_ROWS_TRUE);
+    const hasToolsRows = new Set(), stepRowContainers = queryScoped(scopeRoots, SEL_STEP_ROWS_TRUE);
     const tailRows = buildPerPaneTailSet(stepRowContainers, panes, 2);
     for (let i = 0; i < stepRowContainers.length; i += 1) {
       const row = stepRowContainers[i];
       if (rowsWithStepTrigger.has(row)) { hasToolsRows.add(row); continue; }
-      const childCount = row.childElementCount, firstChild = row.firstElementChild;
-      const lastChild = row.lastElementChild;
-      const descCount = trustDomInvalidator ? 0 : (row.getElementsByTagName ? row.getElementsByTagName('*').length : 0);
+      const childCount = row.childElementCount, firstChild = row.firstElementChild, lastChild = row.lastElementChild;
+      const descCount = trustDomInvalidator ? 0 : descCountOf(row);
       const turn = row.closest ? nearest(row, SEL_AGENT_RESPONSE) : null;
       const isTail = tailRows.has(row) || Boolean(turn && activeLastTurns.has(turn));
       const cached = !isTail ? hasToolsRowCache.get(row) : null;
@@ -655,14 +666,17 @@ export function createStepStreamModule(rt) {
       if (hasTools) hasToolsRows.add(row);
       if (!isTail) { hasToolsRowCache.set(row, { childCount, firstChild, lastChild, descCount, hasTools }); } else { hasToolsRowCache.delete(row); }
     }
-    syncAttrTargetSet(ATTR_MAGA_HAS_TOOLS, hasToolsRows);
-    const browserHoles = new Set();
-    pageElements('[data-browser-hole="true"]').forEach((hole) => {
-      const host = nearest(hole, SEL_MAIN_CONTENT_BODY_SIDE_PANEL_BODY);
-      if (host) browserHoles.add(host);
-    });
-    syncAttrTargetSet(ATTR_MAGA_HAS_BROWSER_HOLE, browserHoles);
-    if (!deferActionCards) { syncActionCardFlags(panes, stepTriggers); }
+    syncScopedAttr(ATTR_MAGA_HAS_TOOLS, hasToolsRows, scopeRoots);
+    if (!scopeRoots || hadBrowserHole || queryScoped(scopeRoots, '[data-browser-hole="true"]').length) {
+      const browserHoles = new Set();
+      pageElements('[data-browser-hole="true"]').forEach((hole) => {
+        const host = nearest(hole, SEL_MAIN_CONTENT_BODY_SIDE_PANEL_BODY);
+        if (host) browserHoles.add(host);
+      });
+      hadBrowserHole = browserHoles.size > 0;
+      syncAttrTargetSet(ATTR_MAGA_HAS_BROWSER_HOLE, browserHoles);
+    }
+    if (!deferActionCards) { syncActionCardFlags(panes, lastStepTriggers, scopeRoots); }
   }
 
   function handleAriaExpandedMutation(t) {
@@ -679,15 +693,7 @@ export function createStepStreamModule(rt) {
           const kind = workedKind.get(t);
           if (kind === 'tools') { applyWorkedInlineSummary(t, workedSummary.get(t) || ''); return; }
           if (kind === 'prose') { tryToggleWorkedBtn(t); return; }
-          if (!pendingProbes.has(t)) {
-            pendingProbes.add(t);
-            if (tryToggleWorkedBtn(t)) {
-              frame(() => {
-                pendingProbes.delete(t);
-                if (!rtState.disposed && FEAT.stepUnfold && t.isConnected) classifyAndReconcileWorkedBtn(t);
-              });
-            } else { pendingProbes.delete(t); }
-          }
+          probeWorkedBtn(t);
         });
       }
       return;
@@ -695,44 +701,65 @@ export function createStepStreamModule(rt) {
     if (testid === 'tool-group-collapsible') {
       const exp = readAttr(t, ATTR_ARIA_EXPANDED);
       if (exp === 'true') {
-        if (t.parentElement) { findAll(t.parentElement, SEL_SCOPE_AG_COLLAPSE_GHOST).forEach((g) => g.remove()); }
+        if (t.parentElement) findAll(t.parentElement, SEL_SCOPE_AG_COLLAPSE_GHOST).forEach((g) => g.remove());
         tryAutoCollapseToolGroup(t);
       } else if (exp === 'false') {
-        if (programmaticToolCollapse.has(t)) {
-          programmaticToolCollapse.delete(t);
-          openSnapshots.delete(t);
-          return;
-        }
+        if (programmaticToolCollapse.delete(t)) { openSnapshots.delete(t); return; }
         if (autoCollapsedToolGroups.has(t) && !isToolGroupManuallyCollapsed(t) && toolGroupHasWaitingStep(t)) {
-          autoCollapsedToolGroups.delete(t);
-          autoCollapsedToolGroupRefs.delete(t);
-          t.click();
-          return;
+          autoCollapsedToolGroups.delete(t); autoCollapsedToolGroupRefs.delete(t); t.click(); return;
         }
         if (FEAT.collapseAnim) animateCollapseIfNeeded(t);
       }
-      return;
     }
   }
 
   function teardownWorkedInlineState() {
     settledWorkedCache = new WeakMap();
     pageElements('.ag-worked-inline-summary').forEach((el) => el.remove());
-    pageElements('[data-ag-inline-stream]').forEach((el) => {
-      dropAttr(el, ATTR_AG_INLINE_STREAM);
-      dropAttr(el, ATTR_AG_INLINE_KIND);
-      dropAttr(el, ATTR_AG_HAS_PLAN_CHIP);
-    });
-    pageElements('[data-ag-inline-worked]').forEach((el) => dropAttr(el, ATTR_AG_INLINE_WORKED));
-    pageElements('[data-ag-has-summary]').forEach((el) => dropAttr(el, ATTR_AG_HAS_SUMMARY));
+    for (const a of [ATTR_AG_INLINE_STREAM, ATTR_AG_INLINE_KIND, ATTR_AG_HAS_PLAN_CHIP, ATTR_AG_INLINE_WORKED, ATTR_AG_HAS_SUMMARY]) {
+      pageElements(`[${a}]`).forEach((el) => dropAttr(el, a));
+    }
   }
 
-  function sync() {
+  function sync(opts = null) {
     if (rtState.disposed) return;
-    const panes = collectPanes(), activeLastTurns = generatingTurns(panes);
+    if (opts?.mutations) {
+      for (const m of opts.mutations) {
+        if (m.target) invalidateCachesForNode(m.target);
+        if (m.addedNodes) for (const n of m.addedNodes) if (n?.nodeType === 1) invalidateCachesForNode(n);
+      }
+    }
     const trustDomInvalidator = Boolean(rtState.hasDomInvalidator);
+    const canReusePanes = hasSyncedOnce && trustDomInvalidator && !needFullScan && prevPanes?.length;
+    const panes = collectPanes(canReusePanes ? prevPanes : null, paneDirty), activeLastTurns = generatingTurns(panes);
+    paneDirty = false;
+    prevPanes = panes;
+    const paneChanged = panes.length !== prevPaneRoots.size || panes.some((p) => !prevPaneRoots.has(p.root));
+    if (paneChanged) { prevPaneRoots = new Set(panes.map((p) => p.root)); needFullScan = true; }
+    for (const p of panes) { if (p.lastTurn && !seenTurns.has(p.lastTurn)) { seenTurns.add(p.lastTurn); dirtyRoots.add(p.lastTurn); } }
+    const explicitRoots = opts?.dirtyRoots ? new Set(opts.dirtyRoots) : null;
+    const useScoped = Boolean(explicitRoots || (hasSyncedOnce && trustDomInvalidator && !needFullScan));
+    let scopeRoots = null, stepScope = null;
+    if (useScoped) {
+      scopeRoots = explicitRoots || new Set();
+      if (!explicitRoots) {
+        for (const r of dirtyRoots) if (r && r.isConnected) scopeRoots.add(r);
+        for (const t of activeLastTurns) if (t && t.isConnected) scopeRoots.add(t);
+      }
+      if (!explicitRoots && dirtyStepRoots.size && dirtyRoots.size <= 1) {
+        const ss = new Set();
+        for (const s of dirtyStepRoots) if (s && s.isConnected) ss.add(s);
+        if (ss.size) stepScope = ss;
+      }
+    } else {
+      hasSyncedOnce = true; needFullScan = false;
+      for (const t of pageElements(SEL_AGENT_RESPONSE)) seenTurns.add(t);
+    }
+    dirtyRoots.clear(); dirtyStepRoots.clear();
+    if (useScoped && scopeRoots.size === 0) return;
+    const activeScope = stepScope || scopeRoots;
     if (FEAT.stepUnfold) {
-      const workedBtns = pageElements(SEL_BUTTON_WORKED_FOR_COLLAPSIBLE);
+      const workedBtns = queryScoped(activeScope, SEL_BUTTON_WORKED_FOR_COLLAPSIBLE);
       const tailWorked = buildPerPaneTailSet(workedBtns, panes, 2);
       for (let bi = 0; bi < workedBtns.length; bi += 1) {
         const btn = workedBtns[bi], isTail = tailWorked.has(btn), wrap = resolveWorkedStreamHost(btn);
@@ -750,10 +777,8 @@ export function createStepStreamModule(rt) {
             ((exp === 'false' && cached.kind === 'tools') || (exp === 'true' && cached.kind === 'prose'))
         );
         if (basicHit) {
-          if (trustDomInvalidator) { continue; }
-          const wrapDescCount = wrap && wrap.getElementsByTagName ? wrap.getElementsByTagName('*').length : 0;
-          const panelDescCount = panel && panel.getElementsByTagName ? panel.getElementsByTagName('*').length : 0;
-          const panelTextLen = panel ? (panel.textContent || '').length : 0;
+          if (trustDomInvalidator) continue;
+          const wrapDescCount = descCountOf(wrap), panelDescCount = descCountOf(panel), panelTextLen = panel ? (panel.textContent || '').length : 0;
           if (
             (!wrap || wrapDescCount === cached.wrapDescCount) &&
             (!panel ||
@@ -782,15 +807,7 @@ export function createStepStreamModule(rt) {
               if (wrap && readAttr(wrap, ATTR_AG_INLINE_KIND) !== 'tools') { writeAttr(wrap, ATTR_AG_INLINE_KIND, 'tools'); }
               applyWorkedInlineSummary(btn, workedSummary.get(btn) || '');
             }
-          } else if (kind === 'prose') { tryToggleWorkedBtn(btn); } else if (!pendingProbes.has(btn)) {
-            pendingProbes.add(btn);
-            if (tryToggleWorkedBtn(btn)) {
-              frame(() => {
-                pendingProbes.delete(btn);
-                if (!rtState.disposed && FEAT.stepUnfold && btn.isConnected) { classifyAndReconcileWorkedBtn(btn, panes); }
-              });
-            } else { pendingProbes.delete(btn); }
-          }
+          } else if (kind === 'prose') { tryToggleWorkedBtn(btn); } else { probeWorkedBtn(btn, panes); }
         }
 
         if (!isTail && !pendingProbes.has(btn)) {
@@ -804,35 +821,39 @@ export function createStepStreamModule(rt) {
               wrap, panel: postPanel, turn: btn.closest ? nearest(btn, SEL_AGENT_RESPONSE) : null,
               subConv: btn.closest ? nearest(btn, SEL_SUBAGENT_TAB_CONVERSATION) : null, expanded: postExp,
               kind: postKind, wrapChildCount: wrap ? wrap.childElementCount : 0,
-              wrapDescCount: trustDomInvalidator ? 0 : (wrap && wrap.getElementsByTagName ? wrap.getElementsByTagName('*').length : 0),
+              wrapDescCount: trustDomInvalidator ? 0 : descCountOf(wrap),
               panelChildCount: postPanel ? postPanel.childElementCount : 0,
-              panelDescCount: trustDomInvalidator ? 0 : (postPanel && postPanel.getElementsByTagName ? postPanel.getElementsByTagName('*').length : 0),
+              panelDescCount: trustDomInvalidator ? 0 : descCountOf(postPanel),
               panelTextLen: trustDomInvalidator ? 0 : (postPanel ? (postPanel.textContent || '').length : 0),
             });
           } else { settledWorkedCache.delete(btn); }
         }
       }
     } else { teardownWorkedInlineState(); }
-    reconcileToolGroupButtons(document);
-    if (FEAT.collapseAnim) captureOpenToolPanels();
-    syncCustomDomFlags({ panes, deferActionCards: true });
-    syncRunningToolIndicators(panes);
-    syncActionCardFlags(panes, lastStepTriggers);
-    syncInlinePillBoundaries();
+    if (activeScope) { for (const r of activeScope) reconcileToolGroupButtons(r); } else { reconcileToolGroupButtons(document); }
+    if (FEAT.collapseAnim) captureOpenToolPanels(activeScope);
+    syncCustomDomFlags({ panes, deferActionCards: true, scopeRoots, stepScope });
+    syncRunningToolIndicators(panes, activeScope);
+    syncActionCardFlags(panes, lastStepTriggers, scopeRoots);
+    syncInlinePillBoundaries(activeScope);
+    const onlyActive = Boolean(
+      useScoped && activeLastTurns.size > 0 && prevActiveCount === activeLastTurns.size &&
+      Array.from(scopeRoots).every((r) => activeLastTurns.has(r) || (r.closest && activeLastTurns.has(nearest(r, SEL_AGENT_RESPONSE))))
+    );
+    prevActiveCount = activeLastTurns.size;
     syncCodeBlocks(activeLastTurns);
-    eosLeakQuarantine.sync({ activeLastTurns });
-    evidenceFold.sync({ activeLastTurns, compactMode: !FEAT.stepUnfold });
+    if (!onlyActive) {
+      eosLeakQuarantine.sync({ activeLastTurns });
+      evidenceFold.sync({ activeLastTurns, compactMode: !FEAT.stepUnfold });
+    }
   }
 
   function dispose() {
-    try { eosLeakQuarantine.dispose(); } catch {}
-    try { evidenceFold.dispose(); } catch {}
-    try { teardownCodeBlocks(); } catch {}
+    for (const fn of [() => eosLeakQuarantine.dispose(), () => evidenceFold.dispose(), teardownCodeBlocks]) { try { fn(); } catch {} }
     stopTimers();
-    autoCollapsedToolGroupRefs.clear();
-    hasToolsRowCache = new WeakMap();
-    settledTurnActionCache = new WeakMap();
-    settledWorkedCache = new WeakMap();
+    autoCollapsedToolGroupRefs.clear(); dirtyRoots.clear(); dirtyStepRoots.clear(); prevPaneRoots.clear();
+    hasSyncedOnce = false; needFullScan = true; prevPanes = null; prevActiveCount = 0; hadBrowserHole = false; paneDirty = true;
+    hasToolsRowCache = new WeakMap(); settledTurnActionCache = new WeakMap(); settledWorkedCache = new WeakMap(); stepRowCache = new WeakMap();
     lastStepTriggers = new Set();
     unbindEvent(document, 'click', onDocClick, true);
     restoreInlinePillBoundaries();
@@ -840,7 +861,6 @@ export function createStepStreamModule(rt) {
     for (const attr of ['data-maga-action-card', 'data-maga-action-card-wrap', 'data-maga-step-trigger', 'data-maga-step-static', ATTR_MAGA_RUNNING, ATTR_MAGA_USER_COLLAPSED]) {
       pageElements(`[${attr}]`).forEach((el) => dropAttr(el, attr));
     }
-    stepRowCache = new WeakMap();
     teardownWorkedInlineState();
   }
 

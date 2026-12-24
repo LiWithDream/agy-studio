@@ -31,14 +31,12 @@ export function createI18nModule(rt) {
   ]);
   const UX_I18N_TEXT_ONLY_TESTIDS = new Set(['conversation-navigator-turn']);
   const UX_I18N_BUILTIN_EXTRA_TOKENS = new Set([
-    '[data-testid="permissions-selector-trigger"]', "[data-testid='permissions-selector-trigger']",
-    '[data-testid="model-selector-trigger"]', "[data-testid='model-selector-trigger']",
-    '[data-ag-i18n-ignore="1"]', "[data-ag-i18n-ignore='1']",
+    '[data-testid="permissions-selector-trigger"]', '[data-testid="model-selector-trigger"]', '[data-ag-i18n-ignore="1"]',
   ]);
   const UX_I18N_ATTR_NAMES = ['title', 'placeholder', ATTR_ARIA_LABEL];
   const UX_I18N_MIN_FLUSH_GAP_MS = 60, UX_I18N_MAX_DIRTY_ROOTS = 256, UX_I18N_SYNC_BURST_BUDGET = 2;
   const UX_I18N_SYNC_MAX_ROOTS = 8;
-  let uxI18nFlushTimer = 0, uxI18nFlushRaf = 0, uxI18nLastFlushTs = 0;
+  let uxI18nFlushTimer = 0, uxI18nFlushRaf = 0, uxI18nFlushIdle = 0, uxI18nLastFlushTs = 0;
   let uxI18nBurstWindowTs = 0, uxI18nBurstCount = 0, uxI18nDirtyRoots = new Set();
   let uxI18nDictRef = null, uxI18nDictCi = null, uxExtraSelRaw = null;
   let uxExtraSelParsed = '';
@@ -46,35 +44,14 @@ export function createI18nModule(rt) {
   function hasClassWord(cls, tok) {
     let idx = cls.indexOf(tok);
     while (idx !== -1) {
-      const beforeOk = idx === 0 || cls.charCodeAt(idx - 1) <= 32, afterIdx = idx + tok.length;
-      const afterOk = afterIdx === cls.length || cls.charCodeAt(afterIdx) <= 32;
-      if (beforeOk && afterOk) return true;
+      if ((idx === 0 || cls.charCodeAt(idx - 1) <= 32) && (idx + tok.length === cls.length || cls.charCodeAt(idx + tok.length) <= 32)) return true;
       idx = cls.indexOf(tok, idx + 1);
     }
     return false;
   }
 
-  function hasAncestorTestId(el, testId) {
-    let cur = el && el.parentElement;
-    const body = hasDocument() ? document.body : null;
-    while (cur && cur.nodeType === 1) {
-      if (cur.getAttribute && readAttr(cur, ATTR_TESTID) === testId) return true;
-      if (cur === body) break;
-      cur = cur.parentElement;
-    }
-    return false;
-  }
-
-  function isInHeaderOrBreadcrumb(el) {
-    let cur = el && (el.nodeType === 1 ? el : el.parentElement);
-    const body = hasDocument() ? document.body : null;
-    while (cur && cur.nodeType === 1) {
-      if (cur.tagName === 'HEADER' || readAttr(cur, ATTR_TESTID) === 'breadcrumb-segment') return true;
-      if (cur === body) break;
-      cur = cur.parentElement;
-    }
-    return false;
-  }
+  const hasAncestorTestId = (el, testId) => excludedInChain(el?.parentElement, (c) => readAttr(c, ATTR_TESTID) === testId);
+  const isInHeaderOrBreadcrumb = (el) => excludedInChain(el, (c) => c.tagName === 'HEADER' || readAttr(c, ATTR_TESTID) === 'breadcrumb-segment');
 
   function isCommonExcludedEl(el) {
     if (!el || el.nodeType !== 1) return false;
@@ -91,14 +68,7 @@ export function createI18nModule(rt) {
     const tid = readAttr(el, ATTR_TESTID);
     if (tid && UX_I18N_COMMON_TESTIDS.has(tid)) return true;
     const cls = isString(el.className) ? el.className : '';
-    if (cls) {
-      if (
-        (cls.includes('monaco-') && (hasClassWord(cls, 'monaco-editor') || hasClassWord(cls, 'monaco-diff-editor'))) ||
-        (cls.includes('agy-user-bubble') && hasClassWord(cls, 'agy-user-bubble')) ||
-        (cls.includes('xterm') && hasClassWord(cls, 'xterm')) ||
-        (tag === 'BDI' && cls.includes('context-scope-mention') && hasClassWord(cls, 'context-scope-mention'))
-      ) { return true; }
-    }
+    if (cls && (hasClassWord(cls, 'monaco-editor') || hasClassWord(cls, 'monaco-diff-editor') || hasClassWord(cls, 'agy-user-bubble') || hasClassWord(cls, 'xterm') || (tag === 'BDI' && hasClassWord(cls, 'context-scope-mention')))) return true;
     return false;
   }
 
@@ -114,16 +84,8 @@ export function createI18nModule(rt) {
     if (tid && UX_I18N_TEXT_ONLY_TESTIDS.has(tid)) return true;
     const cls = isString(el.className) ? el.className : '';
     if (cls) {
-      if (
-        cls.includes('onyx-key') || cls.includes('chat-message') || cls.includes('group/file-title') ||
-        (cls.includes('prose') && hasClassWord(cls, 'prose')) ||
-        (cls.includes('markdown') && hasClassWord(cls, 'markdown')) ||
-        (cls.includes('msg-body') && hasClassWord(cls, 'msg-body'))
-      ) { return true; }
-      if (
-        tag === 'SPAN' && cls.includes('truncate') && hasClassWord(cls, 'truncate') &&
-        hasAncestorTestId(el, 'conversation-row-sidebar')
-      ) { return true; }
+      if (cls.includes('onyx-key') || cls.includes('chat-message') || cls.includes('group/file-title') || hasClassWord(cls, 'prose') || hasClassWord(cls, 'markdown') || hasClassWord(cls, 'msg-body')) return true;
+      if (tag === 'SPAN' && hasClassWord(cls, 'truncate') && hasAncestorTestId(el, 'conversation-row-sidebar')) return true;
     }
     if (tag === 'A') {
       const href = readAttr(el, 'href');
@@ -155,9 +117,9 @@ export function createI18nModule(rt) {
     if (raw === uxExtraSelRaw) return uxExtraSelParsed;
     uxExtraSelRaw = raw;
     if (!raw) { uxExtraSelParsed = ''; return ''; }
-    if (raw.includes('(')) { uxExtraSelParsed = UX_I18N_BUILTIN_EXTRA_TOKENS.has(raw) ? '' : raw; return uxExtraSelParsed; }
-    uxExtraSelParsed = raw .split(',') .map((s) => s.trim()) .filter((s) => s && !UX_I18N_BUILTIN_EXTRA_TOKENS.has(s))
-      .join(', ');
+    const isBuiltin = (s) => UX_I18N_BUILTIN_EXTRA_TOKENS.has(s.replace(/'/g, '"'));
+    if (raw.includes('(')) { uxExtraSelParsed = isBuiltin(raw) ? '' : raw; return uxExtraSelParsed; }
+    uxExtraSelParsed = raw.split(',').map((s) => s.trim()).filter((s) => s && !isBuiltin(s)).join(', ');
     return uxExtraSelParsed;
   }
 
@@ -185,69 +147,56 @@ export function createI18nModule(rt) {
     return window.__ag_orig_text_map;
   }
 
-  const UX_RE_EPHEMERAL_SUMMARY =
-    /^(Explored(?:\s+(?:\d+\s+)?(?:files?|artifacts?)(?:\s+and\s+(?:\d+\s+)?(?:files?|artifacts?))?)?|Ran\s+(?:\d+\s+)?commands?|Edited(?:\s+(?:\d+\s+)?(?:files?|artifacts?)(?:\s+and\s+(?:\d+\s+)?(?:files?|artifacts?))?)?)(?:,\s*(explored(?:\s+(?:\d+\s+)?(?:files?|artifacts?)(?:\s+and\s+(?:\d+\s+)?(?:files?|artifacts?))?)?|ran\s+(?:\d+\s+)?commands?|edited(?:\s+(?:\d+\s+)?(?:files?|artifacts?)(?:\s+and\s+(?:\d+\s+)?(?:files?|artifacts?))?)?))*$/i;
-  const UX_EPHEMERAL_CLAUSE_MAP = {
-    explored: '已探索', 'explored file': '已探索文件', 'explored files': '已探索文件', 'explored artifact': '已探索 Artifact',
-    'explored artifacts': '已探索 Artifact', 'explored file and artifact': '已探索文件与 Artifact',
-    'explored files and artifact': '已探索文件与 Artifact', 'explored file and artifacts': '已探索文件与 Artifact',
-    'explored files and artifacts': '已探索文件与 Artifact', 'ran command': '已运行命令', 'ran commands': '已运行命令',
-    edited: '已编辑', 'edited file': '已编辑文件', 'edited files': '已编辑文件', 'edited artifact': '已编辑 Artifact',
-    'edited artifacts': '已编辑 Artifact', 'edited file and artifact': '已编辑文件与 Artifact',
-    'edited files and artifact': '已编辑文件与 Artifact', 'edited file and artifacts': '已编辑文件与 Artifact',
-    'edited files and artifacts': '已编辑文件与 Artifact'
-  };
+  const lookupEphemeralNoun = (s) =>
+    /^files?$/.test(s) ? '文件' : /^artifacts?$/.test(s) ? 'Artifact' : /^files?\s+and\s+artifacts?$/.test(s) ? '文件与 Artifact' : '';
+  const UX_RE_EPHEMERAL_SUMMARY = (() => {
+    const it = '(?:\\d+\\s+)?(?:files?|artifacts?)', grp = `(?:\\s+${it}(?:\\s+and\\s+${it})?)?`;
+    const part = `(?:explored${grp}|ran\\s+(?:\\d+\\s+)?commands?|edited${grp})`;
+    return new RegExp(`^${part}(?:,\\s*${part})*$`, 'i');
+  })();
   const UX_RE_EPHEMERAL_COUNT = /^(explored|edited|ran)\s+(\d+)\s+(files?|artifacts?|commands?)$/i;
+  const UX_RE_EPHEMERAL_SIMPLE = /^(explored|edited)(?:\s+(.+))?$/i;
   const UX_RE_EPHEMERAL_ACTIVE = /^(Editing|Reading|Listing|Searching)\s+(.+)$/;
   const UX_EPHEMERAL_VERB_MAP = { Editing: '正在编辑', Reading: '正在读取', Listing: '正在列出', Searching: '正在搜索' };
-  const UX_EPHEMERAL_NOUN_MAP = {
-    file: '文件', files: '文件', artifact: 'Artifact', artifacts: 'Artifact', 'file and artifact': '文件与 Artifact',
-    'files and artifact': '文件与 Artifact', 'file and artifacts': '文件与 Artifact', 'files and artifacts': '文件与 Artifact',
-  };
   const UX_RE_RUNNING_FOR = /^Running\s+for\s+([<0-9smhd]+(?:\s+\d+[smhd])*)$/i;
   const UX_RE_RUNNING_CMD = /^Running\s+(?!commands?\b|processes\b|for\b|\(Dev\b)(.+)$/;
 
   function translateUxEphemeralClause(clause) {
     const low = clause.trim().toLowerCase();
-    if (UX_EPHEMERAL_CLAUSE_MAP[low]) return UX_EPHEMERAL_CLAUSE_MAP[low];
+    if (low === 'ran command' || low === 'ran commands') return '已运行命令';
+    const vMap = { explored: '已探索', edited: '已编辑', ran: '已运行' };
+    const mSim = low.match(UX_RE_EPHEMERAL_SIMPLE);
+    if (mSim) {
+      if (!mSim[2]) return vMap[mSim[1]];
+      const noun = lookupEphemeralNoun(mSim[2]);
+      if (noun) return `${vMap[mSim[1]]}${noun[0] === 'A' ? ' ' : ''}${noun}`;
+    }
     const mCount = low.match(UX_RE_EPHEMERAL_COUNT);
     if (mCount) {
-      const vMap = { explored: '已探索', edited: '已编辑', ran: '已运行' };
-      const nMap = { file: '个文件', files: '个文件', artifact: '个 Artifact', artifacts: '个 Artifact', command: '条命令', commands: '条命令' };
-      return `${vMap[mCount[1]]} ${mCount[2]} ${nMap[mCount[3]]}`;
+      const nMap = { f: '个文件', a: '个 Artifact', c: '条命令' };
+      return `${vMap[mCount[1]]} ${mCount[2]} ${nMap[mCount[3][0]]}`;
     }
     return clause.trim();
   }
 
   function translateUxQuotaWindow(rawWin) {
     const w = trimText(rawWin), low = w.toLowerCase();
-    if (low === 'weekly' || low === '7-day' || low === '7d') return '每周';
-    if (low === 'daily' || low === '24-hour' || low === '24h') return '每日';
-    if (low === 'hourly' || low === '1-hour' || low === '1h') return '每小时';
-    if (low === 'monthly' || low === '30-day' || low === '30d') return '每月';
-    const mHr = low.match(/^(\d+)\s*-?\s*hours?$/i) || low.match(/^(\d+)h$/i);
-    if (mHr) return `${mHr[1]} 小时`;
-    const mDay = low.match(/^(\d+)\s*-?\s*days?$/i) || low.match(/^(\d+)d$/i);
-    if (mDay) return `${mDay[1]} 天`;
-    return w;
+    const fixed = { weekly: '每周', '7-day': '每周', '7d': '每周', daily: '每日', '24-hour': '每日', '24h': '每日', hourly: '每小时', '1-hour': '每小时', '1h': '每小时', monthly: '每月', '30-day': '每月', '30d': '每月' };
+    if (fixed[low]) return fixed[low];
+    const m = low.match(/^(\d+)\s*-?\s*(hours?|h|days?|d)$/i);
+    return m ? `${m[1]} ${m[2][0] === 'h' ? '小时' : '天'}` : w;
   }
 
   function translateUxDurationPhrase(rawDur) {
     let s = trimText(rawDur).replace(/\.$/, '');
     if (!s) return '';
     if (/^(?:<1m|less than a minute|under a minute)$/i.test(s)) return '不到 1 分钟';
-    s = s .replace(/(\d+)\s*days?\b/gi, '$1 天') .replace(/(\d+)\s*hours?\b/gi, '$1 小时') .replace(/(\d+)\s*minutes?\b/gi, '$1 分钟')
-      .replace(/(\d+)\s*mins?\b/gi, '$1 分钟')
-      .replace(/(\d+)\s*seconds?\b/gi, '$1 秒')
-      .replace(/\b(\d+)d\b/gi, '$1 天')
-      .replace(/\b(\d+)h\b/gi, '$1 小时')
-      .replace(/\b(\d+)m\b/gi, '$1 分钟')
-      .replace(/\b(\d+)s\b/gi, '$1 秒')
-      .replace(/\s*,\s*(?:and\s+)?/gi, ' ')
-      .replace(/\s+and\s+/gi, ' ')
-      .replace(/\s{2,}/g, ' ')
-      .trim();
-    return s;
+    for (const [re, rep] of [
+      [/(\d+)\s*(?:days?|d)\b/gi, '$1 天'], [/(\d+)\s*(?:hours?|h)\b/gi, '$1 小时'],
+      [/(\d+)\s*(?:minutes?|mins?|m)\b/gi, '$1 分钟'], [/(\d+)\s*(?:seconds?|s)\b/gi, '$1 秒'],
+      [/\s*(?:,\s*(?:and\s+)?|\band\b\s*)/gi, ' '], [/\s{2,}/g, ' '],
+    ]) s = s.replace(re, rep);
+    return s.trim();
   }
 
   function uxI18nLookup(trimmed, contextEl) {
@@ -269,24 +218,21 @@ export function createI18nModule(rt) {
       return trimmed.split(/,\s*/).map((part) => translateUxEphemeralClause(part)).join('、');
     }
     if ((m = trimmed.match(UX_RE_EPHEMERAL_ACTIVE)) && !isInHeaderOrBreadcrumb(contextEl)) {
-      const noun = UX_EPHEMERAL_NOUN_MAP[m[2].toLowerCase()], verbZh = UX_EPHEMERAL_VERB_MAP[m[1]];
+      const noun = lookupEphemeralNoun(m[2].toLowerCase()), verbZh = UX_EPHEMERAL_VERB_MAP[m[1]];
       return noun ? (/^[A-Za-z0-9]/.test(noun) ? `${verbZh} ${noun}` : `${verbZh}${noun}`) : `${verbZh} ${m[2]}`;
     }
     if ((m = trimmed.match(UX_RE_RUNNING_FOR))) return `已运行 ${m[1]}`;
     if ((m = trimmed.match(UX_RE_RUNNING_CMD)) && !isInHeaderOrBreadcrumb(contextEl)) return `正在运行 ${m[1]}`;
-    if ((m = trimmed.match(/^(\d+)\s+files?\s+changed$/i))) return `${m[1]} 个文件变更`;
-    if ((m = trimmed.match(/^(\d+)\s+tools?$/i))) return `${m[1]} 个工具`;
-    if ((m = trimmed.match(/^(\d+)\s+updates?$/i))) return `${m[1]} 条进展`;
-    if ((m = trimmed.match(/^Worked\s+for\s+(.+)$/i))) return `已工作 ${m[1]}`;
-    if ((m = trimmed.match(/^Working\s+for\s+(.+)$/i))) return `正在工作 ${m[1]}`;
-    if ((m = trimmed.match(/^Thought\s+for\s+(.+)$/i))) return `已思考 ${m[1]}`;
-    if ((m = trimmed.match(/^Thinking\s+for\s+(.+)$/i))) return `正在思考 ${m[1]}`;
+    for (const [re, fn] of [
+      [/^(\d+)\s+files?\s+changed$/i, (m) => `${m[1]} 个文件变更`], [/^(\d+)\s+tools?$/i, (m) => `${m[1]} 个工具`],
+      [/^(\d+)\s+updates?$/i, (m) => `${m[1]} 条进展`], [/^Worked\s+for\s+(.+)$/i, (m) => `已工作 ${m[1]}`],
+      [/^Working\s+for\s+(.+)$/i, (m) => `正在工作 ${m[1]}`], [/^Thought\s+for\s+(.+)$/i, (m) => `已思考 ${m[1]}`],
+      [/^Thinking\s+for\s+(.+)$/i, (m) => `正在思考 ${m[1]}`], [/^(\d+(?:\.\d+)?)%\s+left$/i, (m) => `${m[1]}% 剩余`],
+      [/^Your Plan:\s*(.+)$/i, (m) => `当前方案：${m[1]}`],
+    ]) { if ((m = trimmed.match(re))) return fn(m); }
     if ((m = trimmed.match(/^(\d+)\s+(seconds?|minutes?|hours?|days?)\s+ago$/i))) {
-      const unitMap = { second: '秒', seconds: '秒', minute: '分钟', minutes: '分钟', hour: '小时', hours: '小时', day: '天', days: '天' };
-      return `${m[1]} ${unitMap[m[2].toLowerCase()] || m[2]}前`;
+      return `${m[1]} ${{ s: '秒', m: '分钟', h: '小时', d: '天' }[m[2][0].toLowerCase()] || m[2]}前`;
     }
-    if ((m = trimmed.match(/^(\d+(?:\.\d+)?)%\s+left$/i))) return `${m[1]}% 剩余`;
-    if ((m = trimmed.match(/^Your Plan:\s*(.+)$/i))) return `当前方案：${m[1]}`;
     if ((m = trimmed.match(/^You can upgrade to a higher\s+(.+?)\s+plan to receive the highest rate limits\.?$/i))) {
       return `您可以升级到更高的 ${m[1]} 方案以获取最高速率配额。`;
     }
@@ -296,12 +242,9 @@ export function createI18nModule(rt) {
         /^You have used (some|all|most|\d+(?:\.\d+)?%?) of your (.+?) limit,\s*it will (?:(fully)\s+)?refresh in (.+?)\.?$/i
       ))
     ) {
-      const amt = m[1].toLowerCase(), winZh = padWinZh(m[2]), fullZh = m[3] ? '完全' : '';
-      const durZh = translateUxDurationPhrase(m[4]);
-      if (amt === 'all') return `您的${winZh}额度已用尽，将在 ${durZh}后${fullZh}恢复。`;
-      if (amt === 'some') return `您已使用部分${winZh}额度，将在 ${durZh}后${fullZh}恢复。`;
-      if (amt === 'most') return `您已使用大部分${winZh}额度，将在 ${durZh}后${fullZh}恢复。`;
-      return `您已使用 ${m[1]} 的${winZh}额度，将在 ${durZh}后${fullZh}恢复。`;
+      const amt = m[1].toLowerCase(), winZh = padWinZh(m[2]), suf = `将在 ${translateUxDurationPhrase(m[4])}后${m[3] ? '完全' : ''}恢复。`;
+      const pre = { all: `您的${winZh}额度已用尽，`, some: `您已使用部分${winZh}额度，`, most: `您已使用大部分${winZh}额度，` }[amt] || `您已使用 ${m[1]} 的${winZh}额度，`;
+      return pre + suf;
     }
     if ((m = trimmed.match(/^You (?:haven't|have not) used any of your (.+?) limit(?:\s+yet)?\.?$/i))) {
       return `您尚未消耗${padWinZh(m[1])}额度。`;
@@ -347,14 +290,11 @@ export function createI18nModule(rt) {
         const rec = origMap.get(node);
         if (rec) { if (node.nodeValue === rec.lastVal) { node.nodeValue = rec.origRaw; } origMap.delete(node); }
       }
-      const attrNames = ['title', 'placeholder', ATTR_ARIA_LABEL];
       const els = scope.querySelectorAll
-        ? findAll(scope,
-            '[data-ag-orig-title], [data-ag-orig-title-last], [data-ag-orig-placeholder], [data-ag-orig-placeholder-last], [data-ag-orig-aria-label], [data-ag-orig-aria-label-last]'
-          )
+        ? findAll(scope, UX_I18N_ATTR_NAMES.map((a) => `[data-ag-orig-${a}],[data-ag-orig-${a}-last]`).join(','))
         : [];
       for (const el of els) {
-        for (const attr of attrNames) {
+        for (const attr of UX_I18N_ATTR_NAMES) {
           const origAttr = `data-ag-orig-${attr}`, lastAttr = `${origAttr}-last`;
           if (hasAttr(el, origAttr) || hasAttr(el, lastAttr)) {
             const savedOrig = readAttr(el, origAttr), savedLast = readAttr(el, lastAttr);
@@ -455,8 +395,7 @@ export function createI18nModule(rt) {
   }
 
   function flushUxI18nDirtyRoots() {
-    uxI18nFlushRaf = 0;
-    uxI18nFlushTimer = 0;
+    uxI18nFlushIdle = 0; uxI18nFlushRaf = 0; uxI18nFlushTimer = 0;
     if (rtState.disposed || !FEAT.i18n || !uxI18nDirtyRoots.size) { uxI18nDirtyRoots.clear(); return; }
     const batch = uxI18nDirtyRoots;
     uxI18nDirtyRoots = new Set();
@@ -474,8 +413,11 @@ export function createI18nModule(rt) {
   }
 
   function scheduleUxI18nFlush() {
-    if (rtState.disposed || !FEAT.i18n || !uxI18nDirtyRoots.size) return;
-    if (uxI18nFlushRaf || uxI18nFlushTimer) return;
+    if (rtState.disposed || !FEAT.i18n || !uxI18nDirtyRoots.size || uxI18nFlushIdle || uxI18nFlushRaf || uxI18nFlushTimer) return;
+    if (typeof requestIdleCallback === 'function') {
+      uxI18nFlushIdle = requestIdleCallback(() => { uxI18nFlushIdle = 0; flushUxI18nDirtyRoots(); }, { timeout: 120 });
+      return;
+    }
     const elapsed = Date.now() - uxI18nLastFlushTs;
     if (elapsed >= UX_I18N_MIN_FLUSH_GAP_MS && typeof requestAnimationFrame === 'function') {
       uxI18nFlushRaf = isCallable(frame) ? frame(flushUxI18nDirtyRoots) : requestAnimationFrame(flushUxI18nDirtyRoots);
@@ -487,18 +429,11 @@ export function createI18nModule(rt) {
 
   function stopUxI18nObserver() {
     disconnectLegacyI18nObserver();
-    if (uxI18nFlushRaf) {
-      if (typeof cancelAnimationFrame === 'function') { try { cancelAnimationFrame(uxI18nFlushRaf); } catch {} }
-      uxI18nFlushRaf = 0;
-    }
-    if (uxI18nFlushTimer) {
-      if (isCallable(cancelLater)) cancelLater(uxI18nFlushTimer); else clearTimeout(uxI18nFlushTimer);
-      uxI18nFlushTimer = 0;
-    }
+    if (uxI18nFlushIdle) { try { cancelIdleCallback?.(uxI18nFlushIdle); } catch {} uxI18nFlushIdle = 0; }
+    if (uxI18nFlushRaf) { try { cancelAnimationFrame?.(uxI18nFlushRaf); } catch {} uxI18nFlushRaf = 0; }
+    if (uxI18nFlushTimer) { (isCallable(cancelLater) ? cancelLater : clearTimeout)(uxI18nFlushTimer); uxI18nFlushTimer = 0; }
     uxI18nDirtyRoots.clear();
-    uxI18nLastFlushTs = 0;
-    uxI18nBurstWindowTs = 0;
-    uxI18nBurstCount = 0;
+    uxI18nLastFlushTs = uxI18nBurstWindowTs = uxI18nBurstCount = 0;
   }
 
   function applyUiI18nState(enabled) {
@@ -542,7 +477,7 @@ export function createI18nModule(rt) {
     const now = Date.now();
     if (now - uxI18nBurstWindowTs >= UX_I18N_MIN_FLUSH_GAP_MS) { uxI18nBurstWindowTs = now; uxI18nBurstCount = 0; }
     if (
-      !uxI18nFlushRaf && !uxI18nFlushTimer && uxI18nBurstCount < UX_I18N_SYNC_BURST_BUDGET &&
+      !uxI18nFlushIdle && !uxI18nFlushRaf && !uxI18nFlushTimer && uxI18nBurstCount < UX_I18N_SYNC_BURST_BUDGET &&
       uxI18nDirtyRoots.size <= UX_I18N_SYNC_MAX_ROOTS
     ) {
       uxI18nBurstCount += 1;
@@ -553,12 +488,8 @@ export function createI18nModule(rt) {
   }
 
   /* ---- Native Electron NSMenu Context Menu Localization (e.g., Pinned Conversations) ---- */
-  function normalizeNativeMenuAccelerator(acc) {
-    if (!isString(acc) || !acc) return undefined;
-    return acc .replace(/\u2303/g, 'Control+') .replace(/\u2325/g, 'Alt+') .replace(/\u21e7/g, 'Shift+')
-      .replace(/\u2318/g, 'CmdOrCtrl+')
-      .replace(/\u23ce/g, 'Enter');
-  }
+  const UX_I18N_ACC_MAP = { '\u2303': 'Control+', '\u2325': 'Alt+', '\u21e7': 'Shift+', '\u2318': 'CmdOrCtrl+', '\u23ce': 'Enter' };
+  const normalizeNativeMenuAccelerator = (acc) => isString(acc) && acc ? acc.replace(/[\u2303\u2325\u21e7\u2318\u23ce]/g, (c) => UX_I18N_ACC_MAP[c]) : undefined;
 
   function translateNativeMenuLabel(rawLabel) {
     if (!isString(rawLabel) || !rawLabel) return rawLabel;
@@ -607,51 +538,39 @@ export function createI18nModule(rt) {
     for (let idx = 0; idx < items.length; idx++) {
       const d = items[idx];
       if (!d) continue;
-      const id = d.id || `${prefix}-${idx}`;
-      const handler = isCallable(d.onClick) ? d.onClick : isCallable(d.click) ? d.click : null;
+      const id = d.id || `${prefix}-${idx}`, handler = isCallable(d.onClick) ? d.onClick : isCallable(d.click) ? d.click : null;
       if (handler) cbMap.set(id, handler);
-      const disabled =
-        d.type === 'label' ? true : d.disabled !== undefined ? Boolean(d.disabled) : d.enabled !== undefined ? !d.enabled : false;
       const entry = {
         id, label: isString(d.label) ? translateNativeMenuLabel(d.label) : d.label,
         type: d.type && d.type !== 'item' && d.type !== 'label' ? d.type : 'normal',
-        checked: d.checked, disabled, accelerator: normalizeNativeMenuAccelerator(d.accelerator)
+        checked: d.checked, disabled: d.type === 'label' ? true : d.disabled !== undefined ? Boolean(d.disabled) : d.enabled !== undefined ? !d.enabled : false,
+        accelerator: normalizeNativeMenuAccelerator(d.accelerator),
       };
-      if (isArray(d.items) && d.items.length > 0) {
-        entry.submenu = buildLocalizedNativeMenuPayload(d.items, cbMap, `${id}-sub`);
-      }
+      if (isArray(d.items) && d.items.length) entry.submenu = buildLocalizedNativeMenuPayload(d.items, cbMap, `${id}-sub`);
       out.push(entry);
     }
     return out;
   }
 
   const onNativeContextMenuCapture = (e) => {
-    if (rtState.disposed || !FEAT.i18n || e.altKey) return;
-    if (!isCallable(window.electronNative?.showContextMenu)) return;
-    const t = e.target, el = t && t.nodeType === 1 ? t : t && t.parentElement;
-    if (!el || !el.closest) return;
-    if (
-      nearest(el,
-        'input, textarea, [contenteditable="true"], .monaco-editor, .monaco-diff-editor, .xterm, #ag-recent-row-menu, #ag-project-action-menu'
-      )
-    ) { return; }
+    if (rtState.disposed || !FEAT.i18n || e.altKey || !isCallable(window.electronNative?.showContextMenu)) return;
+    const t = e.target, el = t?.nodeType === 1 ? t : t?.parentElement;
+    if (!el?.closest || nearest(el, 'input, textarea, [contenteditable="true"], .monaco-editor, .monaco-diff-editor, .xterm, #ag-recent-row-menu, #ag-project-action-menu')) return;
     if (nearest(el, '.prose, .markdown, [data-markdown-root], [data-testid="user-message-content"]')) {
-      try { const sel = window.getSelection && window.getSelection(); if (sel && String(sel).trim()) return; } catch {}
+      try { if (String(window.getSelection?.() || '').trim()) return; } catch {}
     }
     const resolved = resolveNativeContextMenuFromTarget(el, e);
     if (!resolved) return;
-    const cbMap = new Map();
-    const payload = buildLocalizedNativeMenuPayload(resolved.items, cbMap);
+    const cbMap = new Map(), payload = buildLocalizedNativeMenuPayload(resolved.items, cbMap);
     if (!payload.length) return;
-    stopEvent(e);
-    e.stopImmediatePropagation();
-    try { if (resolved.onOpenChange) resolved.onOpenChange(true); } catch {}
+    stopEvent(e); e.stopImmediatePropagation();
+    const setOpen = (v) => { try { resolved.onOpenChange?.(v); } catch {} };
+    setOpen(true);
     try {
       Promise.resolve(window.electronNative.showContextMenu(payload))
-        .then((chosenId) => { if (chosenId && cbMap.has(chosenId)) { try { cbMap.get(chosenId)(); } catch {} } })
-        .catch(() => {})
-        .finally(() => { try { if (resolved.onOpenChange) resolved.onOpenChange(false); } catch {} });
-    } catch { try { if (resolved.onOpenChange) resolved.onOpenChange(false); } catch {} }
+        .then((chosenId) => { if (chosenId && cbMap.has(chosenId)) try { cbMap.get(chosenId)(); } catch {} })
+        .catch(() => {}).finally(() => setOpen(false));
+    } catch { setOpen(false); }
   };
   bindEvent(document, 'contextmenu', onNativeContextMenuCapture, true);
 

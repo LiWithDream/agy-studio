@@ -34,6 +34,7 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
   let disposed = false, footerResizeObs = null, resizeRafId = 0;
   const observedFooters = new Set(), observedWidths = new WeakMap(), layoutSigCache = new WeakMap();
   let gapPxCache = new WeakMap();
+  const overflowFloor = new WeakMap();
   const speedActivity = { running: false, coolUntil: 0, lastMetricsText: '', lastCid: '' };
   const splitSettle = createSplitSettleScheduler(() => { sync(); repositionOpenQuotaPopover(); }, () => disposed);
 
@@ -57,9 +58,8 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
         for (const entry of entries || []) {
           const w = Math.round(entry?.contentRect?.width || 0);
           if (w > 0 && entry.target) observedWidths.set(entry.target, w);
-          const lg = entry?.target?.children?.[0];
-          if (lg) gapPxCache.delete(lg);
-          if (entry?.target) gapPxCache.delete(entry.target);
+          gapPxCache.delete(entry?.target);
+          gapPxCache.delete(entry?.target?.children?.[0]);
         }
         const activeSplit = getActiveSplitTransitionEl();
         if (activeSplit) { splitSettle.schedule(activeSplit, 180, true); return; }
@@ -117,16 +117,8 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
   const DOCK_TIERS = ['full', 'compact', 'tight', 'icon'];
 
   function computeDockTier(footerW, hasSubChip) {
-    if (hasSubChip) {
-      if (footerW >= 575) return 'full';
-      if (footerW >= 445) return 'compact';
-      if (footerW >= 305) return 'tight';
-      return 'icon';
-    }
-    if (footerW >= 465) return 'full';
-    if (footerW >= 355) return 'compact';
-    if (footerW >= 255) return 'tight';
-    return 'icon';
+    const [a, b, c] = hasSubChip ? [575, 445, 305] : [465, 355, 255];
+    return footerW >= a ? 'full' : footerW >= b ? 'compact' : footerW >= c ? 'tight' : 'icon';
   }
 
   function applyDockTier(footer, leftGroup, dockTier) {
@@ -151,45 +143,36 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
     } catch { return fallback; }
   }
 
-  function isRow1Overflowing(footer, leftGroup, footerW, addCtxBtnArg, { gapPx = 6, slackPx = 0 } = {}) {
-    if (!footer || !leftGroup || footerW <= 0) return false;
-    const rightGroup = footer.children?.[1];
-    if (!rightGroup) return false;
-    const rightRect = rectOf(rightGroup);
-    if (!rightRect || rightRect.width <= 1) return false;
+  function measureFooterOverflow(footer, leftGroup, footerW, addCtxBtnArg, slackPx = 0) {
+    if (!footer || !leftGroup || footerW <= 0) return { wrapped: false, overPx: 0 };
     const addCtxBtn = addCtxBtnArg !== undefined ? addCtxBtnArg : findOne(leftGroup, SEL_SCOPE_BUTTON_FIRST_OF_TYPE);
-    let leftRow1W = 0, count = 0;
-    if (addCtxBtn) { const ar = rectOf(addCtxBtn); if (ar && ar.width > 1) { leftRow1W += ar.width; count += 1; } }
+    const rightGroup = footer.children?.[1], rightRect = rightGroup ? rectOf(rightGroup) : null;
+    const checkR1 = Boolean(rightRect && rightRect.width > 1);
+    let r1W = 0, r1N = 0;
+    if (checkR1 && addCtxBtn) { const ar = rectOf(addCtxBtn); if (ar?.width > 1) { r1W += ar.width; r1N += 1; } }
+    const r2 = [];
+    const modelBtn = findOne(findOne(leftGroup, SEL_SCOPE_AGY_PICKER_HOST_1)?.shadowRoot, 'button.dk-pill[data-el="modelPicker"]');
+    if (modelBtn) { const mr = rectOf(modelBtn); if (mr.width > 1 && mr.height > 1) r2.push(mr); }
     for (const ch of leftGroup.children) {
-      if (!OWN_ROW1_PILL_IDS.has(ch.id) || ch.hidden || ch.style?.display === 'none') continue;
-      if (typeof getComputedStyle === 'function') { try { if (getComputedStyle(ch)?.display === 'none') continue; } catch {} }
-      const r = rectOf(ch);
-      if (r && r.width > 1 && r.height > 1) { leftRow1W += r.width; count += 1; }
-    }
-    if (count === 0) return false;
-    const totalW = leftRow1W + Math.max(0, count - 1) * gapPx + rightRect.width + 8 + slackPx;
-    return totalW > footerW - 2;
-  }
-
-  function isRow2Overflowing(footer, leftGroup, footerW, addCtxBtnArg) {
-    if (!leftGroup) return false;
-    const addCtxBtn = addCtxBtnArg !== undefined ? addCtxBtnArg : findOne(leftGroup, SEL_SCOPE_BUTTON_FIRST_OF_TYPE);
-    const rects = [];
-    const pickerHost = findOne(leftGroup, SEL_SCOPE_AGY_PICKER_HOST_1);
-    const modelBtn = findOne(pickerHost?.shadowRoot, 'button.dk-pill[data-el="modelPicker"]');
-    if (modelBtn) { const mr = rectOf(modelBtn); if (mr.width > 1 && mr.height > 1) rects.push(mr); }
-    for (const ch of leftGroup.children) {
-      if (ch === addCtxBtn || OWN_ROW1_PILL_IDS.has(ch.id) || isPortalSentinel(ch)) continue;
+      if (ch === addCtxBtn || isPortalSentinel(ch)) continue;
+      if (OWN_ROW1_PILL_IDS.has(ch.id)) {
+        if (checkR1 && !ch.hidden && ch.style?.display !== 'none') {
+          const r = rectOf(ch);
+          if (r?.width > 1 && r.height > 1) { r1W += r.width; r1N += 1; }
+        }
+        continue;
+      }
       if (ch.tagName === 'INPUT' || hasAttr(ch, ATTR_AGY_PICKER_HOST) || readAttr(ch, ATTR_AGY_MODEL_WRAP) === '1') continue;
       if (readAttr(ch, ATTR_DECK_MODEL_BUBBLE) === 'hidden' || findOne(ch, SEL_BUTTON_DECK_MODEL_BUBBLE_HIDDEN)) continue;
       const r = rectOf(ch);
-      if (r.width > 1 && r.height > 1) rects.push(r);
+      if (r.width > 1 && r.height > 1) r2.push(r);
     }
-    if (rects.length <= 1) return false;
-    const minTop = Math.min(...rects.map((r) => r.top));
-    if (rects.some((r) => r.top - minTop > 10)) return true;
-    const totalW = rects.reduce((sum, r) => sum + r.width, 0) + (rects.length - 1) * 5;
-    return totalW > footerW - 2;
+    const r1Over = r1N ? r1W + (r1N - 1) * readComputedGapPx(leftGroup, 6) + rightRect.width + 8 + slackPx - (footerW - 2) : 0;
+    if (r2.length <= 1) return { wrapped: false, overPx: r1Over };
+    let minTop = r2[0].top, wrapped = false, sumW = 0;
+    for (const r of r2) { if (r.top < minTop) minTop = r.top; sumW += r.width; }
+    for (const r of r2) { if (r.top - minTop > 10) { wrapped = true; break; } }
+    return { wrapped, overPx: Math.max(r1Over, sumW + (r2.length - 1) * 5 - (footerW - 2)) };
   }
 
   const ensureSpan = (parent, cls, hidden = false) => {
@@ -207,7 +190,7 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
     if (leftGroup) {
       for (const ch of leftGroup.children) {
         if (isPortalSentinel(ch)) continue;
-        const vis = `${ch.hidden ? '1' : '0'}:${ch.style?.display === 'none' ? '0' : '1'}`;
+        const vis = `${ch.hidden ? 1 : 0}:${ch.style?.display === 'none' ? 0 : 1}`;
         if (hasAttr(ch, ATTR_AGY_SUB_PILL) || ch.id === UI_AGY_MAIN_SUBAGENT_PILL || OWN_ROW1_PILL_IDS.has(ch.id)) {
           pillSigs.push(`${ga(ch, ATTR_AGY_SUB_PILL) || ch.id}:${vis}:${ga(ch, ATTR_SIG)}`);
         } else if (isExtraChip(ch, addCtxBtn, false)) {
@@ -215,21 +198,29 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
         }
       }
     }
-    return [
-      footerW, mb?.dataset?.label || '', ga(mb, 'data-is-orch'), mb?.querySelector('.dk-mp-effort')?.textContent || '',
+    const contentSig = [
+      mb?.dataset?.label || '', ga(mb, 'data-is-orch'), mb?.querySelector('.dk-mp-effort')?.textContent || '',
       ga(ring, ATTR_AGY_HAS_RATIO), ga(ring, ATTR_AGY_HAS_TIGHT), ga(ring, ATTR_AGY_HAS_GEN),
       ring?.querySelector('.agy-ctx-gen-badge')?.textContent || '', ga(ring, ATTR_AGY_CTX_COMPACTING),
-      ring?.querySelector('.agy-ctx-full')?.textContent || '', spd ? (spd.hidden ? '1' : '0') : '', ga(spd, ATTR_AGY_WORKING_PLACEHOLDER),
+      ring?.querySelector('.agy-ctx-full')?.textContent || '', spd ? (spd.hidden ? 1 : 0) : '', ga(spd, ATTR_AGY_WORKING_PLACEHOLDER),
       spd ? (findOne(spd, SEL_AG_LIVE_METRICS_TEXT)?.textContent?.length || 0) : 0,
       pillSigs.join(';'), ga(document.documentElement, ATTR_AG_UX_LANG), ga(addCtxBtn, ATTR_ARIA_LABEL),
-      ga(footer, ATTR_AGY_DOCK_TIER), ga(strip, ATTR_DOCK_TIER), ga(footer, ATTR_AGY_HAS_ROW2),
     ].join('|');
+    return { sig: `${footerW}|${contentSig}|${ga(footer, ATTR_AGY_DOCK_TIER)}|${ga(strip, ATTR_DOCK_TIER)}|${ga(footer, ATTR_AGY_HAS_ROW2)}`, contentSig };
   }
 
-  function readContextData(snapshot) {
+  function planFooterTier(footer, leftGroup, footerW, addCtxBtn, splitAnimating) {
+    const prevTier = readAttr(footer, ATTR_AGY_DOCK_TIER) || '', prevTierIdx = DOCK_TIERS.indexOf(prevTier);
+    const tierIdx = Math.max(0, DOCK_TIERS.indexOf(computeDockTier(footerW, hasExtraVisibleChip(leftGroup, addCtxBtn, splitAnimating))));
+    const overflow = !splitAnimating && tierIdx < DOCK_TIERS.length - 1
+      ? measureFooterOverflow(footer, leftGroup, footerW, addCtxBtn, prevTierIdx > tierIdx ? 4 : 0) : null;
+    return { prevTier, prevTierIdx, tierIdx, overflow };
+  }
+
+  function syncContextData(snapshot) {
     const ring = elementById(UI_AG_CLAUDE_CTX_RING), pop = elementById(UI_AG_CLAUDE_QUOTA_POPOVER);
     const ovCtxCard = pageElement(SEL_AG_CLAUDE_OV_SECTIONS_OV_CARD_CONTEXT);
-    if (!ring) return null;
+    if (!ring) return;
     const cState = readAttr(ring, 'data-compact-state'), state = readAttr(ring, 'data-ctx-state');
     const isCompacting = cState === 'compacting';
     let ratioText = '', pct = NaN, fullText = '', tightText = '';
@@ -242,7 +233,6 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
         ratioText = readAttr(ring, 'data-ctx-ratio');
         pct = parseFloat(readAttr(ring, 'data-ctx-pct'));
       } else {
-        // Rings mounted by an earlier desktop bundle only carry a title.
         const title = ring.title;
         ratioText = title.match(/\d+(?:\.\d+)?[km]?\s*\/\s*\d+(?:\.\d+)?[km]?/i)?.[0].replace(/\s*\/\s*/, ' / ') || '';
         pct = parseFloat(title.match(/\(([\d.]+)%/)?.[1]);
@@ -259,43 +249,22 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
       fullText = ratioText || tightText;
     }
     const hasRatio = Boolean(fullText || tightText), hasTight = Boolean(tightText);
-    const tier = isCompacting || cState === 'compacted'
-      ? null
-      : (!isFiniteNumber(pct) || pct < 60 ? 'cool' : pct >= 75 ? 'crit' : 'warn');
+    const tier = isCompacting || cState === 'compacted' ? null : (!isFiniteNumber(pct) || pct < 60 ? 'cool' : pct >= 75 ? 'crit' : 'warn');
     const metricsPayload = snapshot ? snapshot.metrics : (hasWindow() ? window.__ag_last_metrics || null : null);
     const activeCid = snapshot ? snapshot.cid : getActiveRouteCid();
-    const validGenPayload =
-      activeCid && metricsPayload && metricsPayload.hasData && (!metricsPayload.cascadeId || metricsPayload.cascadeId === activeCid)
-        ? metricsPayload
-        : null;
-    const compactionCount = Math.max(0, Number(validGenPayload?.metrics?.compactionCount || validGenPayload?.stats?.compactions || 0));
-    return {
-      ring, pop, ovCtxCard, ratioText, isCompacting, compactingAttr: isCompacting ? '1' : '0', fullText,
-      tightText, hasRatio, hasTight, tier, compactionCount,
-    };
-  }
-
-  function writeContextData(ctx) {
-    if (!ctx || !ctx.ring) return;
-    const { ring, pop, ovCtxCard, ratioText, isCompacting, compactingAttr, fullText, tightText, hasRatio, hasTight, tier, compactionCount } = ctx;
+    const validGen = activeCid && metricsPayload?.hasData && (!metricsPayload.cascadeId || metricsPayload.cascadeId === activeCid) ? metricsPayload : null;
+    const compactionCount = Math.max(0, Number(validGen?.metrics?.compactionCount || validGen?.stats?.compactions || 0));
     markOwn(ring);
     const ratioSpan = ensureSpan(ring, 'agy-ctx-ratio'), fullSpan = ensureSpan(ratioSpan, 'agy-ctx-full');
-    const tightSpan = ensureSpan(ratioSpan, 'agy-ctx-tight');
-    const genSpan = ensureSpan(ring, 'agy-ctx-gen-badge', true);
-    setAttr(ring, ATTR_AGY_CTX_COMPACTING, compactingAttr);
+    const tightSpan = ensureSpan(ratioSpan, 'agy-ctx-tight'), genSpan = ensureSpan(ring, 'agy-ctx-gen-badge', true);
+    setAttr(ring, ATTR_AGY_CTX_COMPACTING, isCompacting ? '1' : '0');
     setLeafText(fullSpan, fullText);
     setLeafText(tightSpan, tightText);
     const showGen = !isCompacting && compactionCount >= 1;
-    if (showGen) {
-      setLeafText(genSpan, `G${compactionCount}`);
-      if (genSpan.hidden) genSpan.hidden = false;
-      setAttr(ring, ATTR_AGY_HAS_GEN, 'true');
-      setAttr(ring, ATTR_AGY_GEN_WARN, compactionCount >= 2 ? '1' : null);
-    } else {
-      if (!genSpan.hidden) genSpan.hidden = true;
-      setAttr(ring, ATTR_AGY_HAS_GEN, null);
-      setAttr(ring, ATTR_AGY_GEN_WARN, null);
-    }
+    if (showGen) setLeafText(genSpan, `G${compactionCount}`);
+    if (genSpan.hidden !== !showGen) genSpan.hidden = !showGen;
+    setAttr(ring, ATTR_AGY_HAS_GEN, showGen ? 'true' : null);
+    setAttr(ring, ATTR_AGY_GEN_WARN, showGen && compactionCount >= 2 ? '1' : null);
     if (ratioSpan.hidden !== !hasRatio) ratioSpan.hidden = !hasRatio;
     setAttr(ring, ATTR_AGY_HAS_RATIO, hasRatio ? 'true' : null);
     setAttr(ring, ATTR_AGY_HAS_TIGHT, hasTight ? '1' : '0');
@@ -323,7 +292,9 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
         || findOne(footer.parentElement, ':scope > #ag-live-metrics-pill')
         || null;
       const sigW = splitAnimating ? `${Math.floor(footerW / 24) * 24}:anim` : footerW;
-      items.push({ footer, leftGroup, addCtxBtn, speedPill, footerW, sigW });
+      const { sig } = buildFooterLayoutSig(footer, leftGroup, sigW, addCtxBtn, speedPill);
+      const sigHit = layoutSigCache.get(footer) === sig && (!leftGroup || !speedPill || speedPill.parentElement === leftGroup);
+      items.push({ footer, leftGroup, addCtxBtn, speedPill, footerW, sigW, sigHit, plan: sigHit ? null : planFooterTier(footer, leftGroup, footerW, addCtxBtn, splitAnimating) });
     }
     return { footers, items, splitAnimating };
   }
@@ -336,49 +307,39 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
     for (const item of layoutData.items) {
       const { footer, leftGroup, addCtxBtn, speedPill, footerW, sigW } = item;
       const shell = footer.parentElement;
-      if (shell && shell.tagName === 'DIV' && nearest(footer, SEL_AGENT_INPUT_BOX)) {
-        setAttr(shell, ATTR_MAGA_FOOTER_SHELL, '1');
-      }
+      if (shell && shell.tagName === 'DIV' && nearest(footer, SEL_AGENT_INPUT_BOX)) setAttr(shell, ATTR_MAGA_FOOTER_SHELL, '1');
       if (addCtxBtn) {
         const tipId = readAttr(addCtxBtn, 'data-tooltip-id');
         if (tipId) { writeAttr(addCtxBtn, 'data-agy-suppressed-tip', tipId); dropAttr(addCtxBtn, 'data-tooltip-id'); }
-        if (hasAttr(addCtxBtn, 'title')) dropAttr(addCtxBtn, 'title');
-        const suppressed = readAttr(addCtxBtn, 'data-agy-suppressed-tip');
-        if (suppressed) {
-          const tipNode = elementById(suppressed);
-          if (tipNode && tipNode.style.display !== 'none') tipNode.style.display = 'none';
-        }
+        dropAttr(addCtxBtn, 'title');
+        const tipNode = elementById(tipId || readAttr(addCtxBtn, 'data-agy-suppressed-tip'));
+        if (tipNode && tipNode.style.display !== 'none') tipNode.style.display = 'none';
       }
-
       if (leftGroup && speedPill && speedPill.parentElement !== leftGroup) {
         appendNode(leftGroup, speedPill);
         setAttr(speedPill, ATTR_AG_ROW_MODE, 'middle');
         setAttr(footer, ATTR_AG_ROW_MODE, 'middle');
         layoutSigCache.delete(footer);
       }
-
-      // Short-circuit BEFORE any getBoundingClientRect / getComputedStyle / applyDockTier work
-      const prevSig = buildFooterLayoutSig(footer, leftGroup, sigW, addCtxBtn, speedPill);
-      if (layoutSigCache.get(footer) === prevSig) continue;
-      const hasSubChip = hasExtraVisibleChip(leftGroup, addCtxBtn, splitAnimating);
-      const targetTier = computeDockTier(footerW, hasSubChip);
-      const prevTier = readAttr(footer, ATTR_AGY_DOCK_TIER) || '', prevTierIdx = DOCK_TIERS.indexOf(prevTier);
-      let tierIdx = DOCK_TIERS.indexOf(targetTier);
-      if (tierIdx < 0) tierIdx = 0;
-      applyDockTier(footer, leftGroup, DOCK_TIERS[tierIdx]);
-      if (!splitAnimating) {
-        const row1GapPx = readComputedGapPx(leftGroup, 6);
-        while (
-          tierIdx < DOCK_TIERS.length - 1 &&
-          (isRow2Overflowing(footer, leftGroup, footerW, addCtxBtn) ||
-            isRow1Overflowing(footer, leftGroup, footerW, addCtxBtn, { gapPx: row1GapPx, slackPx: prevTierIdx > tierIdx ? 4 : 0 }))
-        ) {
-          tierIdx += 1;
-          applyDockTier(footer, leftGroup, DOCK_TIERS[tierIdx]);
-        }
+      const { sig: curSig, contentSig } = buildFooterLayoutSig(footer, leftGroup, sigW, addCtxBtn, speedPill);
+      if (layoutSigCache.get(footer) === curSig) continue;
+      let { prevTier, prevTierIdx, tierIdx, overflow } = item.plan || planFooterTier(footer, leftGroup, footerW, addCtxBtn, splitAnimating);
+      const floor = overflowFloor.get(footer);
+      if (floor && floor.contentSig === contentSig && footerW <= floor.minOverflowW && tierIdx < floor.floorTierIdx) tierIdx = floor.floorTierIdx;
+      if (!splitAnimating && overflow && (overflow.overPx > 0 || overflow.wrapped) && tierIdx < DOCK_TIERS.length - 1) {
+        tierIdx += 1;
+        overflowFloor.set(footer, { contentSig, minOverflowW: Math.max(footerW, floor?.contentSig === contentSig ? floor.minOverflowW : 0), floorTierIdx: tierIdx });
       }
-      layoutSigCache.set(footer, buildFooterLayoutSig(footer, leftGroup, sigW, addCtxBtn, speedPill));
-      if (DOCK_TIERS[tierIdx] !== prevTier && isCallable(onTierChange)) { onTierChange(); }
+      applyDockTier(footer, leftGroup, DOCK_TIERS[tierIdx]);
+      if (prevTierIdx > tierIdx && !splitAnimating) {
+        layoutSigCache.delete(footer);
+        if (!resizeRafId && typeof requestAnimationFrame === 'function') {
+          resizeRafId = requestAnimationFrame(() => { resizeRafId = 0; if (!disposed) { sync(); repositionOpenQuotaPopover(); } });
+        }
+      } else {
+        layoutSigCache.set(footer, buildFooterLayoutSig(footer, leftGroup, sigW, addCtxBtn, speedPill).sig);
+      }
+      if (DOCK_TIERS[tierIdx] !== prevTier && isCallable(onTierChange)) onTierChange();
     }
   }
 
@@ -387,25 +348,19 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
     const { pill, textEl, cid, running, isZh, now, payload } = speedData;
     const { parsed } = renderSpeedSlots(pill, textEl, payload, { cid, running, isZh });
     const changedChat = cid !== speedActivity.lastCid;
-    if (changedChat) {
-      speedActivity.lastCid = cid;
-      speedActivity.coolUntil = 0;
-      speedActivity.lastMetricsText = '';
-      speedActivity.running = running;
-    }
+    if (changedChat) Object.assign(speedActivity, { lastCid: cid, coolUntil: 0, lastMetricsText: '', running });
     if (changedChat || !parsed) hideMetricsTooltip(elementById(UI_AG_LIVE_METRICS_TOOLTIP));
     const currentText = parsed?.fullText || '';
-    if (currentText && pill.title !== currentText) { pill.title = currentText; }
-    if (running) { speedActivity.coolUntil = 0; } else if (speedActivity.running) { speedActivity.coolUntil = now + 15000; } else if (currentText && speedActivity.lastMetricsText && currentText !== speedActivity.lastMetricsText) {
+    if (currentText && pill.title !== currentText) pill.title = currentText;
+    if (running) speedActivity.coolUntil = 0;
+    else if (speedActivity.running || (currentText && speedActivity.lastMetricsText && currentText !== speedActivity.lastMetricsText)) {
       speedActivity.coolUntil = Math.max(speedActivity.coolUntil, now + 15000);
     }
     speedActivity.running = running;
     if (currentText) speedActivity.lastMetricsText = currentText;
-    const motion = running ? 'active' : speedActivity.coolUntil > now ? 'recent' : 'idle';
     const tps = parsed ? parsed.tps : NaN;
-    const tier = !isFiniteNumber(tps) || tps <= 0 ? 'unknown' : tps >= 25 ? 'fast' : tps >= 10 ? 'mid' : 'slow';
-    setAttr(pill, ATTR_AGY_MOTION, motion);
-    setAttr(pill, ATTR_AGY_SPEED_TIER, tier);
+    setAttr(pill, ATTR_AGY_MOTION, running ? 'active' : speedActivity.coolUntil > now ? 'recent' : 'idle');
+    setAttr(pill, ATTR_AGY_SPEED_TIER, !isFiniteNumber(tps) || tps <= 0 ? 'unknown' : tps >= 25 ? 'fast' : tps >= 10 ? 'mid' : 'slow');
   }
 
   function read(snapshot = null) {
@@ -427,8 +382,7 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
     const plan = planArg !== undefined ? planArg : read(snapshot);
     if (!plan) return;
     writeSpeedCapsule(plan.speedData);
-    // The composer updates the ring during this same kernel write phase.
-    writeContextData(readContextData(snapshot));
+    syncContextData(snapshot);
     writeFootersLayout(plan.layoutData);
   }
 
@@ -442,24 +396,20 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
     if (footerResizeObs) { footerResizeObs.disconnect(); footerResizeObs = null; }
     observedFooters.clear();
     gapPxCache = new WeakMap();
-    pageElements('.agy-composer-footer[data-agy-dock-tier]').forEach((el) => {
-      dropAttr(el, ATTR_AGY_DOCK_TIER);
-      dropAttr(el, ATTR_AGY_HAS_ROW2);
-    });
+    const rm = (el, list) => { if (el) for (const a of list) dropAttr(el, a); };
+    pageElements('.agy-composer-footer[data-agy-dock-tier]').forEach((el) => rm(el, [ATTR_AGY_DOCK_TIER, ATTR_AGY_HAS_ROW2]));
     pageElements('[data-maga-footer-shell]').forEach((el) => dropAttr(el, ATTR_MAGA_FOOTER_SHELL));
-    const rmAttrs = (el, list) => { for (const a of list) dropAttr(el, a); };
     const ring = elementById(UI_AG_CLAUDE_CTX_RING);
     if (ring) {
-      rmAttrs(ring, [ATTR_AGY_CTX_TIER, ATTR_AGY_CTX_COMPACTING, ATTR_AGY_HAS_RATIO, ATTR_AGY_HAS_TIGHT, ATTR_AGY_HAS_GEN, ATTR_AGY_GEN_WARN]);
-      findOne(ring, '.agy-ctx-ratio')?.remove();
-      findOne(ring, '.agy-ctx-gen-badge')?.remove();
+      rm(ring, [ATTR_AGY_CTX_TIER, ATTR_AGY_CTX_COMPACTING, ATTR_AGY_HAS_RATIO, ATTR_AGY_HAS_TIGHT, ATTR_AGY_HAS_GEN, ATTR_AGY_GEN_WARN]);
+      for (const s of ['.agy-ctx-ratio', '.agy-ctx-gen-badge']) findOne(ring, s)?.remove();
     }
     dropAttr(elementById(UI_AG_CLAUDE_QUOTA_POPOVER), ATTR_AGY_CTX_TIER);
     dropAttr(pageElement(SEL_AG_CLAUDE_OV_SECTIONS_OV_CARD_CONTEXT), ATTR_AGY_CTX_TIER);
     const pill = elementById(UI_AG_LIVE_METRICS_PILL);
     if (pill) {
-      rmAttrs(pill, [ATTR_AGY_MOTION, ATTR_AGY_SPEED_TIER, ATTR_AGY_HAS_SPEED_NUM, ATTR_AGY_WORKING_PLACEHOLDER]);
-      for (const sel of [':scope > .agy-speed-dot', '[data-agy-working-label="1"]', '[data-agy-speed-short="1"]']) findOne(pill, sel)?.remove();
+      rm(pill, [ATTR_AGY_MOTION, ATTR_AGY_SPEED_TIER, ATTR_AGY_HAS_SPEED_NUM, ATTR_AGY_WORKING_PLACEHOLDER]);
+      for (const s of [':scope > .agy-speed-dot', '[data-agy-working-label="1"]', '[data-agy-speed-short="1"]']) findOne(pill, s)?.remove();
       const textEl = findOne(pill, SEL_AG_LIVE_METRICS_TEXT);
       if (textEl) { dropAttr(textEl, 'data-agy-speed-slots'); delete textEl._agySlots; }
       for (const a of ['data-agy-speed-num', 'data-agy-speed-extra']) findAll(pill, `[${a}="1"]`).forEach((el) => dropAttr(el, a));

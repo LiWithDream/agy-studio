@@ -39,6 +39,7 @@ export function findNearestGitCandidateDir(dirPath) {
     }
     cur = parent;
   }
+  cur = getRealPathPreserveCase(cur);
 
   let probe = cur;
   while (true) {
@@ -59,11 +60,136 @@ export function findNearestGitCandidateDir(dirPath) {
   return { existingDir: cur, hasGitHint: false, gitHintRoot: '', isBareHint: false };
 }
 
+const DETACHED_OID_RE = /^[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?$/;
+const HEAD_BRANCH_REF_RE = /^ref:\s*refs\/heads\/([^\s\r\n]+)$/;
+
+function tryResolveGitContextFast(existingDir, gitHintRoot, isBareHint) {
+  if (isBareHint || !gitHintRoot) return null;
+  if (process.env.GIT_DIR || process.env.GIT_WORK_TREE || process.env.GIT_COMMON_DIR) return null;
+
+  const dotGit = path.join(gitHintRoot, '.git');
+  let st = null;
+  try {
+    st = fs.lstatSync(dotGit, { throwIfNoEntry: false });
+  } catch {
+    return null;
+  }
+  if (!st || st.isSymbolicLink()) return null;
+
+  const topLevel = getRealPathPreserveCase(gitHintRoot);
+  if (!isInsideDir(existingDir, topLevel)) return null;
+
+  let gitDir = '';
+  let commonDir = '';
+
+  try {
+    if (st.isDirectory()) {
+      gitDir = getRealPathPreserveCase(dotGit);
+      let relCommon = '';
+      try {
+        relCommon = fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim();
+      } catch (err) {
+        if (err?.code !== 'ENOENT') return null;
+      }
+      if (relCommon) {
+        const rawCommon = path.resolve(gitDir, relCommon);
+        if (!fs.statSync(rawCommon, { throwIfNoEntry: false })?.isDirectory()) return null;
+        commonDir = getRealPathPreserveCase(rawCommon);
+      } else {
+        commonDir = gitDir;
+      }
+    } else if (st.isFile()) {
+      const rawPointer = fs.readFileSync(dotGit, 'utf8').trim();
+      const match = /^gitdir:\s*([^\r\n]+)$/i.exec(rawPointer);
+      if (!match) return null;
+      const rawGitDir = path.resolve(topLevel, match[1].trim());
+      if (!fs.statSync(rawGitDir, { throwIfNoEntry: false })?.isDirectory()) return null;
+      gitDir = getRealPathPreserveCase(rawGitDir);
+
+      let relCommon = '';
+      try {
+        relCommon = fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim();
+      } catch (err) {
+        if (err?.code !== 'ENOENT') return null;
+      }
+      if (relCommon) {
+        const rawCommon = path.resolve(gitDir, relCommon);
+        if (!fs.statSync(rawCommon, { throwIfNoEntry: false })?.isDirectory()) return null;
+        commonDir = getRealPathPreserveCase(rawCommon);
+      } else {
+        const normBase = (p) => (CASE_INSENSITIVE_FS ? path.basename(p).toLowerCase() : path.basename(p));
+        const isWorktreeGitDir =
+          normBase(path.dirname(gitDir)) === 'worktrees' &&
+          normBase(path.dirname(path.dirname(gitDir))) === '.git';
+        commonDir = isWorktreeGitDir ? getRealPathPreserveCase(path.resolve(gitDir, '../..')) : gitDir;
+      }
+    } else {
+      return null;
+    }
+
+    if (isInsideDir(existingDir, gitDir)) return null;
+
+    const headPath = path.join(gitDir, 'HEAD');
+    const headStat = fs.statSync(headPath, { throwIfNoEntry: false });
+    if (!headStat || !headStat.isFile()) return null;
+    const objectsStat = fs.statSync(path.join(commonDir, 'objects'), { throwIfNoEntry: false });
+    if (!objectsStat || !objectsStat.isDirectory()) return null;
+
+    try {
+      const cfg = fs.readFileSync(path.join(commonDir, 'config'), 'utf8');
+      if (/^\s*(?:bare\s*=\s*true\b|worktree\s*=)/im.test(cfg)) return null;
+    } catch (err) {
+      if (err?.code !== 'ENOENT') return null;
+    }
+
+    const headRaw = fs.readFileSync(headPath, 'utf8').trim();
+    let branch = null;
+    let detached = false;
+    const refMatch = HEAD_BRANCH_REF_RE.exec(headRaw);
+    if (refMatch) {
+      if (refMatch[1] === '.invalid') return null;
+      branch = refMatch[1] || null;
+      detached = false;
+    } else if (DETACHED_OID_RE.test(headRaw)) {
+      branch = null;
+      detached = true;
+    } else {
+      return null;
+    }
+
+    const commonDirKey = normalizePolicyKey(commonDir);
+    const isLinkedWorktree = normalizePolicyKey(gitDir) !== commonDirKey;
+    const mainRoot = path.basename(commonDir) === '.git' ? path.dirname(commonDir) : topLevel;
+    const merging = fs.existsSync(path.join(gitDir, 'MERGE_HEAD'));
+
+    return {
+      ctx: {
+        topLevel,
+        gitDir,
+        commonDir,
+        commonDirKey,
+        mainRoot,
+        branch,
+        detached,
+        merging,
+        isLinkedWorktree,
+      },
+      error: null,
+      hasGitHint: true,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function resolveGitContextDetailed(dirPath) {
   const { existingDir, hasGitHint, gitHintRoot, isBareHint } = findNearestGitCandidateDir(dirPath);
   if (!existingDir || !hasGitHint) {
     return { ctx: null, error: null, hasGitHint: false, gitHintRoot: '', isBareHint: false };
   }
+
+  const fast = tryResolveGitContextFast(existingDir, gitHintRoot, isBareHint);
+  if (fast) return fast;
 
   let topAndGit = '';
   try {

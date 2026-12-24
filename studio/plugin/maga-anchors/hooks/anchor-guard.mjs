@@ -12,7 +12,7 @@ import {
   appendSessionAnchor, evaluatePostCompactionReanchor, postCompactionBrief,
   revokeSessionAnchor, seedInheritedAnchorsIfNeeded, messageStep, transcriptStats,
 } from './lib/reanchor.mjs';
-import { editTarget, evaluateRuleWhyPinGuard } from './lib/rule-guard.mjs';
+import { CANONICAL_FILE_EDIT_TOOLS, editTarget, evaluateRuleWhyPinGuard } from './lib/rule-guard.mjs';
 import { isDirectEntryExecution, validateCall } from './../mcp/anchors-mcp-server.mjs';
 
 export { evaluatePostCompactionReanchor, evaluateRuleWhyPinGuard, resolveAnchorPaths };
@@ -46,22 +46,24 @@ function* matchingFileLocks(target) {
   }
 }
 
-function fileLocks(target, state, now) {
+function fileLocks(target, paths, cid, now) {
+  let state = null;
   for (const { entry, raw, key } of matchingFileLocks(target)) {
+    if (!state) state = loadConvAnchorState(paths.pluginDataDir, cid).state;
     if (hasValidLockedFileConsent(state, 'lockedFile:' + key, now)) continue;
     return ask(entry, `File '${raw}' is locked`, 'Locked by repository .agents/locks.json');
   }
   return allow;
 }
 
-function recordLockedFileConsent(target, state, paths, now) {
-  if (!isDeterministicLocksEnabled(paths.prefsFile)) return false;
-  let recorded = false;
+function recordLockedFileConsent(target, paths, cid, now) {
+  if (!isDeterministicLocksEnabled(paths.prefsFile)) return;
+  let loaded = null;
   for (const { key } of matchingFileLocks(target)) {
-    (state.approvedLocks ??= {})['lockedFile:' + key] = now;
-    recorded = true;
+    if (!loaded) loaded = loadConvAnchorState(paths.pluginDataDir, cid);
+    (loaded.state.approvedLocks ??= {})['lockedFile:' + key] = now;
   }
-  return recorded;
+  if (loaded) writeAtomicJson(loaded.stateFile, loaded.state);
 }
 
 function shellLocks(cwd, cmd, paths) {
@@ -101,8 +103,7 @@ function evaluateDeterministicLocks(payload, paths, cid, opts) {
   if (name === 'run_command') return shellLocks(cwdOf(payload, args), String(args.CommandLine || args.command || ''), paths);
   const target = editTarget(payload);
   if (!target || isInsideDirPath(target, payload?.artifactDirectoryPath)) return allow;
-  const { state } = loadConvAnchorState(paths.pluginDataDir, cid);
-  return fileLocks(target, state, opts.now ?? Date.now());
+  return fileLocks(target, paths, cid, opts.now ?? Date.now());
 }
 
 export function evaluateLocksPreToolUse(payload, opts = {}) {
@@ -123,11 +124,14 @@ function toolIdentity(payload) {
   return { name: match[1], args: wrapped ? parsed(args.Arguments ?? args.ToolArguments ?? args.ToolArgs ?? args.args) : args };
 }
 
-function postTool(payload, paths, cid, state, now) {
+function postTool(payload, paths, cid, now) {
   const result = payload.toolResult, output = parsed(result?.output ?? result);
   if (result?.isError || result?.error || result?.success === false || output?.isError || output?.ok === false) return;
   const target = editTarget(payload);
-  if (target) return recordLockedFileConsent(target, state, paths, now);
+  if (target) {
+    recordLockedFileConsent(target, paths, cid, now);
+    return;
+  }
   const tool = toolIdentity(payload);
   if (!tool) return;
   const returned = parsed(output?.content?.[0]?.text ?? output);
@@ -146,10 +150,11 @@ function postTool(payload, paths, cid, state, now) {
 }
 
 export function evaluateHookEvent(payload, opts = {}) {
-  const event = payload?.hookEventName, paths = pathsFor(opts);
-  const cid = getSafeCid(payload?.conversationId), now = opts.now ?? Date.now();
-  const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid);
+  const event = payload?.hookEventName;
   if (event === 'PreToolUse' || (!event && payload?.toolCall)) {
+    const toolName = payload?.toolCall?.name;
+    if (toolName !== 'run_command' && !CANONICAL_FILE_EDIT_TOOLS.has(toolName)) return allow;
+    const paths = pathsFor(opts), cid = getSafeCid(payload?.conversationId);
     touchPluginPulse(paths.pluginDataDir, HOOKS_JSON_PATH);
     const rule = evaluateRuleWhyPinGuard(payload, paths, opts);
     if (rule.decision !== 'allow') return rule;
@@ -157,10 +162,16 @@ export function evaluateHookEvent(payload, opts = {}) {
     if (locks.decision !== 'allow') return locks;
     return allow;
   }
+  if (event !== 'PostToolUse' && event !== 'PreInvocation' && event !== 'Stop') return {};
+  const cid = getSafeCid(payload?.conversationId);
   if (!cid) return {};
+  const paths = pathsFor(opts), now = opts.now ?? Date.now();
   if (event === 'PostToolUse') {
-    if (postTool(payload, paths, cid, state, now)) writeAtomicJson(stateFile, state);
-  } else if (event === 'PreInvocation') {
+    postTool(payload, paths, cid, now);
+    return {};
+  }
+  const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid);
+  if (event === 'PreInvocation') {
     touchPluginPulse(paths.pluginDataDir, HOOKS_JSON_PATH);
     const inherited = seedInheritedAnchorsIfNeeded(cid, payload, paths, state, now);
     const { step, dirty, checkpointAdvanced } = evaluatePostCompactionReanchor(cid, payload, paths, state, now);

@@ -34,7 +34,9 @@ export async function buildHookCore({ check = false } = {}) {
         format: 'esm',
         platform: 'node',
         target: ['node22'],
-        minify: false,
+        minifySyntax: true,
+        minifyWhitespace: true,
+        minifyIdentifiers: false,
         write: false,
         metafile: true,
       });

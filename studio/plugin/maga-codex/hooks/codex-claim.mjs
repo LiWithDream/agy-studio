@@ -5,9 +5,20 @@
  * Pure Node built-ins + sibling ../mcp/lib/core.gen.mjs only (I5 plugin isolation).
  */
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { recordCodexToolClaim } from '../mcp/lib/core.gen.mjs';
+
+const req = createRequire(import.meta.url);
+let coreMod = null;
+function loadCoreSync() {
+  if (!coreMod) coreMod = req('../mcp/lib/core.gen.mjs');
+  return coreMod;
+}
+async function loadCoreAsync() {
+  if (!coreMod) coreMod = await import('../mcp/lib/core.gen.mjs');
+  return coreMod;
+}
 
 const ALLOW = Object.freeze({ decision: 'allow' });
 const CODEX_TOOL_RE = /^(?:default_api:)?(?:mcp_maga-codex_(?:maga-codex_)?)?(codex_review|codex_exec|codex_resume)$/;
@@ -69,7 +80,15 @@ export function extractCodexClaimFromHookPayload(payload) {
 export function evaluateCodexClaimHook(payload = {}, opts = {}) {
   try {
     const claim = extractCodexClaimFromHookPayload(payload);
-    if (claim) recordCodexToolClaim(claim, opts);
+    if (claim) loadCoreSync().recordCodexToolClaim(claim, opts);
+  } catch {}
+  return { ...ALLOW };
+}
+
+export async function evaluateCodexClaimHookAsync(payload = {}, opts = {}) {
+  try {
+    const claim = extractCodexClaimFromHookPayload(payload);
+    if (claim) (await loadCoreAsync()).recordCodexToolClaim(claim, opts);
   } catch {}
   return { ...ALLOW };
 }
@@ -92,10 +111,12 @@ function isDirectCli() {
 }
 
 if (isDirectCli()) {
-  try {
-    const raw = fs.readFileSync(0, 'utf8').trim();
-    const payload = raw ? JSON.parse(raw) : {};
-    evaluateCodexClaimHook(payload);
-  } catch {}
-  process.stdout.write(`${JSON.stringify(ALLOW)}\n`);
+  (async () => {
+    try {
+      const raw = fs.readFileSync(0, 'utf8').trim();
+      const payload = raw ? JSON.parse(raw) : {};
+      await evaluateCodexClaimHookAsync(payload);
+    } catch {}
+    process.stdout.write(`${JSON.stringify(ALLOW)}\n`);
+  })();
 }

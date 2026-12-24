@@ -4,7 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { findNearestGitCandidateDir, gitExecEnv, resolveGitContextDetailed } from '../../core/shared/git-workflow-core.mjs';
+import { getRealPathPreserveCase, normalizePolicyKey } from '../../core/shared/git-paths.mjs';
 
 import {
   MAGA_FORCED_POLICY,
@@ -1417,5 +1419,67 @@ test('local repo guardrail scopes forcedPolicy strictly to owning repo and never
     fs.rmSync(stateDir, { recursive: true, force: true });
     fs.rmSync(ownRepo, { recursive: true, force: true });
     fs.rmSync(foreignRepo, { recursive: true, force: true });
+  }
+});
+
+test('resolveGitContextDetailed fs fast-path matches git rev-parse/symbolic-ref and hooks lazy-load heavy modules', () => {
+  const root = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-fs-parity-')));
+  const gitOut = (dir, args) => execFileSync('git', ['-C', dir, ...args], {
+    encoding: 'utf8', timeout: 2000, windowsHide: true, env: gitExecEnv(), stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const refResolve = (dirPath) => {
+    const { existingDir, hasGitHint, gitHintRoot, isBareHint } = findNearestGitCandidateDir(dirPath);
+    if (!existingDir || !hasGitHint) return { ctx: null, error: null, hasGitHint: false, gitHintRoot: '', isBareHint: false };
+    let out = '';
+    try { out = gitOut(existingDir, ['rev-parse', '--show-toplevel', '--git-dir', '--git-common-dir']); }
+    catch (err) { return { ctx: null, error: `git rev-parse failed (${String(err?.message || 'error').split('\n')[0]})`, hasGitHint: true, gitHintRoot, isBareHint }; }
+    const [topRaw, gitRaw, commonRaw] = out.trim().split(/\r?\n/);
+    const topLevel = getRealPathPreserveCase(topRaw.trim()), gitDir = getRealPathPreserveCase(path.resolve(existingDir, gitRaw.trim()));
+    const commonDir = getRealPathPreserveCase(path.resolve(existingDir, commonRaw.trim())), commonDirKey = normalizePolicyKey(commonDir);
+    const isLinkedWorktree = normalizePolicyKey(gitDir) !== commonDirKey, mainRoot = path.basename(commonDir) === '.git' ? path.dirname(commonDir) : topLevel;
+    let branch = null, detached = false;
+    try { branch = gitOut(existingDir, ['symbolic-ref', '--short', 'HEAD']).trim() || null; } catch { detached = true; }
+    return { ctx: { topLevel, gitDir, commonDir, commonDirKey, mainRoot, branch, detached, merging: fs.existsSync(path.join(gitDir, 'MERGE_HEAD')), isLinkedWorktree }, error: null, hasGitHint: true };
+  };
+  const mainRepo = createTempRepo('main'), detachedRepo = createTempRepo('main'), bareConfigRepo = createTempRepo('main');
+  try {
+    const wtDir = path.join(root, 'wt-parity'), unbornRepo = path.join(root, 'unborn'), sepDir = path.join(root, 'sep.git'), sepRepo = path.join(root, 'sep-repo'), bareRepo = path.join(root, 'bare.git'), nonGit = path.join(root, 'non-git');
+    git(mainRepo, ['worktree', 'add', '-b', 'feat/parity', wtDir, 'main']);
+    git(detachedRepo, ['checkout', '--detach', 'HEAD']);
+    git(bareConfigRepo, ['config', 'core.bare', 'true']);
+    for (const d of [unbornRepo, sepRepo, nonGit, path.join(mainRepo, 'src')]) fs.mkdirSync(d, { recursive: true });
+    execFileSync('git', ['init', '-q', '-b', 'unborn-main'], { cwd: unbornRepo });
+    execFileSync('git', ['init', '-q', '-b', 'sep-main', '--separate-git-dir', sepDir], { cwd: sepRepo });
+    execFileSync('git', ['init', '-q', '--bare', bareRepo]);
+    const wtSymlinkDir = path.join(wtDir, 'link-to-main-src');
+    fs.symlinkSync(path.join(mainRepo, 'src'), wtSymlinkDir, process.platform === 'win32' ? 'junction' : 'dir');
+    for (const dir of [mainRepo, wtDir, wtSymlinkDir, detachedRepo, unbornRepo, sepRepo, bareRepo, bareConfigRepo, nonGit, path.join(mainRepo, '.git')]) {
+      assert.deepEqual(resolveGitContextDetailed(dir), refResolve(dir), `parity mismatch for ${dir}`);
+    }
+    assert.equal(resolveGitContextDetailed(wtSymlinkDir).ctx?.topLevel, getRealPathPreserveCase(mainRepo));
+
+    const traceUrls = (rel, fnName, payload, optsArg = {}) => {
+      const loader = 'let p;export function initialize(d){p=d.port;}export async function resolve(s,c,n){const r=await n(s,c);p.postMessage(r.url);return r;}';
+      const driver = `import m from 'node:module';const l=[];const{port1,port2}=new MessageChannel();port1.on('message',u=>l.push(u));port1.unref();m.register('data:text/javascript,'+encodeURIComponent(${JSON.stringify(loader)}),{data:{port:port2},transferList:[port2]});const mod=await import(${JSON.stringify(pathToFileURL(path.join(REPO_ROOT, rel)).href)});await mod[${JSON.stringify(fnName)}](${JSON.stringify(payload)},${JSON.stringify(optsArg)});await new Promise(r=>setTimeout(r,15));process.stdout.write(JSON.stringify([...new Set(l)])+'\\n');`;
+      return JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', driver], { encoding: 'utf8' }).trim().split('\n').pop());
+    };
+    assert.equal(traceUrls('studio/plugin/maga-codex/hooks/codex-claim.mjs', 'evaluateCodexClaimHookAsync', {
+      hookEventName: 'PreToolUse', conversationId: 'conv-lazy', toolCall: { name: 'call_mcp_tool', args: { ServerName: 'other', ToolName: 'noop', Arguments: {} } },
+    }).some((u) => u.includes('core.gen.mjs')), false);
+    assert.equal(traceUrls('studio/plugin/maga-opus-gate/hooks/gate-check.mjs', 'evaluateHookEventAsync', {
+      hookEventName: 'PreToolUse', conversationId: 'conv-lazy', toolCall: { name: 'read_file', args: { Path: '/tmp/x' } },
+    }).some((u) => u.includes('proposal-builder.mjs')), false);
+
+    const childPrefs = path.join(root, 'child-prefs.json');
+    fs.writeFileSync(childPrefs, JSON.stringify({ opusGateMode: 'off', fleetDelegationEnabled: true }), 'utf8');
+    const childOpts = { studioPrefsFile: childPrefs, stateDir: root, pluginDataDir: root, conversationsDir: root, fleetEnabled: true };
+    for (const tc of [{ name: 'manage_task', args: { Action: 'list' } }, { name: 'send_message', args: { Message: 'ok' } }, { name: 'edit_file', args: { Path: path.join(root, 'a.txt') } }]) {
+      const urls = traceUrls('studio/plugin/maga-opus-gate/hooks/gate-check.mjs', 'evaluateHookEventAsync', {
+        hookEventName: 'PreToolUse', conversationId: 'child-1', parentConversationId: 'parent-1', isSubagent: true, toolCall: tc,
+      }, childOpts);
+      assert.ok(urls.some((u) => u.includes('/hooks/roles/subagent-wait.mjs')), `child ${tc.name} must dispatch subagent-wait`);
+    }
+  } finally {
+    for (const d of [mainRepo, detachedRepo, bareConfigRepo, root]) fs.rmSync(d, { recursive: true, force: true });
   }
 });

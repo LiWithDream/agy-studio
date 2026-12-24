@@ -10,12 +10,13 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 
 function parseArgs(argv) {
-  const opts = { label: 'baseline', outDir: '.', iterations: 30 };
+  const opts = { label: 'baseline', outDir: '.', iterations: 30, pluginRoot: '' };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--label' && argv[i + 1]) opts.label = argv[++i];
     else if (arg === '--out-dir' && argv[i + 1]) opts.outDir = argv[++i];
     else if (arg === '--iterations' && argv[i + 1]) opts.iterations = Math.max(1, Number(argv[++i]) || 30);
+    else if (arg === '--plugin-root' && argv[i + 1]) opts.pluginRoot = argv[++i];
   }
   return opts;
 }
@@ -74,7 +75,7 @@ function runBench(cmd, args, { input, env, cwd, iterations }) {
 
 const opts = parseArgs(process.argv.slice(2));
 const realHome = os.homedir();
-const pluginsDir = path.join(realHome, '.gemini', 'config', 'plugins');
+const pluginsDir = opts.pluginRoot ? path.resolve(opts.pluginRoot) : path.join(realHome, '.gemini', 'config', 'plugins');
 
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-bench-hooks-'));
 const tempHome = path.join(tempRoot, 'home');

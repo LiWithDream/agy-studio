@@ -240,6 +240,81 @@ test('usage-service: force: true coalesces within 1000ms window and refreshes af
   svc.dispose();
 });
 
+test('usage_history & usage-service: force triggers full reconcile and follow-up scan survives prior rejection', async (t) => {
+  const dir = makeTempDir('agy-usage-force-', t);
+  const dbA = path.join(dir, 'chat-a.db');
+  const dbB = path.join(dir, 'chat-b.db');
+  fs.writeFileSync(dbA, 'a');
+
+  let watchCalls = 0;
+  const noopWatch = () => {
+    watchCalls += 1;
+    return { unref() {}, on() {}, close() {} };
+  };
+  let fakeNow = 500_000;
+  const history = createUsageHistory({
+    directories: [dir],
+    watch: true,
+    watchFn: noopWatch,
+    now: () => fakeNow,
+    fullReconcileMs: 60_000,
+    readRequests: (dbPath) => [
+      { id: path.basename(dbPath), at: Date.UTC(2026, 11, 24), model: 'm', uncached: 10, cacheRead: 0, cacheWrite: 0, output: 0 },
+    ],
+  });
+  t.after(() => history.close());
+
+  const r1 = await history.read();
+  assert.equal(watchCalls, 1);
+  assert.equal(r1.days[0].uncached, 10);
+
+  // Add dbB silently (noopWatch never emits an event)
+  fs.writeFileSync(dbB, 'b');
+  fakeNow += 1000;
+  const r2 = await history.read();
+  assert.equal(r2.days[0].uncached, 10, 'incremental scan within reconcile window skips silent file');
+
+  // force: true triggers immediate full reconcile
+  const r3 = await history.read({ force: true });
+  assert.equal(r3.days[0].uncached, 20, 'force: true forces full reconciliation');
+
+  // usage-service forwards force and isolates follow-up caller from prior scan rejection
+  const seenOpts = [];
+  let firstPending = Promise.withResolvers();
+  let callNum = 0;
+  const fakeHistory = {
+    agy: {
+      read: (opts) => {
+        seenOpts.push(opts);
+        callNum += 1;
+        if (callNum === 1) return firstPending.promise;
+        return Promise.resolve({
+          days: [{ date: '2026-12-24', requests: callNum, uncached: 42, cacheRead: 0, cacheWrite: 0, output: 0, models: [] }],
+          undated: { requests: 0, uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+          unread: 0,
+        });
+      },
+      summarizeForIds: () => ({ days: [], undated: { requests: 0, uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0 }, globalTotalTokens: 0, byChat: {} }),
+      summarizeGroups: () => ({ globalTotalTokens: 0, byProject: {} }),
+      close: () => {},
+    },
+    codex: {
+      read: () => Promise.resolve({ days: [], undated: { requests: 0, uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0 }, unread: 0 }),
+      summarizeForDir: () => ({ days: [], undated: { requests: 0, uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0 }, globalTotalTokens: 0 }),
+      summarizeForProjectDirs: () => ({ globalTotalTokens: 0, byProject: {} }),
+    },
+  };
+  const svc = createUsageService({ history: fakeHistory, nowFn: () => fakeNow });
+  const p1 = svc.collectUsageStatsAsync({ force: false });
+  const p2 = svc.collectUsageStatsAsync({ force: true, activeId: 'cid-x' });
+  firstPending.reject(new Error('transient-read-err'));
+  await assert.rejects(p1, /transient-read-err/);
+  const res2 = await p2;
+  assert.equal(res2.days[0].uncached, 42);
+  assert.deepEqual(seenOpts[1], { activeId: 'cid-x', force: true });
+  svc.dispose();
+});
+
 test('remote-bridge: createRemoteConfigCache skips file reads on unchanged stat and refreshes on change', (t) => {
   const dir = makeTempDir('agy-remote-cfg-cache-', t);
   const cfgPath = path.join(dir, 'config.json');

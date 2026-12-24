@@ -1,5 +1,5 @@
 import { closeSync, openSync, readdirSync, readSync, watch as fsWatch } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileStamp } from './sqlite_cache.mjs';
 
 const COUNTERS = ['uncached', 'cacheRead', 'cacheWrite', 'output'];
@@ -126,6 +126,7 @@ export function createUsageHistory({
   watchFn = fsWatch,
   fullReconcileMs = FULL_RECONCILE_MS,
 }) {
+  const watchEnabled = Boolean(watch) && recentMs > 0;
   const files = new Map();
   const watchers = new Map();
   let totals = null;
@@ -145,7 +146,7 @@ export function createUsageHistory({
   }
 
   function ensureWatchers() {
-    if (!watch || disposed) return;
+    if (!watchEnabled || disposed) return;
     for (const directory of directories) {
       let entry = watchers.get(directory);
       if (!entry) {
@@ -249,7 +250,7 @@ export function createUsageHistory({
     let unchanged = 0;
     let unread = 0;
     const allWatchersHealthy =
-      watch && !disposed && directories.length > 0 && directories.every(d => watchers.get(d)?.healthy);
+      watchEnabled && !disposed && directories.length > 0 && directories.every(d => watchers.get(d)?.healthy);
     const fullReconcileDue =
       totals === null ||
       needsFullReconcile ||
@@ -258,64 +259,69 @@ export function createUsageHistory({
       now() - lastFullReconcileAt >= fullReconcileMs;
 
     if (!fullReconcileDue) {
-      for (const directory of directories) {
-        const entry = watchers.get(directory);
-        const targets = new Set(entry ? entry.dirtyCids : []);
-        if (entry) entry.dirtyCids.clear();
-        for (const id of activeIds) targets.add(id);
-        for (const [cachedPath, cachedFile] of files.entries()) {
-          if (cachedFile.key === '' && cachedPath.startsWith(directory)) targets.add(cachedFile.cid);
+      let sweepCompleted = false;
+      try {
+        for (const directory of directories) {
+          const entry = watchers.get(directory);
+          const targets = new Set(entry ? entry.dirtyCids : []);
+          if (entry) entry.dirtyCids.clear();
+          for (const id of activeIds) targets.add(id);
+          for (const [cachedPath, cachedFile] of files.entries()) {
+            if (cachedFile.key === '' && dirname(cachedPath) === directory) targets.add(cachedFile.cid);
+          }
+          for (const cid of targets) {
+            const res = scanFile(join(directory, `${cid}.db`), cid, activeIds, null);
+            if (res.changed) changed = true;
+            unread += res.unread;
+            if (res.stale || ++unchanged % 64 === 0) await pause();
+          }
         }
-        for (const cid of targets) {
-          const res = scanFile(join(directory, `${cid}.db`), cid, activeIds, null);
+        if (changed) {
+          const ordered = [...files.entries()].sort(byKey).flatMap(([, file]) => file.requests);
+          totals = summarizeUsage(ordered);
+        }
+        sweepCompleted = true;
+        return { ...totals, unread };
+      } finally {
+        if (!sweepCompleted) needsFullReconcile = true;
+      }
+    }
+
+    for (const directory of directories) {
+      const entry = watchers.get(directory);
+      if (entry) entry.dirtyCids.clear();
+    }
+    needsFullReconcile = false;
+    let sweepCompleted = false;
+    try {
+      const present = new Set();
+      for (const directory of directories) {
+        let names = [];
+        try { names = readdirSync(directory).sort(); } catch {} // a product that was never used has no folder
+        for (const name of names) {
+          if (!name.endsWith('.db')) continue;
+          const filePath = join(directory, name);
+          const res = scanFile(filePath, name.slice(0, -3), activeIds, present);
           if (res.changed) changed = true;
           unread += res.unread;
           if (res.stale || ++unchanged % 64 === 0) await pause();
         }
       }
+      for (const filePath of files.keys()) {
+        if (present.has(filePath)) continue;
+        files.delete(filePath);
+        changed = true;
+      }
       if (changed) {
         const ordered = [...files.entries()].sort(byKey).flatMap(([, file]) => file.requests);
         totals = summarizeUsage(ordered);
       }
+      lastFullReconcileAt = now();
+      sweepCompleted = true;
       return { ...totals, unread };
+    } finally {
+      if (!sweepCompleted) needsFullReconcile = true;
     }
-
-    const dirtySnapshots = new Map();
-    for (const directory of directories) {
-      const entry = watchers.get(directory);
-      if (entry) dirtySnapshots.set(directory, new Set(entry.dirtyCids));
-    }
-    const present = new Set();
-    for (const directory of directories) {
-      let names = [];
-      try { names = readdirSync(directory).sort(); } catch {} // a product that was never used has no folder
-      for (const name of names) {
-        if (!name.endsWith('.db')) continue;
-        const filePath = join(directory, name);
-        const res = scanFile(filePath, name.slice(0, -3), activeIds, present);
-        if (res.changed) changed = true;
-        unread += res.unread;
-        if (res.stale || ++unchanged % 64 === 0) await pause();
-      }
-    }
-    for (const filePath of files.keys()) {
-      if (present.has(filePath)) continue;
-      files.delete(filePath);
-      changed = true;
-    }
-    if (changed) {
-      const ordered = [...files.entries()].sort(byKey).flatMap(([, file]) => file.requests);
-      totals = summarizeUsage(ordered);
-    }
-    for (const [directory, snap] of dirtySnapshots.entries()) {
-      const entry = watchers.get(directory);
-      if (entry) {
-        for (const cid of snap) entry.dirtyCids.delete(cid);
-      }
-    }
-    needsFullReconcile = false;
-    lastFullReconcileAt = now();
-    return { ...totals, unread };
   }
   function buildChildrenMap() {
     const childrenByParent = new Map();
@@ -441,6 +447,7 @@ export function createUsageHistory({
   return {
     // Concurrent callers share one scan.
     read(options = {}) {
+      if (options?.force) needsFullReconcile = true;
       const extra = options?.activeId ? [options.activeId] : [];
       scanning ??= scan(extra).finally(() => { scanning = null; });
       return scanning;

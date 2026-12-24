@@ -125,8 +125,11 @@ export function createUsageService({
     return sharedHistory;
   }
 
-  async function scan(history, activeId) {
-    const [agy, codex] = await Promise.all([history.agy.read({ activeId }), history.codex.read()]);
+  async function scan(history, activeId, { forced = false } = {}) {
+    const [agy, codex] = await Promise.all([
+      history.agy.read({ activeId, force: forced }),
+      history.codex.read(),
+    ]);
     return {
       ok: true, generatedAt: nowFn(), ...mergeUsage(agy, codex),
       unread: agy.unread + codex.unread,
@@ -136,7 +139,7 @@ export function createUsageService({
   function runFreshScan(history, activeId, { forced = false } = {}) {
     inFlightActiveIds = new Set(activeId ? [activeId] : []);
     inFlightForced = forced;
-    const p = scan(history, activeId)
+    const p = scan(history, activeId, { forced })
       .then(result => {
         lastResult = result;
         lastScanTs = result.generatedAt;
@@ -155,14 +158,14 @@ export function createUsageService({
   }
 
   async function ensureBaseUsage(history, { force, activeId }) {
-    if (history !== sharedHistory) return scan(history, activeId);
+    if (history !== sharedHistory) return scan(history, activeId, { forced: force });
     const now = nowFn();
     const forceCoalesced = lastForceScanTs > 0 && now - lastForceScanTs < forceCoalesceMs;
 
     if (force) {
       if (inFlightPromise) {
         if (inFlightForced || forceCoalesced) return inFlightPromise;
-        await inFlightPromise;
+        await inFlightPromise.catch(() => {});
         if (lastForceScanTs > 0 && nowFn() - lastForceScanTs < forceCoalesceMs && lastResult) return lastResult;
         return runFreshScan(history, activeId, { forced: true });
       }
@@ -173,8 +176,8 @@ export function createUsageService({
     if (!inFlightPromise && lastResult && now - lastScanTs < minRescanMs) return lastResult;
     if (inFlightPromise) {
       const needsFollowUp = Boolean(activeId && !inFlightActiveIds.has(activeId));
-      const current = await inFlightPromise;
-      if (!needsFollowUp) return current;
+      if (!needsFollowUp) return inFlightPromise;
+      await inFlightPromise.catch(() => {});
     }
     return runFreshScan(history, activeId, { forced: false });
   }

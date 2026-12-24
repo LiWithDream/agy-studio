@@ -8,7 +8,7 @@ export function createHistoryIndexService({
   stateDir = STATE_DIR, brainDir = ANTIGRAVITY_BRAIN_DIR, summariesDbPath,
   intervalMs = 30_000, timeoutMs = 4500, onReady,
 } = {}) {
-  let worker, timer, starting, closing, restart, nextId = 0;
+  let worker, timer, starting, closing, restart, nextId = 0, workerBusy = false;
   const requests = new Map();
 
   function send(op, params, binding, timeout = timeoutMs) {
@@ -28,10 +28,17 @@ export function createHistoryIndexService({
   }
 
   function launch() {
+    workerBusy = false;
     const current = worker = new Worker(new URL('./history-index-worker.mjs', import.meta.url), {
       workerData: { stateDir, brainDir, summariesDbPath },
     });
-    current.on('message', ({ id, result }) => requests.get(id)?.(result));
+    current.on('message', msg => {
+      if (msg?.event === 'busy') {
+        if (current === worker) workerBusy = Boolean(msg.busy);
+        return;
+      }
+      requests.get(msg.id)?.(msg.result);
+    });
     current.once('error', err => {
       console.warn('[History] worker stopped', err.code || err.name);
     });
@@ -39,6 +46,7 @@ export function createHistoryIndexService({
     current.once('exit', () => {
       if (current !== worker) return;
       worker = null;
+      workerBusy = false;
       starting = null;
       for (const finish of requests.values()) finish(unavailable());
       if (!closing) {
@@ -61,7 +69,7 @@ export function createHistoryIndexService({
       clearTimeout(restart);
       starting = launch();
       timer ??= setInterval(() => {
-        if (!closing && worker && !requests.size) void send('sync');
+        if (!closing && worker && !workerBusy && !requests.size) void send('sync', { idle: true });
       }, intervalMs);
       timer.unref();
     }
@@ -73,7 +81,7 @@ export function createHistoryIndexService({
       return { ok: false, error: 'invalid_request' };
     }
     if (!binding?.workspaceRoot && !binding?.currentCid) return { ok: false, error: 'forbidden' };
-    if (closing || (restart && !worker)) return unavailable();
+    if (closing || workerBusy || (restart && !worker)) return unavailable();
     if (!worker) start();
     return send(op, params, { workspaceRoot: binding.workspaceRoot, currentCid: binding.currentCid });
   }

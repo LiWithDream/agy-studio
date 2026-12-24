@@ -300,3 +300,231 @@ test('worker thread isolates history reads, reauthorizes full reads and redacts 
     await service.close();
   }
 });
+
+test('external-content FTS5 pragmas, INSERT/UPDATE/DELETE/CASCADE triggers and integrity-check', t => {
+  const { opts, paths } = fixture(t);
+  fs.writeFileSync(paths.full, prompt(1, 'alpha worktree') + prompt(2, 'beta daemon'));
+  const store = new HistoryIndexStore(opts);
+  try {
+    const { db } = store;
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 2);
+    assert.equal(db.prepare('PRAGMA mmap_size').get().mmap_size, 268435456);
+    assert.equal(db.prepare('PRAGMA cache_size').get().cache_size, -65536);
+    const ftsSql = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='events_fts'").get().sql;
+    assert.match(ftsSql, /content='events'/);
+    assert.match(ftsSql, /content_rowid='id'/);
+    assert.match(ftsSql, /tokenize='trigram'/);
+
+    store.sync();
+    assert.equal(matches(db, 'worktree'), 1);
+    assert.equal(matches(db, 'daemon'), 1);
+    db.exec("INSERT INTO events_fts(events_fts) VALUES('integrity-check')");
+
+    // UPDATE trigger sync (both body change and non-body metadata update with guarded WHEN clause)
+    db.prepare('UPDATE events SET ts=? WHERE cid=? AND step=1').run(12345, cid);
+    assert.equal(matches(db, 'worktree'), 1);
+    db.prepare('UPDATE events SET body=? WHERE cid=? AND step=1').run('gamma updated', cid);
+    assert.equal(matches(db, 'worktree'), 0);
+    assert.equal(matches(db, 'gamma'), 1);
+    db.exec("INSERT INTO events_fts(events_fts) VALUES('integrity-check')");
+
+    // Replacement in applyBatch
+    fs.appendFileSync(paths.full, prompt(2, 'replaced beta'));
+    store.sync();
+    assert.equal(matches(db, 'daemon'), 0);
+    assert.equal(matches(db, 'replaced'), 1);
+    db.exec("INSERT INTO events_fts(events_fts) VALUES('integrity-check')");
+
+    // Idle FTS optimize
+    assert.equal(store.optimizeFts(), true);
+    assert.equal(store.optimizeFts(), false);
+    db.exec("INSERT INTO events_fts(events_fts) VALUES('integrity-check')");
+
+    // Cascaded DELETE from sessions via refreshSessions
+    const summaries = new DatabaseSync(opts.summariesDbPath);
+    try {
+      summaries.exec('DELETE FROM conversation_summaries');
+    } finally {
+      summaries.close();
+    }
+    store.refreshSessions();
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM events').get().n, 0);
+    assert.equal(matches(db, 'gamma'), 0);
+    assert.equal(matches(db, 'replaced'), 0);
+    db.exec("INSERT INTO events_fts(events_fts) VALUES('integrity-check')");
+  } finally {
+    store.close();
+  }
+});
+
+test('legacy FTS5 migration is resumable, preserves old FTS on failure, checks disk space for VACUUM, and passes integrity-check', async t => {
+  const { opts, workspaceRoot } = fixture(t);
+  fs.mkdirSync(opts.stateDir, { recursive: true });
+  const dbPath = path.join(opts.stateDir, 'history-index.sqlite');
+  const legacy = new DatabaseSync(dbPath);
+  try {
+    legacy.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE sessions (cid TEXT PRIMARY KEY, workspace_uris TEXT NOT NULL, title TEXT, parentCid TEXT, updatedAt INTEGER);
+      CREATE TABLE watermarks (cid TEXT PRIMARY KEY REFERENCES sessions ON DELETE CASCADE, source TEXT, identity TEXT, stamp TEXT, offset INTEGER, digest TEXT);
+      CREATE TABLE events (id INTEGER PRIMARY KEY, cid TEXT REFERENCES sessions ON DELETE CASCADE, step INTEGER, kind TEXT, body TEXT, ts INTEGER, offset INTEGER, bytes INTEGER, digest TEXT, evidence TEXT, UNIQUE(cid,step));
+      CREATE INDEX events_ts ON events(ts);
+      CREATE VIRTUAL TABLE events_fts USING fts5(body, tokenize='trigram');
+      CREATE TABLE links (cid TEXT REFERENCES sessions ON DELETE CASCADE, step INTEGER, parentCid TEXT, PRIMARY KEY(cid,step,parentCid));
+      CREATE TRIGGER index_event AFTER INSERT ON events BEGIN INSERT INTO events_fts(rowid,body) VALUES(new.id,new.body); END;
+      CREATE TRIGGER remove_event AFTER DELETE ON events BEGIN DELETE FROM events_fts WHERE rowid=old.id; DELETE FROM links WHERE cid=old.cid AND step=old.step; END;
+      CREATE TABLE file_touches (cid TEXT, step INTEGER, file TEXT, PRIMARY KEY(cid,step,file), FOREIGN KEY(cid,step) REFERENCES events(cid,step) ON DELETE CASCADE);
+      CREATE TABLE commands (cid TEXT, step INTEGER, command TEXT, status TEXT, resultStep INTEGER, FOREIGN KEY(cid,step) REFERENCES events(cid,step) ON DELETE CASCADE);
+    `);
+    legacy.prepare('INSERT INTO sessions VALUES (?,?,?,?,?)')
+      .run(cid, JSON.stringify([pathToFileURL(workspaceRoot).href]), 'Legacy', '', 1000);
+    const ins = legacy.prepare('INSERT INTO events(cid,step,kind,body,ts,offset,bytes,digest,evidence) VALUES (?,?,?,?,?,?,?,?,?)');
+    for (let i = 1; i <= 6; i++) {
+      ins.run(cid, i, 'answer', `legacy_token item_${i}`, 1000 + i, 0, 10, 'd', '{}');
+    }
+  } finally {
+    legacy.close();
+  }
+
+  // Test insufficient disk space skip + resumable chunked migration + failure preservation
+  const lowDisk = () => ({ bavail: 0n, bsize: 4096n });
+  let store = new HistoryIndexStore({ ...opts, statfsSync: lowDisk });
+  try {
+    assert.equal(store.needsFtsMigration(), true);
+    assert.equal(matches(store.db, 'legacy_token'), 6);
+
+    // Chunk 1: migrate only 2 rows, verify resumable progress and intact legacy FTS
+    const step1 = store.migrateFtsStep({ budgetMs: 0, batchSize: 2 });
+    assert.equal(step1.done, false);
+    assert.equal(step1.migratedRows, 2);
+    assert.equal(store.needsFtsMigration(), true);
+    assert.equal(matches(store.db, 'legacy_token'), 6);
+
+    // Simulate failure during chunk 2 via trigger on history_meta
+    store.db.exec("CREATE TRIGGER fail_mig BEFORE INSERT ON history_meta BEGIN SELECT RAISE(ABORT, 'mig_fail'); END");
+    assert.throws(() => store.migrateFtsStep({ budgetMs: 0, batchSize: 2 }), /mig_fail/);
+    // Legacy FTS must remain intact
+    assert.equal(store.needsFtsMigration(), true);
+    assert.equal(matches(store.db, 'legacy_token'), 6);
+    store.db.exec('DROP TRIGGER fail_mig');
+
+    // Close and reopen to prove cross-restart resumability
+    store.close();
+    store = new HistoryIndexStore({ ...opts, statfsSync: lowDisk });
+    assert.equal(store.needsFtsMigration(), true);
+
+    const done = store.migrateFts({ batchSize: 2, vacuum: true });
+    assert.equal(done.done, true);
+    assert.equal(done.migratedRows, 4); // resumed from row 2, migrated remaining 4
+    assert.equal(done.vacuumed, false);
+    assert.equal(done.vacuumSkippedReason, 'insufficient_disk_space');
+    assert.equal(store.needsFtsMigration(), false);
+    assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 2);
+    assert.equal(matches(store.db, 'legacy_token'), 6);
+    store.db.exec("INSERT INTO events_fts(events_fts) VALUES('integrity-check')");
+    const ftsSql = store.db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='events_fts'").get().sql;
+    assert.match(ftsSql, /content='events'/);
+  } finally {
+    store.close();
+  }
+});
+
+test('P1-1: worker keeps sessions fresh during legacy migration and falls back to legacy index after 3 chunk errors', async t => {
+  const { opts, paths, workspaceRoot } = fixture(t);
+  fs.mkdirSync(opts.stateDir, { recursive: true });
+  const dbPath = path.join(opts.stateDir, 'history-index.sqlite');
+  const legacy = new DatabaseSync(dbPath);
+  try {
+    legacy.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE history_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE sessions (cid TEXT PRIMARY KEY, workspace_uris TEXT NOT NULL, title TEXT, parentCid TEXT, updatedAt INTEGER);
+      CREATE TABLE watermarks (cid TEXT PRIMARY KEY REFERENCES sessions ON DELETE CASCADE, source TEXT, identity TEXT, stamp TEXT, offset INTEGER, digest TEXT);
+      CREATE TABLE events (id INTEGER PRIMARY KEY, cid TEXT REFERENCES sessions ON DELETE CASCADE, step INTEGER, kind TEXT, body TEXT, ts INTEGER, offset INTEGER, bytes INTEGER, digest TEXT, evidence TEXT, UNIQUE(cid,step));
+      CREATE INDEX events_ts ON events(ts);
+      CREATE VIRTUAL TABLE events_fts USING fts5(body, tokenize='trigram');
+      CREATE TABLE links (cid TEXT REFERENCES sessions ON DELETE CASCADE, step INTEGER, parentCid TEXT, PRIMARY KEY(cid,step,parentCid));
+      CREATE TRIGGER index_event AFTER INSERT ON events BEGIN INSERT INTO events_fts(rowid,body) VALUES(new.id,new.body); END;
+      CREATE TRIGGER remove_event AFTER DELETE ON events BEGIN DELETE FROM events_fts WHERE rowid=old.id; DELETE FROM links WHERE cid=old.cid AND step=old.step; END;
+      CREATE TABLE file_touches (cid TEXT, step INTEGER, file TEXT, PRIMARY KEY(cid,step,file), FOREIGN KEY(cid,step) REFERENCES events(cid,step) ON DELETE CASCADE);
+      CREATE TABLE commands (cid TEXT, step INTEGER, command TEXT, status TEXT, resultStep INTEGER, FOREIGN KEY(cid,step) REFERENCES events(cid,step) ON DELETE CASCADE);
+      CREATE TRIGGER fail_mig BEFORE INSERT ON history_meta BEGIN SELECT RAISE(ABORT, 'persistent_mig_fail'); END;
+    `);
+    legacy.prepare('INSERT INTO sessions VALUES (?,?,?,?,?)')
+      .run(cid, JSON.stringify([pathToFileURL(workspaceRoot).href]), 'Legacy', '', 1000);
+    legacy.prepare('INSERT INTO events(cid,step,kind,body,ts,offset,bytes,digest,evidence) VALUES (?,?,?,?,?,?,?,?,?)')
+      .run(cid, 1, 'answer', 'fallback_token legacy row', 1000, 0, 10, 'd', '{}');
+  } finally {
+    legacy.close();
+  }
+  fs.writeFileSync(paths.full, prompt(2, 'post_fallback_token fresh transcript'));
+  const service = createHistoryIndexService({ ...opts, intervalMs: 40 });
+  try {
+    const startup = await service.start();
+    assert.equal(startup.ok, true);
+    assert.equal(startup.fresh, true, 'sessions must be fresh on legacy startup');
+    // Wait for 3 consecutive chunk errors to trip fallback to intact legacy index.
+    await new Promise(r => setTimeout(r, 250));
+    const search = await service.request('search', { query: 'post_fallback_token' }, { workspaceRoot });
+    assert.equal(search.ok, true);
+    assert.equal(search.rows.length, 1);
+    assert.match(search.rows[0].body, /post_fallback_token/);
+  } finally {
+    await service.close();
+  }
+});
+
+test('P1-2: worker idle sync drains fts_v2_vacuum_pending after crash between swap commit and VACUUM', async t => {
+  const { opts, workspaceRoot } = fixture(t);
+  fs.mkdirSync(opts.stateDir, { recursive: true });
+  const dbPath = path.join(opts.stateDir, 'history-index.sqlite');
+  const legacy = new DatabaseSync(dbPath);
+  try {
+    legacy.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE sessions (cid TEXT PRIMARY KEY, workspace_uris TEXT NOT NULL, title TEXT, parentCid TEXT, updatedAt INTEGER);
+      CREATE TABLE watermarks (cid TEXT PRIMARY KEY REFERENCES sessions ON DELETE CASCADE, source TEXT, identity TEXT, stamp TEXT, offset INTEGER, digest TEXT);
+      CREATE TABLE events (id INTEGER PRIMARY KEY, cid TEXT REFERENCES sessions ON DELETE CASCADE, step INTEGER, kind TEXT, body TEXT, ts INTEGER, offset INTEGER, bytes INTEGER, digest TEXT, evidence TEXT, UNIQUE(cid,step));
+      CREATE VIRTUAL TABLE events_fts USING fts5(body, tokenize='trigram');
+      CREATE TABLE links (cid TEXT REFERENCES sessions ON DELETE CASCADE, step INTEGER, parentCid TEXT, PRIMARY KEY(cid,step,parentCid));
+      CREATE TRIGGER index_event AFTER INSERT ON events BEGIN INSERT INTO events_fts(rowid,body) VALUES(new.id,new.body); END;
+      CREATE TRIGGER remove_event AFTER DELETE ON events BEGIN DELETE FROM events_fts WHERE rowid=old.id; DELETE FROM links WHERE cid=old.cid AND step=old.step; END;
+      CREATE TABLE file_touches (cid TEXT, step INTEGER, file TEXT, PRIMARY KEY(cid,step,file), FOREIGN KEY(cid,step) REFERENCES events(cid,step) ON DELETE CASCADE);
+      CREATE TABLE commands (cid TEXT, step INTEGER, command TEXT, status TEXT, resultStep INTEGER, FOREIGN KEY(cid,step) REFERENCES events(cid,step) ON DELETE CASCADE);
+    `);
+    legacy.prepare('INSERT INTO sessions VALUES (?,?,?,?,?)')
+      .run(cid, JSON.stringify([pathToFileURL(workspaceRoot).href]), 'Legacy', '', 1000);
+    legacy.prepare('INSERT INTO events(cid,step,kind,body,ts,offset,bytes,digest,evidence) VALUES (?,?,?,?,?,?,?,?,?)')
+      .run(cid, 1, 'answer', 'vacuum_drain_token row', 1000, 0, 10, 'd', '{}');
+  } finally {
+    legacy.close();
+  }
+  // Complete swap without vacuum to leave fts_v2_vacuum_pending = '1'.
+  const store = new HistoryIndexStore(opts);
+  try {
+    const res = store.migrateFts({ vacuum: false });
+    assert.equal(res.done, true);
+    assert.equal(res.vacuumed, false);
+    assert.equal(store.db.prepare("SELECT value FROM history_meta WHERE key = 'fts_v2_vacuum_pending'").get()?.value, '1');
+  } finally {
+    store.close();
+  }
+  // Restart worker: idle sync must drain fts_v2_vacuum_pending.
+  const service = createHistoryIndexService({ ...opts, intervalMs: 30 });
+  try {
+    assert.equal((await service.start()).ok, true);
+    await new Promise(r => setTimeout(r, 150));
+  } finally {
+    await service.close();
+  }
+  const verify = new DatabaseSync(dbPath);
+  try {
+    assert.equal(verify.prepare("SELECT value FROM history_meta WHERE key = 'fts_v2_vacuum_pending'").get(), undefined);
+    verify.exec("INSERT INTO events_fts(events_fts) VALUES('integrity-check')");
+  } finally {
+    verify.close();
+  }
+});

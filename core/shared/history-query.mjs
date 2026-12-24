@@ -376,16 +376,45 @@ export function buildHistoryQuery(op, params, ids) {
   const select = op === 'list'
     ? 's.cid AS conversationId, s.title, s.parentCid, MAX(e.ts) AS ts, MAX(e.step) AS step'
     : op === 'search'
-      ? `e.cid AS conversationId, e.step, e.kind, e.body, e.ts, ${ftsSelect}, `
-        + "(SELECT GROUP_CONCAT(f.file, char(10)) FROM file_touches f WHERE f.cid=e.cid AND f.step=e.step) AS touchedFiles"
+      ? `e.id, ${ftsSelect}, e.ts`
       : 'e.cid AS conversationId, e.step, e.kind, e.body, e.ts';
   const order = op === 'list' ? 'ts ' + direction + ', s.cid'
     : op === 'read' ? 'e.step ' + direction
       : (sort === 'relevance' ? score : '') + 'e.ts ' + direction + ', e.id ' + direction;
-  const sql = 'SELECT ' + select + ' FROM events e JOIN sessions s ON s.cid=e.cid ' + join
+  const needsSessionJoin = op === 'list' || parentCid !== undefined;
+  const from = needsSessionJoin
+    ? 'FROM events e JOIN sessions s ON s.cid=e.cid '
+    : 'FROM events e ';
+  const sql = 'SELECT ' + select + ' ' + from + join
     + ' WHERE ' + where.join(' AND ') + (op === 'list' ? ' GROUP BY s.cid' : '')
     + ' ORDER BY ' + order + ' LIMIT ? OFFSET ?';
   return { sql, values, limit: Math.min(50, limit), sort };
+}
+
+const HYDRATE_SEARCH_SQL = `SELECT e.id, e.cid AS conversationId, e.step, e.kind, e.body, e.ts,
+  (SELECT GROUP_CONCAT(f.file, char(10)) FROM file_touches f WHERE f.cid=e.cid AND f.step=e.step) AS touchedFiles
+  FROM events e
+  WHERE e.id IN (SELECT value FROM json_each(?))`;
+
+function hydrateSearchHits(db, hits) {
+  if (!hits.length) return [];
+  const rows = db.prepare(HYDRATE_SEARCH_SQL).all(JSON.stringify(hits.map(hit => hit.id)));
+  const byId = new Map(rows.map(row => [row.id, row]));
+  const ordered = [];
+  for (const hit of hits) {
+    const row = byId.get(hit.id);
+    if (!row) continue;
+    ordered.push({
+      conversationId: row.conversationId,
+      step: row.step,
+      kind: row.kind,
+      body: row.body,
+      ts: row.ts,
+      ftsRank: hit.ftsRank,
+      touchedFiles: row.touchedFiles,
+    });
+  }
+  return ordered;
 }
 
 // Cursors carry only a signed offset. Recompute authorization and bind the
@@ -426,7 +455,8 @@ export function queryHistory(store, op, params, scope, key) {
   if (op === 'search' && sort === 'relevance') {
     // Fixed recall pool independent of offset/limit so cross-page diversity ranking stays 100% stable.
     const RECALL_POOL_SIZE = 500;
-    const candidates = store.db.prepare(sql).all(...values, RECALL_POOL_SIZE, 0);
+    const phase1Hits = store.db.prepare(sql).all(...values, RECALL_POOL_SIZE, 0);
+    const candidates = hydrateSearchHits(store.db, phase1Hits);
     const branch = detectCurrentBranch(scope?.active);
     const ranked = rankAndDedup(candidates, {
       query: params.query,
@@ -448,7 +478,8 @@ export function queryHistory(store, op, params, scope, key) {
     hasMore = results.length > limit;
     const sliced = results.slice(0, limit);
     if (op === 'search') {
-      pageRows = sliced.map(row => {
+      const hydrated = hydrateSearchHits(store.db, sliced);
+      pageRows = hydrated.map(row => {
         const touched = parseTouchedFiles(row.touchedFiles);
         const { ftsRank, touchedFiles, ...clean } = row;
         touchedByRow.set(clean, touched);

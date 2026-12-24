@@ -37,7 +37,12 @@ function fixture(t) {
 
 test('FTS5 trigram literal CJK and quoted phrases return ranked matches without hardcoded kind bias', t => {
   const { search } = fixture(t);
-  assert.match(buildHistoryQuery('search', { query: '关键词' }, []).sql, /MATCH \?/);
+  const q = buildHistoryQuery('search', { query: '关键词' }, []);
+  assert.match(q.sql, /MATCH \?/);
+  // Two-phase query: Phase 1 selects only id/rank/ts and keeps scope filter before LIMIT.
+  assert.doesNotMatch(q.sql, /GROUP_CONCAT/);
+  assert.doesNotMatch(q.sql, /\be\.body\b/);
+  assert.match(q.sql, /e\.cid IN \(SELECT value FROM json_each\(\?\)\)/);
   assert.equal(search('关键词').rows.length, 4);
   assert.deepEqual(search('test "OR"').rows.map(r => r.step), [1]);
   assert.equal(search('关键词" OR "other').rows.length, 0);

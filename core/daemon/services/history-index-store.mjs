@@ -8,10 +8,18 @@ import { redactSensitiveText } from '../../shared/redact.mjs';
 import { getDatabaseSync, inspectSqliteFiles, withReadOnlySqlite } from '../../shared/sqlite.mjs';
 import { historySource, parseHistoryLine, reconcileCommands } from '../../shared/history-events.mjs';
 
-const SCHEMA = `
+const SCHEMA_VERSION = 2;
+
+const BASE_SCHEMA = `
   PRAGMA busy_timeout = 500;
   PRAGMA journal_mode = WAL;
   PRAGMA foreign_keys = ON;
+  PRAGMA mmap_size = 268435456;
+  PRAGMA cache_size = -65536;
+  CREATE TABLE IF NOT EXISTS history_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS sessions (
     cid TEXT PRIMARY KEY, workspace_uris TEXT NOT NULL, title TEXT, parentCid TEXT, updatedAt INTEGER
   );
@@ -25,18 +33,10 @@ const SCHEMA = `
     digest TEXT, evidence TEXT, UNIQUE(cid,step)
   );
   CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
-  CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(body, tokenize='trigram');
   CREATE TABLE IF NOT EXISTS links (
     cid TEXT REFERENCES sessions ON DELETE CASCADE, step INTEGER, parentCid TEXT,
     PRIMARY KEY(cid,step,parentCid)
   );
-  CREATE TRIGGER IF NOT EXISTS index_event AFTER INSERT ON events BEGIN
-    INSERT INTO events_fts(rowid,body) VALUES(new.id,new.body);
-  END;
-  CREATE TRIGGER IF NOT EXISTS remove_event AFTER DELETE ON events BEGIN
-    DELETE FROM events_fts WHERE rowid=old.id;
-    DELETE FROM links WHERE cid=old.cid AND step=old.step;
-  END;
   CREATE TABLE IF NOT EXISTS file_touches (
     cid TEXT, step INTEGER, file TEXT, PRIMARY KEY(cid,step,file),
     FOREIGN KEY(cid,step) REFERENCES events(cid,step) ON DELETE CASCADE
@@ -46,6 +46,30 @@ const SCHEMA = `
     FOREIGN KEY(cid,step) REFERENCES events(cid,step) ON DELETE CASCADE
   );
   CREATE INDEX IF NOT EXISTS command_order ON commands(cid,step);
+`;
+
+const FTS_V2_TABLE = `
+  CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
+    body, content='events', content_rowid='id', tokenize='trigram'
+  );
+`;
+
+const FTS_V2_TRIGGERS = `
+  DROP TRIGGER IF EXISTS index_event;
+  DROP TRIGGER IF EXISTS remove_event;
+  DROP TRIGGER IF EXISTS events_au;
+  CREATE TRIGGER IF NOT EXISTS events_ai AFTER INSERT ON events BEGIN
+    INSERT INTO events_fts(rowid, body) VALUES (new.id, new.body);
+  END;
+  CREATE TRIGGER IF NOT EXISTS events_ad AFTER DELETE ON events BEGIN
+    INSERT INTO events_fts(events_fts, rowid, body) VALUES ('delete', old.id, old.body);
+    DELETE FROM links WHERE cid = old.cid AND step = old.step;
+  END;
+  CREATE TRIGGER IF NOT EXISTS events_au AFTER UPDATE ON events
+  WHEN old.id != new.id OR old.body IS NOT new.body BEGIN
+    INSERT INTO events_fts(events_fts, rowid, body) VALUES ('delete', old.id, old.body);
+    INSERT INTO events_fts(rowid, body) VALUES (new.id, new.body);
+  END;
 `;
 
 function workspaceJson(value) {
@@ -146,12 +170,17 @@ function* lines(fd, start, end) {
 export class HistoryIndexStore {
   fresh = false;
   next = 0;
+  ftsNeedsMigration = false;
+  ftsDirty = false;
+  ftsDirtyWrites = 0;
 
-  constructor({ stateDir, brainDir, summariesDbPath, refreshCooldownMs = 5000 }) {
+  constructor({ stateDir, brainDir, summariesDbPath, refreshCooldownMs = 5000, statfsSync } = {}) {
     this.stateDir = stateDir;
     this.brainDir = brainDir;
     this.refreshCooldownMs = refreshCooldownMs;
     this.summariesDbPath = summariesDbPath ?? path.join(path.dirname(brainDir), 'conversation_summaries.db');
+    this.statfsSync = statfsSync ?? fs.statfsSync;
+    this.dbPath = path.join(stateDir, 'history-index.sqlite');
     const DatabaseSync = getDatabaseSync();
     if (!DatabaseSync) throw new Error('sqlite_unavailable');
     fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
@@ -164,12 +193,203 @@ export class HistoryIndexStore {
       } catch (cause) {
         throw new Error('history_writer_locked', { cause });
       }
-      this.db = new DatabaseSync(path.join(stateDir, 'history-index.sqlite'));
-      this.db.exec(SCHEMA);
+      this.db = new DatabaseSync(this.dbPath);
+      this.db.exec(BASE_SCHEMA);
+      this.initFtsSchema();
     } catch (err) {
       this.close();
       throw err;
     }
+  }
+
+  initFtsSchema() {
+    const db = this.db;
+    const version = db.prepare('PRAGMA user_version').get().user_version;
+    const ftsRow = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='events_fts'").get();
+    const hasExternalFts = typeof ftsRow?.sql === 'string' && /content\s*=\s*['"]?events['"]?/i.test(ftsRow.sql);
+    if (!ftsRow) {
+      transaction(db, () => {
+        db.exec(FTS_V2_TABLE);
+        db.exec(FTS_V2_TRIGGERS);
+        if (db.prepare('SELECT 1 FROM events LIMIT 1').get()) {
+          db.exec("INSERT INTO events_fts(events_fts) VALUES('rebuild')");
+        }
+        db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+      });
+      this.ftsNeedsMigration = false;
+    } else if (hasExternalFts) {
+      if (version < SCHEMA_VERSION) {
+        transaction(db, () => {
+          db.exec(FTS_V2_TRIGGERS);
+          db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+        });
+      } else {
+        db.exec(FTS_V2_TRIGGERS);
+      }
+      this.ftsNeedsMigration = false;
+    } else {
+      // Preserve legacy internal-content events_fts until worker migration completes.
+      this.ftsNeedsMigration = true;
+    }
+  }
+
+  needsFtsMigration() {
+    return this.ftsNeedsMigration;
+  }
+
+  resetPendingMigrationShadow() {
+    if (!this.ftsNeedsMigration) return;
+    const db = this.db;
+    const hasMig = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events_fts_mig'").get();
+    if (!hasMig) return;
+    transaction(db, () => {
+      db.exec('DROP TABLE IF EXISTS events_fts_mig');
+      db.prepare("DELETE FROM history_meta WHERE key = 'fts_mig_last_id'").run();
+    });
+  }
+
+  runPostMigrationVacuum({ onBusy } = {}) {
+    const db = this.db;
+    let dbBytes = 0;
+    try {
+      dbBytes += fs.statSync(this.dbPath).size;
+      const walPath = `${this.dbPath}-wal`;
+      if (fs.existsSync(walPath)) dbBytes += fs.statSync(walPath).size;
+    } catch {}
+    const requiredBytes = dbBytes * 2;
+    let freeBytes = 0;
+    try {
+      const statfs = this.statfsSync(this.stateDir);
+      freeBytes = Number(statfs.bavail) * Number(statfs.bsize);
+    } catch (err) {
+      console.warn('[History] skipping post-migration VACUUM: statfs failed', err?.message || err);
+      db.prepare("DELETE FROM history_meta WHERE key = 'fts_v2_vacuum_pending'").run();
+      return { vacuumed: false, vacuumSkippedReason: 'statfs_failed', freeBytes: 0, requiredBytes };
+    }
+    if (!Number.isFinite(freeBytes) || freeBytes < requiredBytes) {
+      console.warn(`[History] skipping post-migration VACUUM: insufficient disk space (free=${freeBytes}, required=${requiredBytes})`);
+      db.prepare("DELETE FROM history_meta WHERE key = 'fts_v2_vacuum_pending'").run();
+      return { vacuumed: false, vacuumSkippedReason: 'insufficient_disk_space', freeBytes, requiredBytes };
+    }
+    onBusy?.(true);
+    try {
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+      db.exec('VACUUM');
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+      db.prepare("DELETE FROM history_meta WHERE key = 'fts_v2_vacuum_pending'").run();
+      return { vacuumed: true, vacuumSkippedReason: null, freeBytes, requiredBytes };
+    } catch (err) {
+      console.warn('[History] post-migration VACUUM failed, continuing without vacuum:', err?.message || err);
+      try { db.prepare("DELETE FROM history_meta WHERE key = 'fts_v2_vacuum_pending'").run(); } catch {}
+      return { vacuumed: false, vacuumSkippedReason: err?.message || 'vacuum_failed', freeBytes, requiredBytes };
+    } finally {
+      onBusy?.(false);
+    }
+  }
+
+  maybeVacuum({ onBusy } = {}) {
+    if (this.ftsNeedsMigration) return null;
+    const vacPending = this.db.prepare("SELECT value FROM history_meta WHERE key = 'fts_v2_vacuum_pending'").get();
+    if (vacPending?.value !== '1') return null;
+    return this.runPostMigrationVacuum({ onBusy });
+  }
+
+  migrateFtsStep({ budgetMs = 250, batchSize = 1000, vacuum = true, onBusy } = {}) {
+    const db = this.db;
+    if (!this.ftsNeedsMigration) {
+      if (vacuum) {
+        const vac = this.maybeVacuum({ onBusy });
+        if (vac) return { done: true, migratedRows: 0, ...vac };
+      }
+      return { done: true, migratedRows: 0, vacuumed: false, vacuumSkippedReason: null };
+    }
+    const deadline = Date.now() + budgetMs;
+    const migRow = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='events_fts_mig'").get();
+    const validShadow = typeof migRow?.sql === 'string' && /content\s*=\s*['"]?events['"]?/i.test(migRow.sql);
+    if (!validShadow) {
+      transaction(db, () => {
+        db.exec('DROP TABLE IF EXISTS events_fts_mig');
+        db.exec("CREATE VIRTUAL TABLE events_fts_mig USING fts5(body, content='events', content_rowid='id', tokenize='trigram')");
+        db.prepare("INSERT OR REPLACE INTO history_meta(key, value) VALUES ('fts_mig_last_id', '0')").run();
+      });
+    }
+    let lastId = Number(db.prepare("SELECT value FROM history_meta WHERE key = 'fts_mig_last_id'").get()?.value ?? 0);
+    if (!Number.isFinite(lastId) || lastId < 0) lastId = 0;
+
+    let migratedRows = 0;
+    let reachedEnd = false;
+    do {
+      const batch = transaction(db, () => {
+        const range = db.prepare(
+          'SELECT MAX(id) AS maxId, COUNT(*) AS n FROM (SELECT id FROM events WHERE id > ? ORDER BY id LIMIT ?)'
+        ).get(lastId, batchSize);
+        if (!range || !range.n) return null;
+        db.prepare(
+          'INSERT INTO events_fts_mig(rowid, body) SELECT id, body FROM events WHERE id > ? AND id <= ? ORDER BY id'
+        ).run(lastId, range.maxId);
+        db.prepare("INSERT OR REPLACE INTO history_meta(key, value) VALUES ('fts_mig_last_id', ?)").run(String(range.maxId));
+        return { maxId: range.maxId, count: range.n };
+      });
+      if (!batch) {
+        reachedEnd = true;
+        break;
+      }
+      lastId = batch.maxId;
+      migratedRows += batch.count;
+      if (batch.count < batchSize) {
+        reachedEnd = true;
+        break;
+      }
+    } while (Date.now() < deadline);
+
+    if (!reachedEnd) {
+      return { done: false, migratedRows, lastId, vacuumed: false, vacuumSkippedReason: null };
+    }
+
+    onBusy?.(true);
+    try {
+      // Optimize shadow FTS before swapping so failure still preserves legacy events_fts.
+      db.exec("INSERT INTO events_fts_mig(events_fts_mig) VALUES('optimize')");
+      transaction(db, () => {
+        db.prepare(
+          'INSERT INTO events_fts_mig(rowid, body) SELECT id, body FROM events WHERE id > ? ORDER BY id'
+        ).run(lastId);
+        db.exec('DROP TRIGGER IF EXISTS index_event');
+        db.exec('DROP TRIGGER IF EXISTS remove_event');
+        db.exec('DROP TABLE events_fts');
+        db.exec('ALTER TABLE events_fts_mig RENAME TO events_fts');
+        db.exec(FTS_V2_TRIGGERS);
+        db.prepare("DELETE FROM history_meta WHERE key = 'fts_mig_last_id'").run();
+        db.prepare("INSERT OR REPLACE INTO history_meta(key, value) VALUES ('fts_v2_vacuum_pending', '1')").run();
+        db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+      });
+      this.ftsNeedsMigration = false;
+      this.ftsDirty = false;
+      this.ftsDirtyWrites = 0;
+    } finally {
+      onBusy?.(false);
+    }
+
+    const vac = vacuum ? this.runPostMigrationVacuum({ onBusy }) : { vacuumed: false, vacuumSkippedReason: 'deferred' };
+    return { done: true, migratedRows, ...vac };
+  }
+
+  migrateFts({ batchSize = 2000, vacuum = true, onBusy } = {}) {
+    let totalMigrated = 0;
+    let res;
+    do {
+      res = this.migrateFtsStep({ budgetMs: 60_000, batchSize, vacuum, onBusy });
+      totalMigrated += res.migratedRows;
+    } while (!res.done);
+    return { ...res, migratedRows: totalMigrated };
+  }
+
+  optimizeFts() {
+    if (this.ftsNeedsMigration || !this.ftsDirty) return false;
+    this.db.exec("INSERT INTO events_fts(events_fts) VALUES('optimize')");
+    this.ftsDirty = false;
+    this.ftsDirtyWrites = 0;
+    return true;
   }
 
   close() {
@@ -213,13 +433,22 @@ export class HistoryIndexStore {
             prev.parentCid === parent && prev.updatedAt === ts) continue;
         // Rebinding invalidates both the cached text and its byte offsets,
         // even if the current sync budget won't reach this session.
-        if (prev && prev.workspace_uris !== uris) drop.run(cid);
+        if (prev && prev.workspace_uris !== uris) {
+          drop.run(cid);
+          this.ftsDirty = true;
+          this.ftsDirtyWrites++;
+        }
         save.run(cid, uris, title, parent, ts);
         unlink.run(cid);
         if (parent) link.run(cid, parent);
       }
-      for (const cid of existing.keys()) drop.run(cid);
+      for (const cid of existing.keys()) {
+        drop.run(cid);
+        this.ftsDirty = true;
+        this.ftsDirtyWrites++;
+      }
     });
+    if (this.ftsDirty) this.resetPendingMigrationShadow();
     this.fresh = true;
   }
 
@@ -290,10 +519,15 @@ export class HistoryIndexStore {
     const mark = db.prepare('SELECT * FROM watermarks WHERE cid=?').get(cid);
     const origin = historySource(cid, this.brainDir);
     if (!origin) {
-      if (mark) transaction(db, () => {
-        db.prepare('DELETE FROM events WHERE cid=?').run(cid);
-        db.prepare('DELETE FROM watermarks WHERE cid=?').run(cid);
-      });
+      if (mark) {
+        transaction(db, () => {
+          db.prepare('DELETE FROM events WHERE cid=?').run(cid);
+          db.prepare('DELETE FROM watermarks WHERE cid=?').run(cid);
+        });
+        this.ftsDirty = true;
+        this.ftsDirtyWrites++;
+        this.resetPendingMigrationShadow();
+      }
       return !!mark;
     }
     const { file, source } = origin;
@@ -304,7 +538,7 @@ export class HistoryIndexStore {
         return false;
       }
       const { hash, offset } = resumePoint(fd, version, source, mark);
-      return transaction(db, () => {
+      const result = transaction(db, () => {
         if (offset === 0) db.prepare('DELETE FROM events WHERE cid=?').run(cid);
         const { next, paused } = this.applyBatch(cid, fd, offset, version.size, hash, deadline);
         if (fileVersion(fd).stamp !== version.stamp) throw new Error('history_source_changed');
@@ -313,6 +547,10 @@ export class HistoryIndexStore {
           .run(cid, source, version.identity, paused ? '' : version.stamp, next, hash.digest('hex'));
         return paused ? 'paused' : true;
       });
+      this.ftsDirty = true;
+      this.ftsDirtyWrites++;
+      this.resetPendingMigrationShadow();
+      return result;
     } finally {
       fs.closeSync(fd);
     }

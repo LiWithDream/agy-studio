@@ -14,7 +14,7 @@ import {
 } from './codex-normalizer.mjs';
 import {
   readJsonFileSafe, readRolloutTurnsTail, findRolloutUnderSessions, parseRolloutAnsweredQuestions,
-  parseRolloutTokenUsageTail,
+  parseRolloutTokenUsageTail, findRolloutReferencedFile,
 } from './codex-rollouts.mjs';
 
 const MAX_ROLLOUT_QA_BYTES = 32 * 1024 * 1024, MAX_ROLLOUT_QA_CACHE = 64;
@@ -593,9 +593,9 @@ export function createCodexDiskFallback({ codexHome = '', env = process.env, now
     if (!file) return null;
     let st;
     try { st = fs.lstatSync(file); } catch { return null; }
-    if (!st.isFile() || !st.size || st.size > maxBytes) return null;
-    const sig = [file, st.mtimeMs, st.size].join('\0'), hit = cache.get(tid);
-    const value = hit?.sig === sig ? hit.value : parse(file, tid, st.size);
+    if (st.isSymbolicLink() || !st.isFile() || !st.size || st.size > maxBytes) return null;
+    const sig = [file, st.ino, st.mtimeMs, st.size].join('\0'), hit = cache.get(tid);
+    const value = hit?.sig === sig ? hit.value : parse(file, tid, st);
     cache.delete(tid);
     if (cache.size >= MAX_ROLLOUT_QA_CACHE) cache.delete(cache.keys().next().value);
     cache.set(tid, { sig, value });
@@ -606,7 +606,7 @@ export function createCodexDiskFallback({ codexHome = '', env = process.env, now
     const turnSet = Array.isArray(turnIds) ? new Set(turnIds.map(String)) : turnIds;
     return turnSet instanceof Set ? items.filter(item => turnSet.has(item.turnId)) : items.slice();
   }
-  const getThreadTokenUsage = id => cachedRollout(id, rolloutUsageCache, (file, _, size) => parseRolloutTokenUsageTail(file, size));
+  const getThreadTokenUsage = id => cachedRollout(id, rolloutUsageCache, (file, _, st) => parseRolloutTokenUsageTail(file, st.size));
   function getThreadSnapshot({ threadId, cursor = '', limit = 15 } = {}) {
     const tid = String(threadId || '').trim();
     if (!tid) throw Object.assign(new Error('invalid_thread_id'), { code: 'invalid_thread_id' });
@@ -1034,33 +1034,10 @@ export function createCodexDiskFallback({ codexHome = '', env = process.env, now
     const rolloutPath = lookupThreadRolloutPath(tid);
     if (!rolloutPath) return '';
     try {
-      const st = fs.lstatSync(rolloutPath, { throwIfNoEntry: false });
-      if (!st || st.isSymbolicLink() || !st.isFile() || st.size === 0 || st.size > MAX_ROLLOUT_QA_BYTES) return '';
-      const raw = fs.readFileSync(rolloutPath, 'utf8');
-      for (const line of raw.split(/\r?\n/)) {
-        if (!line) continue;
-        const low = line.toLowerCase();
-        if (!low.includes(baseLower) && (!hasEncDiff || !low.includes(encLower))) continue;
-        let obj;
-        try { obj = JSON.parse(line); } catch { continue; }
-        const p = obj?.payload;
-        if (!p || typeof p !== 'object') continue;
-        const candidates = [];
-        if (obj.type === 'response_item' && p.type === 'function_call' && p.name === 'view_image' && typeof p.arguments === 'string') {
-          try {
-            const args = JSON.parse(p.arguments);
-            if (args?.path) candidates.push({ type: 'imageView', path: args.path });
-          } catch {}
-        } else if (obj.type === 'event_msg' && (p.type === 'user_message' || p.type === 'agent_message' || p.type === 'view_image' || p.type === 'image_view')) {
-          candidates.push(p);
-        } else if (obj.type === 'response_item' && p.type === 'message') {
-          candidates.push({ type: p.role === 'user' ? 'userMessage' : 'agentMessage', content: p.content });
-        }
-        for (const cand of candidates) {
-          const hit = matchReferencedFilePath(extractCodexReferencedFilePaths(cand, baseCwd), realPath, fs.realpathSync);
-          if (hit) return remember(hit);
-        }
-      }
+      const hit = findRolloutReferencedFile(rolloutPath, {
+        baseCwd, realPath, realpathFn: fs.realpathSync, maxBytes: MAX_ROLLOUT_QA_BYTES,
+      });
+      if (hit) return remember(hit);
     } catch {}
     return '';
   }

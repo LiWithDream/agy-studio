@@ -14,6 +14,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createWsRpcRouter } from '../../remote/gateway/ws-router.mjs';
+import { isTurboPreset } from '../../remote/shared/protocol.mjs';
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const GW_DIR = path.join(REPO, 'remote', 'gateway');
 const PWA_DIR = path.join(REPO, 'remote', 'pwa');
@@ -67,6 +68,9 @@ async function createFakeUdsServer(remoteDir, options) {
     if (method === 'tap.setActive') return { ok: true, active: params.active };
     if (!['convo.send', 'convo.approve', 'convo.cancel'].includes(method)) throw Error('method_not_supported');
     if (options.expectedUdsToken && req.udsToken !== options.expectedUdsToken) throw Error('uds_unauthorized');
+    if (method === 'convo.send' && isTurboPreset(options.globalPreset) && params?.turboWriteConfirmed !== true) {
+      throw Error('turbo_write_confirmation_required');
+    }
     await delay(options.writeDelayMs || 0); return options.onWrite(req);
   }
   server.listen(sockPath); await once(server, 'listening');
@@ -134,6 +138,9 @@ test('In-memory WebSocket router preserves media, turbo, idempotency and private
     remoteDir, maxWritesPerMinute: 20, maxConcurrentWrites: 4, idempotencyTtlMs: 600_000, now: Date.now, verifyClientDeviceLive: () => device,
     udsClient: { async request(method, params, opts) {
       if (method === 'bridge.health') return { globalPreset };
+      if (method === 'convo.send' && isTurboPreset(globalPreset) && params?.turboWriteConfirmed !== true) {
+        throw Object.assign(new Error('turbo_write_confirmation_required'), { code: 'turbo_write_confirmation_required' });
+      }
       writes.push({ method, params, opts }); return { sent: true };
     } },
   });

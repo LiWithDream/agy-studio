@@ -1,12 +1,13 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import {
-  isTurboPreset, REMOTE_WRITE_ACTIONS, MCP_JOB_WRITES,
+  REMOTE_WRITE_ACTIONS, MCP_JOB_WRITES,
   AUTOMATION_TASK_ID_RE, isAutomationPriorityStopMethod, MAX_AUTOMATION_PREVIEW_REMOTE_FPS,
 } from '../shared/protocol.mjs';
 import {
   CODEX_ID_RE, CODEX_SPECS, ROLE_RANK, failure, success, forbidden, subscribeCodex, validateCodexParams, invokeCodex,
 } from './codex-rpc-handler.mjs';
-import { readJsonSafe, writeJsonAtomic } from './config.mjs';
+import { writeAtomicFile } from './config.mjs';
 import { issueFileTicket } from './file-transfer.mjs';
 import { withNotifications } from './notifications.mjs';
 import { READ_PASSTHROUGH_SPECS, UUID_RE, validateAndBuildWriteSpec, trim, sha256Hex } from './ws-rpc-specs.mjs';
@@ -18,7 +19,8 @@ WRITE_METHODS.delete('file.prepareUpload');
 export const isWsWriteMethod = method =>
   WRITE_METHODS.has(method) || CODEX_SPECS.get(method)?.write === true || isAutomationPriorityStopMethod(method);
 
-const turbo = new Set(['convo.create', 'convo.send', 'convo.resume', 'convo.queue.update', 'convo.queue.sendNow', 'convo.queue.mergeSend']);
+const IDEMPOTENCY_MAX_ENTRIES = 2048;
+const IDEMPOTENCY_COMPACT_LINES = IDEMPOTENCY_MAX_ENTRIES * 2;
 const timeouts = { 'convo.create': 20000, 'convo.send': 20000, 'convo.resume': 20000,
   'convo.approve': 18000, 'models.select': 12000, 'opus.dismiss': 10000 };
 const durableErrors = new Set(['outcome_unknown', 'waiting_step_mismatch', 'unsupported_interaction_case', 'resume_state_changed']);
@@ -72,12 +74,64 @@ export function createWsRpcRouter({
   verifyClientDeviceLive, broadcastDelta, maxWritesPerMinute, maxConcurrentWrites, idempotencyTtlMs, now = Date.now,
 }) {
   const file = path.join(remoteDir, 'write-idempotency.json');
-  const cache = new Map(Object.entries(readJsonSafe(file, null)?.entries || {}));
+  const cache = new Map();
+  let persistedLines = 0, needsCompaction = false, dirEnsured = false;
+  (function loadIdempotency() {
+    let raw = '';
+    try { raw = fs.readFileSync(file, 'utf8'); } catch { return; }
+    if (!raw.trim()) return;
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.entries && typeof parsed.entries === 'object' && !Array.isArray(parsed.entries)) {
+        for (const [k, v] of Object.entries(parsed.entries)) {
+          if (k && v && typeof v === 'object') cache.set(k, v);
+        }
+        needsCompaction = true;
+        return;
+      }
+    } catch {}
+    if (!raw.endsWith('\n')) needsCompaction = true;
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      let rec;
+      try { rec = JSON.parse(trimmed); } catch { needsCompaction = true; continue; }
+      if (!rec || typeof rec !== 'object') continue;
+      if (typeof rec.k === 'string' && rec.k && rec.v && typeof rec.v === 'object') {
+        cache.set(rec.k, rec.v);
+        persistedLines += 1;
+      } else if (rec.entries && typeof rec.entries === 'object' && !Array.isArray(rec.entries)) {
+        for (const [k, v] of Object.entries(rec.entries)) {
+          if (k && v && typeof v === 'object') cache.set(k, v);
+        }
+        needsCompaction = true;
+      }
+    }
+  }());
   const pending = new Map(), counts = new Map(), timestamps = new Map(), lastAudit = new Map();
   function prune() {
     const ts = now();
     for (const [key, entry] of cache) if (!(ts < Number(entry?.expiresAt))) cache.delete(key);
-    while (cache.size > 2048) cache.delete(cache.keys().next().value);
+    while (cache.size > IDEMPOTENCY_MAX_ENTRIES) cache.delete(cache.keys().next().value);
+  }
+  function persistIdempotency(k, v) {
+    try {
+      if (needsCompaction || persistedLines >= IDEMPOTENCY_COMPACT_LINES) {
+        let body = '';
+        for (const [ek, ev] of cache) body += `${JSON.stringify({ k: ek, v: ev })}\n`;
+        writeAtomicFile(file, body, { mode: 0o600, dirMode: 0o700 });
+        persistedLines = cache.size;
+        needsCompaction = false;
+        dirEnsured = true;
+        return;
+      }
+      if (!dirEnsured) {
+        fs.mkdirSync(remoteDir, { recursive: true, mode: 0o700 });
+        dirEnsured = true;
+      }
+      fs.appendFileSync(file, `${JSON.stringify({ k, v })}\n`, { encoding: 'utf8', mode: 0o600 });
+      persistedLines += 1;
+    } catch {}
   }
   prune();
   function rate({ deviceId, method, clientKey }) {
@@ -98,16 +152,6 @@ export function createWsRpcRouter({
     const { rpcParams, auditMeta } = built;
     let out, originalError;
     try {
-      if (spec.turbo) {
-        const health = await udsClient.request('bridge.health', {}, { timeoutMs: 2000 }).catch(() => null);
-        const live = verifyClientDeviceLive(client);
-        if (!live) return failure('device_revoked');
-        if (forbidden(live.role, 'steer')) return failure('forbidden_role_observe');
-        if (isTurboPreset(health?.globalPreset) && rpcParams.turboWriteConfirmed !== true) {
-          audit?.append('ws_send_rejected_turbo', { deviceId, cascadeId: built.cascadeId, method, globalPreset: health?.globalPreset ?? null });
-          return failure('turbo_write_confirmation_required');
-        }
-      }
       if (spec.codex) out = await invokeCodex(codexAdapter, spec, built.params);
       else if (spec.run) out = await spec.run(ctx);
       else {
@@ -135,6 +179,10 @@ export function createWsRpcRouter({
       }
     } catch (err) {
       const code = String(err?.code || err?.message || 'uds_error');
+      if (code === 'turbo_write_confirmation_required') {
+        audit?.append('ws_send_rejected_turbo', { deviceId, cascadeId: built.cascadeId, method, globalPreset: null });
+        return failure('turbo_write_confirmation_required');
+      }
       if (spec.udsWrite && !spec.job && code !== 'uds_unauthorized' && ambiguous.test(code)) originalError = code;
       out = failure(originalError ? 'outcome_unknown' : code);
     }
@@ -191,9 +239,10 @@ export function createWsRpcRouter({
     try {
       const out = await promise;
       if (key && (out.ok || durableErrors.has(out.error))) {
-        cache.set(key, { ...out, payloadHash, createdAt: now(), expiresAt: now() + idempotencyTtlMs });
+        const entry = { ...out, payloadHash, createdAt: now(), expiresAt: now() + idempotencyTtlMs };
+        cache.set(key, entry);
         prune();
-        try { writeJsonAtomic(file, { entries: Object.fromEntries(cache) }, { mode: 0o600, dirMode: 0o700 }); } catch {}
+        persistIdempotency(key, entry);
       }
       return out;
     } finally {
@@ -353,7 +402,7 @@ export function createWsRpcRouter({
   }));
   for (const method of WRITE_METHODS) {
     const job = MCP_JOB_WRITES.has(method);
-    registry.set(method, { write: true, udsWrite: true, minRole: 'steer', job, turbo: turbo.has(method),
+    registry.set(method, { write: true, udsWrite: true, minRole: 'steer', job,
       timeoutMs: job ? 8000 : timeouts[method] || 15000,
       build: p => job ? buildJob(method, p) : validateAndBuildWriteSpec(method, p) });
   }

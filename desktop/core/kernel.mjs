@@ -18,21 +18,48 @@ import { hasDocument, hasWindow, isArray, isCallable, isRecord } from './env.mjs
 import { captureFrameSnapshot } from './snapshot.mjs';
 
 const KEY_AUX_PANE_SPLIT = 'aux-pane-split';
-const SEL_INPUT_CANCEL_BUTTON = '[data-testid="input-cancel-button"]';
+const tidSel = (...ids) => ids.map((id) => `[data-testid="${id}"]`).join(', ');
+const SEL_INPUT_CANCEL_BUTTON = tidSel('input-cancel-button');
+const COMPOSER_BOX_SEL = `.agy-composer-footer, ${tidSel('agent-input-box')}, ${SEL_ID_ANTIGRAVITY_AGENT_SIDE_PANEL_INPUT_BOX}`;
+const AUX_SUBAGENT_SEL = tidSel('aux-pane-split', 'subagent-tab-composer', 'subagent-tab-conversation');
+const SETTINGS_BASE_SEL = `${SEL_SETTINGS_SIDEBAR}, [role="dialog"]`;
+const STREAM_BASE_SEL = tidSel('autoscroll-viewport', 'conversation-view');
+const SIDEBAR_BASE_SEL = `aside, ${tidSel('sidebar')}, .bg-sidebar`;
+const RING_CAP = 256;
+const LONG_MS = 50;
+const nowMs = () => (typeof performance !== 'undefined' && isCallable(performance.now) ? performance.now() : Date.now());
+const r2 = (n) => Math.round(n * 100) / 100;
 
-const CLASS_WATCH_SEL =
-  '[id="antigravity.agentSidePanelInputBox"], [data-testid="tool-group-collapsible"], [data-testid="worked-for-collapsible"], [data-testid="progress-updates-collapsible"], [data-testid="ephemeral-tool-status"]';
+function createRing(cap = RING_CAP) {
+  const buf = new Float64Array(cap);
+  let count = 0, cursor = 0;
+  return {
+    push(val) { buf[cursor] = val; cursor = (cursor + 1) % cap; if (count < cap) count += 1; },
+    reset() { buf.fill(0); count = 0; cursor = 0; },
+    pct() {
+      if (!count) return [0, 0];
+      const sorted = Float64Array.from(count < cap ? buf.subarray(0, count) : buf).sort();
+      const at = (p) => r2(sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(p * sorted.length) - 1))]);
+      return [at(0.95), at(0.99)];
+    },
+  };
+}
+
+const CLASS_WATCH_SEL = `${SEL_ID_ANTIGRAVITY_AGENT_SIDE_PANEL_INPUT_BOX}, ${tidSel('tool-group-collapsible', 'worked-for-collapsible', 'progress-updates-collapsible', 'ephemeral-tool-status')}`;
 const EDITOR_SEL = '[contenteditable="true"], [data-lexical-editor="true"], textarea, input';
-const COMPOSER_CHROME_SEL = '.agy-composer-footer, [data-testid="input-cancel-button"]';
+const COMPOSER_CHROME_SEL = `.agy-composer-footer, ${SEL_INPUT_CANCEL_BUTTON}`;
 const PORTAL_NOISE_SEL = '[role="tooltip"], [data-radix-popper-content-wrapper], [data-floating-ui-portal], [data-base-ui-focus-guard], [data-base-ui-portal], [data-floating-ui-focus-guard], [data-radix-focus-guard], span[aria-owns]';
+const IGNORED_ATTRS = new Set(['title', 'placeholder', ATTR_ARIA_LABEL, 'style', ATTR_SUBTEXT, ATTR_INDEX, 'disabled', ATTR_ARIA_DISABLED, 'data-theme', 'data-agy-theme', 'data-newux-theme']);
+const addTopics = (set, ...list) => { for (const t of list) set.add(t); };
+const warnFeature = (id, phase, err) => console.warn(`[agy-studio/${id}] ${phase} failed:`, err);
 const SPLIT_TRANSITION_SEL = SEL_AUX_PANE_SPLIT_SPLIT_TRANSITION;
 const TOPIC_SCAN_RULES = [
-  ['.agy-composer-footer, [data-testid="agent-input-box"], [id="antigravity.agentSidePanelInputBox"], [data-testid="input-cancel-button"]', null, ['composer', 'stream', 'subagent']],
-  ['[data-testid="overview-panel"], [data-testid="toggle-overview-panel"]', SEL_OVERVIEW_PANEL, ['overview', 'settings', 'subagent']],
-  ['[data-testid="aux-pane-split"], [data-testid="subagent-tab-composer"], [data-testid="subagent-tab-conversation"], [data-testid="toggle-aux-sidebar"]', '[data-testid="aux-pane-split"], [data-testid="subagent-tab-composer"], [data-testid="subagent-tab-conversation"]', ['subagent', 'composer', 'stream']],
-  ['[data-testid="settings-sidebar"], [role="dialog"], #ag-claude-ux-settings-nav, #ag-claude-ux-settings-panel', '[data-testid="settings-sidebar"], [role="dialog"], #ag-claude-ux-settings-panel', ['settings']],
-  ['[data-testid="autoscroll-viewport"], [data-testid="conversation-view"], [data-testid="agent-response"], [data-testid="step-plan"]', '[data-testid="autoscroll-viewport"], [data-testid="conversation-view"], [data-testid="step-plan"]', ['stream']],
-  ['aside, [data-testid="sidebar"], .bg-sidebar, [data-testid="conversation-list-sidebar"]', '[data-testid="conversation-list-sidebar"], [data-testid="sidebar"]', ['sidebar']],
+  [`${COMPOSER_BOX_SEL}, ${SEL_INPUT_CANCEL_BUTTON}`, null, ['composer', 'stream', 'subagent']],
+  [tidSel('overview-panel', 'toggle-overview-panel'), SEL_OVERVIEW_PANEL, ['overview', 'settings', 'subagent']],
+  [`${AUX_SUBAGENT_SEL}, ${tidSel('toggle-aux-sidebar')}`, AUX_SUBAGENT_SEL, ['subagent', 'composer', 'stream']],
+  [`${SETTINGS_BASE_SEL}, #ag-claude-ux-settings-nav, #ag-claude-ux-settings-panel`, `${SETTINGS_BASE_SEL}, #ag-claude-ux-settings-panel`, ['settings']],
+  [`${STREAM_BASE_SEL}, ${tidSel('agent-response', 'step-plan')}`, `${STREAM_BASE_SEL}, ${tidSel('step-plan')}`, ['stream']],
+  [`${SIDEBAR_BASE_SEL}, ${tidSel('conversation-list-sidebar')}`, tidSel('conversation-list-sidebar', 'sidebar'), ['sidebar']],
   [SEL_CUSTOMIZATIONS_SEARCH, null, ['route']],
 ];
 
@@ -77,7 +104,24 @@ export function createMagaKernel({ onMutations, syncTheme, ownFallbackSel = '', 
   let flushing = false, deferredUrgent = false;
   let throttleTimer = 0, fallbackTimer = 0, lastSyncTs = 0;
   let pendingUrgent = false, bodyReadyCleanup = null, docObs = null;
-  const stats = { flushCount: 0, lastFlushMs: 0, maxFlushMs: 0, totalFlushMs: 0, lastTopics: [], observerCount: 0 };
+  let flushCount = 0, lastFlushMs = 0, maxFlushMs = 0, totalFlushMs = 0, lastTopics = [], observerCount = 0;
+  let syncMoCount = 0, syncMoTotalMs = 0, syncMoMaxMs = 0, syncMoLastMs = 0;
+  let longTaskCount = 0, longFlushCount = 0, longSyncMoCount = 0;
+  const flushRing = createRing(), syncMoRing = createRing(), topicRecs = new Map();
+  const recordSyncMo = (dt) => {
+    const d = dt > 0 ? dt : 0, rd = r2(d);
+    syncMoCount += 1; syncMoLastMs = rd; syncMoTotalMs += d;
+    if (rd > syncMoMaxMs) syncMoMaxMs = rd;
+    syncMoRing.push(d);
+    if (d > LONG_MS) { longSyncMoCount += 1; longTaskCount += 1; }
+  };
+  const runImmediateHandlers = (externalMuts) => {
+    if (!immediateMutationHandlers.length || !externalMuts.length) return;
+    for (let i = 0; i < immediateMutationHandlers.length; i++) {
+      try { immediateMutationHandlers[i](externalMuts); } catch {}
+    }
+    docObs?.takeRecords?.();
+  };
 
   function hasUrgentTopic(topics, subagentStreamOnly = false) {
     return (
@@ -143,25 +187,18 @@ export function createMagaKernel({ onMutations, syncTheme, ownFallbackSel = '', 
       const tid = readAttr(t, ATTR_TESTID) || '';
       if (m.attributeName === ATTR_SPLIT_TRANSITION) {
         if (tid !== KEY_AUX_PANE_SPLIT) return null;
-        topics.add('subagent');
-        topics.add('overview');
-        topics.add('composer');
-        topics.add('stream');
+        addTopics(topics, 'subagent', 'overview', 'composer', 'stream');
         return true;
       }
       if (tid === 'toggle-overview-panel' || tid === 'overview-panel') {
-        topics.add('overview');
-        topics.add('subagent');
-        topics.add('settings');
+        addTopics(topics, 'overview', 'subagent', 'settings');
         return true;
       }
       if (tid === 'toggle-aux-sidebar' || tid === KEY_AUX_PANE_SPLIT) {
-        topics.add('subagent');
-        topics.add('overview');
-        topics.add('composer');
+        addTopics(topics, 'subagent', 'overview', 'composer');
         return true;
       }
-      if (nearest(t, '.agy-composer-footer, [data-testid="agent-input-box"], [id="antigravity.agentSidePanelInputBox"]')) {
+      if (nearest(t, COMPOSER_BOX_SEL)) {
         if (nearest(t, EDITOR_SEL)) return null;
         topics.add('composer');
         if (tid === 'input-cancel-button' || nearest(t, SEL_INPUT_CANCEL_BUTTON)) topics.add('stream');
@@ -178,30 +215,25 @@ export function createMagaKernel({ onMutations, syncTheme, ownFallbackSel = '', 
     if (t && t.closest) {
       if (nearest(t, SEL_SUBAGENT_TAB_COMPOSER)) {
         if (nearest(t, EDITOR_SEL) && !hasChromeMut(added, removed)) return null;
-        topics.add('subagent');
-        topics.add('composer');
+        addTopics(topics, 'subagent', 'composer');
         urgent = true;
       } else if (nearest(t, SEL_SUBAGENT_TAB_CONVERSATION)) {
-        topics.add('subagent');
-        topics.add('stream');
+        addTopics(topics, 'subagent', 'stream');
         subagentStreamOnly = true;
-      } else if (nearest(t, '.agy-composer-footer, [data-testid="agent-input-box"], [id="antigravity.agentSidePanelInputBox"]')) {
+      } else if (nearest(t, COMPOSER_BOX_SEL)) {
         if (nearest(t, EDITOR_SEL) && !hasChromeMut(added, removed)) return null;
         topics.add('composer');
         if (nearest(t, SEL_INPUT_CANCEL_BUTTON)) topics.add('stream');
         urgent = true;
-      } else if (nearest(t, '[data-testid="overview-panel"], [data-testid="overview-panel-host"], [data-testid="toggle-overview-panel"]')) {
-        topics.add('overview');
-        topics.add('settings');
-        topics.add('subagent');
+      } else if (nearest(t, tidSel('overview-panel', 'overview-panel-host', 'toggle-overview-panel'))) {
+        addTopics(topics, 'overview', 'settings', 'subagent');
         urgent = true;
-      } else if (nearest(t, '[data-testid="aux-pane-split"], [data-testid="toggle-aux-sidebar"]')) {
-        topics.add('subagent');
-        topics.add('composer');
+      } else if (nearest(t, tidSel('aux-pane-split', 'toggle-aux-sidebar'))) {
+        addTopics(topics, 'subagent', 'composer');
         urgent = true;
-      } else if (nearest(t, '[data-testid="settings-sidebar"], [role="dialog"]')) { topics.add('settings'); urgent = true; } else if (nearest(t, '[data-testid="autoscroll-viewport"], [data-testid="conversation-view"], [data-testid="agent-response"], [data-testid="planner-response-text"]')) {
+      } else if (nearest(t, SETTINGS_BASE_SEL)) { topics.add('settings'); urgent = true; } else if (nearest(t, `${STREAM_BASE_SEL}, ${tidSel('agent-response', 'planner-response-text')}`)) {
         topics.add('stream');
-      } else if (nearest(t, 'aside, [data-testid="sidebar"], .bg-sidebar')) { topics.add('sidebar'); } else if (nearest(t, PORTAL_NOISE_SEL)) {
+      } else if (nearest(t, SIDEBAR_BASE_SEL)) { topics.add('sidebar'); } else if (nearest(t, PORTAL_NOISE_SEL)) {
         return scanNodesForTopics(added, removed, topics) ? hasUrgentTopic(topics) : null;
       } else {
         if (scanNodesForTopics(added, removed, topics)) return hasUrgentTopic(topics);
@@ -224,8 +256,7 @@ export function createMagaKernel({ onMutations, syncTheme, ownFallbackSel = '', 
     let urgent = pendingUrgent, hasExternal = false, splitEdge = false;
     for (let i = 0; i < mutations.length; i++) {
       const m = mutations[i];
-      if (m.type === 'characterData' || ['title', 'placeholder', ATTR_ARIA_LABEL, 'style', ATTR_SUBTEXT,
-        ATTR_INDEX, 'disabled', ATTR_ARIA_DISABLED, 'data-theme', 'data-agy-theme', 'data-newux-theme'].includes(m.attributeName)) continue;
+      if (m.type === 'characterData' || IGNORED_ATTRS.has(m.attributeName)) continue;
       if (isOwnMutation(m, ownFallbackSel)) continue;
       if (
         m.type === 'attributes' && m.attributeName === ATTR_SPLIT_TRANSITION &&
@@ -280,18 +311,13 @@ export function createMagaKernel({ onMutations, syncTheme, ownFallbackSel = '', 
       if (pending?.length) {
         deliverRecords(pending);
         const { externalMuts } = collectExternalTopics(pending, dirtyTopics);
-        if (immediateMutationHandlers.length && externalMuts.length) {
-          for (let i = 0; i < immediateMutationHandlers.length; i++) {
-            try { immediateMutationHandlers[i](externalMuts); } catch {}
-          }
-          docObs?.takeRecords?.();
-        }
+        runImmediateHandlers(externalMuts);
       }
       topicsToRun = forceAll ? new Set(['all']) : new Set(dirtyTopics);
       dirtyTopics.clear();
       pendingUrgent = false;
       if (topicsToRun.size === 0) return;
-      t0 = typeof performance !== 'undefined' && isCallable(performance.now) ? performance.now() : Date.now();
+      t0 = nowMs();
       lastSyncTs = Date.now();
       const activeFeatures = [], runAll = topicsToRun.has('all');
       for (const f of features) {
@@ -303,16 +329,14 @@ export function createMagaKernel({ onMutations, syncTheme, ownFallbackSel = '', 
       const plans = new Array(activeFeatures.length);
       for (let i = 0; i < activeFeatures.length; i++) {
         const f = activeFeatures[i];
-        try { plans[i] = isCallable(f.read) ? f.read(snapshot) : undefined; } catch (err) {
-          console.warn(`[agy-studio/${f.id}] read failed:`, err);
-        }
+        try { plans[i] = isCallable(f.read) ? f.read(snapshot) : undefined; } catch (err) { warnFeature(f.id, 'read', err); }
       }
       // Phase 2: Idempotent DOM writes
       for (let i = 0; i < activeFeatures.length; i++) {
         const f = activeFeatures[i];
         try {
           if (isCallable(f.write)) { f.write(snapshot, plans[i]); } else if (isCallable(f.sync)) { f.sync(snapshot); }
-        } catch (err) { console.warn(`[agy-studio/${f.id}] write failed:`, err); }
+        } catch (err) { warnFeature(f.id, 'write', err); }
       }
     } finally {
       docObs?.takeRecords?.();
@@ -323,12 +347,17 @@ export function createMagaKernel({ onMutations, syncTheme, ownFallbackSel = '', 
       if (needFollowUp && !disposed && started) scheduleFlush(followUrgent);
     }
     if (!topicsToRun || topicsToRun.size === 0) return;
-    const dt = (typeof performance !== 'undefined' && isCallable(performance.now) ? performance.now() : Date.now()) - t0;
-    stats.flushCount += 1;
-    stats.lastFlushMs = Math.round(dt * 100) / 100;
-    if (stats.lastFlushMs > stats.maxFlushMs) stats.maxFlushMs = stats.lastFlushMs;
-    stats.totalFlushMs += dt;
-    stats.lastTopics = Array.from(topicsToRun);
+    const dt = Math.max(0, nowMs() - t0), rd = r2(dt);
+    flushCount += 1; lastFlushMs = rd; totalFlushMs += dt;
+    if (rd > maxFlushMs) maxFlushMs = rd;
+    lastTopics = Array.from(topicsToRun);
+    flushRing.push(dt);
+    if (dt > LONG_MS) { longFlushCount += 1; longTaskCount += 1; }
+    for (const t of topicsToRun) {
+      let r = topicRecs.get(t);
+      if (!r) { r = { n: 0, sum: 0, max: 0, ring: createRing() }; topicRecs.set(t, r); }
+      r.n += 1; r.sum += dt; if (rd > r.max) r.max = rd; r.ring.push(dt);
+    }
   }
 
   function register(feature) {
@@ -341,9 +370,7 @@ export function createMagaKernel({ onMutations, syncTheme, ownFallbackSel = '', 
     };
     features.push(entry);
     if (started && isCallable(entry.mount)) {
-      try { entry.mount({ markDirty, kernel: api }); } catch (err) {
-        console.warn(`[agy-studio/${entry.id}] mount failed:`, err);
-      }
+      try { entry.mount({ markDirty, kernel: api }); } catch (err) { warnFeature(entry.id, 'mount', err); }
     }
   }
 
@@ -394,7 +421,7 @@ export function createMagaKernel({ onMutations, syncTheme, ownFallbackSel = '', 
     });
     if (syncTheme) docObs.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme'] });
     for (const [node, { options }] of targets) docObs.observe(node, options);
-    stats.observerCount = 1;
+    observerCount = 1;
     return true;
   }
 
@@ -409,7 +436,7 @@ export function createMagaKernel({ onMutations, syncTheme, ownFallbackSel = '', 
     started = true;
     for (const f of features) {
       if (isCallable(f.mount)) {
-        try { f.mount({ markDirty, kernel: api }); } catch (err) { console.warn(`[agy-studio/${f.id}] mount failed:`, err); }
+        try { f.mount({ markDirty, kernel: api }); } catch (err) { warnFeature(f.id, 'mount', err); }
       }
     }
     if (typeof MutationObserver === 'function') {
@@ -417,20 +444,20 @@ export function createMagaKernel({ onMutations, syncTheme, ownFallbackSel = '', 
       docObs = new MutationObserver((mutations) => {
         if (disposed) return;
         if (bodyReadyCleanup) { if (document.body) onReady(); return; }
-        // Translation needs text and form labels even when layout classification skips them.
-        deliverRecords(mutations);
-        const mutTopics = new Set();
-        const { hasExternal, externalMuts, urgent, splitEdge } = collectExternalTopics(mutations, mutTopics);
-        docObs?.takeRecords?.();
-        if (!hasExternal) return;
-        if (immediateMutationHandlers.length && externalMuts.length) {
-          for (let i = 0; i < immediateMutationHandlers.length; i++) {
-            try { immediateMutationHandlers[i](externalMuts); } catch {}
-          }
+        const moT0 = nowMs();
+        try {
+          // Translation needs text and form labels even when layout classification skips them.
+          deliverRecords(mutations);
+          const mutTopics = new Set();
+          const { hasExternal, externalMuts, urgent, splitEdge } = collectExternalTopics(mutations, mutTopics);
           docObs?.takeRecords?.();
+          if (!hasExternal) return;
+          runImmediateHandlers(externalMuts);
+          for (const t of mutTopics) dirtyTopics.add(t);
+          scheduleFlush(urgent, splitEdge);
+        } finally {
+          recordSyncMo(nowMs() - moT0);
         }
-        for (const t of mutTopics) dirtyTopics.add(t);
-        scheduleFlush(urgent, splitEdge);
       });
 
       if (!bindBodyObserver() && hasWindow() && hasDocument()) {
@@ -459,12 +486,20 @@ export function createMagaKernel({ onMutations, syncTheme, ownFallbackSel = '', 
   }
 
   function getStats() {
+    const [flushP95Ms, flushP99Ms] = flushRing.pct();
+    const [syncMoP95Ms, syncMoP99Ms] = syncMoRing.pct();
+    const topicStats = {};
+    for (const [k, r] of topicRecs) {
+      const [p95Ms, p99Ms] = r.ring.pct();
+      topicStats[k] = { count: r.n, avgMs: r.n > 0 ? r2(r.sum / r.n) : 0, p95Ms, p99Ms, maxMs: r.max };
+    }
     return {
       started, disposed, features: features.map((f) => f.id), featureCount: features.length,
-      flushCount: stats.flushCount, lastFlushMs: stats.lastFlushMs, maxFlushMs: stats.maxFlushMs,
-      avgFlushMs: stats.flushCount > 0 ? Math.round((stats.totalFlushMs / stats.flushCount) * 100) / 100 : 0,
-      lastTopics: stats.lastTopics.slice(), observerCount: docObs ? stats.observerCount : 0, ownAttr: OWN_ATTR,
-      ownHostIdCount: OWN_HOST_IDS.size,
+      flushCount, lastFlushMs, maxFlushMs, avgFlushMs: flushCount > 0 ? r2(totalFlushMs / flushCount) : 0,
+      flushP95Ms, flushP99Ms, syncMoCount, syncMoTotalMs: r2(syncMoTotalMs), syncMoMaxMs, syncMoLastMs,
+      syncMoP95Ms, syncMoP99Ms, longTaskCount, longFlushCount, longSyncMoCount, topicStats,
+      lastTopics: lastTopics.slice(), observerCount: docObs ? observerCount : 0,
+      ownAttr: OWN_ATTR, ownHostIdCount: OWN_HOST_IDS.size,
     };
   }
 
@@ -480,11 +515,14 @@ export function createMagaKernel({ onMutations, syncTheme, ownFallbackSel = '', 
     if (hasDocument()) { unbindEvent(document, 'visibilitychange', onVisibleSync); }
     docObs?.disconnect?.();
     targets.clear();
-    stats.observerCount = 0;
+    observerCount = 0;
     for (let i = features.length - 1; i >= 0; i--) { try { features[i].dispose?.(); } catch {} }
     features.length = 0;
     immediateMutationHandlers.length = 0;
     dirtyTopics.clear();
+    flushRing.reset(); syncMoRing.reset();
+    for (const r of topicRecs.values()) r.ring.reset();
+    topicRecs.clear();
     disposeRowFlexCache();
   }
 

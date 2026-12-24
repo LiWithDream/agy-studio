@@ -33,6 +33,10 @@ await delay(opts.duration * 1000);
 const end = await readKernelStats();
 
 const deltaFlushCount = Number(end.flushCount ?? 0) - Number(start.flushCount ?? 0);
+const deltaSyncMoCount = Number(end.syncMoCount ?? 0) - Number(start.syncMoCount ?? 0);
+const deltaLongTaskCount = Number(end.longTaskCount ?? 0) - Number(start.longTaskCount ?? 0);
+const deltaLongFlushCount = Number(end.longFlushCount ?? 0) - Number(start.longFlushCount ?? 0);
+const deltaLongSyncMoCount = Number(end.longSyncMoCount ?? 0) - Number(start.longSyncMoCount ?? 0);
 const result = {
   name: 'renderer',
   label: opts.label,
@@ -44,6 +48,16 @@ const result = {
   avgFlushMs: Number(end.avgFlushMs ?? 0),
   maxFlushMs: Number(end.maxFlushMs ?? 0),
   lastFlushMs: Number(end.lastFlushMs ?? 0),
+  flushP95Ms: Number(end.flushP95Ms ?? 0),
+  flushP99Ms: Number(end.flushP99Ms ?? 0),
+  deltaSyncMoCount,
+  syncMoP95Ms: Number(end.syncMoP95Ms ?? 0),
+  syncMoP99Ms: Number(end.syncMoP99Ms ?? 0),
+  syncMoMaxMs: Number(end.syncMoMaxMs ?? 0),
+  deltaLongTaskCount,
+  deltaLongFlushCount,
+  deltaLongSyncMoCount,
+  topicStats: end.topicStats ?? {},
 };
 
 fs.mkdirSync(opts.outDir, { recursive: true });
@@ -56,4 +70,10 @@ console.log(JSON.stringify({
   avgFlushMs: result.avgFlushMs,
   maxFlushMs: result.maxFlushMs,
   lastFlushMs: result.lastFlushMs,
+  flushP95Ms: result.flushP95Ms,
+  flushP99Ms: result.flushP99Ms,
+  deltaSyncMoCount,
+  syncMoP95Ms: result.syncMoP95Ms,
+  syncMoP99Ms: result.syncMoP99Ms,
+  deltaLongTaskCount,
 }));

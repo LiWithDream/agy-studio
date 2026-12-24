@@ -1,9 +1,12 @@
-import { closeSync, openSync, readdirSync, readSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, openSync, readdirSync, readSync, watch as fsWatch } from 'node:fs';
+import { basename, join } from 'node:path';
 import { fileStamp } from './sqlite_cache.mjs';
 
 const COUNTERS = ['uncached', 'cacheRead', 'cacheWrite', 'output'];
 const RECENT_WRITE_MS = 60_000;
+const FULL_RECONCILE_MS = 60_000;
+const MAX_DIRTY_CIDS = 2048;
+const DB_WATCH_RE = /^(.+)\.db(?:-wal|-shm)?$/;
 const tokensOf = request => COUNTERS.reduce((sum, key) => sum + request[key], 0);
 const pad = value => String(value).padStart(2, '0');
 const byKey = ([a], [b]) => (a < b ? -1 : a > b ? 1 : 0);
@@ -119,83 +122,199 @@ export function createUsageHistory({
   recentMs = RECENT_WRITE_MS,
   now = Date.now,
   pause = () => new Promise(resolve => setImmediate(resolve)),
+  watch = true,
+  watchFn = fsWatch,
+  fullReconcileMs = FULL_RECONCILE_MS,
 }) {
   const files = new Map();
+  const watchers = new Map();
   let totals = null;
   let scanning = null;
+  let needsFullReconcile = true;
+  let lastFullReconcileAt = 0;
+  let disposed = false;
+
+  function closeWatcher(entry) {
+    if (!entry) return;
+    const w = entry.watcher;
+    entry.watcher = null;
+    entry.healthy = false;
+    if (w) {
+      try { w.close(); } catch {}
+    }
+  }
+
+  function ensureWatchers() {
+    if (!watch || disposed) return;
+    for (const directory of directories) {
+      let entry = watchers.get(directory);
+      if (!entry) {
+        entry = { watcher: null, healthy: false, disabled: false, dirtyCids: new Set() };
+        watchers.set(directory, entry);
+      }
+      if (entry.watcher || entry.disabled) continue;
+      try {
+        // TODO(parity:win32): Windows fs.watch may emit null filenames, coalesced rename events,
+        // or miss rapid WAL/SHM churn; the 60s full reconciliation sweep covers dropped/unattributed events.
+        const w = watchFn(directory, { persistent: false }, (_eventType, filename) => {
+          if (typeof filename === 'string' && filename) {
+            const m = basename(filename).match(DB_WATCH_RE);
+            if (!m) return;
+            if (entry.dirtyCids.size >= MAX_DIRTY_CIDS) {
+              entry.dirtyCids.clear();
+              needsFullReconcile = true;
+            } else {
+              entry.dirtyCids.add(m[1]);
+            }
+          } else {
+            needsFullReconcile = true;
+          }
+        });
+        w.unref?.();
+        w.on?.('error', () => {
+          closeWatcher(entry);
+          needsFullReconcile = true;
+        });
+        w.on?.('close', () => {
+          if (entry.watcher === w) {
+            entry.watcher = null;
+            entry.healthy = false;
+            needsFullReconcile = true;
+          }
+        });
+        entry.watcher = w;
+        entry.healthy = true;
+      } catch {
+        closeWatcher(entry);
+        entry.disabled = true;
+        needsFullReconcile = true;
+      }
+    }
+  }
+
+  function close() {
+    disposed = true;
+    for (const entry of watchers.values()) closeWatcher(entry);
+    watchers.clear();
+  }
+
+  function scanFile(filePath, conversationId, activeIds, present) {
+    const before = pairStamp(filePath);
+    if (!before) {
+      if (!present && files.delete(filePath)) return { stale: true, changed: true, unread: 0 };
+      return { stale: false, changed: false, unread: 0 };
+    }
+    if (present) present.add(filePath);
+    const stale = files.get(filePath)?.key !== before.key;
+    if (!stale) return { stale: false, changed: false, unread: 0 };
+    const recentlyModified = now() - before.mtimeMs < recentMs;
+    // Skip immutable=1 for open WALs, active conversations, or recently modified files.
+    const immutable = !before.hasWal && !activeIds.has(conversationId) && !recentlyModified;
+    try {
+      const rawResult = readRequests(filePath, { immutable });
+      const requests = Array.isArray(rawResult)
+        ? rawResult
+        : Array.isArray(rawResult?.requests)
+          ? rawResult.requests
+          : [];
+      const parentId = typeof rawResult?.parentId === 'string' ? rawResult.parentId.trim() : '';
+      const rootId = typeof rawResult?.rootId === 'string' ? rawResult.rootId.trim() : '';
+      const after = pairStamp(filePath);
+      if (!after) {
+        if (present) present.delete(filePath);
+        const removed = files.delete(filePath);
+        return { stale: true, changed: removed, unread: 0 };
+      }
+      if (after.key === before.key) {
+        files.set(filePath, {
+          key: before.key, cid: conversationId, parentId, rootId,
+          requests: requests.map(req => (req.source ? req : { ...req, source: filePath })),
+        });
+        return { stale: true, changed: true, unread: 0 };
+      }
+      files.set(filePath, {
+        key: '', cid: conversationId, parentId, rootId,
+        requests: requests.map(req => (req.source ? req : { ...req, source: filePath })),
+      });
+      return { stale: true, changed: true, unread: 1 };
+    } catch {
+      return { stale: true, changed: false, unread: 1 };
+    }
+  }
+
   async function scan(extraActiveIds = []) {
+    ensureWatchers();
     const activeIds = new Set([...(getActiveIds() || []), ...extraActiveIds].filter(Boolean));
-    const present = new Set();
     let changed = totals === null;
     let unchanged = 0;
     let unread = 0;
+    const allWatchersHealthy =
+      watch && !disposed && directories.length > 0 && directories.every(d => watchers.get(d)?.healthy);
+    const fullReconcileDue =
+      totals === null ||
+      needsFullReconcile ||
+      !allWatchersHealthy ||
+      lastFullReconcileAt === 0 ||
+      now() - lastFullReconcileAt >= fullReconcileMs;
+
+    if (!fullReconcileDue) {
+      for (const directory of directories) {
+        const entry = watchers.get(directory);
+        const targets = new Set(entry ? entry.dirtyCids : []);
+        if (entry) entry.dirtyCids.clear();
+        for (const id of activeIds) targets.add(id);
+        for (const [cachedPath, cachedFile] of files.entries()) {
+          if (cachedFile.key === '' && cachedPath.startsWith(directory)) targets.add(cachedFile.cid);
+        }
+        for (const cid of targets) {
+          const res = scanFile(join(directory, `${cid}.db`), cid, activeIds, null);
+          if (res.changed) changed = true;
+          unread += res.unread;
+          if (res.stale || ++unchanged % 64 === 0) await pause();
+        }
+      }
+      if (changed) {
+        const ordered = [...files.entries()].sort(byKey).flatMap(([, file]) => file.requests);
+        totals = summarizeUsage(ordered);
+      }
+      return { ...totals, unread };
+    }
+
+    const dirtySnapshots = new Map();
+    for (const directory of directories) {
+      const entry = watchers.get(directory);
+      if (entry) dirtySnapshots.set(directory, new Set(entry.dirtyCids));
+    }
+    const present = new Set();
     for (const directory of directories) {
       let names = [];
       try { names = readdirSync(directory).sort(); } catch {} // a product that was never used has no folder
       for (const name of names) {
         if (!name.endsWith('.db')) continue;
-        const path = join(directory, name);
-        const before = pairStamp(path);
-        if (!before) continue;
-        present.add(path);
-        const stale = files.get(path)?.key !== before.key;
-        if (stale) {
-          const conversationId = name.slice(0, -3);
-          const recentlyModified = now() - before.mtimeMs < recentMs;
-          // Skip immutable=1 for open WALs, active conversations, or recently modified files.
-          const immutable = !before.hasWal && !activeIds.has(conversationId) && !recentlyModified;
-          try {
-            const rawResult = readRequests(path, { immutable });
-            const requests = Array.isArray(rawResult)
-              ? rawResult
-              : Array.isArray(rawResult?.requests)
-                ? rawResult.requests
-                : [];
-            const parentId = typeof rawResult?.parentId === 'string' ? rawResult.parentId.trim() : '';
-            const rootId = typeof rawResult?.rootId === 'string' ? rawResult.rootId.trim() : '';
-            const after = pairStamp(path);
-            if (!after) {
-              // Deleted mid-read: drop from present so cleanup removes stale cached rows now.
-              present.delete(path);
-            } else if (after.key === before.key) {
-              // Only cache if .db and non-empty -wal stayed unchanged during the read.
-              files.set(path, {
-                key: before.key,
-                cid: conversationId,
-                parentId,
-                rootId,
-                requests: requests.map(req => (req.source ? req : { ...req, source: path })),
-              });
-              changed = true;
-            } else {
-              // Changed mid-read: SQLite WAL MVCC still yields a consistent snapshot at read start;
-              // keep the fresher rows with an empty key so the next scan still re-reads newer frames.
-              files.set(path, {
-                key: '',
-                cid: conversationId,
-                parentId,
-                rootId,
-                requests: requests.map(req => (req.source ? req : { ...req, source: path })),
-              });
-              changed = true;
-              unread++;
-            }
-          } catch {
-            unread++; // keeps its last good rows, if any, and is tried again by the next scan
-          }
-        }
-        if (stale || ++unchanged % 64 === 0) await pause();
+        const filePath = join(directory, name);
+        const res = scanFile(filePath, name.slice(0, -3), activeIds, present);
+        if (res.changed) changed = true;
+        unread += res.unread;
+        if (res.stale || ++unchanged % 64 === 0) await pause();
       }
     }
-    for (const path of files.keys()) {
-      if (present.has(path)) continue;
-      files.delete(path);
+    for (const filePath of files.keys()) {
+      if (present.has(filePath)) continue;
+      files.delete(filePath);
       changed = true;
     }
     if (changed) {
       const ordered = [...files.entries()].sort(byKey).flatMap(([, file]) => file.requests);
       totals = summarizeUsage(ordered);
     }
+    for (const [directory, snap] of dirtySnapshots.entries()) {
+      const entry = watchers.get(directory);
+      if (entry) {
+        for (const cid of snap) entry.dirtyCids.delete(cid);
+      }
+    }
+    needsFullReconcile = false;
+    lastFullReconcileAt = now();
     return { ...totals, unread };
   }
   function buildChildrenMap() {
@@ -328,5 +447,7 @@ export function createUsageHistory({
     },
     summarizeForIds,
     summarizeGroups,
+    close,
+    dispose: close,
   };
 }

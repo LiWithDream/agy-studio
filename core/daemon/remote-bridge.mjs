@@ -699,6 +699,48 @@ function handleTapBindingEvent(parsed, entry = null) {
   broadcastTapEvent(kind, data);
 }
 
+export function createRemoteConfigCache(
+  configFile,
+  { statSync = fs.statSync, readFileSync = fs.readFileSync } = {}
+) {
+  let cachedSig = null;
+  let cachedRaw = '';
+  let cachedConfig = DEFAULT_REMOTE_CONFIG;
+  function read() {
+    let sig = 'missing';
+    try {
+      const st = statSync(configFile, { throwIfNoEntry: false });
+      if (st && st.isFile()) sig = `${st.mtimeMs}:${st.size}`;
+    } catch { sig = 'missing'; }
+    if (sig === cachedSig) return { changed: false, sig, raw: cachedRaw, config: cachedConfig };
+    let raw = '';
+    let cfg = DEFAULT_REMOTE_CONFIG;
+    if (sig !== 'missing') {
+      try {
+        raw = readFileSync(configFile, 'utf8');
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) cfg = { ...DEFAULT_REMOTE_CONFIG, ...parsed };
+      } catch {}
+    }
+    cachedSig = sig;
+    cachedRaw = raw;
+    cachedConfig = cfg;
+    return { changed: true, sig, raw, config: cfg };
+  }
+  return { read, getConfig: () => read().config, invalidate: () => { cachedSig = null; } };
+}
+
+function reconcileGatewayCached(state, { force = false } = {}) {
+  if (!state || state.shuttingDown) return;
+  if (force) state.configCache?.invalidate();
+  const snap = state.configCache?.read();
+  const enabled = Boolean(snap?.config?.enabled === true);
+  const steadyDisabled = !enabled && !state.gatewayChild && !state.restartTimer;
+  const steadyEnabled = enabled && Boolean(state.gatewayChild || state.restartTimer || state.stoppingPromise);
+  if (!force && snap && !snap.changed && (steadyDisabled || steadyEnabled)) return;
+  reconcileGatewayProcess(state);
+}
+
 export async function initRemoteBridge({ env = process.env, gatewayScript, tapHealthyLeaseMs, now, random, getAutomationBroker } = {}) {
   if (bridgeState) return bridgeState;
   const paths = resolveRemotePaths(env);
@@ -735,10 +777,13 @@ export async function initRemoteBridge({ env = process.env, gatewayScript, tapHe
     tapLeaseUntil: 0, tapRetryNextAt: 0, tapRetryBackoffMs: TAP_RETRY_BACKOFF_STEPS_MS[0], activeTapTargetId: null,
     tapController: null, gatewayChild: null, lastConfigRaw: '', restartTimer: 0, backoffIdx: 0, pollTimer: null,
     pollInFlight: false, tunnelWatchdog: null, lastHostAttached: getConfirmedHostEntries().length > 0,
+    configCache: createRemoteConfigCache(paths.configFile),
     shuttingDown: false
   };
   bridgeState = state;
-  state.tunnelWatchdog = createTunnelWatchdog({ remoteDir: state.paths.remoteDir, env });
+  state.tunnelWatchdog = createTunnelWatchdog({
+    remoteDir: state.paths.remoteDir, env, readConfig: () => state.configCache.getConfig(),
+  });
   state.tapController = createTapLeaseController({
     state, bridgeId, isBridgeCurrent: () => bridgeState === state,
     onBroadcastHostStatus: (payload) => { if (bridgeState === state) broadcastTapEvent('host_status', payload); },
@@ -754,13 +799,13 @@ export async function initRemoteBridge({ env = process.env, gatewayScript, tapHe
     if (bridgeState !== state) return;
     state.tapController?.onHostTargetClosed(closedEntry)?.catch?.(() => {});
   };
-  reconcileGatewayProcess(state);
+  reconcileGatewayCached(state);
   state.pollTimer = setInterval(() => {
     if (bridgeState !== state || state.shuttingDown || state.pollInFlight) return;
     state.pollInFlight = true;
     Promise.resolve()
       .then(async () => {
-        reconcileGatewayProcess(state);
+        reconcileGatewayCached(state);
         state.tapController?.tick().catch(() => {});
         await state.tunnelWatchdog?.tick().catch(() => {});
       })
@@ -773,7 +818,7 @@ export async function initRemoteBridge({ env = process.env, gatewayScript, tapHe
 
 export function triggerRemoteGatewayReconcile() {
   if (bridgeState && !bridgeState.shuttingDown) {
-    reconcileGatewayProcess(bridgeState);
+    reconcileGatewayCached(bridgeState, { force: true });
     return true;
   }
   return false;

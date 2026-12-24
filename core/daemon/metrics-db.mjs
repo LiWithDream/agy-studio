@@ -78,7 +78,10 @@ const metricsPayloadCache = new Map();
 const LINEAGE_SCAN_CHUNK_SIZE = 10;
 const LINEAGE_FAILED_RETRY_TTL_MS = 5000;
 const LINEAGE_MAX_CHURN_PASSES = 3;
+const LINEAGE_FULL_RECONCILE_MS = 60_000;
 const MAX_LINEAGE_DIRS = 16;
+const MAX_DIRTY_CIDS = 2048;
+const CONV_WATCH_FILE_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.db(?:-wal|-shm)?$/i;
 
 async function getDbStatByPathAsync(dbPath) {
   try {
@@ -103,13 +106,86 @@ function readTrajectoryMetaFromDb(dbPath) {
   }, { timeoutMs: 20, tempCopyFallback: 'unc' });
 }
 
+function closeWatcherOnState(dirState) {
+  if (!dirState) return;
+  const w = dirState.watcher;
+  dirState.watcher = null;
+  dirState.watcherHealthy = false;
+  if (w) {
+    try { w.close(); } catch {}
+  }
+}
+
+export function closeLineageWatcher(conversationsDir) {
+  if (conversationsDir) {
+    const st = lineageCacheByDir.get(conversationsDir);
+    if (st) closeWatcherOnState(st);
+    return;
+  }
+  for (const st of lineageCacheByDir.values()) closeWatcherOnState(st);
+}
+
+export const disposeLineageWatchers = closeLineageWatcher;
+
+function ensureDirWatcher(conversationsDir, dirState, opts = {}) {
+  if (opts.watch === false) {
+    closeWatcherOnState(dirState);
+    dirState.watcherDisabled = true;
+    return;
+  }
+  if (opts.watch === true) dirState.watcherDisabled = false;
+  if (dirState.watcher || dirState.watcherDisabled) return;
+  const watchFn = typeof opts.watchFn === 'function' ? opts.watchFn : fs.watch;
+  try {
+    // TODO(parity:win32): Windows fs.watch may emit null filenames, coalesced rename events,
+    // or miss rapid WAL/SHM churn; the 60s full reconciliation sweep covers dropped/unattributed events.
+    const w = watchFn(conversationsDir, { persistent: false }, (_eventType, filename) => {
+      if (typeof filename === 'string' && filename) {
+        const m = path.basename(filename).match(CONV_WATCH_FILE_RE);
+        if (!m) return;
+        if (dirState.dirtyCids.size >= MAX_DIRTY_CIDS) {
+          dirState.dirtyCids.clear();
+          dirState.needsFullReconcile = true;
+        } else {
+          dirState.dirtyCids.add(m[1]);
+        }
+      } else {
+        dirState.needsFullReconcile = true;
+      }
+    });
+    w.unref?.();
+    w.on?.('error', () => {
+      closeWatcherOnState(dirState);
+      dirState.needsFullReconcile = true;
+    });
+    w.on?.('close', () => {
+      if (dirState.watcher === w) {
+        dirState.watcher = null;
+        dirState.watcherHealthy = false;
+        dirState.needsFullReconcile = true;
+      }
+    });
+    dirState.watcher = w;
+    dirState.watcherHealthy = true;
+  } catch {
+    closeWatcherOnState(dirState);
+    dirState.watcherDisabled = true;
+    dirState.needsFullReconcile = true;
+  }
+}
+
 function getOrCreateDirState(conversationsDir) {
   let dirState = lineageCacheByDir.get(conversationsDir);
   if (!dirState) {
+    if (lineageCacheByDir.size >= MAX_LINEAGE_DIRS) {
+      const oldestKey = lineageCacheByDir.keys().next().value;
+      if (oldestKey !== undefined) closeWatcherOnState(lineageCacheByDir.get(oldestKey));
+    }
     dirState = {
       observedMtimeMs: -1, completedMtimeMs: -1, revision: 0, nextRetryAtMs: 0,
       nodes: new Map(), byParent: new Map(), byRoot: new Map(), inFlight: null,
-      rescanOpts: null,
+      rescanOpts: null, watcher: null, watcherHealthy: false, watcherDisabled: false,
+      dirtyCids: new Set(), needsFullReconcile: true, lastFullReconcileAtMs: 0,
     };
     setBounded(lineageCacheByDir, conversationsDir, dirState, MAX_LINEAGE_DIRS);
   }
@@ -141,11 +217,64 @@ function rebuildDirIndices(dirState) {
   dirState.byRoot = byRoot;
 }
 
+async function scanLineageCid(uuid, conversationsDir, nextNodes, ctx) {
+  const existing = nextNodes.get(uuid);
+  if (ctx.skipExistingMeta && existing?.hasMeta && !existing.failedOpen && !ctx.force) return null;
+  const dbPath = path.join(conversationsDir, `${uuid}.db`);
+  const info = await getDbStatByPathAsync(dbPath);
+  if (!info) {
+    if (ctx.deleteIfMissing && existing) {
+      nextNodes.delete(uuid);
+      return { nodesChanged: true, edgesChanged: Boolean(existing.parentId || existing.rootId), retryAfterMs: 0 };
+    }
+    return null;
+  }
+  const checkNow = ctx.nowFn();
+  if (existing && !ctx.force) {
+    if (existing.failedOpen) {
+      const effectiveRetryAt =
+        ctx.activeOpts.retryTtlMs !== undefined ? (existing.failedAtMs || 0) + ctx.retryTtlMs : existing.retryAfterMs;
+      if (existing.sig === info.sig && checkNow < effectiveRetryAt) {
+        return { nodesChanged: false, edgesChanged: false, retryAfterMs: effectiveRetryAt };
+      }
+    } else if (existing.sig === info.sig) {
+      return null;
+    }
+  }
+  try {
+    const metaRes = ctx.readMetaFn(dbPath);
+    const nextEntry = {
+      hasMeta: Boolean(metaRes?.hasMeta), parentId: String(metaRes?.parentId || '').trim(),
+      rootId: String(metaRes?.rootId || '').trim(), sig: info.sig, failedOpen: false,
+      failedAtMs: 0, retryAfterMs: 0,
+    };
+    const edgesChanged =
+      (existing?.parentId || '') !== nextEntry.parentId ||
+      (existing?.rootId || '') !== nextEntry.rootId ||
+      Boolean(existing?.hasMeta) !== nextEntry.hasMeta;
+    nextNodes.set(uuid, nextEntry);
+    return { nodesChanged: !existing || edgesChanged, edgesChanged, retryAfterMs: 0 };
+  } catch {
+    const failNow = ctx.nowFn();
+    const retryAfterMs = failNow + ctx.retryTtlMs;
+    nextNodes.set(uuid, {
+      hasMeta: Boolean(existing?.hasMeta), parentId: existing?.parentId || '',
+      rootId: existing?.rootId || '', sig: info.sig, failedOpen: true, failedAtMs: failNow,
+      retryAfterMs,
+    });
+    return { nodesChanged: !existing, edgesChanged: false, retryAfterMs };
+  }
+}
+
 export function scheduleLineageDirScan(conversationsDir, opts = {}) {
   if (!getDatabaseSync() || !conversationsDir) return Promise.resolve(null);
   const dirState = getOrCreateDirState(conversationsDir);
   if (dirState.inFlight) {
-    if (opts && (opts.force || opts.readMetaFn || opts.retryTtlMs !== undefined || opts.chunkSize !== undefined)) {
+    if (
+      opts &&
+      (opts.force || opts.readMetaFn || opts.retryTtlMs !== undefined || opts.chunkSize !== undefined ||
+        opts.watch !== undefined || opts.fullReconcileMs !== undefined)
+    ) {
       dirState.rescanOpts = opts;
     }
     return dirState.inFlight;
@@ -159,34 +288,95 @@ export function scheduleLineageDirScan(conversationsDir, opts = {}) {
         0,
         activeOpts.retryTtlMs !== undefined ? Number(activeOpts.retryTtlMs) : LINEAGE_FAILED_RETRY_TTL_MS
       );
+      const fullReconcileMs = Math.max(
+        0,
+        activeOpts.fullReconcileMs !== undefined ? Number(activeOpts.fullReconcileMs) : LINEAGE_FULL_RECONCILE_MS
+      );
       const force = Boolean(activeOpts.force);
+      const nowFn = typeof activeOpts.nowFn === 'function' ? activeOpts.nowFn : Date.now;
       const readMetaFn = typeof activeOpts.readMetaFn === 'function' ? activeOpts.readMetaFn : readTrajectoryMetaFromDb;
+
+      ensureDirWatcher(conversationsDir, dirState, activeOpts);
+
+      const nowMs = nowFn();
+      const dueRetryIds = [];
+      let hasDueRetries = false;
+      if (dirState.nextRetryAtMs > 0) {
+        if (nowMs >= dirState.nextRetryAtMs || activeOpts.retryTtlMs !== undefined) {
+          for (const [uuid, node] of dirState.nodes.entries()) {
+            if (!node.failedOpen) continue;
+            const dueAt = activeOpts.retryTtlMs !== undefined ? (node.failedAtMs || 0) + retryTtlMs : node.retryAfterMs;
+            if (nowMs >= dueAt) {
+              hasDueRetries = true;
+              dueRetryIds.push(uuid);
+            }
+          }
+        }
+      }
+
+      const fullReconcileDue =
+        force ||
+        dirState.needsFullReconcile ||
+        !dirState.watcherHealthy ||
+        dirState.lastFullReconcileAtMs === 0 ||
+        nowMs - dirState.lastFullReconcileAtMs >= fullReconcileMs;
+
+      if (!fullReconcileDue) {
+        const targetIds = new Set(dirState.dirtyCids);
+        for (const id of dueRetryIds) targetIds.add(id);
+        if (targetIds.size === 0) {
+          if (dirState.rescanOpts) { activeOpts = dirState.rescanOpts; dirState.rescanOpts = null; continue; }
+          return;
+        }
+        for (const id of targetIds) dirState.dirtyCids.delete(id);
+        let nodesChanged = false;
+        let edgesChanged = false;
+        let processedInChunk = 0;
+        const ctx = { activeOpts, force: false, retryTtlMs, readMetaFn, nowFn, skipExistingMeta: false, deleteIfMissing: true };
+        for (const uuid of targetIds) {
+          processedInChunk += 1;
+          if (processedInChunk >= chunkSize) {
+            processedInChunk = 0;
+            await new Promise((resolve) => setImmediate(resolve));
+          }
+          const delta = await scanLineageCid(uuid, conversationsDir, dirState.nodes, ctx);
+          if (delta?.nodesChanged) nodesChanged = true;
+          if (delta?.edgesChanged) edgesChanged = true;
+        }
+        let minNextRetryAtMs = 0;
+        for (const node of dirState.nodes.values()) {
+          if (node.failedOpen && node.retryAfterMs > 0) {
+            minNextRetryAtMs = minNextRetryAtMs === 0 ? node.retryAfterMs : Math.min(minNextRetryAtMs, node.retryAfterMs);
+          }
+        }
+        dirState.nextRetryAtMs = minNextRetryAtMs;
+        if (edgesChanged || (dirState.byParent.size === 0 && dirState.byRoot.size === 0 && dirState.nodes.size > 0)) {
+          rebuildDirIndices(dirState);
+        }
+        if (nodesChanged) dirState.revision += 1;
+        const curSt = await fs.promises.stat(conversationsDir).catch(() => null);
+        if (curSt?.isDirectory()) {
+          dirState.observedMtimeMs = curSt.mtimeMs;
+          dirState.completedMtimeMs = curSt.mtimeMs;
+        }
+        if (dirState.rescanOpts) { activeOpts = dirState.rescanOpts; dirState.rescanOpts = null; continue; }
+        return;
+      }
 
       const startSt = await fs.promises.stat(conversationsDir).catch(() => null);
       if (!startSt || !startSt.isDirectory()) return;
 
       const startMtimeMs = startSt.mtimeMs;
-      const nowMs = Date.now();
-      let hasDueRetries = false;
-      if (dirState.nextRetryAtMs > 0) {
-        if (nowMs >= dirState.nextRetryAtMs) {
-          hasDueRetries = true;
-        } else if (activeOpts.retryTtlMs !== undefined) {
-          for (const node of dirState.nodes.values()) {
-            if (node.failedOpen && nowMs >= (node.failedAtMs || 0) + retryTtlMs) {
-              hasDueRetries = true;
-              break;
-            }
-          }
-        }
+      const periodicSweepDue = dirState.lastFullReconcileAtMs > 0 && nowMs - dirState.lastFullReconcileAtMs >= fullReconcileMs;
+      if (!force && !dirState.needsFullReconcile && !periodicSweepDue && startMtimeMs === dirState.completedMtimeMs && !hasDueRetries) {
+        return;
       }
-      if (!force && startMtimeMs === dirState.completedMtimeMs && !hasDueRetries) return;
 
       dirState.observedMtimeMs = startMtimeMs;
+      const dirtySnapshot = new Set(dirState.dirtyCids);
 
       let entries;
       try { entries = await fs.promises.readdir(conversationsDir); } catch {
-        // Keep prior nodes/edges intact on transient directory read error
         return;
       }
 
@@ -196,6 +386,7 @@ export function scheduleLineageDirScan(conversationsDir, opts = {}) {
       let processedInChunk = 0;
       let nodesChanged = false;
       let edgesChanged = false;
+      const ctx = { activeOpts, force, retryTtlMs, readMetaFn, nowFn, skipExistingMeta: true, deleteIfMissing: false };
 
       for (const name of entries) {
         const m = name.match(DB_FILE_RE);
@@ -209,56 +400,11 @@ export function scheduleLineageDirScan(conversationsDir, opts = {}) {
           await new Promise((resolve) => setImmediate(resolve));
         }
 
-        const existing = nextNodes.get(uuid);
-        if (existing?.hasMeta && !existing.failedOpen && !force) continue;
-
-        const dbPath = path.join(conversationsDir, name);
-        const info = await getDbStatByPathAsync(dbPath);
-        if (!info) continue;
-
-        const checkNow = Date.now();
-        if (existing && !force) {
-          if (existing.failedOpen) {
-            const effectiveRetryAt =
-              activeOpts.retryTtlMs !== undefined ? (existing.failedAtMs || 0) + retryTtlMs : existing.retryAfterMs;
-            if (existing.sig === info.sig && checkNow < effectiveRetryAt) {
-              minNextRetryAtMs =
-                minNextRetryAtMs === 0 ? effectiveRetryAt : Math.min(minNextRetryAtMs, effectiveRetryAt);
-              continue;
-            }
-          } else if (existing.sig === info.sig) {
-            continue;
-          }
-        }
-
-        try {
-          const metaRes = readMetaFn(dbPath);
-          const nextEntry = {
-            hasMeta: Boolean(metaRes?.hasMeta), parentId: String(metaRes?.parentId || '').trim(),
-            rootId: String(metaRes?.rootId || '').trim(), sig: info.sig, failedOpen: false,
-            failedAtMs: 0, retryAfterMs: 0,
-          };
-          if (!existing) nodesChanged = true;
-          if (
-            (existing?.parentId || '') !== nextEntry.parentId ||
-            (existing?.rootId || '') !== nextEntry.rootId ||
-            Boolean(existing?.hasMeta) !== nextEntry.hasMeta
-          ) {
-            edgesChanged = true;
-            nodesChanged = true;
-          }
-          nextNodes.set(uuid, nextEntry);
-        } catch {
-          // Transient open/read failure: preserve any prior edges and retry after bounded TTL
-          const failNow = Date.now();
-          const retryAfterMs = failNow + retryTtlMs;
-          if (!existing) nodesChanged = true;
-          nextNodes.set(uuid, {
-            hasMeta: Boolean(existing?.hasMeta), parentId: existing?.parentId || '',
-            rootId: existing?.rootId || '', sig: info.sig, failedOpen: true, failedAtMs: failNow,
-            retryAfterMs,
-          });
-          minNextRetryAtMs = minNextRetryAtMs === 0 ? retryAfterMs : Math.min(minNextRetryAtMs, retryAfterMs);
+        const delta = await scanLineageCid(uuid, conversationsDir, nextNodes, ctx);
+        if (delta?.nodesChanged) nodesChanged = true;
+        if (delta?.edgesChanged) edgesChanged = true;
+        if (delta?.retryAfterMs > 0) {
+          minNextRetryAtMs = minNextRetryAtMs === 0 ? delta.retryAfterMs : Math.min(minNextRetryAtMs, delta.retryAfterMs);
         }
       }
 
@@ -274,7 +420,6 @@ export function scheduleLineageDirScan(conversationsDir, opts = {}) {
       if (!endSt || !endSt.isDirectory()) return;
 
       if (endSt.mtimeMs !== startMtimeMs) {
-        // Directory churned mid-scan: never commit a half-built index or advance completedMtimeMs
         dirState.observedMtimeMs = endSt.mtimeMs;
         activeOpts = { ...activeOpts, force: false };
         await new Promise((resolve) => setImmediate(resolve));
@@ -286,10 +431,11 @@ export function scheduleLineageDirScan(conversationsDir, opts = {}) {
       if (edgesChanged || (dirState.byParent.size === 0 && dirState.byRoot.size === 0 && nextNodes.size > 0)) {
         rebuildDirIndices(dirState);
       }
-      if (nodesChanged) {
-        dirState.revision += 1;
-      }
+      if (nodesChanged) dirState.revision += 1;
       dirState.completedMtimeMs = startMtimeMs;
+      dirState.lastFullReconcileAtMs = nowFn();
+      dirState.needsFullReconcile = false;
+      for (const id of dirtySnapshot) dirState.dirtyCids.delete(id);
 
       if (dirState.rescanOpts) {
         activeOpts = dirState.rescanOpts;
@@ -325,6 +471,8 @@ export function getLineageStateForTest(conversationsDir) {
   return {
     observedMtimeMs: dirState.observedMtimeMs, completedMtimeMs: dirState.completedMtimeMs,
     revision: dirState.revision, nodeCount: dirState.nodes.size, inFlight: Boolean(dirState.inFlight),
+    watcherHealthy: dirState.watcherHealthy, dirtyCount: dirState.dirtyCids.size,
+    lastFullReconcileAtMs: dirState.lastFullReconcileAtMs,
   };
 }
 

@@ -12,11 +12,7 @@ import { readConversationUsageRecord } from './usage-reader.mjs';
 const EMPTY_UNDATED = () => ({ requests: 0, uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0 });
 const MAX_PROJECTS = 120;
 const MIN_RESCAN_MS = 4000;
-let sharedHistory = null;
-let lastResult = null;
-let lastScanTs = 0;
-let inFlightPromise = null;
-let inFlightActiveIds = new Set();
+const FORCE_COALESCE_MS = 1000;
 
 function addBucket(target, source) {
   target.requests += source.requests;
@@ -53,54 +49,6 @@ function directories(list, single) {
   return [...new Set(raw.filter(dir => typeof dir === 'string' && dir.trim()).map(dir => path.resolve(dir.trim())))];
 }
 
-function getHistory(payload) {
-  // Explicit data roots isolate both sources from the live daemon's cache and home.
-  if (typeof payload?.conversationsDir === 'string' || Array.isArray(payload?.conversationsDirs)
-    || Array.isArray(payload?.codexDirs)) {
-    return {
-      agy: createUsageHistory({
-        directories: directories(payload.conversationsDirs, payload.conversationsDir),
-        readRequests: readConversationUsageRecord,
-      }),
-      codex: createCodexUsageHistory({ directories: directories(payload.codexDirs) }),
-    };
-  }
-  sharedHistory ??= {
-    agy: createUsageHistory({
-      directories: [path.join(os.homedir(), '.gemini', 'antigravity', 'conversations')],
-      readRequests: readConversationUsageRecord,
-    }),
-    codex: createCodexUsageHistory(),
-  };
-  return sharedHistory;
-}
-
-async function scan(history, activeId) {
-  const [agy, codex] = await Promise.all([history.agy.read({ activeId }), history.codex.read()]);
-  return {
-    ok: true, generatedAt: Date.now(), ...mergeUsage(agy, codex),
-    unread: agy.unread + codex.unread,
-  };
-}
-
-function runFreshScan(history, activeId) {
-  inFlightActiveIds = new Set(activeId ? [activeId] : []);
-  const p = scan(history, activeId)
-    .then(result => {
-      lastResult = result;
-      lastScanTs = result.generatedAt;
-      return result;
-    })
-    .finally(() => {
-      if (inFlightPromise === p) {
-        inFlightPromise = null;
-        inFlightActiveIds = new Set();
-      }
-    });
-  inFlightPromise = p;
-  return p;
-}
-
 function normalizeIdList(rawList, limit = 500) {
   const out = [];
   const seen = new Set();
@@ -112,19 +60,6 @@ function normalizeIdList(rawList, limit = 500) {
     if (out.length >= limit) break;
   }
   return out;
-}
-
-async function ensureBaseUsage(history, { force, activeId }) {
-  if (history !== sharedHistory) return scan(history, activeId);
-  const now = Date.now();
-  if (!force && !inFlightPromise && lastResult && now - lastScanTs < MIN_RESCAN_MS) return lastResult;
-
-  if (inFlightPromise) {
-    const needsFollowUp = force || (activeId && !inFlightActiveIds.has(activeId));
-    const current = await inFlightPromise;
-    if (!needsFollowUp) return current;
-  }
-  return runFreshScan(history, activeId);
 }
 
 function sanitizeProjects(groups, dirs) {
@@ -153,49 +88,157 @@ function sanitizeProjects(groups, dirs) {
   return { sanitized, projectDirs };
 }
 
-export async function collectUsageStatsAsync(payload = {}) {
-  const force = Boolean(payload?.force);
-  const activeId = typeof payload?.activeId === 'string' ? payload.activeId.trim() : '';
-  const history = getHistory(payload);
-  const loadBase = () => ensureBaseUsage(history, { force, activeId });
+export function createUsageService({
+  history: fixedHistory = null,
+  nowFn = Date.now,
+  minRescanMs = MIN_RESCAN_MS,
+  forceCoalesceMs = FORCE_COALESCE_MS,
+} = {}) {
+  let sharedHistory = fixedHistory;
+  let lastResult = null;
+  let lastScanTs = 0;
+  let lastForceScanTs = 0;
+  let inFlightPromise = null;
+  let inFlightForced = false;
+  let inFlightActiveIds = new Set();
 
-  if (payload?.projectGroups && typeof payload.projectGroups === 'object' && !Array.isArray(payload.projectGroups)) {
-    const { sanitized, projectDirs } = sanitizeProjects(payload.projectGroups, payload.projectDirs);
-    if (!Object.keys(projectDirs).length && !Object.values(sanitized).some(ids => ids.length)) {
-      const byProject = Object.fromEntries(Object.keys(sanitized).map(pid => [pid, { totalTokens: 0, requests: 0 }]));
-      return { ok: true, generatedAt: Date.now(), globalTotalTokens: 0, byProject };
-    }
-    const base = await loadBase();
-    const grouped = history.agy.summarizeGroups(sanitized);
-    const codex = history.codex.summarizeForProjectDirs(projectDirs);
-    for (const [pid, usage] of Object.entries(codex.byProject)) {
-      grouped.byProject[pid].totalTokens += usage.totalTokens;
-      grouped.byProject[pid].requests += usage.requests;
-    }
-    return {
-      ok: true, generatedAt: base.generatedAt, byProject: grouped.byProject,
-      globalTotalTokens: grouped.globalTotalTokens + codex.globalTotalTokens,
-    };
-  }
-
-  if (Array.isArray(payload?.conversationIds) || typeof payload?.projectDir === 'string') {
-    const ids = normalizeIdList(payload.conversationIds);
-    const dir = typeof payload.projectDir === 'string' ? payload.projectDir.trim() : '';
-    if (!ids.length && !dir) {
+  function getHistory(payload) {
+    // Explicit data roots isolate both sources from the live daemon's cache and home.
+    if (typeof payload?.conversationsDir === 'string' || Array.isArray(payload?.conversationsDirs)
+      || Array.isArray(payload?.codexDirs)) {
       return {
-        ok: true, generatedAt: Date.now(), days: [], undated: EMPTY_UNDATED(), unread: 0,
-        conversationCount: 0, globalTotalTokens: 0, byChat: {},
+        agy: createUsageHistory({
+          directories: directories(payload.conversationsDirs, payload.conversationsDir),
+          readRequests: readConversationUsageRecord,
+          watch: false,
+        }),
+        codex: createCodexUsageHistory({ directories: directories(payload.codexDirs) }),
       };
     }
-    const base = await loadBase();
-    const filtered = history.agy.summarizeForIds(ids);
-    const codex = history.codex.summarizeForDir(dir);
+    sharedHistory ??= {
+      agy: createUsageHistory({
+        directories: [path.join(os.homedir(), '.gemini', 'antigravity', 'conversations')],
+        readRequests: readConversationUsageRecord,
+      }),
+      codex: createCodexUsageHistory(),
+    };
+    return sharedHistory;
+  }
+
+  async function scan(history, activeId) {
+    const [agy, codex] = await Promise.all([history.agy.read({ activeId }), history.codex.read()]);
     return {
-      ok: true, generatedAt: base.generatedAt, ...mergeUsage(filtered, codex), unread: base.unread,
-      conversationCount: ids.length, byChat: filtered.byChat,
-      globalTotalTokens: filtered.globalTotalTokens + codex.globalTotalTokens,
+      ok: true, generatedAt: nowFn(), ...mergeUsage(agy, codex),
+      unread: agy.unread + codex.unread,
     };
   }
 
-  return loadBase();
+  function runFreshScan(history, activeId, { forced = false } = {}) {
+    inFlightActiveIds = new Set(activeId ? [activeId] : []);
+    inFlightForced = forced;
+    const p = scan(history, activeId)
+      .then(result => {
+        lastResult = result;
+        lastScanTs = result.generatedAt;
+        if (forced) lastForceScanTs = result.generatedAt;
+        return result;
+      })
+      .finally(() => {
+        if (inFlightPromise === p) {
+          inFlightPromise = null;
+          inFlightForced = false;
+          inFlightActiveIds = new Set();
+        }
+      });
+    inFlightPromise = p;
+    return p;
+  }
+
+  async function ensureBaseUsage(history, { force, activeId }) {
+    if (history !== sharedHistory) return scan(history, activeId);
+    const now = nowFn();
+    const forceCoalesced = lastForceScanTs > 0 && now - lastForceScanTs < forceCoalesceMs;
+
+    if (force) {
+      if (inFlightPromise) {
+        if (inFlightForced || forceCoalesced) return inFlightPromise;
+        await inFlightPromise;
+        if (lastForceScanTs > 0 && nowFn() - lastForceScanTs < forceCoalesceMs && lastResult) return lastResult;
+        return runFreshScan(history, activeId, { forced: true });
+      }
+      if (lastResult && forceCoalesced) return lastResult;
+      return runFreshScan(history, activeId, { forced: true });
+    }
+
+    if (!inFlightPromise && lastResult && now - lastScanTs < minRescanMs) return lastResult;
+    if (inFlightPromise) {
+      const needsFollowUp = Boolean(activeId && !inFlightActiveIds.has(activeId));
+      const current = await inFlightPromise;
+      if (!needsFollowUp) return current;
+    }
+    return runFreshScan(history, activeId, { forced: false });
+  }
+
+  async function collectUsageStatsAsync(payload = {}) {
+    const force = Boolean(payload?.force);
+    const activeId = typeof payload?.activeId === 'string' ? payload.activeId.trim() : '';
+    const history = getHistory(payload);
+    const loadBase = () => ensureBaseUsage(history, { force, activeId });
+
+    if (payload?.projectGroups && typeof payload.projectGroups === 'object' && !Array.isArray(payload.projectGroups)) {
+      const { sanitized, projectDirs } = sanitizeProjects(payload.projectGroups, payload.projectDirs);
+      if (!Object.keys(projectDirs).length && !Object.values(sanitized).some(ids => ids.length)) {
+        const byProject = Object.fromEntries(Object.keys(sanitized).map(pid => [pid, { totalTokens: 0, requests: 0 }]));
+        return { ok: true, generatedAt: nowFn(), globalTotalTokens: 0, byProject };
+      }
+      const base = await loadBase();
+      const grouped = history.agy.summarizeGroups(sanitized);
+      const codex = history.codex.summarizeForProjectDirs(projectDirs);
+      for (const [pid, usage] of Object.entries(codex.byProject)) {
+        grouped.byProject[pid].totalTokens += usage.totalTokens;
+        grouped.byProject[pid].requests += usage.requests;
+      }
+      return {
+        ok: true, generatedAt: base.generatedAt, byProject: grouped.byProject,
+        globalTotalTokens: grouped.globalTotalTokens + codex.globalTotalTokens,
+      };
+    }
+
+    if (Array.isArray(payload?.conversationIds) || typeof payload?.projectDir === 'string') {
+      const ids = normalizeIdList(payload.conversationIds);
+      const dir = typeof payload.projectDir === 'string' ? payload.projectDir.trim() : '';
+      if (!ids.length && !dir) {
+        return {
+          ok: true, generatedAt: nowFn(), days: [], undated: EMPTY_UNDATED(), unread: 0,
+          conversationCount: 0, globalTotalTokens: 0, byChat: {},
+        };
+      }
+      const base = await loadBase();
+      const filtered = history.agy.summarizeForIds(ids);
+      const codex = history.codex.summarizeForDir(dir);
+      return {
+        ok: true, generatedAt: base.generatedAt, ...mergeUsage(filtered, codex), unread: base.unread,
+        conversationCount: ids.length, byChat: filtered.byChat,
+        globalTotalTokens: filtered.globalTotalTokens + codex.globalTotalTokens,
+      };
+    }
+
+    return loadBase();
+  }
+
+  function dispose() {
+    sharedHistory?.agy?.close?.();
+  }
+
+  return { collectUsageStatsAsync, dispose };
+}
+
+const defaultUsageService = createUsageService();
+
+export function collectUsageStatsAsync(payload = {}) {
+  return defaultUsageService.collectUsageStatsAsync(payload);
+}
+
+export function disposeUsageService() {
+  defaultUsageService.dispose();
 }

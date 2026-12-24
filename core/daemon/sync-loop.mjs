@@ -25,6 +25,7 @@ import {
   isAntigravityFallbackPort
 } from './cdp-attach.mjs';
 import { createHostDriftMonitor } from './services/host-tripwire.mjs';
+import { closeLineageWatcher } from './metrics-db.mjs';
 
 let isSyncing = false;
 let syncTickCount = 0;
@@ -38,11 +39,15 @@ export function resetSyncLoopStateForTest() {
   syncTickCount = 0;
   lastPidCheckAtMs = 0;
   endpointConsecutiveFailures.clear();
+  closeLineageWatcher();
 }
 
 export async function sync(opts = {}) {
   const readOnly = Boolean(opts && opts.readOnly);
-  if (!readOnly && runtimeState.shuttingDown) return;
+  if (!readOnly && runtimeState.shuttingDown) {
+    closeLineageWatcher();
+    return;
+  }
   const deps = opts._deps || {};
   const nowFn = deps.nowFn || Date.now;
   const runOnceFlag = typeof deps.runOnce === 'boolean' ? deps.runOnce : RUN_ONCE;
@@ -304,6 +309,7 @@ export async function runVerifyOnce(opts = {}) {
       entry.ws.close();
     } catch {}
   }
+  closeLineageWatcher();
 
   const reachable = hostPages > 0;
   const ok =

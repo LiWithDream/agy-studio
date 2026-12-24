@@ -11,3 +11,4 @@ for (const key of [
 ]) {
   delete process.env[key];
 }
+process.env.AGY_HOOK_DAEMON ??= '0';

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseProtoFieldsLast as parseProtoFields, touchPluginPulse } from './lib/core.gen.mjs';
+import { maybeSpawnHookDaemon, parseProtoFieldsLast as parseProtoFields, serveHookDaemon, touchPluginPulse } from './lib/core.gen.mjs';
 import { getSafeCid, loadReviewGateConfig, resolveEffectiveGateMode } from './lib/git-landing.mjs';
 import { isSelfOrHigherModel, loadPrefs, resolvePaths, resolveQuotaSnapshot, withReadOnlySqliteImmutable } from './lib/quota-probe.mjs';
 import { FILE_EDIT_TOOLS_SET, forwardDelegatedEdit, loadConvState } from './lib/conversation-state.mjs';
@@ -218,29 +218,31 @@ function isDirectCli() {
   const canon = (p) => { try { return (process.platform === 'win32' ? String(realpathNative(p)).toLowerCase() : String(realpathNative(p))); } catch { return (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p)); } };
   try { return canon(fileURLToPath(import.meta.url)) === canon(path.resolve(process.argv[1])); } catch { return false; }
 }
+async function evalGateRaw(raw) {
+  const trimmed = String(raw || '').trim();
+  try { return `${JSON.stringify(await evaluateHookEventAsync(trimmed ? JSON.parse(trimmed) : {}))}\n`; }
+  catch { return `${JSON.stringify(/PreToolUse/.test(trimmed) ? { decision: 'allow' } : {})}\n`; }
+}
 if (isDirectCli()) {
-  (async () => {
-    const isClear = process.argv.includes('--clear');
-    const isPreflight = process.argv.includes('--preflight');
-    let rawStdin = '', result = {};
-    try {
-      const a = isClear || isPreflight ? parseCliArgs(process.argv.slice(2)) : null;
-      if (isClear) {
-        result = (await loadModAsync('gate-preflight')).clearGateState({
-          cid: a.cid, dir: a.dir, verdict: a.verdict, reviewer: a.reviewer,
-          reviewRoundId: a['round-id'] || a.roundId,
-          diffBase: a.base || a['diff-base'] || '',
-          files: a.files || '',
-        });
-      } else if (isPreflight) {
-        result = (await loadModAsync('gate-preflight')).evaluatePreflight({ kind: a.kind, explicitlyRequested: Object.hasOwn(a, 'explicit') && a.explicit !== 'false', reason: a.reason, cid: a.cid, files: a.files, model: a.model, cwd: a.cwd || process.cwd(), auditSubtype: a.subtype || a['audit-subtype'] }, {}, isChildConversation);
-      } else {
-        rawStdin = fs.readFileSync(0, 'utf8').trim();
-        result = await evaluateHookEventAsync(rawStdin ? JSON.parse(rawStdin) : {});
-      }
-    } catch {
-      result = isClear ? { ok: false, error: 'error' } : isPreflight ? { action: 'skip', reason: 'error' } : /PreToolUse/.test(rawStdin) ? { decision: 'allow' } : {};
+  const entryScript = fileURLToPath(import.meta.url);
+  if (process.argv.includes('--daemon')) {
+    serveHookDaemon({ hookId: 'gate-check', entryScript, fingerprintFiles: [path.resolve(path.dirname(entryScript), 'lib', 'core.gen.mjs')], evaluateRaw: evalGateRaw });
+  } else (async () => {
+    const isClear = process.argv.includes('--clear'), isPreflight = process.argv.includes('--preflight');
+    if (isClear || isPreflight) {
+      let result = {};
+      try {
+        const a = parseCliArgs(process.argv.slice(2));
+        result = isClear
+          ? (await loadModAsync('gate-preflight')).clearGateState({ cid: a.cid, dir: a.dir, verdict: a.verdict, reviewer: a.reviewer, reviewRoundId: a['round-id'] || a.roundId, diffBase: a.base || a['diff-base'] || '', files: a.files || '' })
+          : (await loadModAsync('gate-preflight')).evaluatePreflight({ kind: a.kind, explicitlyRequested: Object.hasOwn(a, 'explicit') && a.explicit !== 'false', reason: a.reason, cid: a.cid, files: a.files, model: a.model, cwd: a.cwd || process.cwd(), auditSubtype: a.subtype || a['audit-subtype'] }, {}, isChildConversation);
+      } catch { result = isClear ? { ok: false, error: 'error' } : { action: 'skip', reason: 'error' }; }
+      process.stdout.write(`${JSON.stringify(result)}\n`);
+    } else {
+      let raw = '';
+      try { raw = fs.readFileSync(0, 'utf8'); } catch {}
+      process.stdout.write(await evalGateRaw(raw));
+      maybeSpawnHookDaemon({ hookId: 'gate-check', entryScript });
     }
-    process.stdout.write(`${JSON.stringify(result)}\n`);
   })();
 }

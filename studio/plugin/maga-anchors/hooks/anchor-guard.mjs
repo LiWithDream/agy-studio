@@ -14,6 +14,7 @@ import {
 } from './lib/reanchor.mjs';
 import { CANONICAL_FILE_EDIT_TOOLS, editTarget, evaluateRuleWhyPinGuard } from './lib/rule-guard.mjs';
 import { isDirectEntryExecution, validateCall } from './../mcp/anchors-mcp-server.mjs';
+import { maybeSpawnHookDaemon, serveHookDaemon } from './lib/core.gen.mjs';
 
 export { evaluatePostCompactionReanchor, evaluateRuleWhyPinGuard, resolveAnchorPaths };
 export {
@@ -197,15 +198,31 @@ export function evaluateHookEvent(payload, opts = {}) {
   return {};
 }
 
-export async function runAnchorGuardCli(opts = {}) {
-  let raw = '', result;
+async function evaluateAnchorRaw(raw, opts = {}) {
+  let result;
   try {
-    raw = fs.readFileSync(0, 'utf8');
     result = await evaluateHookEvent(JSON.parse(raw), opts);
   } catch {
     result = raw.includes('PreToolUse') || raw.includes('"toolCall"') ? allow : {};
   }
-  process.stdout.write(JSON.stringify(result) + '\n');
+  return JSON.stringify(result) + '\n';
+}
+
+export async function runAnchorGuardCli(opts = {}) {
+  const entryScript = fileURLToPath(import.meta.url);
+  if (process.argv.includes('--daemon')) {
+    serveHookDaemon({
+      hookId: 'anchor-guard',
+      entryScript,
+      fingerprintFiles: [path.resolve(path.dirname(entryScript), 'lib', 'core.gen.mjs')],
+      evaluateRaw: (raw) => evaluateAnchorRaw(raw, opts),
+    });
+    return;
+  }
+  let raw = '';
+  try { raw = fs.readFileSync(0, 'utf8'); } catch {}
+  process.stdout.write(await evaluateAnchorRaw(raw, opts));
+  maybeSpawnHookDaemon({ hookId: 'anchor-guard', entryScript });
 }
 
 if (isDirectEntryExecution(import.meta.url)) runAnchorGuardCli();

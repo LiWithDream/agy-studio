@@ -110,13 +110,36 @@ function isDirectCli() {
   }
 }
 
+async function evaluateCodexClaimRaw(raw) {
+  try {
+    const trimmed = String(raw || '').trim();
+    const payload = trimmed ? JSON.parse(trimmed) : {};
+    await evaluateCodexClaimHookAsync(payload);
+  } catch {}
+  return `${JSON.stringify(ALLOW)}\n`;
+}
+
 if (isDirectCli()) {
-  (async () => {
-    try {
-      const raw = fs.readFileSync(0, 'utf8').trim();
-      const payload = raw ? JSON.parse(raw) : {};
-      await evaluateCodexClaimHookAsync(payload);
-    } catch {}
-    process.stdout.write(`${JSON.stringify(ALLOW)}\n`);
-  })();
+  const entryScript = fileURLToPath(import.meta.url);
+  if (process.argv.includes('--daemon')) {
+    (async () => {
+      const { serveHookDaemon } = await loadCoreAsync();
+      await serveHookDaemon({
+        hookId: 'codex-claim',
+        entryScript,
+        evaluateRaw: evaluateCodexClaimRaw,
+      });
+    })();
+  } else {
+    (async () => {
+      let raw = '';
+      try { raw = fs.readFileSync(0, 'utf8'); } catch {}
+      process.stdout.write(await evaluateCodexClaimRaw(raw));
+      if (process.platform === 'darwin' && process.env.AGY_HOOK_DAEMON !== '0') {
+        try {
+          (await loadCoreAsync()).maybeSpawnHookDaemon({ hookId: 'codex-claim', entryScript });
+        } catch {}
+      }
+    })();
+  }
 }

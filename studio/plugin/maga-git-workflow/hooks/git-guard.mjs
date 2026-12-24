@@ -24,6 +24,7 @@ import {
 import {
   VALID_WORKFLOW_MODES, findGitRootsNoSpawn, findMatchingProjectEntry, isGitIgnoredUntrackedSlowPath,
 } from '../lib/repo-profile.mjs';
+import { maybeSpawnHookDaemon, serveHookDaemon } from '../lib/core.gen.mjs';
 
 const req = createRequire(import.meta.url);
 const lazyModCache = new Map();
@@ -886,7 +887,7 @@ export function evaluateHookPayload(payload, opts = {}) {
   return evaluateHookPayloadDetailed(payload, opts).result;
 }
 
-function emitGuardCliResult(payload, evalOut, opts) {
+function emitGuardCliResult(payload, evalOut, opts, writeOut = printJson) {
   const { result, resolvedCtx, recordCandidateDir, recordProtectedBranches, denyEvent, forceAskEvent } = evalOut;
   if (result?.decision === 'deny' && denyEvent) {
     recordGuardDenyEvent(denyEvent, { stateDir: opts.stateDir });
@@ -896,7 +897,7 @@ function emitGuardCliResult(payload, evalOut, opts) {
       { stateDir: opts.stateDir }
     );
   }
-  printJson(result || {});
+  writeOut(result || {});
   if (result?.decision === 'allow') {
     const ctxToRecord = resolvedCtx || (recordCandidateDir ? resolveGitContext(recordCandidateDir) : null);
     if (ctxToRecord) {
@@ -908,16 +909,50 @@ function emitGuardCliResult(payload, evalOut, opts) {
   }
 }
 
-function writeGuardCliErrorFallback(raw, err, opts, resolvedMode) {
+function writeGuardCliErrorFallback(raw, err, opts, resolvedMode, writeOut = printJson) {
   const isPre = !raw.includes('PostToolUse') && (raw.includes('PreToolUse') || raw.includes('"toolCall"'));
   if (opts?.forcedPolicy?.mode === 'worktree-only' || resolvedMode === 'protect-main' || resolvedMode === 'worktree-only') {
     const failOut = isPre
       ? { decision: 'deny', reason: `Blocked by AGY Studio Git Workflow: guardrail evaluation failed (${String(err?.message || 'error')}). Escape hatch: MAGA_ALLOW_MAIN_COMMIT=1.` }
       : {};
-    printJson(failOut);
+    writeOut(failOut);
   } else {
-    printJson(isPre ? { decision: 'allow' } : {});
+    writeOut(isPre ? { decision: 'allow' } : {});
   }
+}
+
+async function evaluateGuardPayloadAsync(payload, cliOpts) {
+  const eventName = String(payload?.hookEventName || '');
+  const toolName = String(payload?.toolCall?.name || '').toLowerCase();
+  if ((eventName === 'PreToolUse' || (!eventName && payload?.toolCall)) && toolName === 'run_command') {
+    const cmd = String(payload?.toolCall?.args?.CommandLine || payload?.toolCall?.args?.command || '');
+    const loads = [];
+    if (!cliOpts.skipT0Guards && !cliOpts.isLocalRepoHook && readCommandGuardMode(cliOpts) !== 'off') {
+      loads.push(loadLazyModAsync('t0-guards'));
+    }
+    if (/\bgit\b/.test(cmd) && /\b(?:commit|push)\b/.test(cmd)) loads.push(loadLazyModAsync('secret-scanner'));
+    if (loads.length > 0) await Promise.all(loads);
+  }
+  const evalOut = evaluateHookPayloadDetailed(payload, cliOpts);
+  if (evalOut.result?.decision === 'force_ask') await loadLazyModAsync('t0-guards');
+  return evalOut;
+}
+
+async function evaluateGuardCliRaw(rawInput, opts = {}) {
+  const raw = String(rawInput || '').trim();
+  let resolvedMode = 'observe', captured = '';
+  const capture = (obj) => { captured = `${JSON.stringify(obj)}\n`; };
+  try {
+    const payload = raw ? JSON.parse(raw) : {};
+    const cliOpts = opts?.isLocalRepoHook && !opts.hookScriptPath && process.argv[1]
+      ? { ...opts, hookScriptPath: process.argv[1] } : opts;
+    const out = await evaluateGuardPayloadAsync(payload, cliOpts);
+    if (out.result?.decision === 'deny') resolvedMode = out.denyEvent?.mode || 'observe';
+    emitGuardCliResult(payload, out, opts, capture);
+  } catch (err) {
+    writeGuardCliErrorFallback(raw, err, opts, resolvedMode, capture);
+  }
+  return captured;
 }
 
 function runGuard(opts, evaluate) {
@@ -943,22 +978,19 @@ function runGuard(opts, evaluate) {
 export function runGuardCli(opts = {}) { return runGuard(opts, evaluateHookPayloadDetailed); }
 
 export async function runGuardCliAsync(opts = {}) {
-  return runGuard(opts, async (payload, cliOpts) => {
-    const eventName = String(payload?.hookEventName || '');
-    const toolName = String(payload?.toolCall?.name || '').toLowerCase();
-    if ((eventName === 'PreToolUse' || (!eventName && payload?.toolCall)) && toolName === 'run_command') {
-      const cmd = String(payload?.toolCall?.args?.CommandLine || payload?.toolCall?.args?.command || '');
-      const loads = [];
-      if (!cliOpts.skipT0Guards && !cliOpts.isLocalRepoHook && readCommandGuardMode(cliOpts) !== 'off') {
-        loads.push(loadLazyModAsync('t0-guards'));
-      }
-      if (/\bgit\b/.test(cmd) && /\b(?:commit|push)\b/.test(cmd)) loads.push(loadLazyModAsync('secret-scanner'));
-      if (loads.length > 0) await Promise.all(loads);
-    }
-    const evalOut = evaluateHookPayloadDetailed(payload, cliOpts);
-    if (evalOut.result?.decision === 'force_ask') await loadLazyModAsync('t0-guards');
-    return evalOut;
-  });
+  const entryScript = fileURLToPath(import.meta.url);
+  if (process.argv.includes('--daemon')) {
+    await serveHookDaemon({
+      hookId: 'git-guard',
+      entryScript,
+      evaluateRaw: (raw) => evaluateGuardCliRaw(raw, opts),
+    });
+    return;
+  }
+  let raw = '';
+  try { raw = fs.readFileSync(0, 'utf8'); } catch {}
+  process.stdout.write(await evaluateGuardCliRaw(raw, opts));
+  maybeSpawnHookDaemon({ hookId: 'git-guard', entryScript });
 }
 
 function isDirectExecution() {

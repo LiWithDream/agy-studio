@@ -6,7 +6,7 @@ import path, { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { detectLandingAction } from '../../studio/plugin/maga-opus-gate/hooks/lib/git-landing.mjs';
-import { buildPinnedHooksJsonForPlugin, formatPinnedHookCommand } from '../../core/daemon/services/plugin-sync.mjs';
+import { buildPinnedHooksJsonForPlugin, extractPluginHookNodeBin, formatPinnedHookCommand } from '../../core/daemon/services/plugin-sync.mjs';
 import { buildWtCommandHint, evaluateHookPayloadDetailed, formatWtCliDisplayPath, evaluateHookPayload } from '../../studio/plugin/maga-git-workflow/hooks/git-guard.mjs';
 import { evaluateLocksPreToolUse } from '../../studio/plugin/maga-anchors/hooks/anchor-guard.mjs';
 import { resolveProjectMode, resolveRepoPolicyForDir } from '../../studio/plugin/maga-git-workflow/lib/repo-profile.mjs';
@@ -452,7 +452,9 @@ test('git-guard.mjs enforces hard T0 guards without PostToolUse consent cache an
   ok(Array.isArray(pluginHooks?.PreToolUse) && pluginHooks.PreToolUse.length === 1); equal(pluginHooks?.PostToolUse, undefined);
   const preCmd = pluginHooks.PreToolUse[0].hooks[0].command; equal(preCmd, 'node ./hooks/git-guard.mjs');
   const posixPinned = JSON.parse(buildPinnedHooksJsonForPlugin('maga-git-workflow', rawHooksText, '/opt/homebrew/bin/node', { platform: 'darwin' }));
-  equal(posixPinned['maga-git-workflow'].PreToolUse[0].hooks[0].command, "'/opt/homebrew/bin/node' ./hooks/git-guard.mjs");
+  const darwinCmd = posixPinned['maga-git-workflow'].PreToolUse[0].hooks[0].command;
+  ok(darwinCmd.includes('/usr/bin/nc -U -w 1') && darwinCmd.includes('[ -S "$s" ]') && darwinCmd.includes("exec '/opt/homebrew/bin/node' ./hooks/git-guard.mjs"));
+  equal(extractPluginHookNodeBin('maga-git-workflow', posixPinned), '/opt/homebrew/bin/node');
   equal(posixPinned['maga-git-workflow'].PostToolUse, undefined);
   const winSimple = formatPinnedHookCommand(preCmd, 'C:\\nodejs\\node.exe', { platform: 'win32' }); equal(winSimple, 'C:\\nodejs\\node.exe ./hooks/git-guard.mjs');
   const winSpaced = formatPinnedHookCommand(preCmd, 'C:\\Program Files (x86)\\nodejs\\node.exe', { platform: 'win32',

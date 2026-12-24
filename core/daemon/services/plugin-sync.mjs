@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { GLOBAL_PLUGINS_DIR, REPO_ROOT, readJsonOrFallback, writeAtomicUtf8 } from '../env.mjs';
 import { stableNodePath } from '../../install/paths.mjs';
+import { computePluginDirTag } from '../../shared/hook-daemon.mjs';
 
 export function getPluginTargetDir(pluginName, opts = {}) {
   return path.join(opts.pluginsDir || GLOBAL_PLUGINS_DIR, pluginName);
@@ -35,12 +36,58 @@ function resolveWinShortPathDefault(rawPath) {
   return null;
 }
 
+const DARWIN_THIN_CLIENT_ENV_KEYS = Object.freeze([
+  'PWD',
+  'HOME',
+  'USERPROFILE',
+  'PLUGIN_DATA',
+  'PLUGIN_ROOT',
+  'ANTI_CLAUDE_STATE_DIR',
+  'ANTI_CLAUDE_CONVERSATIONS_DIR',
+  'ANTI_CLAUDE_BRAIN_DIR',
+  'ANTI_CLAUDE_PLUGINS_DIR',
+  'AGY_STUDIO_STATE_DIR',
+  'ANTIGRAVITY_CONVERSATION_ID',
+  'MAGA_ALLOW_MAIN_COMMIT',
+  'MAGA_ALLOW_MAIN_EDIT',
+  'MAGA_ALLOW_PROTECTED_PUSH',
+  'MAGA_ALLOW_FORCE_PUSH',
+  'MAGA_ALLOW_NO_VERIFY',
+  'MAGA_ALLOW_LOCKS_EDIT',
+  'MAGA_ALLOW_PRIMARY_CHECKOUT',
+  'MAGA_ALLOW_LEASE_PUSH',
+  'MAGA_SKIP_SECRET_SCAN',
+  'AGY_CODEX_AUTO_ARCHIVE',
+  'PATH',
+]);
+
+export function formatDarwinHookThinClientCommand(hookId, targetArgs, quotedNodeBin, opts = {}) {
+  const uid = typeof opts.uid === 'number'
+    ? opts.uid
+    : (typeof process.getuid === 'function' ? process.getuid() : 0);
+  const pluginTag = opts.pluginDir ? computePluginDirTag(opts.pluginDir) : '';
+  const sockName = pluginTag ? `${hookId}-${pluginTag}.sock` : `${hookId}.sock`;
+  const fmtSpec = `AGY1\\000${DARWIN_THIN_CLIENT_ENV_KEYS.map((k) => `${k}=%s`).join('\\000')}\\000\\000%s`;
+  const fmtArgs = DARWIN_THIN_CLIENT_ENV_KEYS.map((k) => `"$${k}"`).join(' ');
+  const fallbackExec = `exec ${quotedNodeBin} ${targetArgs}`;
+  return [
+    `[ "\${AGY_HOOK_DAEMON:-1}" = "0" ] && ${fallbackExec};`,
+    `if [ -n "\${AGY_HOOK_SOCK_DIR:-}" ]; then s="$AGY_HOOK_SOCK_DIR/${sockName}"; else d="$HOME/.agy-hd"; [ "\${#d}" -le 72 ] || d="/tmp/agy-hd-${uid}"; s="$d/${sockName}"; fi;`,
+    `[ -S "$s" ] || ${fallbackExec};`,
+    'p=""; while IFS= read -r l || [ -n "$l" ]; do p="$p$l\n"; done;',
+    `r=$(printf '${fmtSpec}' ${fmtArgs} "$p" | /usr/bin/nc -U -w 1 "$s" 2>/dev/null);`,
+    'case "$r" in \\{*\\}) printf \'%s\\n\' "$r"; exit 0;; esac;',
+    `printf '%s' "$p" | ${fallbackExec}`,
+  ].join(' ');
+}
+
 export function formatPinnedHookCommand(rawCmd, nodeBin, opts = {}) {
   const cmd = String(rawCmd || '').trim();
   const m = cmd.match(/^node\s+(.+)$/);
   if (!m || !nodeBin) return cmd;
   const platform = opts.platform || process.platform;
   if (platform === 'win32') {
+    // TODO(parity:win32): implement Windows named-pipe thin client for hook daemon
     const binStr = String(nodeBin).trim();
     if (/[()\s&^%!"]/.test(binStr)) {
       const resolver =
@@ -56,6 +103,10 @@ export function formatPinnedHookCommand(rawCmd, nodeBin, opts = {}) {
     return `${binStr} ${m[1]}`;
   }
   const quoted = `'${String(nodeBin).replace(/'/g, `'\\''`)}'`;
+  const hookMatch = m[1].match(/^\.\/hooks\/([a-z0-9-]+)\.mjs$/);
+  if (platform === 'darwin' && opts.daemonThinClient !== false && hookMatch) {
+    return formatDarwinHookThinClientCommand(hookMatch[1], m[1], quoted, opts);
+  }
   return `${quoted} ${m[1]}`;
 }
 
@@ -142,6 +193,8 @@ export function extractPluginHookNodeBin(pluginName, hooksObj) {
     }
   }
   if (!cmd) return process.execPath;
+  const execSq = cmd.match(/\bexec\s+'((?:[^']|'\\'')+)'\s+/);
+  if (execSq) return execSq[1].replace(/'\\''/g, "'");
   const sq = cmd.match(/^'((?:[^']|'\\'')+)'\s+/);
   if (sq) return sq[1].replace(/'\\''/g, "'");
   const dq = cmd.match(/^"((?:[^"\\]|\\.)+)"\s+/);
@@ -211,7 +264,7 @@ export function syncManagedPlugin(
     let body = fs.readFileSync(from, 'utf8');
     if (rel === 'hooks.json') {
       try {
-        body = buildPinnedHooksJsonForPlugin(pluginName, body, nodeBin);
+        body = buildPinnedHooksJsonForPlugin(pluginName, body, nodeBin, { pluginDir: targetDir });
         pinned = Boolean(nodeBin && path.isAbsolute(nodeBin));
       } catch (err) {
         pinned = false;

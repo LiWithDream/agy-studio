@@ -8,6 +8,7 @@ export const HOOK_CORE_MANIFEST = Object.freeze({
 export { WORKTREE_CID_RE as SAFE_CID_RE } from './git-paths.mjs';
 export * from './repo-profile.mjs';
 export * from './git-workflow-core.mjs';
+export { maybeSpawnHookDaemon, resolveHookSocketPaths, serveHookDaemon } from './hook-daemon.mjs';
 export {
   ENV_ASSIGNMENT_RE,
   expandHome,
@@ -39,7 +40,8 @@ export { transcriptPaths } from './transcript.mjs';
 export { readLocalHistoryBrief } from './history-brief.mjs';
 export { requestHistory } from './history-ipc.mjs';
 export { historyWorkspace } from './history-scope.mjs';
-export { touchPluginPulse, withFileLock } from './fs-atomic.mjs';`,
+export { touchPluginPulse, withFileLock } from './fs-atomic.mjs';
+export { maybeSpawnHookDaemon, resolveHookSocketPaths, serveHookDaemon } from './hook-daemon.mjs';`,
   }],
   'maga-fleet': [{
     output: 'bin/core.gen.mjs',
@@ -57,7 +59,8 @@ export * from './subchat-store.mjs';`,
 export { getSafeCid, sha1Short } from './cid.mjs';
 export { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 export { parseProtoFieldsLast, readUtf8 } from './proto-wire.mjs';
-export { getDatabaseSync, withReadOnlyDb } from './sqlite.mjs';`,
+export { getDatabaseSync, withReadOnlyDb } from './sqlite.mjs';
+export { maybeSpawnHookDaemon, resolveHookSocketPaths, serveHookDaemon } from './hook-daemon.mjs';`,
   }],
   'maga-opus-gate': [{
     output: 'hooks/lib/core.gen.mjs',
@@ -71,7 +74,8 @@ export {
   splitShellSegmentsWithOffsets, tokenizeSegment, tokenizeSimpleShell,
 } from './shell-parser.mjs';
 export { shellHereInputs, skipOptions } from './shell-remote.mjs';
-export { computeDiffPatchId, computeReviewCommitSnapshot, computeWorktreeTreeSha, resolveGitCommonDir } from './review-snapshot.mjs';`,
+export { computeDiffPatchId, computeReviewCommitSnapshot, computeWorktreeTreeSha, resolveGitCommonDir } from './review-snapshot.mjs';
+export { maybeSpawnHookDaemon, resolveHookSocketPaths, serveHookDaemon } from './hook-daemon.mjs';`,
   }],
   'maga-codex': [{
     output: 'mcp/lib/core.gen.mjs',
@@ -90,7 +94,8 @@ export {
   CODEX_TOOL_CLAIMS_DIR, createCodexMcpIpcClient, resolveCodexMcpIpcPaths,
   recordCodexToolClaim, consumeCodexToolClaim, resolveCodexToolClaimsDir, hashCodexPrompt,
 } from './codex-ipc.mjs';
-export { computeDiffPatchId, computeReviewCommitSnapshot, resolveGitCommonDir } from './review-snapshot.mjs';`,
+export { computeDiffPatchId, computeReviewCommitSnapshot, resolveGitCommonDir } from './review-snapshot.mjs';
+export { maybeSpawnHookDaemon, resolveHookSocketPaths, serveHookDaemon } from './hook-daemon.mjs';`,
   }],
   'maga-browser': [{
     output: 'mcp/lib/core.gen.mjs',

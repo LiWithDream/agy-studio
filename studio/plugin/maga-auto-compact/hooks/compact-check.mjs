@@ -12,9 +12,9 @@ import { fileURLToPath } from 'node:url';
 import {
   AUTO_COMPACT_FIXED_MIN_WAIT_SEC as FIXED_MIN_WAIT_SEC, AUTO_COMPACT_DEFAULT_THRESHOLD_PCT,
   extractToolCallFromStep, extractPlannerResponseTextFromStepPayload, hasActiveChildConversations, isDaemonCommand,
-  findHallucinatedSystemTailIndex, getDatabaseSync, getSafeCid, parseGenMetadataContextRow,
+  findHallucinatedSystemTailIndex, getDatabaseSync, getSafeCid, maybeSpawnHookDaemon, parseGenMetadataContextRow,
   parseProtoFieldsLast as parseProto, parseScheduleStepPayload, readJsonSafe, readUtf8,
-  resolveScheduleRemainingSec, sanitizeAutoCompactThresholds, sanitizeAutoCompactTriggers, sha1Short, withReadOnlyDb,
+  resolveScheduleRemainingSec, sanitizeAutoCompactThresholds, sanitizeAutoCompactTriggers, serveHookDaemon, sha1Short, withReadOnlyDb,
   writeJsonAtomic as writeAtomicJson,
 } from './core.gen.mjs';
 
@@ -395,20 +395,35 @@ const isMain = (() => {
     return false;
   }
 })();
+function evaluateCompactRaw(raw) {
+  let payload = null;
+  try { payload = String(raw || '').trim() ? JSON.parse(String(raw)) : null; } catch { payload = null; }
+  const out = payload ? evaluateCompactHookEvent(payload) : {};
+  return `${JSON.stringify(out)}\n`;
+}
+
 if (isMain) {
-  (async () => {
-    const cli = parseCliArgs(process.argv.slice(2));
-    if (cli.request) {
-      process.stdout.write(`${JSON.stringify(requestAutoCompact())}\n`);
-    } else if (cli.clear) {
-      process.stdout.write(`${JSON.stringify(clearCompactState({ cid: cli.cid || '' }))}\n`);
-    } else {
-      let raw = '';
-      for await (const chunk of process.stdin) raw += chunk;
-      let payload = null;
-      try { payload = raw.trim() ? JSON.parse(raw) : null; } catch { payload = null; }
-      const out = payload ? evaluateCompactHookEvent(payload) : {};
-      process.stdout.write(`${JSON.stringify(out)}\n`);
-    }
-  })();
+  const entryScript = fileURLToPath(import.meta.url);
+  if (process.argv.includes('--daemon')) {
+    serveHookDaemon({
+      hookId: 'compact-check',
+      entryScript,
+      fingerprintFiles: [path.resolve(path.dirname(entryScript), 'core.gen.mjs')],
+      evaluateRaw: evaluateCompactRaw,
+    });
+  } else {
+    (async () => {
+      const cli = parseCliArgs(process.argv.slice(2));
+      if (cli.request) {
+        process.stdout.write(`${JSON.stringify(requestAutoCompact())}\n`);
+      } else if (cli.clear) {
+        process.stdout.write(`${JSON.stringify(clearCompactState({ cid: cli.cid || '' }))}\n`);
+      } else {
+        let raw = '';
+        for await (const chunk of process.stdin) raw += chunk;
+        process.stdout.write(evaluateCompactRaw(raw));
+        maybeSpawnHookDaemon({ hookId: 'compact-check', entryScript });
+      }
+    })();
+  }
 }

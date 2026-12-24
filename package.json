@@ -43,7 +43,8 @@
     "release:pack": "node studio/pack-release.mjs",
     "release:pack:win": "node studio/pack-release.mjs --platform windows",
     "release:pack:all": "node studio/pack-release.mjs --platform all",
-    "capture:chrome-fixture": "node studio/capture-chrome-fixture.mjs"
+    "capture:chrome-fixture": "node studio/capture-chrome-fixture.mjs",
+    "perf:bench": "node scripts/perf/run-all.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.28.2",

@@ -98,8 +98,17 @@ export function renderMarkdownPreviewNodes(rawText, doc = hasDocument() ? docume
     } else if (b.type === 'code') {
       const pre = markOwn(h('pre', { doc, className: 'agy-pm-md-pre' }, markOwn(h('code', { doc }, b.text))));
       nodes.push(pre);
+    } else if (b.type === 'quote') {
+      const q = markOwn(h('blockquote', { doc, className: 'agy-pm-md-quote' }));
+      for (let j = 0; j < b.lines.length; j += 1) {
+        const lineEl = markOwn(h('p', { doc, className: 'agy-pm-md-quote-line' }));
+        appendInlineRuns(lineEl, b.lines[j].runs, doc);
+        appendNode(q, lineEl);
+      }
+      nodes.push(q);
     } else if (b.type === 'list') {
-      const listEl = markOwn(h(b.ordered ? 'ol' : 'ul', { doc, className: 'agy-pm-md-list' }));
+      const listClass = b.ordered ? 'agy-pm-md-list agy-pm-md-ol' : 'agy-pm-md-list agy-pm-md-ul';
+      const listEl = markOwn(h(b.ordered ? 'ol' : 'ul', { doc, className: listClass }));
       for (let j = 0; j < b.items.length; j += 1) {
         const li = markOwn(h('li', { doc, className: 'agy-pm-md-li' }));
         appendInlineRuns(li, b.items[j].runs, doc);
@@ -367,7 +376,7 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
       }
     }
 
-    return { tabsEl, refreshBtn, bannerEl, activeText };
+    return { tabsEl, refreshBtn, bannerEl, activeText, showingDigest };
   }
 
   function renderStripInto(strip, events, { cid, isZh, doc }) {
@@ -427,7 +436,7 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
         const toggleLabel = isExpanded
           ? (isZh ? '收起' : 'Hide')
           : isExit
-            ? (isZh ? `预览计划 · ${ev.lineCount} 行` : `Preview plan · ${ev.lineCount}L`)
+            ? (isZh ? '预览计划' : 'Preview plan')
             : (isZh ? '查看说明' : 'View report');
         const toggleEl = makeOwnEl('span', 'agy-pm-toggle', null, { doc });
         appendNode(toggleEl, makeOwnEl('span', 'agy-pm-toggle-lbl', toggleLabel, { doc }));
@@ -439,13 +448,15 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
 
       if (hasBody && isExpanded) {
         const contentKey = buildPlanDigestCacheKey(ev.kind, ev.bodyText);
-        const { tabsEl, refreshBtn, bannerEl, activeText } = buildDigestControlsAndBody({
+        const { tabsEl, refreshBtn, bannerEl, activeText, showingDigest } = buildDigestControlsAndBody({
           cid, contentKey, rawText: ev.bodyText, kind: ev.kind, isZh, doc,
         });
         const drawer = makeOwnEl('div', 'agy-pm-drawer', null, { doc });
         const hdr = makeOwnEl('div', 'agy-pm-drawer-hdr', null, { doc });
         const title = isExit ? (isZh ? '交接计划' : 'Handoff Plan') : (isZh ? '交回规划说明' : 'Hand-back Report');
-        const stats = isZh ? `${ev.lineCount} 行 · ${ev.charCount} 字` : `${ev.lineCount} lines · ${ev.charCount} chars`;
+        const stats = showingDigest
+          ? (isZh ? `摘要 ${activeText.length} 字 · 原文 ${ev.charCount} 字` : `Digest ${activeText.length}c · Orig ${ev.charCount}c`)
+          : (isZh ? `${ev.lineCount} 行 · ${ev.charCount} 字` : `${ev.lineCount} lines · ${ev.charCount} chars`);
         const left = makeOwnEl('span', 'agy-pm-drawer-meta', null, { doc });
         left.append(makeOwnEl('span', 'agy-pm-drawer-title', title, { doc }), makeOwnEl('span', 'agy-pm-drawer-stats', stats, { doc }));
         const actions = makeOwnEl('span', 'agy-pm-drawer-actions', null, { doc });
@@ -460,7 +471,7 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
         actions.append(makeCopyButton(activeText, isZh, doc), closeBtn);
         hdr.append(left, actions);
 
-        const body = makeOwnEl('div', 'agy-pm-drawer-body', null, { doc });
+        const body = makeOwnEl('div', 'agy-pm-drawer-body', null, { doc, 'data-view-mode': showingDigest ? 'digest' : 'raw' });
         if (bannerEl) appendNode(body, bannerEl);
         const mdNodes = renderMarkdownPreviewNodes(activeText, doc);
         if (mdNodes.length) body.append(...mdNodes);
@@ -590,7 +601,7 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
     const evKind = kind === 'reason' ? 'enter' : 'exit';
     const contentKey = buildPlanDigestCacheKey(evKind, item.text);
     if (activePopoverCtx) activePopoverCtx.contentKey = contentKey;
-    const { tabsEl, refreshBtn, bannerEl, activeText } = buildDigestControlsAndBody({
+    const { tabsEl, refreshBtn, bannerEl, activeText, showingDigest } = buildDigestControlsAndBody({
       cid, contentKey, rawText: item.text, kind: evKind, isZh, doc,
     });
 
@@ -601,9 +612,12 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
     const titleText = kind === 'plan'
       ? (isZh ? '当前交接计划' : 'Active Handoff Plan')
       : (isZh ? '最近交回报告' : 'Latest Hand-back');
+    const popStats = showingDigest
+      ? (isZh ? `摘要 ${activeText.length} 字` : `Digest ${activeText.length}c`)
+      : (isZh ? `${item.lineCount} 行` : `${item.lineCount}L`);
     titleWrap.append(
       makeOwnEl('span', 'agy-pmp-pop-title', titleText, { doc }),
-      makeOwnEl('span', 'agy-pm-drawer-stats', isZh ? `${item.lineCount} 行` : `${item.lineCount}L`, { doc })
+      makeOwnEl('span', 'agy-pm-drawer-stats', popStats, { doc })
     );
 
     const actions = makeOwnEl('span', 'agy-pm-drawer-actions', null, { doc });
@@ -630,7 +644,7 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
     appendNode(actions, closeBtn);
     hdr.append(titleWrap, actions);
 
-    const body = makeOwnEl('div', 'agy-pm-drawer-body agy-pmp-pop-body', null, { doc });
+    const body = makeOwnEl('div', 'agy-pm-drawer-body agy-pmp-pop-body', null, { doc, 'data-view-mode': showingDigest ? 'digest' : 'raw' });
     if (bannerEl) appendNode(body, bannerEl);
     const mdNodes = renderMarkdownPreviewNodes(activeText, doc);
     if (mdNodes.length) body.append(...mdNodes);

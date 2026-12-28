@@ -168,20 +168,31 @@ test('parseMarkdownPreviewBlocks and parseInlineRuns render structured blocks sa
     '- First item with `code`',
     '- Second **bold** item',
     '',
+    '1. Ordered step one',
+    '2. Ordered step two',
+    '',
+    '> **红线**：严禁推送 `origin/dev`',
+    '> 若构建失败立刻回退',
+    '',
     '```js',
     'const x = 1 < 2;',
     '```',
   ].join('\n');
   const blocks = parseMarkdownPreviewBlocks(md);
-  assert.equal(blocks.length, 4);
+  assert.equal(blocks.length, 6);
   assert.equal(blocks[0].type, 'heading');
   assert.equal(blocks[0].level, 1);
   assert.equal(blocks[1].type, 'paragraph');
   assert.equal(blocks[2].type, 'list');
   assert.equal(blocks[2].ordered, false);
   assert.equal(blocks[2].items.length, 2);
-  assert.equal(blocks[3].type, 'code');
-  assert.equal(blocks[3].lang, 'js');
+  assert.equal(blocks[3].type, 'list');
+  assert.equal(blocks[3].ordered, true);
+  assert.equal(blocks[3].items.length, 2);
+  assert.equal(blocks[4].type, 'quote');
+  assert.equal(blocks[4].lines.length, 2);
+  assert.equal(blocks[5].type, 'code');
+  assert.equal(blocks[5].lang, 'js');
   assert.equal(parseInlineRuns('a `b` **c**').length, 4);
 
   await withDom('<div id="host"></div>', (doc) => {
@@ -190,7 +201,9 @@ test('parseMarkdownPreviewBlocks and parseInlineRuns render structured blocks sa
     assert.equal(host.querySelectorAll('script').length, 0);
     assert.ok(host.textContent.includes('<script>alert(1)</script>'));
     assert.equal(host.querySelectorAll('h4').length, 1);
-    assert.equal(host.querySelectorAll('ul > li').length, 2);
+    assert.equal(host.querySelectorAll('ul.agy-pm-md-ul > li').length, 2);
+    assert.equal(host.querySelectorAll('ol.agy-pm-md-ol > li').length, 2);
+    assert.equal(host.querySelectorAll('blockquote.agy-pm-md-quote > p.agy-pm-md-quote-line').length, 2);
     assert.equal(host.querySelectorAll('pre > code').length, 1);
   });
 });
@@ -426,6 +439,37 @@ test('regressions: data-is-orch="1" / Chinese 编排器 detection, non-tail slic
       assert.equal(rebuiltPill.textContent, '规划中');
       assert.ok(rebuiltPill.childElementCount >= 3);
 
+      rt.dispose();
+    }
+  );
+});
+
+test('strip toggle label omits line count suffix and typography.css excludes data-maga-own buttons inside step-rows', async () => {
+  const typoCss = fs.readFileSync(path.join(REPO_ROOT, 'studio', 'styles', 'typography.css'), 'utf8');
+  assert.equal(/\[data-step-rows="true"\]\s+button,/.test(typoCss), false);
+  assert.ok(typoCss.includes('[data-step-rows="true"] button:not([data-maga-own="1"]),'));
+
+  await withDom(
+    `
+    <div data-testid="autoscroll-viewport">
+      <div data-step-rows="true">
+        <div class="relative" id="tg-wrap">
+          <button data-testid="tool-group-collapsible" aria-expanded="false">已探索</button>
+        </div>
+      </div>
+    </div>
+    `,
+    (doc) => {
+      const tgBtn = doc.querySelector('button[data-testid="tool-group-collapsible"]');
+      const enterStep = makeGenericPlanStep('enter_plan_mode', { reason: 'Report body' }, { id: 'e-1', stepIndex: 1 });
+      const exitStep = makeGenericPlanStep('exit_plan_mode', { plan: '# Plan\n- A\n- B' }, { id: 'x-1', stepIndex: 2 });
+      attachFiber(tgBtn, { steps: [enterStep, exitStep] });
+      const rt = createPlanModeMarkersRuntime({ studioPrefs: { get: () => ({ showPlanModeMarkers: true }) } });
+      rt.sync();
+      const enterLbl = doc.querySelector('.agy-pm-item[data-kind="enter"] .agy-pm-toggle-lbl');
+      const exitLbl = doc.querySelector('.agy-pm-item[data-kind="exit"] .agy-pm-toggle-lbl');
+      assert.equal(enterLbl?.textContent, '查看说明');
+      assert.equal(exitLbl?.textContent, '预览计划');
       rt.dispose();
     }
   );

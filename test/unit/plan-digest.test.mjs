@@ -7,6 +7,7 @@ import { JSDOM } from 'jsdom';
 
 import {
   DEFAULT_PLAN_DIGEST_MODEL,
+  PLAN_DIGEST_PROMPT_VERSION,
   getPlanDigest,
 } from '../../core/daemon/services/plan-digest-service.mjs';
 import {
@@ -146,6 +147,7 @@ test('plan-digest-service returns unconfigured without API key, caches on disk, 
       getPlanDigest({ text: samplePlan, kind: 'exit' }, { configFile, cacheDir, env: {}, fetchImpl: mockFetch }),
       getPlanDigest({ text: samplePlan, kind: 'exit' }, { configFile, cacheDir, env: {}, fetchImpl: mockFetch }),
     ]);
+    assert.equal(PLAN_DIGEST_PROMPT_VERSION, 2);
     assert.equal(fetchCalls, 1);
     assert.equal(r1.ok, true);
     assert.equal(r1.status, 'ok');
@@ -154,6 +156,11 @@ test('plan-digest-service returns unconfigured without API key, caches on disk, 
     assert.ok(lastReq.url.includes('/v1beta/models/gemini-4-hydrogen:generateContent'));
     assert.equal(lastReq.headers['x-goog-api-key'], secretKey);
     assert.deepEqual(lastReq.body.generationConfig.thinkingConfig, { thinkingLevel: 'LOW' });
+    assert.ok(lastReq.body.generationConfig.maxOutputTokens >= 4096);
+    const exitSysPrompt = lastReq.body.systemInstruction?.parts?.[0]?.text || '';
+    assert.ok(exitSysPrompt.includes('## 目标'));
+    assert.ok(exitSysPrompt.includes('## 执行步骤'));
+    assert.ok(exitSysPrompt.includes('> **红线'));
     assert.equal(r1.digest.includes('internal thought'), false);
 
     const r3 = await getPlanDigest({ text: samplePlan, kind: 'exit' }, { configFile, cacheDir, env: {}, fetchImpl: mockFetch });
@@ -165,19 +172,25 @@ test('plan-digest-service returns unconfigured without API key, caches on disk, 
     assert.equal(fetchCalls, 2);
     assert.equal(r4.fromCache, false);
 
+    let enterSysPrompt = '';
     const errRes = await getPlanDigest(
       { text: 'Another hand-back report with failure details.', kind: 'enter', force: true },
       {
         configFile,
         cacheDir,
         env: {},
-        fetchImpl: async () => ({
-          ok: false,
-          status: 403,
-          text: async () => JSON.stringify({ error: { message: `${'z'.repeat(210)} ${secretKey} rejected` } }),
-        }),
+        fetchImpl: async (_url, init) => {
+          enterSysPrompt = JSON.parse(init.body).systemInstruction?.parts?.[0]?.text || '';
+          return {
+            ok: false,
+            status: 403,
+            text: async () => JSON.stringify({ error: { message: `${'z'.repeat(210)} ${secretKey} rejected` } }),
+          };
+        },
       }
     );
+    assert.ok(enterSysPrompt.includes('## 交回原因'));
+    assert.ok(enterSysPrompt.includes('> **待决策'));
     assert.equal(errRes.ok, false);
     assert.equal(errRes.status, 'error');
     assert.equal(errRes.error, 'http_403');
@@ -298,7 +311,10 @@ test('plan-mode-markers auto-triggers digest in ZH, refreshes reopened popover a
     dom.window.document.querySelector('.agy-pm-item[data-kind="exit"] button.agy-pm-row').click();
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(calls, 2);
-    assert.ok(dom.window.document.querySelector('.agy-pm-drawer-body').textContent.includes('精简中文 Bravo'));
+    const drawerBody = dom.window.document.querySelector('.agy-pm-drawer-body');
+    assert.ok(drawerBody.textContent.includes('精简中文 Bravo'));
+    assert.equal(drawerBody.getAttribute('data-view-mode'), 'digest');
+    assert.ok(dom.window.document.querySelector('.agy-pm-drawer-stats').textContent.includes('摘要'));
 
     rt.dispose();
   } finally {

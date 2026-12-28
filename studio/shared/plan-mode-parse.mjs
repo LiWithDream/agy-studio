@@ -49,7 +49,7 @@ function extractSummaryTitle(text) {
       .replace(/\s+/g, ' ')
       .trim();
     if (!line) continue;
-    return line.length > 72 ? `${line.slice(0, 71).trimEnd()}…` : line;
+    return line.length > 160 ? `${line.slice(0, 159).trimEnd()}…` : line;
   }
   return '';
 }
@@ -306,6 +306,21 @@ export function parseMarkdownPreviewBlocks(rawText) {
       continue;
     }
 
+    // Blockquote (> ...)
+    if (trimmed.startsWith('>')) {
+      const qLines = [];
+      while (i < lines.length) {
+        const cur = lines[i].trim();
+        if (!cur || !cur.startsWith('>')) break;
+        const m = cur.match(/^>\s?(.*)$/);
+        const content = (m ? m[1] : '').trim();
+        if (content) qLines.push({ runs: parseInlineRuns(content) });
+        i += 1;
+      }
+      if (qLines.length) blocks.push({ type: 'quote', lines: qLines });
+      continue;
+    }
+
     // Unordered or ordered list
     const isBullet = /^[-*+]\s+/.test(trimmed);
     const isOrdered = /^\d+\.\s+/.test(trimmed);
@@ -328,7 +343,7 @@ export function parseMarkdownPreviewBlocks(rawText) {
     const paraLines = [];
     while (i < lines.length) {
       const cur = lines[i].trim();
-      if (!cur || cur.startsWith('```') || /^#{1,6}\s+/.test(cur) || /^[-*_]{3,}$/.test(cur) || /^[-*+]\s+/.test(cur) || /^\d+\.\s+/.test(cur)) {
+      if (!cur || cur.startsWith('```') || cur.startsWith('>') || /^#{1,6}\s+/.test(cur) || /^[-*_]{3,}$/.test(cur) || /^[-*+]\s+/.test(cur) || /^\d+\.\s+/.test(cur)) {
         break;
       }
       paraLines.push(cur);

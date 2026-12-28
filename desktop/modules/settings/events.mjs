@@ -2,9 +2,9 @@
  * Delegated DOM Click & Change Event Wiring for AGY Studio Unified Settings Root.
  */
 import {
-  SEL_MS_CODEX_INPUT_API_KEY, loadAppearancePresetsIfNeeded, loadGitWorkflowStatusIfNeeded,
-  buildCodexFormDraft, ensureCodexForm, captureCodexFormInputs, restoreCodexApiKey,
-  clearSensitiveSettingsDrafts, formatCodexSaveError, loadCodexStatusIfNeeded,
+  SEL_MS_CODEX_INPUT_API_KEY, SEL_MS_GEMINI_INPUT_API_KEY, loadAppearancePresetsIfNeeded, loadGitWorkflowStatusIfNeeded,
+  loadGeminiConfigIfNeeded, buildCodexFormDraft, ensureCodexForm, captureCodexFormInputs, restoreCodexApiKey,
+  restoreGeminiApiKey, clearSensitiveSettingsDrafts, formatCodexSaveError, loadCodexStatusIfNeeded,
 } from './form-state.mjs';
 import { dispatchWindowCustomEvent as emitWindowEvent, rpcReady } from '../../core/ui-helpers.mjs';
 import {
@@ -26,7 +26,8 @@ const ATTR_MS_SEG_VAL = 'data-ms-seg-val', ATTR_MS_WP = 'data-ms-wp';
 const UI_AGY_AP_DROP_ACTIVE = 'agy-ap-drop-active';
 
 export {
-  loadAppearancePresetsIfNeeded, loadGitWorkflowStatusIfNeeded, clearSensitiveSettingsDrafts, loadCodexStatusIfNeeded,
+  loadAppearancePresetsIfNeeded, loadGitWorkflowStatusIfNeeded, loadGeminiConfigIfNeeded, restoreGeminiApiKey,
+  clearSensitiveSettingsDrafts, loadCodexStatusIfNeeded,
   loadRemoteControlStatusIfNeeded, loadStudioVersionInfoIfNeeded, stopRemotePairingTimer, stopUpdateStatusPolling,
 };
 
@@ -280,8 +281,84 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
       if (actionBtn) {
         const act = attr(actionBtn, 'data-ms-action');
         if (act === 'back') {
-          if (qs('[data-ms-codex-input="apiKey"], [data-ms-remote-input="proxyToken"]')) clearSensitiveSettingsDrafts(state, root);
+          if (qs('[data-ms-codex-input="apiKey"], [data-ms-gemini-input="apiKey"], [data-ms-remote-input="proxyToken"]')) clearSensitiveSettingsDrafts(state, root);
           popView();
+        } else if (act === 'gemini-save' || act === 'gemini-test' || act === 'gemini-clear') {
+          if (!hasRpc()) { flashPartial(); return; }
+          const keyEl = qs(SEL_MS_GEMINI_INPUT_API_KEY);
+          const modelEl = qs('[data-ms-gemini-input="planDigestModel"]');
+          const baseEl = qs('[data-ms-gemini-input="baseUrl"]');
+          const apiKey = keyEl ? trimText(keyEl.value || '') : trimText(state.geminiDraft?.apiKey || '');
+          const planDigestModel = (modelEl ? trimText(modelEl.value || '') : trimText(state.geminiDraft?.planDigestModel || '')) || 'gemini-4-hydrogen';
+          const baseUrl = baseEl ? trimText(baseEl.value || '') : trimText(state.geminiDraft?.baseUrl || '');
+          if (act !== 'gemini-clear') {
+            state.geminiDraft = { apiKey, planDigestModel, baseUrl };
+          }
+          state.geminiBusy = true;
+          state.geminiNotice = '';
+          rerender();
+          if (act !== 'gemini-clear') restoreGeminiApiKey(root, state);
+          let keepDraft = act !== 'gemini-clear';
+          try {
+            if (act === 'gemini-clear') {
+              const res = await desktopRpc.project.suggestionsConfig.save({ clearApiKey: true });
+              if (res?.ok) {
+                state.geminiConfig = res;
+                state.geminiDraft = null;
+                state.geminiNoticeTone = 'ok';
+                state.geminiNotice = isZhLangDoc() ? '已清除保存的 API Key' : 'Saved API key cleared';
+                flashToast('✓ 已清除 API Key', '✓ API key cleared');
+              } else {
+                state.geminiNoticeTone = 'error';
+                state.geminiNotice = String(res?.error || 'clear_failed');
+              }
+            } else if (act === 'gemini-save') {
+              const res = await desktopRpc.project.suggestionsConfig.save({
+                ...(apiKey ? { apiKey } : {}),
+                planDigestModel,
+                ...(baseUrl ? { baseUrl } : {}),
+              });
+              if (res?.ok) {
+                state.geminiConfig = res;
+                state.geminiDraft = null;
+                keepDraft = false;
+                state.geminiNoticeTone = 'ok';
+                state.geminiNotice = isZhLangDoc() ? `已保存（${res.planDigestModel || planDigestModel}）` : `Saved (${res.planDigestModel || planDigestModel})`;
+                flashToast('✓ 已保存 Gemini 配置', '✓ Gemini config saved');
+              } else {
+                state.geminiNoticeTone = 'error';
+                state.geminiNotice = String(res?.error || 'save_failed');
+                flashToast('保存失败', 'Save failed', 'error');
+              }
+            } else {
+              const res = await desktopRpc.project.suggestionsConfig.test({
+                ...(apiKey ? { apiKey } : {}),
+                model: planDigestModel,
+                ...(baseUrl ? { baseUrl } : {}),
+              });
+              if (res?.ok) {
+                state.geminiNoticeTone = 'ok';
+                state.geminiNotice = isZhLangDoc()
+                  ? `连接成功 · ${res.model} (${res.latencyMs}ms)`
+                  : `Connected · ${res.model} (${res.latencyMs}ms)`;
+                flashToast('✓ Gemini API 连接成功', '✓ Gemini API connected');
+              } else {
+                state.geminiNoticeTone = 'error';
+                state.geminiNotice = isZhLangDoc()
+                  ? `连接失败：${res?.detail || res?.error || 'unknown'}`
+                  : `Failed: ${res?.detail || res?.error || 'unknown'}`;
+                flashToast('连接测试失败', 'Connection test failed', 'error');
+              }
+            }
+          } finally {
+            state.geminiBusy = false;
+            rerender();
+            if (keepDraft) restoreGeminiApiKey(root, state);
+            else {
+              const freshKey = qs(SEL_MS_GEMINI_INPUT_API_KEY);
+              if (freshKey) freshKey.value = '';
+            }
+          }
         } else if (act === 'appearance-upload' || act === 'import') {
           const inp = qs(act === 'import' ? '[data-ms-file-input]' : 'input[data-ms-ap-file]');
           if (inp) { inp.value = ''; inp.click(); }

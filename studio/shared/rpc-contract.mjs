@@ -6,6 +6,7 @@ export const RPC_CONTRACT = Object.freeze({
   'studio.hostSeed.clear': action(4000),
   'studio.prefs.get': action(4000),
   'studio.prefs.save': action(),
+  'studio.planDigest.get': action(25000),
   'studio.overview.get': action(6000),
   'studio.inbox.get': action(6000),
   'studio.usage.get': action(12000),

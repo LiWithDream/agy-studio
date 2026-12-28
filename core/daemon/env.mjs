@@ -53,6 +53,7 @@ export const GIT_WORKFLOW_POLICY_FILE = path.join(STATE_DIR, 'git-workflow-polic
 export const GIT_WORKFLOW_EVENTS_FILE = path.join(STATE_DIR, 'git-workflow-events.json');
 export const PROJECT_SUGGESTIONS_CONFIG_FILE = path.join(STATE_DIR, 'project-suggestions-config.json');
 export const PROJECT_SUGGESTIONS_CACHE_DIR = path.join(STATE_DIR, 'project-suggestions-cache');
+export const PLAN_DIGEST_CACHE_DIR = path.join(STATE_DIR, 'plan-digest-cache');
 export const PROJECTS_REGISTRY_FILE = path.join(STATE_DIR, 'projects-registry.json');
 export const CORE_BASE_CSS_FILE = path.join(CORE_DIR, 'base.css');
 export const CORE_I18N_FILE = path.join(CORE_DIR, 'i18n.json');

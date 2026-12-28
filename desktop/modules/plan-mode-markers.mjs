@@ -20,11 +20,13 @@ import {
   getActiveRouteCid, isComposerRunning, isZhUi, visitHostFibers, hasDocument, hasWindow, isArray, isCallable, trimText,
 } from '../core/env.mjs';
 import { findTrajectorySlice, isTrajectorySliceAtTail } from '../core/trajectory-reader.mjs';
-import { copyTextToClipboard, setBoundedMapEntry } from '../core/ui-helpers.mjs';
+import { copyTextToClipboard, rpcReady, setBoundedMapEntry } from '../core/ui-helpers.mjs';
 import { h, svgEl, text } from '../../studio/shared/dom-kit.mjs';
 import {
-  deriveOrchestratorPhaseState, extractPlanModeEventsFromSteps, parseMarkdownPreviewBlocks,
+  buildPlanDigestCacheKey, deriveOrchestratorPhaseState, extractPlanModeEventsFromSteps,
+  parseMarkdownPreviewBlocks, shouldAutoDigestToZh,
 } from '../../studio/shared/plan-mode-parse.mjs';
+import { desktopRpc } from '../../studio/shared/rpc-client.mjs';
 
 const TOOL_GROUP_BTN_SEL = 'button[data-testid="tool-group-collapsible"]';
 const WORKED_COLLAPSED_BTN_SEL = 'button[data-testid="worked-for-collapsible"][aria-expanded="false"]';
@@ -50,6 +52,9 @@ const ICON_PATHS = {
   ],
   close: [
     ['path', { d: 'M4.5 4.5l7 7M11.5 4.5l-7 7' }],
+  ],
+  refresh: [
+    ['path', { d: 'M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.9h-2.9' }],
   ],
 };
 
@@ -180,9 +185,12 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
   let popoverListenersBound = false;
   const expandedKeys = new Set();
   const confirmedPhaseByCid = new Map();
+  const digestCache = new Map();
+  const viewModeByKey = new Map();
   const anchorToStrip = new WeakMap();
   const mountedStrips = new Set();
   const copyTimers = new Set();
+  let activePopoverCtx = null;
 
   const isEnabled = () => {
     if (hasDocument() && readAttr(document.documentElement, 'data-agy-plan-mode-markers') === '0') return false;
@@ -238,8 +246,137 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
     return btn;
   }
 
+  function notifyDigestUpdated(contentKey) {
+    if (disposed) return;
+    if (hasDocument()) syncStreamStrips(currentCid, isZhUi());
+    if (popoverOpen && popoverEl?.isConnected && activePopoverCtx && (!contentKey || activePopoverCtx.contentKey === contentKey)) {
+      renderPopoverContents(popoverEl, activePopoverCtx.model, activePopoverCtx.cid, activePopoverCtx.isZh);
+    }
+  }
+
+  function ensureDigestLoaded(contentKey, rawText, kind, { force = false } = {}) {
+    if (disposed || !contentKey || !rawText || !rpcReady()) return;
+    const prev = digestCache.get(contentKey);
+    if (!force && prev && (prev.status === 'loading' || prev.status === 'ok')) return;
+    setBoundedMapEntry(digestCache, contentKey, {
+      status: 'loading', digest: prev?.digest || '', model: prev?.model || '', error: '', fromCache: false,
+    }, 80);
+    notifyDigestUpdated(contentKey);
+    desktopRpc.studio.planDigest.get({ text: rawText, kind, force }).then(
+      (res) => {
+        if (disposed) return;
+        if (res?.ok && res.status === 'ok' && res.digest) {
+          setBoundedMapEntry(digestCache, contentKey, {
+            status: 'ok', digest: res.digest, model: res.model || '', error: '', fromCache: Boolean(res.fromCache),
+          }, 80);
+        } else if (res?.status === 'unconfigured') {
+          setBoundedMapEntry(digestCache, contentKey, {
+            status: 'unconfigured', digest: '', model: res.model || '', error: '', fromCache: false,
+          }, 80);
+        } else {
+          setBoundedMapEntry(digestCache, contentKey, {
+            status: 'error', digest: '', model: res?.model || '', error: res?.detail || res?.error || 'request_failed', fromCache: false,
+          }, 80);
+        }
+        notifyDigestUpdated(contentKey);
+      },
+      (err) => {
+        if (disposed) return;
+        setBoundedMapEntry(digestCache, contentKey, {
+          status: 'error', digest: '', model: '', error: String(err?.message || err || 'request_failed'), fromCache: false,
+        }, 80);
+        notifyDigestUpdated(contentKey);
+      }
+    );
+  }
+
+  function resolveEffectiveViewMode(viewKey, rawText, isZh) {
+    const chosen = viewModeByKey.get(viewKey);
+    if (chosen === 'raw' || chosen === 'digest') return chosen;
+    return isZh && shouldAutoDigestToZh(rawText) && rpcReady() ? 'digest' : 'raw';
+  }
+
+  function openGeminiSettings() {
+    closePopover();
+    try { window.__agyStudio?.settings?.openDrawer?.('chat'); } catch {}
+  }
+
+  function buildDigestControlsAndBody({ cid, contentKey, rawText, kind, isZh, doc }) {
+    const canDigest = shouldAutoDigestToZh(rawText) && rpcReady();
+    const viewKey = `${cid}:${contentKey}`;
+    const mode = resolveEffectiveViewMode(viewKey, rawText, isZh);
+    const entry = digestCache.get(contentKey) || null;
+    if (canDigest && mode === 'digest' && !entry) {
+      ensureDigestLoaded(contentKey, rawText, kind, { force: false });
+    }
+    const liveEntry = digestCache.get(contentKey) || null;
+    const showingDigest = mode === 'digest' && liveEntry?.status === 'ok' && Boolean(liveEntry.digest);
+    const activeText = showingDigest ? liveEntry.digest : rawText;
+
+    let tabsEl = null;
+    let refreshBtn = null;
+    if (canDigest) {
+      tabsEl = makeOwnEl('span', 'agy-pm-mode-tabs', null, { doc, role: 'tablist' });
+      const mkTab = (v, lbl) => makeOwnEl('button', 'agy-pm-mode-tab', lbl, {
+        doc, type: 'button', role: 'tab', 'data-view': v, 'data-active': mode === v ? '1' : '0',
+        onClick: (ev) => {
+          stopEvent(ev);
+          setBoundedMapEntry(viewModeByKey, viewKey, v, 100);
+          if (v === 'digest') ensureDigestLoaded(contentKey, rawText, kind, { force: false });
+          notifyDigestUpdated(contentKey);
+        },
+      });
+      tabsEl.append(
+        mkTab('digest', isZh ? '精简中文' : 'ZH Digest'),
+        mkTab('raw', isZh ? '原文' : 'Original')
+      );
+      if (showingDigest) {
+        refreshBtn = makeOwnEl('button', 'agy-pm-action-btn agy-pm-close-btn', null, {
+          doc, type: 'button', title: isZh ? '重新生成精简中文' : 'Regenerate digest',
+          'aria-label': isZh ? '重新生成精简中文' : 'Regenerate digest',
+          onClick: (ev) => {
+            stopEvent(ev);
+            ensureDigestLoaded(contentKey, rawText, kind, { force: true });
+          },
+        });
+        const rIcon = createIconSvg('refresh', { size: 12, doc });
+        if (rIcon) appendNode(refreshBtn, rIcon);
+      }
+    }
+
+    let bannerEl = null;
+    if (canDigest && mode === 'digest' && liveEntry) {
+      if (liveEntry.status === 'loading') {
+        bannerEl = makeOwnEl('div', 'agy-pm-digest-banner', null, { doc, 'data-tone': 'loading' });
+        appendNode(bannerEl, makeOwnEl('span', '', isZh ? '正在使用 Hydrogen 生成精简中文，下方先展示原文…' : 'Generating concise Chinese digest…', { doc }));
+      } else if (liveEntry.status === 'unconfigured') {
+        bannerEl = makeOwnEl('div', 'agy-pm-digest-banner', null, { doc, 'data-tone': 'unconfigured' });
+        appendNode(bannerEl, makeOwnEl('span', '', isZh ? '未配置 Gemini API Key，当前显示原文' : 'Gemini API Key not configured', { doc }));
+        appendNode(bannerEl, makeOwnEl('button', 'agy-pm-link-btn', isZh ? '前往设置' : 'Settings', {
+          doc, type: 'button', onClick: (ev) => { stopEvent(ev); openGeminiSettings(); },
+        }));
+      } else if (liveEntry.status === 'error') {
+        bannerEl = makeOwnEl('div', 'agy-pm-digest-banner', null, { doc, 'data-tone': 'error' });
+        appendNode(bannerEl, makeOwnEl('span', '', isZh ? `精简汉化失败（${liveEntry.error}）` : `Digest failed (${liveEntry.error})`, { doc }));
+        appendNode(bannerEl, makeOwnEl('button', 'agy-pm-link-btn', isZh ? '重试' : 'Retry', {
+          doc, type: 'button', onClick: (ev) => {
+            stopEvent(ev);
+            ensureDigestLoaded(contentKey, rawText, kind, { force: true });
+          },
+        }));
+      }
+    }
+
+    return { tabsEl, refreshBtn, bannerEl, activeText };
+  }
+
   function renderStripInto(strip, events, { cid, isZh, doc }) {
-    const sig = `${cid}|${isZh ? 'zh' : 'en'}|${events.map((e) => `${e.key}:${e.status}:${e.charCount}:${expandedKeys.has(`${cid}:${e.key}`) ? 1 : 0}`).join(';')}`;
+    const sig = `${cid}|${isZh ? 'zh' : 'en'}|${events.map((e) => {
+      const ck = buildPlanDigestCacheKey(e.kind, e.bodyText);
+      const d = digestCache.get(ck);
+      const vm = viewModeByKey.get(`${cid}:${ck}`) || '';
+      return `${e.key}:${ck}:${e.status}:${expandedKeys.has(`${cid}:${e.key}`) ? 1 : 0}:${vm}:${d?.status || ''}:${d?.digest?.length || 0}`;
+    }).join(';')}`;
     if (readAttr(strip, ATTR_SIG) === sig) return false;
     setAttr(strip, ATTR_SIG, sig);
     const items = [];
@@ -301,26 +438,33 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
       appendNode(itemEl, row);
 
       if (hasBody && isExpanded) {
+        const contentKey = buildPlanDigestCacheKey(ev.kind, ev.bodyText);
+        const { tabsEl, refreshBtn, bannerEl, activeText } = buildDigestControlsAndBody({
+          cid, contentKey, rawText: ev.bodyText, kind: ev.kind, isZh, doc,
+        });
         const drawer = makeOwnEl('div', 'agy-pm-drawer', null, { doc });
         const hdr = makeOwnEl('div', 'agy-pm-drawer-hdr', null, { doc });
-        const title = isExit ? (isZh ? '交接计划全文' : 'Handoff Plan') : (isZh ? '交回规划说明' : 'Hand-back Report');
+        const title = isExit ? (isZh ? '交接计划' : 'Handoff Plan') : (isZh ? '交回规划说明' : 'Hand-back Report');
         const stats = isZh ? `${ev.lineCount} 行 · ${ev.charCount} 字` : `${ev.lineCount} lines · ${ev.charCount} chars`;
         const left = makeOwnEl('span', 'agy-pm-drawer-meta', null, { doc });
         left.append(makeOwnEl('span', 'agy-pm-drawer-title', title, { doc }), makeOwnEl('span', 'agy-pm-drawer-stats', stats, { doc }));
         const actions = makeOwnEl('span', 'agy-pm-drawer-actions', null, { doc });
+        if (tabsEl) appendNode(actions, tabsEl);
+        if (refreshBtn) appendNode(actions, refreshBtn);
         const closeBtn = makeOwnEl('button', 'agy-pm-action-btn agy-pm-close-btn', null, {
           doc, type: 'button', title: isZh ? '收起' : 'Close', 'aria-label': isZh ? '收起' : 'Close',
           onClick: toggleSelf,
         });
         const closeIcon = createIconSvg('close', { size: 12, doc });
         if (closeIcon) appendNode(closeBtn, closeIcon);
-        actions.append(makeCopyButton(ev.bodyText, isZh, doc), closeBtn);
+        actions.append(makeCopyButton(activeText, isZh, doc), closeBtn);
         hdr.append(left, actions);
 
         const body = makeOwnEl('div', 'agy-pm-drawer-body', null, { doc });
-        const mdNodes = renderMarkdownPreviewNodes(ev.bodyText, doc);
+        if (bannerEl) appendNode(body, bannerEl);
+        const mdNodes = renderMarkdownPreviewNodes(activeText, doc);
         if (mdNodes.length) body.append(...mdNodes);
-        else appendNode(body, makeOwnEl('pre', 'agy-pm-md-pre', ev.bodyText, { doc }));
+        else appendNode(body, makeOwnEl('pre', 'agy-pm-md-pre', activeText, { doc }));
 
         drawer.append(hdr, body);
         appendNode(itemEl, drawer);
@@ -403,6 +547,7 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
 
   function closePopover() {
     popoverOpen = false;
+    activePopoverCtx = null;
     unbindPopoverListeners();
     if (popoverEl) {
       popoverEl.remove();
@@ -439,17 +584,15 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
     closePopover();
   }
 
-  function openPopover(model, cid, isZh) {
-    if (!hasDocument() || !document.body || !model?.previewSource?.item) return;
-    const doc = document;
+  function renderPopoverContents(pop, model, cid, isZh) {
+    const doc = pop.ownerDocument || document;
     const { kind, item } = model.previewSource;
-    closePopover();
-    popoverOpen = true;
-    const pop = newElement('div', { id: UI_AGY_PLAN_PREVIEW_POPOVER, className: UI_AGY_PLAN_PREVIEW_POPOVER, role: 'dialog' });
-    markOwn(pop);
-    writeAttr(pop, ATTR_AG_I18N_IGNORE, '1');
-    writeAttr(pop, ATTR_NO_DRAG, '');
-    writeAttr(pop, 'data-phase', model.phase);
+    const evKind = kind === 'reason' ? 'enter' : 'exit';
+    const contentKey = buildPlanDigestCacheKey(evKind, item.text);
+    if (activePopoverCtx) activePopoverCtx.contentKey = contentKey;
+    const { tabsEl, refreshBtn, bannerEl, activeText } = buildDigestControlsAndBody({
+      cid, contentKey, rawText: item.text, kind: evKind, isZh, doc,
+    });
 
     const hdr = makeOwnEl('div', 'agy-pmp-pop-hdr', null, { doc });
     const titleWrap = makeOwnEl('span', 'agy-pmp-pop-title-wrap', null, { doc });
@@ -464,6 +607,8 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
     );
 
     const actions = makeOwnEl('span', 'agy-pm-drawer-actions', null, { doc });
+    if (tabsEl) appendNode(actions, tabsEl);
+    if (refreshBtn) appendNode(actions, refreshBtn);
     if (item.key) {
       const jumpLabel = isZh ? '定位' : 'Jump';
       const jumpBtn = makeOwnEl('button', 'agy-pm-action-btn', null, {
@@ -475,7 +620,7 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
       appendNode(jumpBtn, makeOwnEl('span', 'agy-pm-btn-lbl', jumpLabel, { doc }));
       appendNode(actions, jumpBtn);
     }
-    appendNode(actions, makeCopyButton(item.text, isZh, doc));
+    appendNode(actions, makeCopyButton(activeText, isZh, doc));
     const closeBtn = makeOwnEl('button', 'agy-pm-action-btn agy-pm-close-btn', null, {
       doc, type: 'button', title: isZh ? '关闭' : 'Close', 'aria-label': isZh ? '关闭' : 'Close',
       onClick: (ev) => { stopEvent(ev); closePopover(); },
@@ -486,13 +631,30 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
     hdr.append(titleWrap, actions);
 
     const body = makeOwnEl('div', 'agy-pm-drawer-body agy-pmp-pop-body', null, { doc });
-    const mdNodes = renderMarkdownPreviewNodes(item.text, doc);
+    if (bannerEl) appendNode(body, bannerEl);
+    const mdNodes = renderMarkdownPreviewNodes(activeText, doc);
     if (mdNodes.length) body.append(...mdNodes);
-    else appendNode(body, makeOwnEl('pre', 'agy-pm-md-pre', item.text, { doc }));
+    else appendNode(body, makeOwnEl('pre', 'agy-pm-md-pre', activeText, { doc }));
 
-    pop.append(hdr, body);
-    appendNode(doc.body, pop);
+    pop.replaceChildren(hdr, body);
+  }
+
+  function openPopover(model, cid, isZh) {
+    if (!hasDocument() || !document.body || !model?.previewSource?.item) return;
+    const doc = document;
+    closePopover();
+    popoverOpen = true;
+    const { kind, item } = model.previewSource;
+    const evKind = kind === 'reason' ? 'enter' : 'exit';
+    activePopoverCtx = { model, cid, isZh, contentKey: buildPlanDigestCacheKey(evKind, item.text) };
+    const pop = newElement('div', { id: UI_AGY_PLAN_PREVIEW_POPOVER, className: UI_AGY_PLAN_PREVIEW_POPOVER, role: 'dialog' });
+    markOwn(pop);
+    writeAttr(pop, ATTR_AG_I18N_IGNORE, '1');
+    writeAttr(pop, ATTR_NO_DRAG, '');
+    writeAttr(pop, 'data-phase', model.phase);
     popoverEl = pop;
+    renderPopoverContents(pop, model, cid, isZh);
+    appendNode(doc.body, pop);
 
     // Position above pill clamped inside viewport
     if (pillEl && hasWindow()) {
@@ -647,6 +809,8 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
     removePill(false);
     expandedKeys.clear();
     confirmedPhaseByCid.clear();
+    digestCache.clear();
+    viewModeByKey.clear();
     lastPhaseState = null;
     currentCid = '';
   }

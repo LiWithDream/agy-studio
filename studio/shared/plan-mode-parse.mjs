@@ -341,3 +341,36 @@ export function parseMarkdownPreviewBlocks(rawText) {
 
   return blocks;
 }
+
+/**
+ * Determines whether a plan or hand-back text should auto-trigger concise Chinese digesting
+ * when Studio Chinese UI is enabled: English/mixed text (>= 40 chars, < 25% CJK) or long plans (>= 260 chars).
+ */
+export function shouldAutoDigestToZh(rawText) {
+  if (typeof rawText !== 'string') return false;
+  const trimmed = rawText.trim();
+  if (trimmed.length < 40) return false;
+  if (trimmed.length >= 260) return true;
+  let cjk = 0;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if (code >= 0x4e00 && code <= 0x9fff) cjk += 1;
+  }
+  return cjk / trimmed.length < 0.25;
+}
+
+/**
+ * Deterministic L0 content fingerprint for in-memory plan digest caching (prevents cross-conversation collisions).
+ */
+export function buildPlanDigestCacheKey(kind, rawText) {
+  const normKind = kind === 'enter' ? 'enter' : 'exit';
+  const s = typeof rawText === 'string' ? rawText : '';
+  let h1 = 2166136261;
+  let h2 = 2166136261;
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 16777619);
+    h2 = Math.imul(h2 ^ (c + (i & 255)), 16777619);
+  }
+  return `${normKind}:${s.length}:${(h1 >>> 0).toString(36)}_${(h2 >>> 0).toString(36)}`;
+}

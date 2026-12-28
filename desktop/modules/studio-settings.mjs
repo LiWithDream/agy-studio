@@ -21,8 +21,8 @@ import {
 import { createStudioSidebarEntry } from './settings/sidebar-entry.mjs';
 import {
   bindSettingsRootEvents, clearSensitiveSettingsDrafts, loadAppearancePresetsIfNeeded,
-  loadCodexStatusIfNeeded, loadGitWorkflowStatusIfNeeded, loadRemoteControlStatusIfNeeded, loadStudioVersionInfoIfNeeded,
-  stopUpdateStatusPolling,
+  loadCodexStatusIfNeeded, loadGeminiConfigIfNeeded, loadGitWorkflowStatusIfNeeded, loadRemoteControlStatusIfNeeded,
+  loadStudioVersionInfoIfNeeded, restoreGeminiApiKey, stopUpdateStatusPolling,
 } from './settings/events.mjs';
 import { createFxPreviewController } from './settings/preview.mjs';
 import {
@@ -65,6 +65,7 @@ export function createStudioSettingsRuntime({
     reviewGuardrailsOpen: false, resetArmed: false, updateArmed: false, updateVersionInfo: null, updateCheck: null, updateJob: null, fxPreviewModel: 'Gemini 4 Neon', fxPreviewActiveModel: 'Gemini 4 Neon',
     fxPreviewSelectedByModel: buildDefaultPreviewSelectionMap(studioPrefs?.get?.()?.defaultTierByFamily),
     fxPreviewOrchOn: true, gitWorkflowStatus: null, gitWorkflowLoading: false, codexStatus: null, codexLoading: false,
+    geminiConfig: null, geminiLoading: false, geminiBusy: false, geminiDraft: null, geminiNotice: '', geminiNoticeTone: 'ok',
     remoteStatus: null, remoteLoading: false, remotePairing: null, remoteDiagnostics: null, remoteDraft: null, remotePairRole: 'observe', remotePairTtl: 120,
   };
 
@@ -401,6 +402,7 @@ export function createStudioSettingsRuntime({
     if (loaders.has('remote')) loadRemoteControlStatusIfNeeded(state, cur.view === 'l1' ? 'l1' : 'remote', onLoaded);
     if (loaders.has('update')) loadStudioVersionInfoIfNeeded(state, 'l1', onLoaded);
     if (loaders.has('codex')) loadCodexStatusIfNeeded(state, cur.view, onLoaded);
+    if (loaders.has('gemini')) loadGeminiConfigIfNeeded(state, cur.view, onLoaded);
     if (loaders.has('appearance')) loadAppearancePresetsIfNeeded(state, cur.view, appearance, onLoaded);
     const baseMeta = getViewMeta(cur.view, L);
     const meta = { title: cur.meta?.title || baseMeta.title, parent: buildBreadcrumbTrail(host.stack, L) };
@@ -431,6 +433,7 @@ export function createStudioSettingsRuntime({
     fxController.detachBeforeRebuild(wantsFx);
     root.__agyLastSig = nextSig;
     root.replaceChildren(shellEl);
+    if (cur.view === 'chat') restoreGeminiApiKey(root, state);
     if (wantsFx) fxController.mountFxPreviewInto(root, '.agy-ms-prev-fx-host');
     restoreSettingsScroll(hostEl, bodyEl, prevScrollEl, prevScrollTop, mode, preserveScroll);
   }

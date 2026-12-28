@@ -17,6 +17,12 @@ defineRpc('studio.hostSeed.clear', {
 });
 defineRpc('studio.prefs.get', { handler: () => ({ ok: true, prefs: loadStudioPrefs() }) });
 defineRpc('studio.prefs.save', { handler: async (payload) => await saveStudioPrefsAsync(payload), effects: ['bundle:reinject'] });
+defineRpc('studio.planDigest.get', {
+  handler: async (payload) => {
+    const { getPlanDigest } = await import('../../services/plan-digest-service.mjs');
+    return getPlanDigest(payload);
+  },
+});
 defineRpc('studio.overview.get', { handler: (payload) => collectOverviewSnapshotAsync(payload) });
 
 function latestReplyBrief(cid, formatBrief) {

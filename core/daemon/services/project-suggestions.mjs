@@ -21,6 +21,7 @@ import {
 } from '../worktrees.mjs';
 
 export const DEFAULT_SUGGESTIONS_MODEL = 'gemini-3.8-flash';
+export const DEFAULT_PLAN_DIGEST_MODEL = 'gemini-4-hydrogen';
 export const DEFAULT_GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com';
 export const SUGGESTIONS_PROMPT_VERSION = 2;
 export const SUGGESTIONS_COOLDOWN_MS = 60_000;
@@ -31,9 +32,18 @@ export const MAX_RECENT_COMMITS = 15;
 
 export function buildThinkingConfig(modelName) {
   const s = String(modelName || '').trim();
-  if (/^gemini-3(?:\.|[-_]|$)/i.test(s)) return { thinkingLevel: 'LOW' };
+  if (/^gemini-(?:3|4)(?:\.|[-_]|$)/i.test(s)) return { thinkingLevel: 'LOW' };
   if (/^gemini-2\.5(?:\.|[-_]|$)/i.test(s)) return { thinkingBudget: 512 };
   return null;
+}
+
+export function sanitizeGeminiErrorDetail(raw, apiKey = '', maxLen = 220) {
+  let s = String(raw || '');
+  if (apiKey && typeof apiKey === 'string' && apiKey.trim()) {
+    s = s.split(apiKey.trim()).join('***');
+  }
+  s = s.replace(/AIza[A-Za-z0-9_-]{12,}/g, '***');
+  return s.replace(/[\r\n\t]+/g, ' ').trim().slice(0, maxLen);
 }
 
 export const PROJECT_SUGGESTIONS_ACTIONS = new Set([
@@ -44,13 +54,13 @@ export const PROJECT_SUGGESTIONS_ACTIONS = new Set([
 const MODEL_NAME_RE = /^[a-zA-Z0-9._:/-]{2,80}$/;
 const inFlightByDir = new Map();
 
-function sanitizeModelName(raw) {
+export function sanitizeModelName(raw, fallback = DEFAULT_SUGGESTIONS_MODEL) {
   const s = typeof raw === 'string' ? raw.trim() : '';
-  if (!s || !MODEL_NAME_RE.test(s) || s.includes('..')) return DEFAULT_SUGGESTIONS_MODEL;
+  if (!s || !MODEL_NAME_RE.test(s) || s.includes('..')) return fallback;
   return s;
 }
 
-function sanitizeBaseUrl(raw) {
+export function sanitizeBaseUrl(raw) {
   const s = typeof raw === 'string' ? raw.trim().replace(/\/+$/, '') : '';
   if (!s) return DEFAULT_GEMINI_BASE_URL;
   try {
@@ -138,7 +148,9 @@ export function loadProjectSuggestionsConfig(opts = {}) {
     updatedAt: Number(src.updatedAt) > 0 ? Math.floor(Number(src.updatedAt)) : 0,
     enabled: typeof src.enabled === 'boolean' ? src.enabled : true,
     autoRefresh: typeof src.autoRefresh === 'boolean' ? src.autoRefresh : true,
-    model: sanitizeModelName(src.model), baseUrl: sanitizeBaseUrl(src.baseUrl),
+    model: sanitizeModelName(src.model),
+    planDigestModel: sanitizeModelName(src.planDigestModel, DEFAULT_PLAN_DIGEST_MODEL),
+    baseUrl: sanitizeBaseUrl(src.baseUrl),
     storedApiKey, apiKey, apiKeySource,
   };
 }
@@ -147,6 +159,7 @@ export function getPublicProjectSuggestionsConfig(opts = {}) {
   const cfg = loadProjectSuggestionsConfig(opts);
   return {
     ok: true, enabled: cfg.enabled, autoRefresh: cfg.autoRefresh, model: cfg.model,
+    planDigestModel: cfg.planDigestModel,
     baseUrl: cfg.baseUrl, hasApiKey: Boolean(cfg.apiKey), apiKeySource: cfg.apiKeySource,
     apiKeyMask: maskApiKey(cfg.apiKey),
   };
@@ -169,6 +182,10 @@ export function saveProjectSuggestionsConfig(payload = {}, opts = {}) {
     enabled: typeof src.enabled === 'boolean' ? src.enabled : cur.enabled,
     autoRefresh: typeof src.autoRefresh === 'boolean' ? src.autoRefresh : cur.autoRefresh,
     model: typeof src.model === 'string' && src.model.trim() ? sanitizeModelName(src.model) : cur.model,
+    planDigestModel:
+      typeof src.planDigestModel === 'string' && src.planDigestModel.trim()
+        ? sanitizeModelName(src.planDigestModel, DEFAULT_PLAN_DIGEST_MODEL)
+        : cur.planDigestModel,
     baseUrl: typeof src.baseUrl === 'string' && src.baseUrl.trim() ? sanitizeBaseUrl(src.baseUrl) : cur.baseUrl,
     apiKey: nextStoredKey,
   };
@@ -486,7 +503,7 @@ async function postGemini(fetchImpl, url, apiKey, signal, body, detailLimit) {
   if (resp.ok) return { ok: true, rawBody };
   return {
     ok: false, error: mapGeminiHttpError(resp.status, rawBody),
-    status: resp.status, detail: rawBody.slice(0, detailLimit),
+    status: resp.status, detail: sanitizeGeminiErrorDetail(rawBody, apiKey, detailLimit),
   };
 }
 
@@ -668,7 +685,7 @@ export async function callGeminiSuggestions({
     return { ok: true, suggestions, usage: parsedResp?.usageMetadata || null };
   } catch (err) {
     if (err && err.name === 'AbortError') return { ok: false, error: 'timeout' };
-    return { ok: false, error: 'network_error', detail: String(err?.message || err).slice(0, 200) };
+    return { ok: false, error: 'network_error', detail: sanitizeGeminiErrorDetail(err?.message || err, apiKey, 200) };
   } finally { clearTimeout(timer); }
 }
 
@@ -699,7 +716,7 @@ export async function testProjectSuggestionsConfig(payload = {}, opts = {}) {
     return { ok: true, model, latencyMs: Math.max(1, Date.now() - t0) };
   } catch (err) {
     if (err && err.name === 'AbortError') return { ok: false, error: 'timeout' };
-    return { ok: false, error: 'network_error', detail: String(err?.message || err).slice(0, 200) };
+    return { ok: false, error: 'network_error', detail: sanitizeGeminiErrorDetail(err?.message || err, apiKey, 200) };
   } finally { clearTimeout(timer); }
 }
 

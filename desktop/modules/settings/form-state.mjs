@@ -4,6 +4,13 @@ import { asText, isRecord, isString } from '../../core/env.mjs';
 import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
 
 export const SEL_MS_CODEX_INPUT_API_KEY = '[data-ms-codex-input="apiKey"]';
+export const SEL_MS_GEMINI_INPUT_API_KEY = '[data-ms-gemini-input="apiKey"]';
+
+export function restoreGeminiApiKey(root, state) {
+  const key = state?.geminiDraft?.apiKey;
+  const el = key ? findOne(root, SEL_MS_GEMINI_INPUT_API_KEY) : null;
+  if (el && el.value !== key) el.value = key;
+}
 const CODEX_ERR = {
   api_key_required: ['请先输入 API Key（尚未保存密钥）', 'Enter an API Key first (no saved key found)'],
   invalid_base_url: ['Base URL 无效（需 https:// 或本机 http://localhost）', 'Invalid Base URL (requires https:// or http://localhost)'],
@@ -37,6 +44,12 @@ function loadOnce(state, flagKey, dataKey, callFn, onLoaded) {
 export function loadGitWorkflowStatusIfNeeded(state, viewName, onLoaded) {
   if (viewName === 'rules' || viewName === 'rules-git-repos' || viewName === 'workspace' || viewName === 'workspace-git-workflow') {
     loadOnce(state, 'gitWorkflowLoading', 'gitWorkflowStatus', () => desktopRpc.git.policy.get(), onLoaded);
+  }
+}
+
+export function loadGeminiConfigIfNeeded(state, viewName, onLoaded) {
+  if (viewName === 'chat') {
+    loadOnce(state, 'geminiLoading', 'geminiConfig', () => desktopRpc.project.suggestionsConfig.get(), onLoaded);
   }
 }
 
@@ -80,9 +93,12 @@ export function clearSensitiveSettingsDrafts(state, root = null) {
     state.codexLoginBusy = false;
     state.codexConfigMsg = null;
     state._codexRetryPaused = false;
+    state.geminiBusy = false;
+    state.geminiDraft = null;
+    state.geminiNotice = '';
   }
   if (root?.querySelectorAll) {
-    for (const el of findAll(root, 'input[type="password"], [data-ms-sensitive="1"], [data-ms-codex-input="apiKey"], [data-ms-remote-input="proxyToken"]')) {
+    for (const el of findAll(root, 'input[type="password"], [data-ms-sensitive="1"], [data-ms-codex-input="apiKey"], [data-ms-gemini-input="apiKey"], [data-ms-remote-input="proxyToken"]')) {
       el.value = '';
       dropAttr(el, 'value');
     }

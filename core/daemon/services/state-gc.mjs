@@ -36,6 +36,7 @@ export const STATE_REGISTRY = Object.freeze([
   def('codex-leases', 'dir', 'core/shared/codex-lease.mjs', 'codex-leases@1'),
   def('project-suggestions-cache', 'dir', 'core/daemon/services/project-suggestions.mjs', 'project-suggestions-cache@1'),
   def('project-suggestions-config.json', 'file', 'core/daemon/services/project-suggestions.mjs', 'project-suggestions-config@1'),
+  def('plan-digest-cache', 'dir', 'core/daemon/services/plan-digest-service.mjs', 'plan-digest-cache@1'),
   def('quota-state.json', 'file', 'core/daemon/services/opus-gate-service.mjs', 'quota-state@1'),
   def('receipt-locks', 'dir', 'core/daemon/services/receipt-landing.mjs', 'receipt-locks@1'),
   def('remote', 'dir', 'core/daemon/remote-bridge.mjs', 'remote-state@1'),

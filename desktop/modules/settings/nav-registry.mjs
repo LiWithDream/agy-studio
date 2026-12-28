@@ -107,7 +107,7 @@ export const LEGACY_VIEW_ALIASES = Object.freeze({
 
 const VIEW_LOADERS = Object.freeze({
   l1: Object.freeze(['remote']),
-  chat: Object.freeze([]),
+  chat: Object.freeze(['gemini']),
   models: Object.freeze(['codex']),
   'models-catalog': Object.freeze([]),
   'models-codex': Object.freeze(['codex']),

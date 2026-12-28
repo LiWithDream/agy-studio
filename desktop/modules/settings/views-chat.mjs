@@ -3,6 +3,10 @@
  */
 import { fragmentWithDoc, h } from '../../../studio/shared/dom-kit.mjs';
 import {
+  UI_AGY_MS_INPUT, UI_AGY_MS_INPUT_ROW, UI_AGY_MS_LINK_BTN, UI_AGY_MS_ROW_DESC, UI_AGY_MS_ROW_TITLE,
+  UI_AGY_MS_STATUS_LINE,
+} from '../../core/dom.mjs';
+import {
   settingsElement, renderSectionL, renderSegRowL, renderSwitchList, renderSwitchRow,
 } from './ui-primitives.mjs';
 
@@ -63,7 +67,57 @@ export function renderStepStreamPreview(mode, hideThinking, L, doc) {
   );
 }
 
-export function renderL2Chat(p = {}, base = {}, { studioPrefs, L, doc } = {}) {
+function renderPlanDigestGeminiRow(state, L, doc) {
+  const div = settingsElement(doc, 'div');
+  const span = settingsElement(doc, 'span', true);
+  const cfg = state?.geminiConfig || null;
+  const draft = state?.geminiDraft || null;
+  const busy = Boolean(state?.geminiBusy);
+  const modelVal = draft?.planDigestModel ?? cfg?.planDigestModel ?? 'gemini-4-hydrogen';
+  const baseVal = draft?.baseUrl ?? cfg?.baseUrl ?? 'https://generativelanguage.googleapis.com';
+  const statusText = state?.geminiLoading && !cfg
+    ? L('正在读取 Gemini API 配置…', 'Loading Gemini API config…')
+    : cfg?.hasApiKey
+      ? L(`已配置 · ${cfg.planDigestModel || 'gemini-4-hydrogen'} · Key ${cfg.apiKeyMask || '••••'}`, `Configured · ${cfg.planDigestModel || 'gemini-4-hydrogen'} · Key ${cfg.apiKeyMask || '••••'}`)
+      : L('未配置 API Key（开启中文界面后可自动生成精简中文交接计划）', 'No API key set (enables auto concise Chinese plan digest)');
+
+  const mkInput = (field, opts) =>
+    h('input', { doc, className: UI_AGY_MS_INPUT, 'data-ms-gemini-input': field, disabled: busy, ...opts });
+  const mkBtn = (act, label) =>
+    h('button', { doc, type: 'button', className: UI_AGY_MS_LINK_BTN, 'data-ms-action': act, disabled: busy }, label);
+
+  return div(
+    'agy-ms-row agy-ms-row-col',
+    div(
+      { style: { width: '100%' } },
+      div(UI_AGY_MS_ROW_TITLE, L('交接计划精简汉化（Gemini API）', 'Concise Chinese Plan Digest (Gemini API)')),
+      div(UI_AGY_MS_ROW_DESC, statusText)
+    ),
+    div(
+      UI_AGY_MS_INPUT_ROW,
+      mkInput('apiKey', {
+        type: 'password', autocomplete: 'off', 'data-ms-sensitive': '1',
+        placeholder: cfg?.hasApiKey ? (cfg.apiKeyMask || '••••') : 'AIza... (Gemini API Key)',
+      })
+    ),
+    div(
+      UI_AGY_MS_INPUT_ROW,
+      mkInput('planDigestModel', { type: 'text', value: modelVal, placeholder: 'gemini-4-hydrogen' }),
+      mkInput('baseUrl', { type: 'text', value: baseVal, placeholder: 'https://generativelanguage.googleapis.com' })
+    ),
+    div(
+      UI_AGY_MS_INPUT_ROW,
+      mkBtn('gemini-save', busy ? L('处理中…', 'Working…') : L('保存', 'Save')),
+      mkBtn('gemini-test', L('测试连接', 'Test')),
+      cfg?.hasApiKey && cfg?.apiKeySource === 'config' ? mkBtn('gemini-clear', L('清除 Key', 'Clear Key')) : null
+    ),
+    state?.geminiNotice
+      ? span({ className: UI_AGY_MS_STATUS_LINE, 'data-tone': state.geminiNoticeTone || 'ok' }, state.geminiNotice)
+      : null
+  );
+}
+
+export function renderL2Chat(p = {}, base = {}, { studioPrefs, state = null, L, doc } = {}) {
   const stepMode = studioPrefs?.getStepStreamMode?.() || 'inline';
   const hideThinking = p?.hideThinkingProse !== false;
   const normStep = stepMode === 'expanded' ? 'inline' : stepMode;
@@ -89,6 +143,7 @@ export function renderL2Chat(p = {}, base = {}, { studioPrefs, L, doc } = {}) {
           ],
           doc
         ),
+        p?.showPlanModeMarkers !== false ? renderPlanDigestGeminiRow(state, L, doc) : null,
         renderSegRowL(
           L,
           'stepStream',

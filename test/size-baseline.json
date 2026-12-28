@@ -18,7 +18,7 @@
   "legacyUserSrcFilesMax": 0,
   "bundleBytesMax": {
     "studio/styles/*.css": 430000,
-    "user/custom.js": 1176000,
+    "user/custom.js": 1185000,
     "remote/pwa/dist/app.js": 628000,
     "remote/pwa/dist/styles.css": 180000
   },

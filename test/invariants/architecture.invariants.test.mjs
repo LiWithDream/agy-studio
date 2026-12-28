@@ -454,7 +454,7 @@ test('AC-W0-3: the unified desktop stays within the reduced source and delivery 
   });
   assert.ok(lines.reduce((sum, n) => sum + n, 0) <= 37500);
   const cap = baseline.bundleBytesMax['user/custom.js'];
-  assert.ok(Number.isInteger(cap) && cap < 1_180_000);
+  assert.ok(Number.isInteger(cap) && cap < 1_190_000);
   assert.equal(baseline.bundleBytesMax['studio-entry IIFE'], undefined);
 
   const { buildUserCustomJs } = await import('../../studio/build.mjs');

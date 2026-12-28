@@ -19,7 +19,7 @@ import {
   SEL_AGENT_INPUT_BOX, SEL_AGY_COMPOSER_FOOTER, SEL_AG_LIVE_METRICS_PILL, SEL_AG_LIVE_METRICS_TEXT,
   SEL_AUX_PANE_SPLIT_SPLIT_TRANSITION, SEL_BUTTON_DECK_MODEL_BUBBLE_HIDDEN, SEL_SCOPE_BUTTON_FIRST_OF_TYPE,
   SEL_SIDE_QUESTION_TAB_CONTENT_VOICE_DOCK_COMPOSER, UI_AGY_CAPSULE_PICKER_HOST, UI_AGY_MAIN_SUBAGENT_PILL,
-  UI_AG_CLAUDE_CTX_RING, UI_AG_CLAUDE_QUOTA_POPOVER, UI_AG_LIVE_METRICS_PILL, UI_AG_LIVE_METRICS_TOOLTIP,
+  UI_AGY_PLAN_MODE_PILL, UI_AG_CLAUDE_CTX_RING, UI_AG_CLAUDE_QUOTA_POPOVER, UI_AG_LIVE_METRICS_PILL, UI_AG_LIVE_METRICS_TOOLTIP,
 } from '../core/dom.mjs';
 import { getActiveRouteCid, isComposerRunning, isZhUi, hasWindow, isCallable, isFiniteNumber } from '../core/env.mjs';
 import { createSplitSettleScheduler, getActiveSplitTransitionEl } from '../core/kernel.mjs';
@@ -98,7 +98,7 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
   const isExtraChip = (ch, addCtxBtn, includeMainSub) =>
     !isPortalSentinel(ch) &&
     ch.id !== UI_AGY_CAPSULE_PICKER_HOST && !hasAttr(ch, ATTR_AGY_PICKER_HOST) && ga(ch, ATTR_AGY_MODEL_WRAP) !== '1' && !hasAttr(ch, ATTR_AGY_SUB_PILL) &&
-    (includeMainSub ? ch.id === UI_AGY_MAIN_SUBAGENT_PILL || !OWN_FOOTER_PILL_IDS.has(ch.id) : !OWN_FOOTER_PILL_IDS.has(ch.id)) &&
+    (includeMainSub ? ch.id === UI_AGY_MAIN_SUBAGENT_PILL || ch.id === UI_AGY_PLAN_MODE_PILL || !OWN_FOOTER_PILL_IDS.has(ch.id) : !OWN_FOOTER_PILL_IDS.has(ch.id)) &&
     ch.tagName !== 'INPUT' && ch !== addCtxBtn &&
     ga(ch, ATTR_DECK_MODEL_BUBBLE) !== 'hidden' && !findOne(ch, SEL_BUTTON_DECK_MODEL_BUBBLE_HIDDEN);
 
@@ -191,7 +191,7 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
       for (const ch of leftGroup.children) {
         if (isPortalSentinel(ch)) continue;
         const vis = `${ch.hidden ? 1 : 0}:${ch.style?.display === 'none' ? 0 : 1}`;
-        if (hasAttr(ch, ATTR_AGY_SUB_PILL) || ch.id === UI_AGY_MAIN_SUBAGENT_PILL || OWN_ROW1_PILL_IDS.has(ch.id)) {
+        if (hasAttr(ch, ATTR_AGY_SUB_PILL) || ch.id === UI_AGY_MAIN_SUBAGENT_PILL || ch.id === UI_AGY_PLAN_MODE_PILL || OWN_ROW1_PILL_IDS.has(ch.id)) {
           pillSigs.push(`${ga(ch, ATTR_AGY_SUB_PILL) || ch.id}:${vis}:${ga(ch, ATTR_SIG)}`);
         } else if (isExtraChip(ch, addCtxBtn, false)) {
           pillSigs.push(`extra:${vis}:${ga(ch, ATTR_SIG) || ch.textContent?.trim() || ''}`);

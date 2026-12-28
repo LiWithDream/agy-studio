@@ -227,6 +227,8 @@ export const UI_AGY_MS_ROW_TITLE = 'agy-ms-row-title';
 export const UI_AGY_MS_STATUS_LINE = 'agy-ms-status-line';
 export const UI_AGY_REVIEW_POPOVER = 'agy-review-popover';
 export const UI_AGY_STEP_PLAN_BAR = 'agy-step-plan-bar';
+export const UI_AGY_PLAN_MODE_PILL = 'agy-plan-mode-pill';
+export const UI_AGY_PLAN_PREVIEW_POPOVER = 'agy-plan-preview-popover';
 export const UI_AGY_SUBCHAT_MENU = 'agy-subchat-menu';
 export const UI_AGY_WT_MENU = 'agy-wt-menu';
 export const OWN_ATTR = ATTR_MAGA_OWN;
@@ -234,12 +236,13 @@ export const OWN_ATTR = ATTR_MAGA_OWN;
 export const OWN_ROW1_PILL_IDS = new Set([UI_AGY_AUTONOMY_PILL]);
 
 export const OWN_FOOTER_PILL_IDS = new Set([
-  UI_AG_CLAUDE_CTX_RING, UI_AG_LIVE_METRICS_PILL, UI_AGY_MAIN_SUBAGENT_PILL, UI_AGY_CODEX_LIVE_PILL, ...OWN_ROW1_PILL_IDS,
+  UI_AG_CLAUDE_CTX_RING, UI_AG_LIVE_METRICS_PILL, UI_AGY_MAIN_SUBAGENT_PILL, UI_AGY_CODEX_LIVE_PILL,
+  UI_AGY_PLAN_MODE_PILL, ...OWN_ROW1_PILL_IDS,
 ]);
 
 export const OWN_HOST_IDS = new Set([
   UI_AGY_CAPSULE_PICKER_HOST, UI_AGY_AUTONOMY_PILL, UI_AGY_REVIEW_POPOVER, UI_AGY_MAIN_SUBAGENT_PILL, 'agy-subagent-menu',
-  UI_AGY_CODEX_LIVE_PILL,
+  UI_AGY_CODEX_LIVE_PILL, UI_AGY_PLAN_MODE_PILL, UI_AGY_PLAN_PREVIEW_POPOVER,
   // Legacy Row-1 pill IDs retained temporarily in OWN_HOST_IDS for hot-reload cleanup window safety
   'agy-resume-pill', 'agy-opus-gate-pill', 'agy-opus-gate-menu', 'agy-auto-compact-pill', 'agy-anchors-pill',
   'agy-anchors-menu', UI_AGY_STEP_PLAN_BAR, 'agy-ov-usage-card',

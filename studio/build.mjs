@@ -68,6 +68,7 @@ export const STYLE_FILES = [
   'studio-settings.css',
   'anchors-pill.css',
   'step-plan-bar.css',
+  'plan-mode-markers.css',
   'appearance.css',
   'automation.css',
   'host-overrides.css',

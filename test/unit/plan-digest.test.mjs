@@ -22,7 +22,7 @@ import { STATE_REGISTRY } from '../../core/daemon/services/state-gc.mjs';
 import { RPC_CONTRACT } from '../../studio/shared/rpc-contract.mjs';
 import { buildPlanDigestCacheKey, shouldAutoDigestToZh } from '../../studio/shared/plan-mode-parse.mjs';
 import { createPlanModeMarkersRuntime } from '../../desktop/modules/plan-mode-markers.mjs';
-import { UI_AGY_PLAN_MODE_PILL, UI_AGY_PLAN_PREVIEW_POPOVER } from '../../desktop/core/dom.mjs';
+import { UI_AGY_CAPSULE_PICKER_HOST, UI_AGY_PLAN_PREVIEW_POPOVER } from '../../desktop/core/dom.mjs';
 import { renderL2Chat } from '../../desktop/modules/settings/views-chat.mjs';
 import { bindSettingsRootEvents, clearSensitiveSettingsDrafts, restoreGeminiApiKey } from '../../desktop/modules/settings/events.mjs';
 
@@ -273,18 +273,39 @@ test('plan-mode-markers auto-triggers digest in ZH, refreshes reopened popover a
     btn.__reactFiber$test = { memoizedProps: { steps: [stepA] }, return: null };
     vp.__reactFiber$test = { memoizedProps: { trajectorySlice: { conversationId: 'conv-a', isAtTail: true, stepsInSlice: [stepA] } }, return: null };
 
+    const host = dom.window.document.getElementById(UI_AGY_CAPSULE_PICKER_HOST);
+    const shadow = host.attachShadow({ mode: 'open' });
+    const pickerBtn = dom.window.document.createElement('button');
+    pickerBtn.className = 'dk-pill';
+    pickerBtn.setAttribute('data-el', 'modelPicker');
+    pickerBtn.setAttribute('data-is-orch', '1');
+    const textWrap = dom.window.document.createElement('span');
+    textWrap.className = 'dk-mp-text';
+    const nameEl = dom.window.document.createElement('span');
+    nameEl.className = 'dk-mp-name';
+    nameEl.textContent = 'Orchestrator';
+    textWrap.appendChild(nameEl);
+    pickerBtn.appendChild(textWrap);
+    shadow.appendChild(pickerBtn);
+
+    const cancelBtn = dom.window.document.createElement('button');
+    cancelBtn.setAttribute('data-testid', 'input-cancel-button');
+    cancelBtn.getBoundingClientRect = () => ({ width: 24, height: 24, top: 10, left: 10, right: 34, bottom: 34 });
+    Object.defineProperty(cancelBtn, 'offsetParent', { configurable: true, get: () => dom.window.document.body });
+    dom.window.document.querySelector('.agy-composer-footer').appendChild(cancelBtn);
+
     const rt = createPlanModeMarkersRuntime({ studioPrefs: { get: () => ({ showPlanModeMarkers: true }) } });
     rt.sync();
 
     // P2 #1 regression: open popover -> loading -> close -> reopen while still loading -> resolve -> reopened popover updates!
-    const pill = dom.window.document.getElementById(UI_AGY_PLAN_MODE_PILL);
-    assert.ok(pill);
-    pill.click();
+    const phaseEl = pickerBtn.querySelector('.agy-mp-phase');
+    assert.ok(phaseEl);
+    phaseEl.click();
     assert.ok(dom.window.document.getElementById(UI_AGY_PLAN_PREVIEW_POPOVER));
     assert.equal(calls, 1);
-    pill.click(); // close
+    phaseEl.click(); // close
     assert.equal(dom.window.document.getElementById(UI_AGY_PLAN_PREVIEW_POPOVER), null);
-    pill.click(); // reopen while still in flight
+    phaseEl.click(); // reopen while still in flight
     const reopenedPop = dom.window.document.getElementById(UI_AGY_PLAN_PREVIEW_POPOVER);
     assert.ok(reopenedPop);
     assert.equal(calls, 1);

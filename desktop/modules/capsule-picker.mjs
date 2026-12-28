@@ -48,21 +48,21 @@ export function buildPickerShadowCss({ effortBarCss, agentEntryCss }) {
   min-width: 0; max-width: min(20em, 100%); padding: 0 6.5px 0 7.5px; margin-right: 0;
   border-radius: 7px; cursor: pointer; white-space: nowrap; font-size: 12px;
   color: var(--foreground, #1C1C1A);
-  background: color-mix(in srgb, var(--agy-model-accent) 7%, var(--agy-pill-bg, rgba(128, 128, 128, 0.06)));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--agy-model-accent) 20%, var(--agy-pill-border, rgba(128, 128, 128, 0.12)));
+  background: color-mix(in srgb, var(--agy-pm-accent, var(--agy-model-accent, #7c5ce6)) 7%, var(--agy-pill-bg, rgba(128, 128, 128, 0.06)));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--agy-pm-accent, var(--agy-model-accent, #7c5ce6)) 20%, var(--agy-pill-border, rgba(128, 128, 128, 0.12)));
   transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 140ms cubic-bezier(0.22, 1, 0.36, 1), color 140ms ease, transform 110ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 #deck-metrics-strip button.dk-pill[data-el="modelPicker"]:active { transform: scale(0.97); }
 #deck-metrics-strip button.dk-pill[data-el="modelPicker"]:hover,
 #deck-metrics-strip button.dk-pill[data-el="modelPicker"]:focus-visible {
-  background: color-mix(in srgb, var(--agy-model-accent) 13%, var(--agy-pill-bg-hover, rgba(128, 128, 128, 0.11)));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--agy-model-accent) 34%, var(--agy-pill-border-hover, rgba(128, 128, 128, 0.2)));
+  background: color-mix(in srgb, var(--agy-pm-accent, var(--agy-model-accent, #7c5ce6)) 13%, var(--agy-pill-bg-hover, rgba(128, 128, 128, 0.11)));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--agy-pm-accent, var(--agy-model-accent, #7c5ce6)) 34%, var(--agy-pill-border-hover, rgba(128, 128, 128, 0.2)));
   color: var(--foreground, #141413); outline: none;
 }
 #deck-metrics-strip button.dk-pill[data-el="modelPicker"] .agy-mp-dot {
   width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0;
-  background-color: var(--agy-model-accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--agy-model-accent) 18%, transparent);
+  background-color: var(--agy-pm-accent, var(--agy-model-accent, #7c5ce6));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--agy-pm-accent, var(--agy-model-accent, #7c5ce6)) 18%, transparent);
   transition: background-color 180ms ease, box-shadow 180ms ease, transform 140ms ease;
 }
 #deck-metrics-strip button.dk-pill[data-el="modelPicker"]:hover .agy-mp-dot { transform: scale(1.1); }
@@ -79,8 +79,8 @@ export function buildPickerShadowCss({ effortBarCss, agentEntryCss }) {
   display: inline-block; vertical-align: middle; min-width: 0; max-width: 11.5em; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; flex-shrink: 1; height: 17px; padding: 0 5.5px;
   margin-left: 5px; border-radius: 5px;
-  background: color-mix(in srgb, var(--agy-model-accent) 14%, transparent);
-  color: color-mix(in srgb, var(--agy-model-accent) 72%, var(--foreground, #1C1C1A)); opacity: 1;
+  background: color-mix(in srgb, var(--agy-pm-accent, var(--agy-model-accent, #7c5ce6)) 14%, transparent);
+  color: color-mix(in srgb, var(--agy-pm-accent, var(--agy-model-accent, #7c5ce6)) 72%, var(--foreground, #1C1C1A)); opacity: 1;
   font-size: 11px; font-weight: 500; line-height: 17px; letter-spacing: 0.01em;
 }
 #deck-metrics-strip button.dk-pill[data-el="modelPicker"] .agy-mp-effort-short { display: none; }
@@ -132,6 +132,40 @@ export function buildPickerShadowCss({ effortBarCss, agentEntryCss }) {
   display: inline; max-width: 5.5em;
 }
 #deck-metrics-strip[data-dock-tier="icon"] button.dk-pill[data-el="modelPicker"] .dk-mp-down { display: none; }
+
+/* Merged active Orchestrator / Plan-Mode phase indicator (auto-hidden when idle) */
+@keyframes agyMpPhasePulse {
+  0%, 100% { opacity: 0.45; transform: scale(0.9); }
+  50% { opacity: 1; transform: scale(1.12); }
+}
+.dk-pill[data-pm-phase="planning"] { --agy-pm-accent: #5B47D6; }
+.dk-pill[data-pm-phase="executing"] { --agy-pm-accent: #0F766E; }
+:host-context(:is(html[data-ag-theme-mode="dark"], html.dark, body.dark)) .dk-pill[data-pm-phase="planning"] { --agy-pm-accent: #A78BFA; }
+:host-context(:is(html[data-ag-theme-mode="dark"], html.dark, body.dark)) .dk-pill[data-pm-phase="executing"] { --agy-pm-accent: #34D399; }
+.dk-pill[data-pm-running="1"] .agy-mp-dot { animation: agyMpPhasePulse 1.3s ease-in-out infinite; }
+:host-context(html:is([data-agy-motion="off"], [data-agy-perf="lite"])) .dk-pill[data-pm-running="1"] .agy-mp-dot { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  .dk-pill[data-pm-running="1"] .agy-mp-dot { animation: none; }
+}
+.dk-pill .agy-mp-phase {
+  display: none; align-items: center; gap: 3.5px; flex-shrink: 0;
+  font-weight: 600; color: var(--agy-pm-accent, var(--agy-model-accent, #7c5ce6)); white-space: nowrap;
+}
+.dk-pill .agy-mp-phase-svg { display: block; flex-shrink: 0; }
+#deck-metrics-strip[data-dock-tier] button.dk-pill[data-el="modelPicker"][data-pm-phase][data-is-orch="1"] :is(.dk-mp-name, .agy-mp-short) { display: none; }
+.dk-pill[data-pm-phase][data-is-orch="1"] .agy-mp-phase { display: inline-flex; order: 0; }
+.dk-pill[data-pm-phase][data-is-orch="0"] .agy-mp-phase {
+  display: inline-flex; order: 3; margin-left: 5px; height: 17px; padding: 0 5px; border-radius: 5px;
+  background: color-mix(in srgb, var(--agy-pm-accent, #5B47D6) 15%, transparent);
+  font-size: 11px; line-height: 17px;
+}
+.dk-pill[data-pm-phase][data-pm-has-plan="1"] .agy-mp-phase { cursor: pointer; }
+.dk-pill[data-pm-phase][data-pm-has-plan="1"] .agy-mp-phase:hover .agy-mp-phase-lbl {
+  text-decoration: underline; text-underline-offset: 2px;
+}
+#deck-metrics-strip .dk-pill[data-pm-phase][data-pm-has-plan="1"][data-locked="1"] { cursor: pointer; opacity: 0.95; }
+#deck-metrics-strip:is([data-dock-tier="tight"], [data-dock-tier="icon"]) .dk-pill[data-pm-phase][data-has-effort="1"] .agy-mp-phase-lbl { display: none; }
+#deck-metrics-strip:is([data-dock-tier="tight"], [data-dock-tier="icon"]) .dk-pill[data-pm-phase][data-is-orch="1"][data-has-effort="1"] .agy-mp-effort-short { margin-left: 4px; }
 
 /* Popover cards */
 .dk-model-options,

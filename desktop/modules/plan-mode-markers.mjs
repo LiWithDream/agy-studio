@@ -6,18 +6,20 @@
  *   `tool-group-collapsible` / collapsed `worked-for-collapsible` wrappers.
  * - Supports click-to-preview pure-DOM Markdown drawer for `exit_plan_mode` plans
  *   and `enter_plan_mode` hand-back reports.
- * - Mounts a compact live phase badge (`#agy-plan-mode-pill`) in composer Row 2
- *   for Orchestrator sessions with floating plan preview (`#agy-plan-preview-popover`).
+ * - Merges the active Plan/Execute phase indicator into the model selector capsule
+ *   (`#agy-capsule-picker-host`) while running, auto-hiding when idle, with floating
+ *   plan preview popover (`#agy-plan-preview-popover`).
  */
 import { getMainComposerBox, makeOwnEl } from '../core/composer-dom.mjs';
 import {
-  markOwn, setAttr, setLeafText, appendNode, bindEvent, elementById, findOne, newElement, pageElement,
+  markOwn, setAttr, setLeafText, appendNode, bindEvent, dropAttr, elementById, findOne, newElement, pageElement,
   pageElements, readAttr, rectOf, stopEvent, unbindEvent, writeAttr, ATTR_AG_I18N_IGNORE, ATTR_ARIA_EXPANDED,
-  ATTR_ARIA_LABEL, ATTR_NO_DRAG, ATTR_SIG, SEL_AGY_COMPOSER_FOOTER, SEL_BUTTON_MODEL_SELECTOR_TRIGGER,
-  UI_AGY_CAPSULE_PICKER_HOST, UI_AGY_PLAN_MODE_PILL, UI_AGY_PLAN_PREVIEW_POPOVER,
+  ATTR_ARIA_LABEL, ATTR_NO_DRAG, ATTR_SIG, SEL_BUTTON_MODEL_SELECTOR_TRIGGER,
+  UI_AGY_CAPSULE_PICKER_HOST, UI_AGY_PLAN_PREVIEW_POPOVER,
 } from '../core/dom.mjs';
 import {
-  getActiveRouteCid, isComposerRunning, isZhUi, visitHostFibers, hasDocument, hasWindow, isArray, isCallable, trimText,
+  getActiveRouteCid, isComposerRunning, isHandoffBusy, isZhUi, visitHostFibers, hasDocument, hasWindow, isArray,
+  isCallable, trimText,
 } from '../core/env.mjs';
 import { findTrajectorySlice, isTrajectorySliceAtTail } from '../core/trajectory-reader.mjs';
 import { copyTextToClipboard, rpcReady, setBoundedMapEntry } from '../core/ui-helpers.mjs';
@@ -136,10 +138,13 @@ export function findPlanModeEventsForButton(btn, { workedFallback = false } = {}
   }
 }
 
-export function buildPhasePillModel(phaseState, { isZh = false, isRunning = false } = {}) {
+export function buildPhasePillModel(phaseState, { isZh = false, isRunning = false, isOrch = true, keepWhilePopoverOpen = false } = {}) {
   if (!phaseState || !phaseState.visible || phaseState.phase === 'none') return null;
+  if (!isRunning && !keepWhilePopoverOpen) return null;
   const isExec = phaseState.phase === 'executing';
-  const label = isExec ? (isZh ? '执行中' : 'Exec') : (isZh ? '规划中' : 'Plan');
+  const label = isExec
+    ? (isZh ? '执行中' : 'Executing')
+    : (isZh ? '规划中' : (isOrch ? 'Orchestrating' : 'Planning'));
   const previewSource = isExec
     ? (phaseState.latestPlan ? { kind: 'plan', item: phaseState.latestPlan } : null)
     : (phaseState.latestPlan ? { kind: 'plan', item: phaseState.latestPlan } : phaseState.latestReason ? { kind: 'reason', item: phaseState.latestReason } : null);
@@ -157,16 +162,22 @@ export function buildPhasePillModel(phaseState, { isZh = false, isRunning = fals
     iconKind: isExec ? 'exec' : 'plan',
     label,
     tooltip,
+    isOrch: Boolean(isOrch),
     isRunning: Boolean(isRunning),
     hasPreview: Boolean(previewSource),
     previewSource,
-    sig: `${phaseState.phase}|${isRunning ? 1 : 0}|${isZh ? 'zh' : 'en'}|${phaseState.lastTransition}|${previewSource?.item?.key || ''}`,
+    sig: `${phaseState.phase}|${isRunning ? 1 : 0}|${isOrch ? 1 : 0}|${isZh ? 'zh' : 'en'}|${phaseState.lastTransition}|${previewSource?.item?.key || ''}`,
   };
 }
 
+function findMainModelPickerBtn() {
+  if (!hasDocument()) return null;
+  const pickerHost = elementById(UI_AGY_CAPSULE_PICKER_HOST);
+  return pickerHost?.shadowRoot?.querySelector?.('button.dk-pill[data-el="modelPicker"]') || null;
+}
+
 function detectOrchestratorSelected(mainBox, modelApi) {
-  const pickerHost = hasDocument() ? elementById(UI_AGY_CAPSULE_PICKER_HOST) : null;
-  const dkBtn = pickerHost?.shadowRoot?.querySelector?.('button.dk-pill[data-el="modelPicker"]');
+  const dkBtn = findMainModelPickerBtn();
   const isOrchAttr = dkBtn ? readAttr(dkBtn, 'data-is-orch') : null;
   if (isOrchAttr === '1' || isOrchAttr === 'true') return true;
   if (dkBtn && ORCH_LABEL_RE.test(trimText(dkBtn.dataset?.label || dkBtn.textContent || ''))) return true;
@@ -186,9 +197,10 @@ function detectOrchestratorSelected(mainBox, modelApi) {
 export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutChange } = {}) {
   let disposed = false;
   let currentCid = '';
-  let lastPillSig = '';
+  let lastCapsuleSig = '';
   let lastPhaseState = null;
-  let pillEl = null;
+  let lastIsOrch = true;
+  let boundPickerBtn = null;
   let popoverEl = null;
   let popoverOpen = false;
   let popoverListenersBound = false;
@@ -556,7 +568,12 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
     unbindEvent(document, 'pointerdown', onPopoverOutside, true);
   }
 
-  function closePopover() {
+  function isConversationActive(cid) {
+    const composerRunning = isComposerRunning();
+    return composerRunning || isHandoffBusy(cid, { isRunning: composerRunning });
+  }
+
+  function closePopover({ syncIdle = true } = {}) {
     popoverOpen = false;
     activePopoverCtx = null;
     unbindPopoverListeners();
@@ -564,7 +581,9 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
       popoverEl.remove();
       popoverEl = null;
     }
-    if (pillEl) setAttr(pillEl, ATTR_ARIA_EXPANDED, 'false');
+    if (syncIdle && !disposed && !isConversationActive(currentCid)) {
+      clearCapsulePhase(true);
+    }
   }
 
   function onPopoverKeydown(ev) {
@@ -577,7 +596,12 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
   function onPopoverOutside(ev) {
     const t = ev?.target;
     if (!t) return;
-    if (popoverEl?.contains?.(t) || pillEl?.contains?.(t)) return;
+    if (popoverEl?.contains?.(t)) return;
+    const pickerHost = hasDocument() ? elementById(UI_AGY_CAPSULE_PICKER_HOST) : null;
+    if (pickerHost && (pickerHost === t || pickerHost.contains?.(t))) return;
+    const pickerBtn = boundPickerBtn || findMainModelPickerBtn();
+    const path = isCallable(ev.composedPath) ? ev.composedPath() : null;
+    if (path && ((pickerBtn && path.includes(pickerBtn)) || (pickerHost && path.includes(pickerHost)))) return;
     closePopover();
   }
 
@@ -653,10 +677,10 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
     pop.replaceChildren(hdr, body);
   }
 
-  function openPopover(model, cid, isZh) {
+  function openPopover(model, cid, isZh, anchorBtn = null) {
     if (!hasDocument() || !document.body || !model?.previewSource?.item) return;
     const doc = document;
-    closePopover();
+    closePopover({ syncIdle: false });
     popoverOpen = true;
     const { kind, item } = model.previewSource;
     const evKind = kind === 'reason' ? 'enter' : 'exit';
@@ -670,9 +694,10 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
     renderPopoverContents(pop, model, cid, isZh);
     appendNode(doc.body, pop);
 
-    // Position above pill clamped inside viewport
-    if (pillEl && hasWindow()) {
-      const r = rectOf(pillEl);
+    // Position above model capsule clamped inside viewport
+    const anchor = anchorBtn || boundPickerBtn || findMainModelPickerBtn();
+    if (anchor && hasWindow()) {
+      const r = rectOf(anchor);
       const popW = Math.min(520, Math.max(300, window.innerWidth - 28));
       const left = Math.round(Math.max(14, Math.min(r.left || 14, window.innerWidth - popW - 14)));
       const bottom = Math.round(Math.max(16, (window.innerHeight || 720) - (r.top || 660) + 10));
@@ -680,7 +705,6 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
       pop.style.left = `${left}px`;
       pop.style.bottom = `${bottom}px`;
     }
-    if (pillEl) setAttr(pillEl, ATTR_ARIA_EXPANDED, 'true');
     if (!popoverListenersBound) {
       popoverListenersBound = true;
       bindEvent(doc, 'keydown', onPopoverKeydown, true);
@@ -688,78 +712,99 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
     }
   }
 
-  function removePill(notify = true) {
-    closePopover();
-    const hadPill = Boolean(pillEl?.isConnected || (hasDocument() && elementById(UI_AGY_PLAN_MODE_PILL)));
-    if (pillEl) {
-      pillEl.remove();
-      pillEl = null;
-    } else if (hasDocument()) {
-      elementById(UI_AGY_PLAN_MODE_PILL)?.remove();
-    }
-    lastPillSig = '';
-    if (hadPill && notify) onLayoutChange?.();
+  function onPickerCapsuleClick(ev) {
+    if (disposed) return;
+    const btn = ev?.currentTarget || boundPickerBtn || findMainModelPickerBtn();
+    if (!btn || !readAttr(btn, 'data-pm-phase')) return;
+    const target = ev?.target;
+    const hitPhase = Boolean(target?.closest?.('.agy-mp-phase, .agy-mp-dot'));
+    const isLocked = readAttr(btn, 'data-locked') === '1';
+    if (!hitPhase && !isLocked) return;
+    const isOrch = readAttr(btn, 'data-is-orch') === '1' || lastIsOrch;
+    const curModel = buildPhasePillModel(lastPhaseState, {
+      isZh: isZhUi(),
+      isRunning: isConversationActive(currentCid),
+      isOrch,
+      keepWhilePopoverOpen: popoverOpen,
+    });
+    if (!curModel?.hasPreview) return;
+    ev.preventDefault();
+    ev.stopImmediatePropagation?.();
+    ev.stopPropagation?.();
+    if (popoverOpen) closePopover();
+    else openPopover(curModel, currentCid, isZhUi(), btn);
   }
 
-  function syncFooterPill(plan) {
-    const { cid, isZh, mainBox, phaseState, isRunning } = plan;
-    const model = buildPhasePillModel(phaseState, { isZh, isRunning });
-    const leftGroup = mainBox?.querySelector?.(SEL_AGY_COMPOSER_FOOTER)?.children?.[0] || null;
-    if (!model || !leftGroup) {
-      removePill(true);
+  function unbindPickerListener() {
+    if (!boundPickerBtn) return;
+    try { unbindEvent(boundPickerBtn, 'click', onPickerCapsuleClick, true); } catch {}
+    boundPickerBtn = null;
+  }
+
+  function clearCapsulePhase(notify = true) {
+    if (hasDocument()) elementById('agy-plan-mode-pill')?.remove();
+    const btn = boundPickerBtn || findMainModelPickerBtn();
+    let changed = false;
+    if (btn) {
+      if (readAttr(btn, 'data-pm-phase') !== null) { dropAttr(btn, 'data-pm-phase'); changed = true; }
+      if (readAttr(btn, 'data-pm-running') !== null) { dropAttr(btn, 'data-pm-running'); changed = true; }
+      if (readAttr(btn, 'data-pm-has-plan') !== null) { dropAttr(btn, 'data-pm-has-plan'); changed = true; }
+      const badge = btn.querySelector?.('.agy-mp-phase');
+      if (badge) { badge.remove(); changed = true; }
+    }
+    if (lastCapsuleSig) { lastCapsuleSig = ''; changed = true; }
+    if (changed && notify) onLayoutChange?.();
+  }
+
+  function syncCapsulePhase(plan) {
+    if (hasDocument()) elementById('agy-plan-mode-pill')?.remove();
+    const { isZh, phaseState, isRunning, isOrchestratorSelected } = plan;
+    const pickerBtn = findMainModelPickerBtn();
+    const isOrchAttr = pickerBtn ? readAttr(pickerBtn, 'data-is-orch') : null;
+    const isOrch = isOrchAttr !== null ? isOrchAttr === '1' : Boolean(isOrchestratorSelected);
+    lastIsOrch = isOrch;
+    const model = buildPhasePillModel(phaseState, {
+      isZh, isRunning, isOrch, keepWhilePopoverOpen: popoverOpen,
+    });
+    if (!model || !pickerBtn) {
+      clearCapsulePhase(true);
       return false;
     }
 
-    let layoutChanged = false;
-    if (!pillEl?.isConnected) {
-      const existing = hasDocument() ? elementById(UI_AGY_PLAN_MODE_PILL) : null;
-      pillEl = existing || newElement('button', { id: UI_AGY_PLAN_MODE_PILL, type: 'button' });
-      lastPillSig = '';
-      markOwn(pillEl);
-      writeAttr(pillEl, ATTR_AG_I18N_IGNORE, '1');
-      writeAttr(pillEl, ATTR_NO_DRAG, '');
-      writeAttr(pillEl, ATTR_ARIA_EXPANDED, 'false');
-      pillEl.onclick = (ev) => {
-        stopEvent(ev);
-        if (disposed) return;
-        const curModel = buildPhasePillModel(lastPhaseState, { isZh: isZhUi(), isRunning: isComposerRunning() });
-        if (!curModel?.hasPreview) return;
-        if (popoverOpen) closePopover();
-        else openPopover(curModel, currentCid, isZhUi());
-      };
-      const pickerHost = findOne(leftGroup, `#${UI_AGY_CAPSULE_PICKER_HOST}`);
-      if (pickerHost && pickerHost.parentElement === leftGroup) {
-        leftGroup.insertBefore(pillEl, pickerHost.nextSibling);
-      } else {
-        appendNode(leftGroup, pillEl);
-      }
-      layoutChanged = true;
-    } else if (pillEl.parentElement !== leftGroup) {
-      const pickerHost = findOne(leftGroup, `#${UI_AGY_CAPSULE_PICKER_HOST}`);
-      if (pickerHost && pickerHost.parentElement === leftGroup) {
-        leftGroup.insertBefore(pillEl, pickerHost.nextSibling);
-      } else {
-        appendNode(leftGroup, pillEl);
-      }
-      layoutChanged = true;
+    if (boundPickerBtn !== pickerBtn) {
+      unbindPickerListener();
+      bindEvent(pickerBtn, 'click', onPickerCapsuleClick, true);
+      boundPickerBtn = pickerBtn;
+      lastCapsuleSig = '';
     }
 
-    if (lastPillSig !== model.sig || readAttr(pillEl, ATTR_SIG) !== model.sig || pillEl.childElementCount === 0) {
-      lastPillSig = model.sig;
-      const doc = pillEl.ownerDocument || document;
-      setAttr(pillEl, ATTR_SIG, model.sig);
-      setAttr(pillEl, 'data-phase', model.phase);
-      setAttr(pillEl, 'data-running', model.isRunning ? '1' : '0');
-      setAttr(pillEl, 'data-has-plan', model.hasPreview ? '1' : '0');
-      setAttr(pillEl, ATTR_ARIA_LABEL, model.tooltip);
-      if (pillEl.title !== model.tooltip) pillEl.title = model.tooltip;
+    const doc = pickerBtn.ownerDocument || document;
+    const textWrap = pickerBtn.querySelector?.('.dk-mp-text') || pickerBtn;
+    let badgeEl = textWrap.querySelector?.('.agy-mp-phase') || null;
+    let layoutChanged = false;
+    const attrPhase = readAttr(pickerBtn, 'data-pm-phase');
+    const attrRun = readAttr(pickerBtn, 'data-pm-running');
+    const attrPlan = readAttr(pickerBtn, 'data-pm-has-plan');
+    const needsRender =
+      !badgeEl || lastCapsuleSig !== model.sig ||
+      attrPhase !== model.phase ||
+      attrRun !== (model.isRunning ? '1' : '0') ||
+      attrPlan !== (model.hasPreview ? '1' : '0');
 
-      const dot = makeOwnEl('span', 'agy-pmp-dot', null, { doc, 'aria-hidden': 'true' });
-      const iconWrap = makeOwnEl('span', 'agy-pmp-icon', null, { doc, 'aria-hidden': 'true' });
-      const svg = createIconSvg(model.iconKind, { size: 12, className: 'agy-pm-svg', doc });
-      if (svg) appendNode(iconWrap, svg);
-      const lbl = makeOwnEl('span', 'agy-pmp-label', model.label, { doc });
-      pillEl.replaceChildren(dot, iconWrap, lbl);
+    if (needsRender) {
+      lastCapsuleSig = model.sig;
+      setAttr(pickerBtn, 'data-pm-phase', model.phase);
+      setAttr(pickerBtn, 'data-pm-running', model.isRunning ? '1' : '0');
+      setAttr(pickerBtn, 'data-pm-has-plan', model.hasPreview ? '1' : '0');
+      if (!badgeEl) {
+        badgeEl = makeOwnEl('span', 'agy-mp-phase', null, { doc });
+        textWrap.insertBefore(badgeEl, textWrap.firstChild);
+      }
+      if (badgeEl.title !== model.tooltip) badgeEl.title = model.tooltip;
+      const svg = createIconSvg(model.iconKind, { size: 11.5, className: 'agy-mp-phase-svg', doc });
+      const lbl = makeOwnEl('span', 'agy-mp-phase-lbl', model.label, { doc });
+      if (svg) badgeEl.replaceChildren(svg, lbl);
+      else badgeEl.replaceChildren(lbl);
       layoutChanged = true;
     }
 
@@ -774,7 +819,7 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
     const isZh = snapshot ? snapshot.isZh : isZhUi();
     const mainBox = snapshot ? snapshot.mainBox : getMainComposerBox();
     if (!enabled) {
-      return { enabled: false, cid, isZh, mainBox, phaseState: null, isRunning: false };
+      return { enabled: false, cid, isZh, mainBox, phaseState: null, isRunning: false, isOrchestratorSelected: false };
     }
     const isOrchestratorSelected = detectOrchestratorSelected(mainBox, modelApi);
     const slice = findTrajectorySlice(cid, { requireCidMatch: Boolean(cid) });
@@ -787,8 +832,8 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
     } else {
       phaseState = deriveOrchestratorPhaseState([], { isOrchestratorSelected });
     }
-    const isRunning = isComposerRunning();
-    return { enabled: true, cid, isZh, mainBox, phaseState, isRunning };
+    const isRunning = isConversationActive(cid);
+    return { enabled: true, cid, isZh, mainBox, phaseState, isRunning, isOrchestratorSelected };
   }
 
   function write(snapshot = null, planArg = undefined) {
@@ -797,17 +842,18 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
     if (!plan) return false;
     if (plan.cid !== currentCid) {
       currentCid = plan.cid || '';
-      closePopover();
+      closePopover({ syncIdle: false });
     }
     if (!plan.enabled) {
       lastPhaseState = null;
       clearStreamStrips();
-      removePill(true);
+      closePopover({ syncIdle: false });
+      clearCapsulePhase(true);
       return false;
     }
     lastPhaseState = plan.phaseState;
     syncStreamStrips(currentCid, plan.isZh);
-    return syncFooterPill(plan);
+    return syncCapsulePhase(plan);
   }
 
   function sync() {
@@ -820,7 +866,9 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
     for (const id of Array.from(copyTimers)) clearTimeout(id);
     copyTimers.clear();
     clearStreamStrips();
-    removePill(false);
+    closePopover({ syncIdle: false });
+    clearCapsulePhase(false);
+    unbindPickerListener();
     expandedKeys.clear();
     confirmedPhaseByCid.clear();
     digestCache.clear();

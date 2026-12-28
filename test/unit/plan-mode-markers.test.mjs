@@ -12,9 +12,8 @@ import {
 } from '../../studio/shared/plan-mode-parse.mjs';
 import { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } from '../../studio/shared/prefs-schema.mjs';
 import {
-  OWN_FOOTER_PILL_IDS,
   OWN_HOST_IDS,
-  UI_AGY_PLAN_MODE_PILL,
+  UI_AGY_CAPSULE_PICKER_HOST,
   UI_AGY_PLAN_PREVIEW_POPOVER,
 } from '../../desktop/core/dom.mjs';
 import { STYLE_FILES } from '../../studio/build.mjs';
@@ -214,7 +213,48 @@ test('prefs-schema defaults and sanitizes showPlanModeMarkers', () => {
   assert.equal(sanitizeStudioPrefs({}).showPlanModeMarkers, true);
 });
 
-test('DOM runtime mounts in-stream strips, click-to-preview drawer, collapsed worked fallback, footer pill & popover', async () => {
+function mountMockModelCapsule(doc, { isOrch = true, name = 'Orchestrator', effort = 'Neon High', locked = false } = {}) {
+  const host = doc.getElementById(UI_AGY_CAPSULE_PICKER_HOST);
+  const shadow = host.shadowRoot || host.attachShadow({ mode: 'open' });
+  const btn = doc.createElement('button');
+  btn.className = 'dk-pill';
+  btn.setAttribute('data-el', 'modelPicker');
+  btn.setAttribute('data-is-orch', isOrch ? '1' : '0');
+  btn.setAttribute('data-has-effort', effort ? '1' : '0');
+  if (locked) btn.setAttribute('data-locked', '1');
+  const dot = doc.createElement('span');
+  dot.className = 'agy-mp-dot';
+  const textWrap = doc.createElement('span');
+  textWrap.className = 'dk-mp-text';
+  const nameEl = doc.createElement('span');
+  nameEl.className = 'dk-mp-name';
+  nameEl.textContent = name;
+  const effEl = doc.createElement('span');
+  effEl.className = 'agy-mp-effort-short';
+  effEl.textContent = effort;
+  textWrap.append(nameEl, effEl);
+  btn.append(dot, textWrap);
+  shadow.replaceChildren(btn);
+  return { host, btn, nameEl, effEl };
+}
+
+function setComposerCancelRunning(doc, running) {
+  let btn = doc.querySelector('button[data-testid="input-cancel-button"]');
+  if (running) {
+    if (!btn) {
+      btn = doc.createElement('button');
+      btn.setAttribute('data-testid', 'input-cancel-button');
+      btn.getBoundingClientRect = () => ({ width: 24, height: 24, top: 10, left: 10, right: 34, bottom: 34 });
+      Object.defineProperty(btn, 'offsetParent', { configurable: true, get: () => doc.body });
+      doc.querySelector('.agy-composer-footer')?.appendChild(btn);
+    }
+    btn.style.display = '';
+  } else if (btn) {
+    btn.remove();
+  }
+}
+
+test('DOM runtime mounts in-stream strips, merges active phase into model capsule, auto-hides when idle, and routes clicks cleanly', async () => {
   await withDom(
     `
     <div data-testid="autoscroll-viewport">
@@ -241,6 +281,9 @@ test('DOM runtime mounts in-stream strips, click-to-preview drawer, collapsed wo
       const vp = doc.querySelector('[data-testid="autoscroll-viewport"]');
       const workedBtn = doc.querySelector('button[data-testid="worked-for-collapsible"]');
       const tgBtn = doc.querySelector('button[data-testid="tool-group-collapsible"]');
+      const { btn: pickerBtn, nameEl, effEl } = mountMockModelCapsule(doc, { isOrch: true });
+      let pickerClicks = 0;
+      pickerBtn.addEventListener('click', () => { pickerClicks += 1; });
 
       const enterStep = makeGenericPlanStep('enter_plan_mode', { reason: 'Hand-back reason line 1' }, { id: 'call-enter', stepIndex: 1 });
       const exitStep = makeGenericPlanStep('exit_plan_mode', { plan: '# Final Plan\n- Edit `a.mjs`\n- Run tests' }, { id: 'call-exit', stepIndex: 2 });
@@ -250,6 +293,7 @@ test('DOM runtime mounts in-stream strips, click-to-preview drawer, collapsed wo
       attachFiber(vp, {
         trajectorySlice: {
           conversationId: 'conv-test-1',
+          isAtTail: true,
           stepsInSlice: [enterStep, exitStep],
         },
       });
@@ -263,7 +307,11 @@ test('DOM runtime mounts in-stream strips, click-to-preview drawer, collapsed wo
         },
       });
 
+      // Idle initially -> no active phase on capsule, no standalone pill
       rt.sync();
+      assert.equal(doc.getElementById('agy-plan-mode-pill'), null);
+      assert.equal(pickerBtn.getAttribute('data-pm-phase'), null);
+      assert.equal(pickerBtn.querySelector('.agy-mp-phase'), null);
 
       // Tool-group strip mounted immediately after #tg-wrap with both enter & exit rows
       const tgWrap = doc.getElementById('tg-wrap');
@@ -293,27 +341,53 @@ test('DOM runtime mounts in-stream strips, click-to-preview drawer, collapsed wo
       await Promise.resolve();
       assert.equal(getCopied(), '# Final Plan\n- Edit `a.mjs`\n- Run tests');
 
-      // Footer live phase pill mounted right after #agy-capsule-picker-host
-      const pill = doc.getElementById(UI_AGY_PLAN_MODE_PILL);
-      assert.ok(pill);
-      assert.equal(pill.getAttribute('data-phase'), 'executing');
-      assert.equal(pill.getAttribute('data-has-plan'), '1');
-      assert.equal(doc.getElementById('agy-capsule-picker-host').nextElementSibling, pill);
+      // While running -> phase indicator merges into model capsule without mutating .dk-mp-name
+      setComposerCancelRunning(doc, true);
+      rt.sync();
+      assert.equal(pickerBtn.getAttribute('data-pm-phase'), 'executing');
+      assert.equal(pickerBtn.getAttribute('data-pm-running'), '1');
+      assert.equal(pickerBtn.getAttribute('data-pm-has-plan'), '1');
+      assert.equal(nameEl.textContent, 'Orchestrator');
+      const phaseEl = pickerBtn.querySelector('.agy-mp-phase');
+      assert.ok(phaseEl);
+      assert.equal(phaseEl.textContent, '执行中');
       assert.ok(layoutCalls >= 1);
 
-      // Clicking footer pill opens floating plan preview popover; Escape closes it
-      pill.click();
+      // Clicking effort badge lets click reach model picker; clicking phase prefix opens popover and stops propagation
+      effEl.click();
+      assert.equal(pickerClicks, 1);
+      assert.equal(doc.getElementById(UI_AGY_PLAN_PREVIEW_POPOVER), null);
+
+      phaseEl.click();
+      assert.equal(pickerClicks, 1);
       const pop = doc.getElementById(UI_AGY_PLAN_PREVIEW_POPOVER);
       assert.ok(pop);
       assert.ok(pop.textContent.includes('Final Plan'));
+
+      // Turning idle while popover is open keeps popover & phase visible until user closes popover
+      setComposerCancelRunning(doc, false);
+      rt.sync();
+      assert.ok(doc.getElementById(UI_AGY_PLAN_PREVIEW_POPOVER));
+      assert.equal(pickerBtn.getAttribute('data-pm-phase'), 'executing');
+
       doc.dispatchEvent(new doc.defaultView.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       assert.equal(doc.getElementById(UI_AGY_PLAN_PREVIEW_POPOVER), null);
+      assert.equal(pickerBtn.getAttribute('data-pm-phase'), null);
+      assert.equal(pickerBtn.querySelector('.agy-mp-phase'), null);
 
-      // Disabling preference cleans up strips & pill cleanly
+      // Single-model with plan-mode activity while running preserves model name
+      const { btn: singleBtn, nameEl: singleName } = mountMockModelCapsule(doc, { isOrch: false, name: 'Gemini 4 Neon', effort: 'High' });
+      setComposerCancelRunning(doc, true);
+      rt.sync();
+      assert.equal(singleBtn.getAttribute('data-pm-phase'), 'executing');
+      assert.equal(singleName.textContent, 'Gemini 4 Neon');
+      assert.equal(singleBtn.querySelector('.agy-mp-phase')?.textContent, '执行中');
+
+      // Disabling preference cleans up strips & capsule phase cleanly
       enabled = false;
       rt.sync();
       assert.equal(doc.querySelectorAll('.agy-pm-strip').length, 0);
-      assert.equal(doc.getElementById(UI_AGY_PLAN_MODE_PILL), null);
+      assert.equal(singleBtn.getAttribute('data-pm-phase'), null);
 
       rt.dispose();
     }
@@ -321,17 +395,31 @@ test('DOM runtime mounts in-stream strips, click-to-preview drawer, collapsed wo
 });
 
 test('buildPhasePillModel and static Law 5 / host-registry invariants hold', () => {
-  const m = buildPhasePillModel(
-    { visible: true, phase: 'planning', lastTransition: 'plan_review', latestPlan: null, latestReason: null },
-    { isZh: false, isRunning: true }
+  assert.equal(
+    buildPhasePillModel({ visible: true, phase: 'planning', lastTransition: 'plan_review', latestPlan: null, latestReason: null }, { isZh: false, isRunning: false }),
+    null
   );
-  assert.equal(m.label, 'Plan');
-  assert.equal(m.isRunning, true);
-  assert.equal(m.hasPreview, false);
+  const mOrch = buildPhasePillModel(
+    { visible: true, phase: 'planning', lastTransition: 'plan_review', latestPlan: null, latestReason: null },
+    { isZh: false, isRunning: true, isOrch: true }
+  );
+  assert.equal(mOrch.label, 'Orchestrating');
+  assert.equal(mOrch.isRunning, true);
+  assert.equal(mOrch.hasPreview, false);
 
-  assert.equal(OWN_HOST_IDS.has(UI_AGY_PLAN_MODE_PILL), true);
+  const mExec = buildPhasePillModel(
+    { visible: true, phase: 'executing', lastTransition: 'exit', latestPlan: null, latestReason: null },
+    { isZh: false, isRunning: true, isOrch: true }
+  );
+  assert.equal(mExec.label, 'Executing');
+
+  const mSingle = buildPhasePillModel(
+    { visible: true, phase: 'planning', lastTransition: 'enter', latestPlan: null, latestReason: null },
+    { isZh: false, isRunning: true, isOrch: false }
+  );
+  assert.equal(mSingle.label, 'Planning');
+
   assert.equal(OWN_HOST_IDS.has(UI_AGY_PLAN_PREVIEW_POPOVER), true);
-  assert.equal(OWN_FOOTER_PILL_IDS.has(UI_AGY_PLAN_MODE_PILL), true);
 
   const pmCssIdx = STYLE_FILES.indexOf('plan-mode-markers.css');
   assert.ok(pmCssIdx >= 0, 'STYLE_FILES must include plan-mode-markers.css');
@@ -346,11 +434,9 @@ test('buildPhasePillModel and static Law 5 / host-registry invariants hold', () 
   assert.equal(/:has\s*\(/.test(css), false, 'plan-mode-markers.css must not use :has()');
   assert.equal(/100dvh/.test(css), false, 'plan-mode-markers.css must not use 100dvh');
   assert.equal(/!important/.test(css), false, 'plan-mode-markers.css must not use !important');
-  const footerCss = fs.readFileSync(path.join(REPO_ROOT, 'studio/styles/footer-capsules.css'), 'utf8');
-  assert.ok(footerCss.includes('#agy-plan-mode-pill'), 'footer-capsules.css must exclude #agy-plan-mode-pill from unknown chip rule');
 });
 
-test('regressions: data-is-orch="1" / Chinese 编排器 detection, non-tail slice preservation, footer rebuild, and error labels', async () => {
+test('regressions: data-is-orch="1" / Chinese 编排器 detection, non-tail slice preservation, capsule rebuild, and error labels', async () => {
   await withDom(
     `
     <div data-testid="autoscroll-viewport">
@@ -376,20 +462,20 @@ test('regressions: data-is-orch="1" / Chinese 编排器 detection, non-tail slic
       const tgErr = doc.querySelector('#tg-err button');
       const errExit = makeGenericPlanStep('exit_plan_mode', { plan: '# Aborted' }, { id: 'err-1', status: 4, stepIndex: 3 });
       attachFiber(tgErr, { steps: [errExit] });
+      const { btn: pickerBtn1 } = mountMockModelCapsule(doc, { isOrch: true });
+      setComposerCancelRunning(doc, true);
 
-      // 1. Fresh orchestrator chat with Chinese 编排器 trigger and no trajectory slice yet -> shows planning pill
+      // 1. Fresh orchestrator chat running with Chinese 编排器 trigger -> shows planning phase in capsule
       const rt = createPlanModeMarkersRuntime({ studioPrefs: { get: () => ({ showPlanModeMarkers: true }) } });
       rt.sync();
-      const pill1 = doc.getElementById(UI_AGY_PLAN_MODE_PILL);
-      assert.ok(pill1);
-      assert.equal(pill1.getAttribute('data-phase'), 'planning');
-      assert.equal(pill1.textContent, '规划中');
+      assert.equal(pickerBtn1.getAttribute('data-pm-phase'), 'planning');
+      assert.equal(pickerBtn1.querySelector('.agy-mp-phase')?.textContent, '规划中');
 
       // Error label in stream strip
       const errBadge = doc.querySelector('#tg-err + .agy-pm-strip .agy-pm-badge');
       assert.equal(errBadge?.textContent, '移交执行失败');
 
-      // 2. Tail slice confirms planning -> scrolling up to non-tail historical slice ending in exit_plan_mode must NOT overwrite pill
+      // 2. Tail slice confirms planning -> scrolling up to non-tail historical slice ending in exit_plan_mode must NOT overwrite phase
       const histExit = makeGenericPlanStep('exit_plan_mode', { plan: '# Old Plan' }, { id: 'old-1', status: 3, stepIndex: 2 });
       attachFiber(vp, {
         trajectorySlice: {
@@ -400,7 +486,7 @@ test('regressions: data-is-orch="1" / Chinese 编排器 detection, non-tail slic
         },
       });
       rt.sync();
-      assert.equal(doc.getElementById(UI_AGY_PLAN_MODE_PILL).getAttribute('data-phase'), 'planning');
+      assert.equal(pickerBtn1.getAttribute('data-pm-phase'), 'planning');
 
       attachFiber(vp, {
         trajectorySlice: {
@@ -411,33 +497,13 @@ test('regressions: data-is-orch="1" / Chinese 编排器 detection, non-tail slic
         },
       });
       rt.sync();
-      assert.equal(doc.getElementById(UI_AGY_PLAN_MODE_PILL).getAttribute('data-phase'), 'planning');
+      assert.equal(pickerBtn1.getAttribute('data-pm-phase'), 'planning');
 
-      // 3. Host rebuilds footer (detaching old pill) -> re-sync with identical phase repopulates new pill (non-blank)
-      const oldFooter = doc.querySelector('.agy-composer-footer');
-      const box = doc.getElementById('antigravity.agentSidePanelInputBox');
-      oldFooter.remove();
-      const newFooter = doc.createElement('div');
-      newFooter.className = 'agy-composer-footer';
-      const newLeft = doc.createElement('div');
-      const newPicker = doc.createElement('div');
-      newPicker.id = 'agy-capsule-picker-host';
-      const shadow = newPicker.attachShadow({ mode: 'open' });
-      const dkBtn = doc.createElement('button');
-      dkBtn.className = 'dk-pill';
-      dkBtn.setAttribute('data-el', 'modelPicker');
-      dkBtn.setAttribute('data-is-orch', '1');
-      shadow.appendChild(dkBtn);
-      newLeft.appendChild(newPicker);
-      newFooter.appendChild(newLeft);
-      box.appendChild(newFooter);
-
+      // 3. Host rebuilds model capsule -> re-sync with identical phase repopulates phase badge cleanly
+      const { btn: rebuiltBtn } = mountMockModelCapsule(doc, { isOrch: true });
       rt.sync();
-      const rebuiltPill = doc.getElementById(UI_AGY_PLAN_MODE_PILL);
-      assert.ok(rebuiltPill);
-      assert.equal(rebuiltPill.getAttribute('data-phase'), 'planning');
-      assert.equal(rebuiltPill.textContent, '规划中');
-      assert.ok(rebuiltPill.childElementCount >= 3);
+      assert.equal(rebuiltBtn.getAttribute('data-pm-phase'), 'planning');
+      assert.equal(rebuiltBtn.querySelector('.agy-mp-phase')?.textContent, '规划中');
 
       rt.dispose();
     }

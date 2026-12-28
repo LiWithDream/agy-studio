@@ -17,8 +17,8 @@ export { DEFAULT_PLAN_DIGEST_MODEL };
 export const PLAN_DIGEST_PROMPT_VERSION = 2;
 export const PLAN_DIGEST_TIMEOUT_MS = 22_000;
 export const PLAN_DIGEST_MAX_INPUT_CHARS = 32_000;
-const CACHE_SOFT_LIMIT = 200;
-const CACHE_PRUNE_KEEP = 150;
+const CACHE_SOFT_LIMIT = 1000;
+const CACHE_PRUNE_KEEP = 800;
 
 const inFlightByKey = new Map();
 

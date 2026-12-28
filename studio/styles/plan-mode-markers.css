@@ -1,17 +1,11 @@
-/* Orchestrator Plan/Execute Phase Markers, Inline Plan Preview Drawer & Footer Phase Pill */
+/* Orchestrator Plan/Execute Phase Markers, Inline Plan Preview Drawer & Floating Preview Popover */
 
-@keyframes agyPmPulse {
-  0%, 100% { opacity: 0.4; transform: scale(0.92); }
-  50% { opacity: 1; transform: scale(1.08); }
-}
-
-html[data-agy-plan-mode-markers="0"] :is(.agy-pm-strip, #agy-plan-mode-pill, #agy-plan-preview-popover) {
+html[data-agy-plan-mode-markers="0"] :is(.agy-pm-strip, #agy-plan-preview-popover) {
   display: none;
 }
 
 /* --- Semantic Palette --- */
 .agy-pm-strip,
-#agy-plan-mode-pill,
 #agy-plan-preview-popover {
   --agy-pm-plan: #5B47D6;
   --agy-pm-plan-bg: rgba(91, 71, 214, 0.08);
@@ -28,7 +22,7 @@ html[data-agy-plan-mode-markers="0"] :is(.agy-pm-strip, #agy-plan-mode-pill, #ag
   font-family: var(--agy-font-sans);
 }
 
-:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) :is(.agy-pm-strip, #agy-plan-mode-pill, #agy-plan-preview-popover) {
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) :is(.agy-pm-strip, #agy-plan-preview-popover) {
   --agy-pm-plan: #A78BFA;
   --agy-pm-plan-bg: rgba(167, 139, 250, 0.11);
   --agy-pm-plan-border: rgba(167, 139, 250, 0.28);
@@ -454,76 +448,6 @@ button.agy-pm-row:focus-visible {
   white-space: pre;
 }
 
-/* --- Composer Row-2 Live Phase Pill --- */
-#agy-plan-mode-pill {
-  order: 4;
-  display: inline-flex;
-  align-items: center;
-  gap: 4.5px;
-  height: 26px;
-  min-height: 26px;
-  max-height: 26px;
-  padding: 0 7.5px;
-  border: 0;
-  border-radius: 7px;
-  background-color: var(--agy-pm-plan-bg);
-  color: var(--agy-pm-plan);
-  box-shadow: inset 0 0 0 1px var(--agy-pm-plan-border);
-  font-size: 11.5px;
-  font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
-  flex-shrink: 0;
-  user-select: none;
-  cursor: default;
-  transition: background-color 130ms ease, box-shadow 130ms ease;
-}
-
-#agy-plan-mode-pill[data-phase="executing"] {
-  background-color: var(--agy-pm-exec-bg);
-  color: var(--agy-pm-exec);
-  box-shadow: inset 0 0 0 1px var(--agy-pm-exec-border);
-}
-
-#agy-plan-mode-pill[data-has-plan="1"] {
-  cursor: pointer;
-}
-
-#agy-plan-mode-pill[data-has-plan="1"]:hover {
-  box-shadow: inset 0 0 0 1px currentColor;
-}
-
-.agy-pmp-dot {
-  width: 5.5px;
-  height: 5.5px;
-  border-radius: 999px;
-  background-color: currentColor;
-  flex-shrink: 0;
-  opacity: 0.72;
-}
-
-#agy-plan-mode-pill[data-running="1"] .agy-pmp-dot {
-  animation: agyPmPulse 1.3s ease-in-out infinite;
-}
-
-.agy-pmp-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.agy-composer-footer[data-agy-dock-tier="tight"] #agy-plan-mode-pill,
-.agy-composer-footer[data-agy-dock-tier="icon"] #agy-plan-mode-pill {
-  padding: 0 6px;
-  gap: 0;
-}
-
-.agy-composer-footer[data-agy-dock-tier="tight"] #agy-plan-mode-pill :is(.agy-pmp-label, .agy-pmp-dot),
-.agy-composer-footer[data-agy-dock-tier="icon"] #agy-plan-mode-pill :is(.agy-pmp-label, .agy-pmp-dot) {
-  display: none;
-}
-
 /* --- Floating Plan Preview Popover --- */
 #agy-plan-preview-popover {
   --agy-pm-accent: var(--agy-pm-plan);
@@ -558,14 +482,12 @@ button.agy-pm-row:focus-visible {
   max-height: min(62vh, 460px);
 }
 
-html:is([data-agy-motion="off"], [data-agy-perf="lite"]) #agy-plan-mode-pill[data-running="1"] .agy-pmp-dot,
 html:is([data-agy-motion="off"], [data-agy-perf="lite"]) .agy-pm-chev {
   animation: none;
   transition: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  #agy-plan-mode-pill[data-running="1"] .agy-pmp-dot,
   .agy-pm-chev {
     animation: none;
     transition: none;

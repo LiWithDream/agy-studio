@@ -1,135 +1,221 @@
-<p align="center"><img src="./docs/images/icons/hero-emblem.png" width="96" alt="AGY Studio"></p>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/images/icons/hero-emblem-dark.png">
+    <img src="./docs/images/icons/hero-emblem.png" width="44" align="absmiddle" alt="AGY Studio">
+  </picture>
+  &nbsp;AGY Studio
+</h1>
 
-<h1 align="center">AGY Studio</h1>
-
-<p align="center">Google Antigravity Desktop 增强工作台（macOS / Windows）。</p>
+<p align="center">把 Antigravity 变成真正可控的工程工作台（macOS / Windows）。</p>
 
 <p align="center">
-  <a href="./README.md">English</a> ·
-  <strong>简体中文</strong> ·
-  <a href="https://liwithdream.github.io/agy-studio/zh/">文档站</a> ·
-  <a href="./INSTALL.md">安装说明</a>
+  <a href="#快速开始"><strong>立即安装 ↓</strong></a> &nbsp;·&nbsp;
+  <a href="./README.md">English</a> &nbsp;·&nbsp;
+  <strong>简体中文</strong> &nbsp;·&nbsp;
+  <a href="./INSTALL.md">安装指南</a>
 </p>
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/images/zh/v3-01-hero-compare-dark.webp">
+    <img src="./docs/images/zh/v3-01-hero-compare.webp" width="100%" alt="原版 Antigravity 与 AGY Studio 3.0 实机对比：从左向右展开完整工作台与 Overview">
+  </picture>
+  <br>
+  <sub>同一实机工作区对比：左侧为 AGY Studio 3.0 完整工作台与 Overview，右侧为原版 Antigravity</sub>
+</p>
 
-Gemini 4 模型本身很强，但官方的 Antigravity 客户端和工程配套明显跟不上。习惯了 Claude Code 或 Codex 之后再切过来，落差非常直接。
-
-AGY Studio 重新设计了 Antigravity 的桌面体验与工程工作流，四个核心亮点：
-
-- **[桌面工作台](#桌面工作台)** — 几十个仓库和对话井井有条，剩余额度、上下文、缓存与生成速度一眼看清，还能按自己的想法自由定制整套界面。
-- **[多分支并行](#多分支并行)** — 同时开多个会话改同一个仓库，各自在独立 worktree 里推进，合入前自动按真实日志完成核验与冲突检查。
-- **[自治与进化](#自治与进化)** — 长任务断线自动续跑，在缓存过期前自动压缩并保留上下文约束，关键节点拉起 Opus 或 Codex 交叉复核，跑过的经验还能沉淀回项目规则。
-- **[远程接管](#远程接管)** — 离开电脑工作流也不中断，用手机或平板随时审批命令、看 diff 与公式、发消息继续推进任务。
-
-![原版与 AGY Studio 对比](./docs/images/zh/compare-vanilla-vs-studio-v2.webp)
-
-## 桌面工作台
-
-AGY Studio 重新设计了整个主界面：多仓库切换、额度与运行状态、模型菜单和自定义外观自然融在一起，日常重度使用非常顺手。
-
-### 多项目统一管理
-
-不管手上同时挂着几个仓库、几十场对话，全部按项目归类进统一侧栏与总览页。顶栏随时标出当前项目、分支和会话，在多个项目间切换很轻松。
-
-![Projects 总览](./docs/images/zh/projects-hub-v2.png)
-
-### 额度与运行状态
-
-5 小时与周剩余额度直接常驻主视图和额度浮窗；当前上下文占比、Prompt Cache 命中率、累计输出、压缩次数、生成速度 `tok/s` 与首字延迟（TTFT）全部实时可见。
-
-### 精简菜单与快捷操作
-
-模型菜单直接集成 Orchestrator 开关与思考强度滑块，可以隐藏用不到的模型，并按模型家族记住思考档位。
-
-![精简后的模型菜单](./docs/images/zh/demo-model-menu-v2.webp)
-
-对话界面也做了几处改进：步骤计划条固定在输入框上方；正在执行的工具调用和超长代码块自动折叠；发出去的消息支持原地编辑重发。
-
-### 自由定制界面
-
-内置外观工坊，按自己的想法配置整套视觉：内置多套壁纸，也支持直接拖入、粘贴或上传自己的图片，搭配通透质感、多套强调色和圆角方案，随时一键还原。界面同时提供完整中文化，中英文字号也能分开微调。
-
-![外观工坊实时定制](./docs/images/zh/demo-appearance-v2.webp)
-
-更多见文档站：[界面与底栏](https://liwithdream.github.io/agy-studio/zh/cockpit/overview-and-dock)
-
-## 多分支并行
-
-AGY Studio 让你同时推进多个分支，并把合入前的核验自动完成。
-
-### 一场对话一个 worktree
-
-每开一场对话自动分配独立的 Git worktree，多个任务同时改同一个仓库也互不干扰，`main` 始终保持干净。每个仓库可单独配置保护策略：只观察、保护主干，或强制所有改动走 worktree。
-
-![每场对话一个 worktree](./docs/images/zh/demo-git-worktree-v2.webp)
-
-### 合入前自动核验
-
-合入 `main` 之前，顶栏自动完成三项核验才会解锁合入按钮：
-
-1. **真实退出码核对**：直接读取本机命令执行日志，核对真实退出状态。
-2. **测试完整度检查**：检查本次改动是否删掉了已有测试，或新增了 `skip`。
-3. **并行冲突扫描**：扫描同仓库其他活跃 worktree，提前标出可能冲突的文件。
-
-![合入前核对](./docs/images/zh/demo-verify-land-v2.webp)
-
-需要提 PR 时可以一键复制整理好的 Markdown 变更摘要；总览页也支持按仓库一键清理陈旧会话和已合入的孤立 worktree。
-
-更多见文档站：[核对与合入](https://liwithdream.github.io/agy-studio/zh/workflows/verify-and-land) · [Worktree 与仓库治理](https://liwithdream.github.io/agy-studio/zh/projects/worktrees-and-governance)
-
-## 自治与进化
-
-跑复杂重构或过夜任务时，AGY Studio 负责把长会话稳住，把跨模型复核接进来，并让项目越用越懂你的规矩。
-
-### 长任务稳定续跑
-
-- **断线自动续跑**：流式生成中断或超时后，自动识别未完成状态并静默接续。
-- **趁热自动压缩**：长等待（`>= 6m`）与向用户汇报后两种 `Stop` 触发器共用同一 `80%` 阈值，在缓存有效时或无进行中任务/定时器的干净回复后自动压缩，绝不打断执行过程。
-- **长期记忆保留**：对话中定下的约束、试错结论和关键指标，多次压缩后依然保留，不用每次重头交代。
-
-### 跨模型复核与自治档位
-
-方案定稿、高风险改动或发版前，随时拉起 **Claude Opus 5.5 (High)** 或本地 **Codex CLI** 做交叉复核；接入本地 Codex CLI 后，它的剩余额度也会同步显示在主界面里。
-
-在扁平化重组的 **7 分类 AGY Studio 设置**（`对话与界面`、`模型与工具`、`协作与自动化`、`规范与安全`、`外观与语言`、`远程控制`、`通用与更新`——原生设置页为左侧分栏，侧边栏抽屉为叠层导航）中统一配置复核、压缩与工作区选项，也可在底栏切换自治档位（`Solo`、`Guarded`、`Fleet`）。自定义页默认停留在「全部」标签展示所有分区，并支持从「模型与工具」直达 MCP 服务器与刷新。
-
-![自治档位胶囊](./docs/images/zh/demo-autonomy-capsule-v2.webp)
-
-### 子代理分工与经验沉淀
-
-复杂任务可以拆给 `scout`（只读调研与机械取证）、`worker`（分片编码）和 `runner`（测试与环境循环）并行推进，质量把关交给跨模型复核（`codex_review` / `review-opus`）或编排器规划阶段复核；搜索和报错输出留在子代理里，不挤占主对话上下文，底栏实时查看各自进度。
-
-平时积累下来的修法和约束，可以通过 `Learn` 跨会话提炼回项目规则。
-
-更多见文档站：[并行子代理](https://liwithdream.github.io/agy-studio/zh/workflows/parallel-subagents) · [谱系继承与 Learn](https://liwithdream.github.io/agy-studio/zh/workflows/lineage-and-learn)
-
-## 远程接管
-
-任务在工位跑着，人可以放心离开电脑。通过手机或平板就能随时审批命令、发消息调整方向、上传文件、查看代码 diff 和提交记录；对话里的数学公式支持原生渲染，看实验结果直观得多。
-
-![手机上的远程接管](./docs/images/zh/demo-remote-phone-v2.png)
-
-提供两个客户端：
-
-- **Web PWA**：在手机浏览器中远程控制 AGY Studio。
-- **Android 客户端**：通过轻量 WebView 外壳提供后台保活和消息推送。
-
-在设置中开启后，搭配 Tailscale 或 Cloudflare Access 即可在外网访问。
-
-更多见文档站：[远程控制](https://liwithdream.github.io/agy-studio/zh/remote/remote-control)
-
-## 快速开始
-
-环境要求：macOS 或 Windows 10/11（暂不支持 Linux）、Node.js 22+、Google Antigravity Desktop 2.0。
-
-**让 AI 帮你装（推荐）**：把下面这句话发给 Antigravity 或 Claude Code：
+**让 AI 帮你一键安装**——把下面这句直接发给 Antigravity 或任意本地 Coding Agent：
 
 ```text
 阅读 https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md 并按步骤为我安装或更新 AGY Studio。
 ```
 
-**手动安装**：
+<p align="center">
+  <sub>零侵入，不改动官方安装包 · <code>npm run studio:off</code> 一键切回原版 · 支持 macOS 与 Windows 10/11</sub>
+</p>
+
+<br>
+
+**AGY Studio** 是一套面向 Antigravity 的零侵入桌面增强与工程流程套件。它由表及里补齐了多项目组织、对话降噪、并行开发、长程防漂移与交付验收上的关键环节——从每天顺手写代码，到大型项目跨小时乃至过夜自主推进，整条链路都有章可循。**v3.0** 是这一代桌面工作台的完整收口版本，稳定可用并保持兼容性维护；抽离闭源宿主的下一代通用编排探索已在独立项目 **Apsis** 中继续推进。
+
+| 层次 | 解决什么问题 | 核心体验 |
+| :--- | :--- | :--- |
+| **[一、顺手的日常工作台](#一顺手的日常工作台)** | 关键状态藏得太深、长对话太吵、多项目跨端难管理 | 一体化底栏、Overview 与状态侧边栏、对话分层降噪、跨设备项目指挥台、外观工坊 |
+| **[二、工程流程控制](#二工程流程控制)** | 多分支互相踩踏、长任务中途失忆、结果难核验 | Worktree 隔离与分层并发、中断恢复与编译态记忆、合入硬核验与独立审查、项目规范沉淀 |
+| **[三、能力外延](#三能力外延)** | 任务需要走出编辑器、离开工位或横跨多台设备 | 受控浏览器与桌面自动化、移动端远程接管、跨设备私有云中枢 |
+
+## 一、顺手的日常工作台
+
+从最常用的底栏模型与状态掌控起步，层层递进到对话降噪、多项目跨端汇总，再到按自己口味定制外观。
+
+### 1. 一眼掌控状态：一体化底栏、右侧 Overview 与状态侧边栏
+
+把高频使用的模型控制、上下文额度与任务进度放到抬眼可见的位置，不用反复翻子菜单或切标签确认。
+
+- **一体化底栏**：模型胶囊收拢 Orchestrator 开关、思考强度滑块与流场动效，支持为项目与独立会话分别设默认模型并在创建后锁定防跑偏。同屏直出上下文占比、5 小时/周额度、缓存命中率、生成速度与首字延迟（配了本地 Codex CLI 会顺带汇总订阅额度）；需要操作时按需弹出状态胶囊（中断恢复、建议压缩/交接、测试已过待审或审查进行中），平时零占位。
+- **右侧 Overview 面板**：顶部四格快捷栏（`⚓ 锚点 | 📖 记忆 | >_ 终端 | ↓ 导出`）直达会话边界管理、项目文档编辑与 Markdown 导出；下方呈现工作环境、上下文明细与自动归并子代理及本地工具的真实用量。
+- **状态侧边栏**：用 5 态运行图标（主代理轨道、子代理机器人、后台终端、定时等待、后台驻留）与 3 态待审图标直观标出每条对话和任务的实时进展；常驻当前终端的最近活动，大任务拆出的子会话以主从任务树就地展开与收纳。
+
+<p align="center">
+  <img src="./docs/images/zh/v3-04-footer-overview.webp" width="100%" alt="一体化底栏、右侧 Overview 四格快捷栏与状态侧边栏">
+  <br>
+  <sub>右侧 Overview 四格快捷栏（锚点边界 / 项目记忆）、底栏配额浮层与左侧 5 态实时任务图标</sub>
+</p>
+
+### 2. 信息降噪整理：对话主视图分层收放
+
+长任务跑起来后，工具日志和中间汇报容易淹没正文。AGY Studio 让视线始终留在当下：
+
+- **阶段条与过程自动收放**：独立标出 Orchestrator 的规划与执行阶段，干活时聚焦当前阶段，已完成的前序过程自动折叠。
+- **计划预览与中文摘要**：点击阶段条即可展开完整交接计划；配好 Gemini API Key 后，中文界面下自动生成精简中文摘要，并可一键切回原文核对。
+- **正文与证据分离**：回复末尾的 `### 凭据` / `### Evidence` 自动收口成一行展开条；搭配长代码块折叠、置顶步骤条与原地编辑重发，翻看长对话更清爽。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/images/zh/v3-03-reading-denoise-dark.webp">
+    <img src="./docs/images/zh/v3-03-reading-denoise.webp" width="100%" alt="对话主视图降噪：阶段条、中文计划摘要与凭据自动折叠">
+  </picture>
+  <br>
+  <sub>阶段动态聚焦、精简中文 / 原文交接计划抽屉与回复末尾凭据自动收口（支持浅/深主题）</sub>
+</p>
+
+### 3. 多项目与跨端汇总：Projects 跨设备指挥台
+
+同时推进多个仓库、两三台设备时，避免漏掉阻塞在远端的审批或汇报。
+
+- **按终端筛选**：侧栏顶栏支持本机 / 远端 / 云端一键切换，其他设备有待处理审批时自动亮起提醒。
+- **Projects 跨设备指挥台**：一页汇总所有在线设备的「等你拍板」审批通知与「有新汇报」动态、各终端活跃项目与 token 用量、远端分支更新与 GitHub PR 状态（`2 PR` / `↓ 1`），以及 14 天例行自动化巡检点阵；点进项目即可直接维护规范与记忆文档。
+
+<p align="center">
+  <img src="./docs/images/zh/v3-02-projects-sidebar.png" width="100%" alt="Projects 跨设备指挥台与多态状态侧边栏">
+  <br>
+  <sub>顶部跨端待拍板 / 新汇报通知条、本机与远端项目卡片、PR 徽章与 14 天例行自动化点阵</sub>
+</p>
+
+### 4. 按自己的口味调界面：外观工坊与 7 分类设置
+
+提供真毛玻璃通透质感、10 套内置壁纸（支持拖入或粘贴本地图片）、7 套强调色、圆角尺度，以及完整简体中文界面与中文字号比例调节。全部选项统一收进扁平化的 **7 分类设置面板**，原生设置页分栏展示，侧边栏则以推拉抽屉随手呼出。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/images/zh/v3-05-appearance-settings-dark.webp">
+    <img src="./docs/images/zh/v3-05-appearance-settings.webp" width="100%" alt="外观工坊与 7 分类设置抽屉">
+  </picture>
+  <br>
+  <sub>7 分类设置抽屉与桌面壁纸工坊实时切换预览（浅/深双主题分别匹配对应光影壁纸）</sub>
+</p>
+
+## 二、工程流程控制
+
+做大型项目的并行开发、跨小时重构或过夜跑实验时，靠人盯对话很难既跑得快又守得住底线。AGY Studio 围绕四个真实工程痛点搭了一套闭环——核心流程全部基于 Antigravity 原生能力开箱即用：
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/images/zh/v3-workflow-pipeline-dark.png">
+    <img src="./docs/images/zh/v3-workflow-pipeline.png" width="100%" alt="AGY Studio 四步工程闭环：并行不踩踏 → 长程不失忆 → 交付不盲信 → 经验能留下来">
+  </picture>
+  <br>
+  <sub>一次完整交付，顺手留下下一轮可直接复用的工程纪律与边界记忆</sub>
+</p>
+
+### 1. 并行不踩踏：工作树隔离与分层并发
+
+**要解决的问题**：同时推进几条需求，改动不能在同一目录里互相打架，调研和报错日志也不能把主对话塞满。
+
+- **一会话一 Git Worktree**：每场开发会话自动分配独立 sibling worktree，多分支并行互不干扰，主干始终干净。仓库支持三级保护（观察 / 保护主分支 / 仅工作树），配合灾难级命令拦截与 `.agents/locks.json` 确定性文件锁。
+- **后台三角色子代理（`maga-fleet`）**：`scout`（只读深查与机械取证）、`worker`（互斥文件切片并行写代码）、`runner`（构建、测试与环境排错循环），把长输出留在子代理里消化。
+- **大任务父子会话树**：长周期子线可拆为父子会话树各自推进，需要时一键把进展汇总回主对话。
+- **可选扩展 · 本地 Codex 执行槽（`maga-codex`）**：配置本地 OpenAI Codex CLI（官方 OAuth 或 API Key / 中转）后，可启用隔离 worktree 编码（`codex_exec` / `codex_resume`，带跨进程写锁与 `owned_files` 越界审计）。
+
+<p align="center">
+  <img src="./docs/images/zh/v3-06-parallel-worktree.webp" width="100%" alt="顶栏 Worktree 切换与项目空间远端同步">
+  <br>
+  <sub>顶栏 Worktree 切换菜单与项目空间（工作环境 / 远端与 PR / 项目用量 / 规范与记忆）</sub>
+</p>
+
+### 2. 长程不失忆：中断恢复与编译态记忆
+
+**要解决的问题**：长任务最怕中途意外停住，以及上下文压缩几轮后把前面定好的禁令和死路忘得一干二净。
+
+- **中断时**：检测到任务异常中断，底栏按需弹出 `▶ 继续任务` 胶囊，一键从断点续接。
+- **临近阈值时**：仅在自然回合结束（长等待前或汇报完毕后）自动触发 `/compact`，绝不在执行中途打断。
+- **压缩完成后**：`maga-anchors` 自动把已确认的成对允许/禁止边界、验证过的死路与锁定指标以三段式编译态注入下一阶段（正常轮次零额外消耗）；多轮压缩后主动提供无损跨对话交接，同时内置 SQLite 全文索引供随时检索历史决策。
+
+### 3. 交付不盲信：硬核验着陆与独立审查
+
+**要解决的问题**：不能只凭模型一句「已测试通过」就合入主干；重要改动需要本机真实证据和作者之外的第二视角。
+
+- **合入前三道硬核验**：解锁合入主干前，顶栏自动核对三件事——直读本机命令日志确认真实退出码、扫描 diff 防止误删测试或偷加 `skip`、检查同仓其他活跃 worktree 提前标出重叠文件。支持一键复制结构化 PR 摘要与批量清理孤立 worktree。
+- **多检查点独立审查**：在方案、风险改动与任务结束三个检查点按需触发后台只读审查，可选宿主内 `Opus High`、本地 `Codex` 或按方案与代码自动分配；配了本地 Codex CLI 后，测试跑通即可一键发起不占主对话上下文的后台只读 `codex_review`（按 `P0/P1/P2` 列出问题，点一下就能派修）。
+
+<p align="center">
+  <img src="./docs/images/zh/v3-07-review-verify-land.webp" width="100%" alt="跨模型审查浮层与合入前三道硬核验">
+  <br>
+  <sub>后台跨模型审查入口与顶栏 Worktree 合入前硬核验菜单</sub>
+</p>
+
+### 4. 经验能留下来：三层项目规范与按需规则
+
+**要解决的问题**：踩过的坑不能只留在单次聊天记录里，也不能全塞进系统提示词撑爆上下文。
+
+- **三层纯 Markdown 规范**：`AGENTS.md`（项目总纲）→ `.agents/rules/`（按路径按需触发）→ `.agents/memory/`（长期经验），跨 sibling worktree 实时共享。
+- **一键晋升与防误删**：会话锚点可在右侧面板一键晋升为项目或全局规则；带 `Why-Pin` 来由的条款防误删，改全局规则须明确确认。
+- **渐进式披露架构**：9 个自包含托管插件采用「极简常驻规则 + 按需加载手册」分层设计，守住工程底线的同时压低常驻上下文开销。
+
+<details>
+<summary><strong>展开查看：9 个自包含托管插件一览</strong></summary>
+
+| 插件 | 核心职责 |
+| :--- | :--- |
+| `maga-fast-io` | 默认开启的通用行为准则、精简决策简报与 `### 凭据` 交付规范 |
+| `maga-git-workflow` | 分级分支保护、并行 Git worktree 治理与灾难命令护栏 |
+| `maga-fleet` | 后台三角色并行子代理（`scout` / `worker` / `runner`）与父子会话管理 |
+| `maga-anchors` | 原子边界锚点、工作区历史全文检索、编译态压缩恢复与 `Why-Pin`/锁保护 |
+| `maga-auto-compact` | 仅在自然回合结束触发的趁热自动压缩 |
+| `maga-opus-gate` | 跨模型审查路由与门禁控制 |
+| `maga-codex` | 可选：本地 Codex CLI 隔离编码（`codex_exec`）与后台只读审查（`codex_review`） |
+| `maga-browser` | 可选：双模受控浏览器引擎（托管无头槽位 + 个人 Chrome 标签组接管） |
+| `maga-computer-use` | 可选：窗口级受控桌面 GUI 自动化 |
+
+</details>
+
+## 三、能力外延
+
+当任务需要走出编辑器、离开工位，或横跨多台电脑协作时，AGY Studio 提供三块可选扩展：
+
+### 1. 受控浏览器与桌面自动化
+
+通过统一的本地自动化代理（Automation Broker），让 Agent 在明确护栏下操作网页（`maga-browser`：轻量无头隔离槽位 + 需登录态时静默接管个人 Chrome 独立 `AGY` 标签组）与原生桌面窗口（`maga-computer-use`）：
+
+| 风险级别 | 典型操作 | 护栏策略 |
+| :--- | :--- | :--- |
+| **绿 · 只读观察** | 页面读取、DOM 观察、窗口探测 | 自动放行，零打扰 |
+| **黄 · 交互写入** | 表单提交、外发消息、发布/删除 | 按影响分级授权，桌面与手机均可批复 |
+| **红 · 高敏红线** | 密码框、验证码/2FA、支付页、系统安全弹窗 | 强制拦截，支持桌面与手机一键全局急停 |
+
+### 2. 移动端远程接管
+
+长任务跑着，人不必拴在工位前。通过 **Web PWA** 或 **Android 轻量客户端**（支持后台保活与推送），拿手机就能随时审批命令、发追问、传文件、看代码 diff 和原生渲染的数学公式，异常时也能远程叫停自动化任务。搭配 Tailscale 或 Cloudflare Access 即可在外网安全接入。
+
+<p align="center">
+  <img src="./docs/images/zh/v3-08-remote-mobile.png" width="100%" alt="移动端远程接管：实时审批、数学公式渲染与代码 Diff">
+  <br>
+  <sub>Web PWA / Android 远程接管：实时工具审批、原生 MathML 公式与代码 Diff</sub>
+</p>
+
+### 3. 跨设备私有云 Hub
+
+```text
+设备 A（办公室 Mac） ⇄  零依赖自托管私有 Hub（npm run hub）  ⇄  设备 B（家里 Windows）
+```
+
+走 Tailscale 或私有内网即可把多台机器串起来：跨设备同步脱敏会话历史、用乐观锁接力会话锚点、共享跨平台测试验证账本，并按需提供无 Docker 的只读代码图查询。
+
+## 快速开始
+
+**环境要求**：macOS 或 Windows 10/11（暂不支持 Linux）、Node.js 22+、Antigravity。
+
+**命令行一键安装**：
 
 ```bash
 # macOS
@@ -141,38 +227,40 @@ curl -fsSL https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install
 irm https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.ps1 | iex
 ```
 
-**开启中文界面（`i18n`，默认关闭）**：在 AGY Studio 设置抽屉中开启中文界面开关，或在安装目录下运行一行命令：
+**常用管理命令**（完整校验、排障与离线包安装见 [INSTALL.md](./INSTALL.md)）：
 
-```bash
-node studio/cli.mjs config set i18n true   # 启用简体中文界面
-node studio/cli.mjs config get             # 查看当前 AGY Studio 配置
-```
+| 操作 | 命令 |
+| :--- | :--- |
+| 开启简体中文界面（默认关闭，也可在设置中切换） | `node studio/cli.mjs config set i18n true` |
+| 自检安装状态与守护进程连接 | `node studio/cli.mjs doctor` |
+| 临时切回原版 Antigravity | `npm run studio:off` |
+| 重新启用 AGY Studio | `npm run studio:on` |
 
-*（请勿手动修改宿主 `~/.gemini/config/config.json`：`studio/cli.mjs config set` 会直接持久化到 `~/.gemini/antigravity/anti-claude/studio-prefs.json`。）*
+<details>
+<summary><strong>随时可逆卸载</strong></summary>
 
-**AI 协助安装与排障原则**：始终通过 `install.sh` / `install.ps1` 或 `node studio/cli.mjs install` 安装修复，完成后运行 `node studio/cli.mjs doctor` 核对状态（`status: "ok"` 表示 `ok: true`、退出码 `0`；`status: "needs_restart"` 表示 `installOk: true`、`liveAttached: false`、`ok: false`、退出码 `1`，此时只需重启一次 Antigravity 而不要重装循环），切勿保留 `uiModules.customCss: false` 或只单独运行 `npm run build:user`。
+- **macOS**：`bash ~/.local/share/agy-studio/uninstall.sh`（加 `--purge` 一并清除个人配置与缓存）
+- **Windows PowerShell**：`powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\agy-studio\uninstall.ps1"`（加 `-Purge` 一并清除个人配置与缓存）
 
-临时开关与卸载：
+</details>
 
-```bash
-npm run studio:off   # 临时切回原版
-npm run studio:on    # 重新启用
-```
-
-```bash
-# macOS 卸载（本地克隆目录内也可运行 `bash ./uninstall.sh`；加 `--purge` 彻底清除个人偏好与本地缓存）
-bash ~/.local/share/agy-studio/uninstall.sh
-```
-
-```powershell
-# Windows PowerShell 卸载（在 %LOCALAPPDATA%\agy-studio 内也可运行 `.\uninstall.ps1`；加 `-Purge` 彻底清除个人偏好与本地缓存）
-powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\agy-studio\uninstall.ps1"
-```
-
-完整步骤见 [INSTALL.md](./INSTALL.md)。
-
-**运行机制与平台现状**：AGY Studio 通过本机后台进程、启动后注入脚本和独立插件运行，不改动 Antigravity 官方安装包，支持随官方版本照常更新。macOS 在 Antigravity `2.41.1` 上日常实测（兼容 `2.33–2.41`）；Windows 目前自动化 CI 全绿，尚未在实机上长期运行。
+> [!NOTE]
+> **零侵入架构与平台验证**：AGY Studio 通过本机后台守护进程、启动后运行时注入脚本与自包含托管插件工作，**不修改 Antigravity 官方安装包或宿主核心配置**，官方版本照常升级。当前已对照 Antigravity `2.41.1`（兼容 `2.33–2.41`）完成验证，支持 macOS 与 Windows 10/11 日常运行。
 
 ---
 
-觉得有用的话欢迎点个 Star，遇到问题或建议直接开 Issue。
+## 写在 v3.0 收口
+
+AGY Studio 一路走来，倾注了很多真实开发场景里的打磨——从最初顺手修几个用着别扭的界面，一点点长成涵盖桌面工作台、多分支并行、长程防漂移记忆、独立审查着陆、自动化和远程接管的完整套件。走到 **v3.0**，它在 Antigravity 上该做的事情已经做得足够完整，适合在这里画上一个干净的句号。
+
+也正因为把它磨透了，我们更清楚这套工程编排、成果驱动验收与跨模型协同的能力，不该被锁死在单一闭源宿主里。接下来，这些核心实践已经抽离出来，在独立的新项目 **Apsis** 中面向更通用的多代理与多订阅环境继续生长。
+
+感谢一路使用、挑刺和给建议的朋友。如果 AGY Studio 曾让你的开发日子顺手过一点，欢迎留个 Star，我们在下一段路再见。
+
+<p align="center">
+  <br>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/images/icons/hero-emblem-dark.png">
+    <img src="./docs/images/icons/hero-emblem.png" width="32" alt="AGY Studio">
+  </picture>
+</p>

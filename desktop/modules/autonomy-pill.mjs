@@ -81,9 +81,11 @@ export function createAutonomyPillRuntime({
         makeOwnEl('span', 'agy-auto-ico', null, { 'aria-hidden': 'true' }), makeOwnEl('span', 'agy-auto-label'),
         makeOwnEl('span', 'agy-auto-tight'), makeOwnEl('span', 'agy-auto-badge', null, { hidden: true })
       );
+      const altBtn = makeOwnEl('button', 'agy-auto-alt', '', { hidden: true });
       const dismissBtn = makeOwnEl('button', 'agy-auto-dismiss', '×', { hidden: true, 'aria-label': L('关闭提示', 'Dismiss'), });
-      pill.append(canvas, mainBtn, dismissBtn);
+      pill.append(canvas, mainBtn, altBtn, dismissBtn);
       bindEvent(mainBtn, 'click', (e) => { stopEvent(e); actions.handleDirectPillClick(); });
+      bindEvent(altBtn, 'click', (e) => { stopEvent(e); actions.handleSecondaryPillClick(); });
       bindEvent(dismissBtn, 'click', (e) => { stopEvent(e); actions.handleDismissClick(); });
     } else { markOwn(pill); }
     return pill;
@@ -122,6 +124,7 @@ export function createAutonomyPillRuntime({
       cid, langTag, vm.state, vm.tone, vm.profile, vm.iconKind, vm.isCustom ? '1' : '0', vm.label, vm.tightLabel,
       vm.badgeText, vm.reviewing ? '1' : '0', vm.reviewerModel, vm.quotaBlocked ? '1' : '0',
       vm.linkedOpen ? '1' : '0', vm.canDismiss ? '1' : '0',
+      vm.secondaryAction || '', vm.secondaryLabel || '', vm.secondaryTip || '',
     ].join('|');
     if (readAttr(pill, ATTR_SIG) !== sig) {
       pillVisualChanged = true;
@@ -134,9 +137,11 @@ export function createAutonomyPillRuntime({
       setAttr(pill, 'data-reviewer-model', vm.reviewerModel);
       setAttr(pill, 'data-quota-blocked', vm.quotaBlocked ? '1' : '0');
       setAttr(pill, 'data-linked-open', vm.linkedOpen ? '1' : '0');
+      setAttr(pill, 'data-has-alt', vm.secondaryAction ? '1' : '0');
       const icoEl = findOne(pill, '.agy-auto-ico'), lblEl = findOne(pill, '.agy-auto-label');
       const tightEl = findOne(pill, '.agy-auto-tight'), badgeEl = findOne(pill, '.agy-auto-badge');
-      const mainBtn = findOne(pill, '.agy-auto-main'), disBtn = findOne(pill, '.agy-auto-dismiss');
+      const mainBtn = findOne(pill, '.agy-auto-main'), altBtn = findOne(pill, '.agy-auto-alt');
+      const disBtn = findOne(pill, '.agy-auto-dismiss');
       if (icoEl) renderAutonomyIconInto(icoEl, vm.iconKind, { size: 13, className: 'agy-auto-svg' });
       if (lblEl) setLeafText(lblEl, vm.label);
       if (tightEl) setLeafText(tightEl, vm.tightLabel);
@@ -146,6 +151,18 @@ export function createAutonomyPillRuntime({
       if (mainBtn) {
         if (mainBtn.title !== vm.tip) mainBtn.title = vm.tip;
         setAttr(mainBtn, ATTR_ARIA_LABEL, `${vm.label}${vm.badgeText ? ` (${vm.badgeText})` : ''}`);
+      }
+      if (altBtn) {
+        const hasAlt = Boolean(vm.secondaryAction && vm.secondaryLabel);
+        if (altBtn.hidden !== !hasAlt) altBtn.hidden = !hasAlt;
+        if (hasAlt) {
+          setLeafText(altBtn, vm.secondaryLabel);
+          const altTip = vm.secondaryTip || vm.secondaryLabel;
+          if (altBtn.title !== altTip) altBtn.title = altTip;
+          setAttr(altBtn, ATTR_ARIA_LABEL, altTip);
+        } else {
+          setLeafText(altBtn, '');
+        }
       }
       if (disBtn) {
         const wantHidden = !vm.canDismiss;

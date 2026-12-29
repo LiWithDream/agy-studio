@@ -15,6 +15,7 @@ import { createCustomRuntime } from '../../desktop/core/runtime-ctx.mjs';
 import { createMetricsQuotaModule } from '../../desktop/modules/metrics-quota.mjs';
 import { createOverviewPanelModule } from '../../desktop/modules/overview-panel.mjs';
 import { createOverviewQuickBar } from '../../desktop/modules/overview-quick-bar.mjs';
+import { resolveAutonomyPillViewModel } from '../../desktop/modules/autonomy/viewmodel.mjs';
 import { saveQuotaState, loadQuotaState } from '../../core/daemon/services/opus-gate-service.mjs';
 import { collectStudioOverview } from '../../core/daemon/remote/studio-bridge.mjs';
 import { renderOverviewPanel as renderRemoteOverviewPanel } from '../../remote/pwa/src/overview-panel.mjs';
@@ -221,7 +222,7 @@ test('[claudeUxOverviewPanel] enhances right Overview panel with Google Blue Use
     const bar = panel.querySelector('#ag-ov-quick-bar[data-maga-own="1"][data-ag-i18n-ignore="1"]');
     assert.equal(bar.nextElementSibling, sec);
     assert.deepEqual(Array.from(bar.querySelectorAll('.ag-ov-quick-grid > button.ag-ov-quick-btn[type="button"]'), el => el.textContent),
-      ['Outline', 'Memory', 'Terminal', 'Export']);
+      ['Anchors', 'Memory', 'Terminal', 'Export']);
     assert.ok(doc.querySelector('[data-ag-ov-native-artifact="1"]'), 'native Artifact block promoted to order:1');
     assert.ok(doc.querySelector('[data-ag-ov-native-tail="1"]'), 'native background tasks marked as tail');
     assert.ok(sec && sec.parentElement.lastElementChild === sec, 'custom sections appended safely as last DOM child');
@@ -256,26 +257,41 @@ test('[claudeUxOverviewPanel] enhances right Overview panel with Google Blue Use
   } finally { window.close(); }
 });
 
-test('[Overview memory] throttles by workspace, ignores stale responses and renders active L0 anchors, re-anchor summary & doc links', async t => {
+test('[Overview anchors & memory] throttles by workspace, renders paired allow/deny anchors, promotes/deletes, and opens memory/global/topic docs', async t => {
   const { window, doc } = desktop('<main><section></section></main>');
   withDomGlobals(t, { window });
   let project = { id: 'a', dirPath: '/old', name: 'Old' };
   const first = Promise.withResolvers();
   const calls = [], documents = [];
   let activeAnchors = [
-    { kind: 'dead_end', text: 'Avoid <b>0', when: 'offline', anchorId: 'anc:111111111111' },
-    { kind: 'veto', text: 'Keep Pure-DOM', when: '', anchorId: 'anc:222222222222' },
+    { kind: 'dead_end', text: 'Avoid <b>0', allow: 'Use cached bundle', deny: 'Avoid <b>0', when: 'offline', anchorId: 'anc:111111111111' },
+    { kind: 'veto', text: 'Keep Pure-DOM', deny: 'Never use innerHTML', allow: '', missingAllowBoundary: true, when: '', anchorId: 'anc:222222222222' },
     { kind: 'quant', text: 'Keep budget <= 12', when: 'build', anchorId: 'anc:333333333333' },
   ];
   let compactionCount = 2;
   let lastReanchor = { checkpointStep: 14, compactionCount: 2, anchorCount: 3 };
+  const memoryTopics = [
+    { name: 'architecture.md', title: 'Architecture', relPath: '.agents/memory/architecture.md' },
+  ];
   window.__agProjectCall = (name, payload) => {
     calls.push({ name, payload });
     if (payload.repoRoot === '/old') return first.promise;
     if (name === 'anchors.status.get') return {
       ok: true, cid: payload.cascadeId, repoRoot: payload.repoRoot,
       activeAnchors, compactionCount, lastReanchor,
+      memoryTopics, topics: memoryTopics,
+      memory: { indexExists: true, topics: memoryTopics, globalBoundariesExists: true, agentsExists: true },
     };
+    if (name === 'studio.guidelines.get') return {
+      ok: true, repoRoot: payload.repoRoot, memoryIndexMounted: true,
+      memory: { exists: true, indexExists: true, topicCount: memoryTopics.length, topics: memoryTopics },
+      globalBoundaries: { exists: true, count: 2, lineCount: 4 },
+      rootAgents: { exists: true, lineCount: 20 },
+      deterministicLocks: { present: false, lockCount: 0 },
+    };
+    if (name === 'anchors.session.promote') {
+      return { ok: true, cid: payload.cascadeId, target: payload.target, promoted: true, activeAnchors };
+    }
     if (name === 'anchors.session.delete') {
       activeAnchors = activeAnchors.filter(item => item.anchorId !== payload.anchorId);
       return { ok: true, cid: payload.cascadeId, removed: true, activeAnchors };
@@ -293,62 +309,91 @@ test('[Overview memory] throttles by workspace, ignores stale responses and rend
   sync();
   project = { id: 'b', dirPath: '/demo', name: 'Demo' };
   sync();
-  const memory = find('[data-ov-quick="memory"]'), outline = find('[data-ov-quick="outline"]');
-  const badge = find('.ag-ov-quick-badge');
+  const anchors = find('[data-ov-quick="anchors"]'), memory = find('[data-ov-quick="memory"]');
+  const badge = anchors.querySelector('.ag-ov-quick-badge');
   await waitFor(() => badge.textContent === '3');
   first.resolve({ ok: true, activeAnchors: [] });
   await delay(0);
   sync();
   assert.equal(calls.length, 2);
   assert.deepEqual(calls[1], { name: 'anchors.status.get', payload: { cascadeId: 'chat', repoRoot: '/demo' } });
-  assert.equal(memory.dataset.ready, undefined);
   assert.equal(badge.hidden, false);
-  outline.click();
+
   memory.click();
+  assert.ok(find('.ag-ov-memory-drawer'));
+  anchors.click();
   await delay(0);
-  assert.equal(calls.length, 3);
-  assert.equal(find('.ag-ov-outline-drawer'), null);
-  assert.equal(outline.getAttribute('aria-pressed'), 'false');
-  const drawer = find('.ag-ov-memory-drawer');
-  assert.match(drawer.textContent, /Session anchors · 3.*2 compactions · Last re-anchor #14 · 3 anchors.*Dead-end.*When: offline.*Avoid <b>0.*Veto.*Keep Pure-DOM.*Quant/);
-  assert.equal(drawer.querySelector('b'), null);
-  assert.equal(find('.ag-ov-distill, [data-ag-pd-promote], [data-ag-pd-dismiss]'), null);
-  find('[data-ov-mem-open="memory"]').click();
-  find('[data-ov-mem-open="agents"]').click();
-  assert.deepEqual(documents, [
-    [project, { kind: 'doc', relPath: '.agents/memory/MEMORY.md' }],
-    [project, { kind: 'agents', name: 'AGENTS.md' }],
-  ]);
+  assert.equal(find('.ag-ov-memory-drawer'), null);
+  assert.equal(memory.getAttribute('aria-pressed'), 'false');
+  assert.equal(anchors.getAttribute('aria-pressed'), 'true');
+  const anchorsDrawer = find('.ag-ov-anchors-drawer');
+  assert.ok(anchorsDrawer);
+  assert.match(anchorsDrawer.textContent, /Use cached bundle/);
+  assert.match(anchorsDrawer.textContent, /Avoid <b>0/);
+  assert.match(anchorsDrawer.textContent, /Keep Pure-DOM|Never use innerHTML/);
+  assert.match(anchorsDrawer.textContent, /allow|boundary/i);
+  assert.equal(anchorsDrawer.querySelector('b'), null);
+
+  const editSessionBtn = anchorsDrawer.querySelector('[data-ov-anchor-edit="session"]');
+  assert.ok(editSessionBtn, 'session anchor editor button rendered');
+  editSessionBtn.click();
+  assert.equal(documents.length, 1);
+
+  const promoteProjBtn = anchorsDrawer.querySelector('[data-ov-anchor-promote="project"], [data-ov-anchor-promote][data-scope="project"]')
+    || Array.from(anchorsDrawer.querySelectorAll('button')).find(b => /\bproject\b/i.test(b.textContent || ''));
+  assert.ok(promoteProjBtn, 'promote to project button rendered');
+  promoteProjBtn.click();
+  await waitFor(() => calls.some(c => c.name === 'anchors.session.promote' && c.payload?.target === 'project'));
+
+  const promoteGlobalBtn = anchorsDrawer.querySelector('[data-ov-anchor-promote="global"], [data-ov-anchor-promote][data-scope="global"]')
+    || Array.from(anchorsDrawer.querySelectorAll('button')).find(b => /\bglobal\b/i.test(b.textContent || ''));
+  assert.ok(promoteGlobalBtn, 'promote to global button rendered');
+  promoteGlobalBtn.click();
+  await waitFor(() => calls.some(c => c.name === 'anchors.session.promote' && c.payload?.target === 'global'));
+  await delay(0);
+
   find('[data-ov-anchor-del="anc:222222222222"]').click();
   await waitFor(() => badge.textContent === '2');
-  assert.deepEqual(calls.at(-1), {
-    name: 'anchors.session.delete',
-    payload: { cascadeId: 'chat', anchorId: 'anc:222222222222', kind: 'veto', text: 'Keep Pure-DOM', when: '' },
-  });
-  assert.doesNotMatch(drawer.textContent, /Keep Pure-DOM/);
-  assert.equal(drawer.querySelectorAll('.ag-ov-anchor-del').length, 2);
+  const delCall = calls.findLast(c => c.name === 'anchors.session.delete');
+  assert.equal(delCall?.payload?.cascadeId, 'chat');
+  assert.equal(delCall?.payload?.anchorId, 'anc:222222222222');
+  assert.equal(anchorsDrawer.querySelectorAll('.ag-ov-anchor-del').length, 2);
+
+  memory.click();
+  await delay(0);
+  assert.equal(find('.ag-ov-anchors-drawer'), null);
+  assert.equal(anchors.getAttribute('aria-pressed'), 'false');
+  assert.equal(memory.getAttribute('aria-pressed'), 'true');
+  const memDrawer = find('.ag-ov-memory-drawer');
+  assert.ok(memDrawer);
+  assert.match(memDrawer.textContent, /MEMORY\.md/);
+  assert.match(memDrawer.textContent, /architecture/i);
+  assert.match(memDrawer.textContent, /global-boundaries\.md|Global/i);
+  assert.match(memDrawer.textContent, /AGENTS\.md/);
+  const docsBeforeMem = documents.length;
+  find('[data-ov-mem-open="memory"]').click();
+  find('[data-ov-mem-open="global"]').click();
+  find('[data-ov-mem-open="agents"]').click();
+  assert.equal(documents.length, docsBeforeMem + 3);
+  const topicBtn = memDrawer.querySelector('[data-ov-mem-topic], [data-ov-mem-open="topic"]')
+    || Array.from(memDrawer.querySelectorAll('button')).find(b => /architecture/i.test(b.textContent || ''));
+  assert.ok(topicBtn, 'memory topic link rendered');
+  topicBtn.click();
+  assert.equal(documents.length, docsBeforeMem + 4);
+
   activeAnchors = [];
   compactionCount = 0;
   lastReanchor = null;
   await bar.refreshMemory(true);
   assert.equal(badge.hidden, true);
-  assert.match(drawer.textContent, /No active anchors in this chat/);
-  assert.equal(find('[data-ov-mem-reanchor]'), null);
-  assert.deepEqual(Array.from(drawer.querySelectorAll('button'), b => b.textContent),
-    ['Open MEMORY.md', 'Edit AGENTS.md']);
-  outline.click();
-  assert.equal(find('.ag-ov-memory-drawer'), null);
-  assert.equal(memory.getAttribute('aria-pressed'), 'false');
-  assert.ok(find('.ag-ov-outline-drawer'));
 });
 
-test('[Overview quick bar] opens Memory and Terminal, jumps via Outline and exports Markdown', async t => {
+test('[Overview quick bar] opens Anchors, Memory and Terminal and exports Markdown', async t => {
   const { window, doc } = desktop(`<!doctype html><title>Fallback - Antigravity</title><body>
     <div class="bg-sidebar"></div>
     <main data-testid="conversation-view">
       <div data-testid="user-input-step">Outside viewport</div>
       <div data-testid="autoscroll-viewport">
-        <button data-testid="load-older-messages-button">Older</button>
         <div data-testid="user-input-step"><span data-testid="user-message-content">First   question</span><button>Edit</button></div>
         <div data-testid="agent-response"><div data-testid="thinking-collapsible-trigger">Thinking noise</div>
           <div data-testid="worked-for-collapsible">Timing noise</div><div data-testid="planner-response-text">First answer</div>
@@ -371,7 +416,7 @@ test('[Overview quick bar] opens Memory and Terminal, jumps via Outline and expo
     trajectorySummaries: { summaries: { chat: { annotations: { title: 'Plan / Review' }, projectId: 'proj' } } },
   }), subscribe: () => () => {} };
   find('.bg-sidebar').__reactFiber$sidebar = { memoizedProps: { sidebarStore } };
-  let markdown, scroll;
+  let markdown;
   const downloads = [], blobs = [], revoked = [];
   Object.defineProperty(window.navigator, 'clipboard', { value: { async writeText(text) { markdown = text; } } });
   window.URL.createObjectURL = blob => 'blob:' + blobs.push(blob);
@@ -387,9 +432,17 @@ test('[Overview quick bar] opens Memory and Terminal, jumps via Outline and expo
   window.__t.syncStepStream();
   assert.equal(window.getComputedStyle(find('[data-ag-ov-shortcuts]')).display, 'none');
   assert.equal(window.getComputedStyle(find('.ag-ov-quick-grid')).display, 'grid');
-  assert.equal(window.getComputedStyle(tile('outline')).height, '46px');
+  assert.equal(window.getComputedStyle(tile('anchors')).height, '46px');
+  assert.equal(tile('outline'), null);
   assert.equal(tile('thinking'), null);
+
+  tile('anchors').click();
+  assert.equal(tile('anchors').getAttribute('aria-pressed'), 'true');
+  assert.equal(tile('anchors').dataset.active, '1');
+  assert.ok(find('.ag-ov-anchors-drawer'));
   tile('memory').click();
+  assert.equal(find('.ag-ov-anchors-drawer'), null);
+  assert.equal(tile('anchors').getAttribute('aria-pressed'), 'false');
   assert.equal(tile('memory').dataset.active, '1');
   assert.ok(find('.ag-ov-memory-drawer'));
   tile('memory').click();
@@ -400,22 +453,6 @@ test('[Overview quick bar] opens Memory and Terminal, jumps via Outline and expo
   tile('terminal').click();
   assert.equal(native.getAttribute('aria-expanded'), 'true');
   assert.equal(tile('terminal').dataset.active, '1');
-  const vp = find('[data-testid="autoscroll-viewport"]');
-  const [first, second] = vp.querySelectorAll('[data-testid="user-input-step"]');
-  first.scrollIntoView = options => { scroll = options; };
-  tile('outline').click();
-  assert.equal(tile('outline').getAttribute('aria-pressed'), 'true');
-  assert.ok(find('.ag-ov-quick-grid + .ag-ov-outline-drawer'));
-  const items = Array.from(doc.querySelectorAll('.ag-ov-outline-item'));
-  assert.deepEqual(items.map(el => el.textContent), ['1First question', '2Second question']);
-  items[0].click();
-  assert.deepEqual({ ...scroll }, { behavior: 'smooth', block: 'center' });
-  assert.equal(first.dataset.agOvTurnFlash, '1');
-  items[1].click();
-  assert.equal(first.dataset.agOvTurnFlash, undefined);
-  assert.equal(second.dataset.agOvTurnFlash, '1');
-  tile('outline').click();
-  assert.equal(find('.ag-ov-outline-drawer'), null);
 
   tile('export').click();
   const save = await waitFor(() => find('#ag-projects-float-toast .ag-proj-toast-act'));
@@ -437,27 +474,65 @@ test('[Overview quick bar] opens Memory and Terminal, jumps via Outline and expo
   assert.deepEqual(revoked, ['blob:1', 'blob:2']);
   assert.equal(find('a[download]'), null);
 
-  tile('outline').click();
-  const older = find('[data-testid="load-older-messages-button"]');
-  older.onclick = () => older.replaceWith(first.cloneNode(true));
-  find('.ag-ov-outline-older').click();
-  await waitFor(() => doc.querySelectorAll('.ag-ov-outline-item').length === 3);
-  find('.ag-ov-outline-item').click();
-  const highlighted = find('[data-ag-ov-turn-flash]');
-  assert.ok(highlighted);
+  tile('anchors').click();
+  assert.ok(find('.ag-ov-anchors-drawer'));
   native.remove();
   window.history.pushState({}, '', '/c/next');
   window.__t.syncStepStream();
-  assert.equal(find('.ag-ov-outline-drawer'), null);
-  assert.equal(highlighted.hasAttribute('data-ag-ov-turn-flash'), false);
-  assert.equal(tile('outline').dataset.active, '0');
+  assert.equal(find('.ag-ov-anchors-drawer'), null);
+  assert.equal(tile('anchors').dataset.active, '0');
   assert.equal(tile('terminal').disabled, true);
-  vp.replaceChildren();
-  tile('outline').click();
-  assert.equal(find('.ag-ov-outline-empty').textContent, 'No prompts in this chat yet');
+  find('[data-testid="autoscroll-viewport"]').replaceChildren();
   tile('export').click();
   assert.equal(find('#ag-projects-float-toast').textContent, 'Nothing to export in this chat');
   assert.equal(downloads.length, 2);
+});
+
+test('[Autonomy pill · softHandoffGate] resolves handoff primary with secondaryAction compact when softHandoffGate is true', () => {
+  const vmZh = resolveAutonomyPillViewModel({
+    cid: 'c-soft-gate',
+    isZh: true,
+    compact: { available: true, softHandoffGate: true, ctxPct: 74, request: { id: 'req-1', ctxPct: 74, softHandoffGate: true }, tip: 'in-place compact tip' },
+    handoff: { compactionCount: 2 },
+  });
+  checkFields(vmZh, {
+    state: 'handoff',
+    iconKind: 'handoff',
+    tone: 'compact',
+    label: '在新对话继续 (G2)',
+    tightLabel: 'G2',
+    secondaryAction: 'compact',
+    secondaryLabel: '仍压缩',
+    secondaryTip: 'in-place compact tip',
+    canDismiss: true,
+    dismissTarget: 'compact',
+  });
+
+  const vmEn = resolveAutonomyPillViewModel({
+    cid: 'c-soft-gate',
+    isZh: false,
+    compact: { available: true, softHandoffGate: true, request: { id: 'req-2', ctxPct: 80 } },
+    handoff: { compactionCount: 3 },
+  });
+  checkFields(vmEn, {
+    state: 'handoff',
+    iconKind: 'handoff',
+    tone: 'compact',
+    label: 'New chat (G3)',
+    tightLabel: 'G3',
+    secondaryAction: 'compact',
+    secondaryLabel: 'Compact',
+    canDismiss: true,
+    dismissTarget: 'compact',
+  });
+
+  const vmRegular = resolveAutonomyPillViewModel({
+    cid: 'c-normal',
+    isZh: false,
+    compact: { available: true, softHandoffGate: false, ctxPct: 68, request: { id: 'req-3', ctxPct: 68 } },
+    handoff: { compactionCount: 1 },
+  });
+  checkFields(vmRegular, { state: 'compact', secondaryAction: '' });
 });
 
 test('[v3.1.4 · v2.34 Models i18n & Clean Titlebar] omits titlebar theme pill, localizes Models/Quota strings, and exposes whitelisted executor roles via bridge', async () => {

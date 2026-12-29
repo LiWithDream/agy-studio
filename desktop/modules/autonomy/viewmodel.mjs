@@ -69,6 +69,7 @@ export function resolveAutonomyPillViewModel(input = {}) {
   const base = {
     cid, visible: true, profile, isCustom, badgeText: '', canDismiss: false, dismissTarget: '', reviewing: false,
     reviewerModel: defaultReviewerModel, quotaBlocked: false, linkedOpen: false, readyActionCount,
+    secondaryAction: '', secondaryLabel: '', secondaryTip: '',
   };
   if (activeReview) {
     const revModel = normalizeConcreteReviewerModel(activeReview.model) || normalizeReviewerModel(activeReview.model, 'opus');
@@ -107,6 +108,20 @@ export function resolveAutonomyPillViewModel(input = {}) {
   }
 
   if (compactAvail) {
+    if (Boolean(input.compact?.softHandoffGate || input.compact?.request?.softHandoffGate) || handoffGen >= 2) {
+      const gen = Math.max(handoffGen, 2);
+      return {
+        ...base,
+        state: 'handoff', tone: 'compact', icon: '⚓', iconKind: 'handoff',
+        label: tr(`在新对话继续 (G${gen})`, `New chat (G${gen})`),
+        tightLabel: `G${gen}`,
+        tip: tr(`当前对话已压缩 ${gen} 次，点击携带高密度摘要在新对话继续`, `Compacted ${gen} times — click to continue in a new chat`),
+        secondaryAction: 'compact',
+        secondaryLabel: tr('仍压缩', 'Compact'),
+        secondaryTip: input.compact.tip || tr('仍在本对话执行 /compact', 'Run /compact in-place'),
+        canDismiss: true, dismissTarget: 'compact', dismissPayload: input.compact?.request || null,
+      };
+    }
     const pct = Number(input.compact?.ctxPct || input.compact?.request?.ctxPct || 0);
     return {
       ...base,

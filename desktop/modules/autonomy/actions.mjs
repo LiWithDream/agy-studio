@@ -55,6 +55,21 @@ export function createAutonomyActions({
     }
   }
 
+  function handleSecondaryPillClick() {
+    if (isDisposed?.()) return false;
+    const snap = collectSignals?.(getActiveRouteCid()) || null, vm = snap?.vm || getLastViewModel?.();
+    if (!vm || vm.visible === false || !vm.secondaryAction) return false;
+    const cid = snap?.cid || vm.cid || getActiveRouteCid();
+    const tr = (zh, en) => (snap?.isZh ? zh : en);
+    if (vm.secondaryAction === 'compact') {
+      void Promise.resolve(compactController?.triggerCompact?.(cid, snap?.compact?.request || null)).then((ok) => {
+        if (ok === false) notifyFailure(tr('执行压缩失败，请确认输入框为空且对话空闲', 'Failed to run /compact'));
+      });
+      return true;
+    }
+    return false;
+  }
+
   function handleDismissClick() {
     if (isDisposed?.()) return false;
     const vm = getLastViewModel?.();
@@ -76,5 +91,5 @@ export function createAutonomyActions({
 
   function dispose() {}
 
-  return { handleDirectPillClick, handleDismissClick, openSettingsDrawer, dispose };
+  return { handleDirectPillClick, handleSecondaryPillClick, handleDismissClick, openSettingsDrawer, dispose };
 }

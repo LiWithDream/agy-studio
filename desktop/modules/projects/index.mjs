@@ -42,7 +42,7 @@ export function createProjectsModule(rt, modelApi = rt.modelApi) {
   });
 
   function openProjectDocModal(project, target, onUpdated) {
-    if (!project?.dirPath || isReadOnlyProject(project)) return;
+    if (target?.kind !== 'anchorDoc' && (!project?.dirPath || isReadOnlyProject(project))) return;
     ensureSharedModalEscBound();
     docModal.open(project, target, onUpdated);
   }

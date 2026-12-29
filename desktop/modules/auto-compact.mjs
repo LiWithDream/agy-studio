@@ -19,8 +19,10 @@ export function createAutoCompactRuntime({
   const handledRequestIds = new Set(), resyncedIds = new Set(), fallbackPillIds = new Set();
   const dismissed = createDismissedStore('agy_studio_auto_compact_dismissed_v1', 120);
 
+  const isSoftHandoffGate = (req) =>
+    Boolean(req?.softHandoffGate === true || Number(req?.completedCheckpointCount ?? 0) >= 2);
   const computeSignalSig = (sig) =>
-    sig ? `${sig.available ? 1 : 0}|${sig.mode}|${sig.cid}|${sig.key || ''}|${sig.ctxPct ?? ''}|${sig.inFlight ? 1 : 0}|${sig.label || ''}` : '';
+    sig ? `${sig.available ? 1 : 0}|${sig.mode}|${sig.cid}|${sig.key || ''}|${sig.ctxPct ?? ''}|${sig.inFlight ? 1 : 0}|${sig.softHandoffGate ? 1 : 0}|${sig.label || ''}` : '';
   const { emit: emitChange, syncSig } = createSignalEmitter({
     isDisposed: () => disposed, computeSig: () => computeSignalSig(getSignal()), onStateChange,
   });
@@ -115,6 +117,7 @@ export function createAutoCompactRuntime({
     const mode = getLiveMode();
     if (mode === 'off' || getCompactStatus(cid) !== 'idle') { dismissRequest(cid, req, { persist: false }); return; }
     if (dismissed.has(requestKey(cid, req))) return;
+    if (isSoftHandoffGate(req)) return;
     if (mode === 'auto' && !fallbackPillIds.has(req.id) && !handledRequestIds.has(req.id) && !inFlightClaim && getActiveRouteCid() === cid && !isCompactGateBusy(cid) && isComposerEditorEmpty()) {
       void executeClaimAndCompact(cid, req);
     }
@@ -175,7 +178,7 @@ export function createAutoCompactRuntime({
 
   function getSignal(cidArg = getActiveRouteCid(), plan = null) {
     const mode = getLiveMode(), cid = (plan ? plan.cid : cidArg) || '';
-    const empty = (request = null) => ({ available: false, mode, cid, request, label: '', tip: '', inFlight: inFlightClaim });
+    const empty = (request = null) => ({ available: false, mode, cid, request, label: '', tip: '', inFlight: inFlightClaim, softHandoffGate: false });
     if (mode === 'off' || !cid) return empty();
     const box = plan ? plan.box : getMainComposerBox();
     const busy = isCompactGateBusy(cid, { isRunning: plan ? plan.running : isComposerRunning(), plan });
@@ -184,14 +187,15 @@ export function createAutoCompactRuntime({
     if (busy || !editorEmpty || !req || req.consumed || req.dismissed || getCompactStatus(cid) !== 'idle') return empty();
     const key = requestKey(cid, req);
     if (dismissed.has(key)) return empty();
-    if (mode === 'auto' && !fallbackPillIds.has(req.id)) return empty(req);
+    const softHandoffGate = isSoftHandoffGate(req);
+    if (mode === 'auto' && !fallbackPillIds.has(req.id) && !softHandoffGate) return empty(req);
     const pct = Number(req.ctxPct || 0);
     const label = asText(req.kind) === 'eos_leak'
       ? L('建议压缩 (越界清理)', 'Compact (Leak Cleanup)')
       : isTokenCapHighWater(req)
         ? L(`建议压缩 (${Math.round(Number(req.ctxTokens) / 1000)}k)`, `Compact (${Math.round(Number(req.ctxTokens) / 1000)}k)`)
         : pct > 0 ? L(`建议压缩 (${pct}%)`, `Compact (${pct}%)`) : L('建议压缩', 'Compact');
-    return { available: true, mode, cid, key, request: req, ctxPct: pct, label, tip: formatTooltip(req), inFlight: inFlightClaim };
+    return { available: true, mode, cid, key, request: req, ctxPct: pct, label, tip: formatTooltip(req), inFlight: inFlightClaim, softHandoffGate };
   }
 
   const offStudioPrefs = studioPrefs?.subscribe?.(() => {

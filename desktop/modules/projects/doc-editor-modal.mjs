@@ -80,6 +80,21 @@ export function createProjectDocModal({ rtState, L, closeProjectsModal, showProj
           st.content = st.initialContent;
           st.baseHash = String(res.hash || '');
         }
+      } else if (st.mode === 'anchorDoc') {
+        const res = await desktopRpc.anchors.doc.read({
+          scope: st.scope,
+          ...(st.cascadeId ? { cascadeId: st.cascadeId } : {}),
+        }).catch(() => null);
+        if (!isCurrent(st)) return;
+        if (!res?.ok) {
+          st.error = L(`读取锚点文档失败（${res?.error || 'unavailable'}）`, `Failed to load anchor document (${res?.error || 'unavailable'})`);
+        } else {
+          st.absPath = res.absPath || res.path || '';
+          st.exists = Boolean(res.exists);
+          st.initialContent = String(res.content ?? '');
+          st.content = st.initialContent;
+          st.baseHash = String(res.hash || res.baseHash || '');
+        }
       }
     } finally {
       if (isCurrent(st)) {
@@ -132,6 +147,27 @@ export function createProjectDocModal({ rtState, L, closeProjectsModal, showProj
         st.initialContent = st.content;
         st.baseHash = String(saved.hash || '');
         st.absPath = saved.absPath || st.absPath;
+        st.exists = true;
+      } else if (st.mode === 'anchorDoc') {
+        const saved = await desktopRpc.anchors.doc.save({
+          scope: st.scope,
+          ...(st.cascadeId ? { cascadeId: st.cascadeId } : {}),
+          content: st.content,
+          baseHash: st.baseHash,
+        }).catch(() => null);
+        if (!isCurrent(st)) return;
+        if (!saved?.ok) {
+          if (saved?.error === 'conflict_stale_hash') {
+            st.conflict = true;
+            st.error = L('文件已被后台更新，请先重新加载最新内容后再保存。', 'File changed on disk. Reload the latest version before saving.');
+          } else {
+            st.error = L(`保存失败（${saved?.error || 'save_failed'}）`, `Save failed (${saved?.error || 'save_failed'})`);
+          }
+          return;
+        }
+        st.initialContent = st.content;
+        st.baseHash = String(saved.hash || saved.baseHash || '');
+        st.absPath = saved.absPath || saved.path || st.absPath;
         st.exists = true;
       }
       await refreshGuidelines(st);
@@ -331,7 +367,7 @@ export function createProjectDocModal({ rtState, L, closeProjectsModal, showProj
     if (!isCurrent(st)) return;
     const modalHost = ensureModalHost(rtState, closeProjectsModal);
     const doc = modalHost.ownerDocument || document;
-    const isEditor = st.mode === 'agents' || st.mode === 'doc';
+    const isEditor = st.mode === 'agents' || st.mode === 'doc' || st.mode === 'anchorDoc';
     const dirty = isEditor && st.content !== st.initialContent;
     const title = st.mode === 'locks'
       ? L('确定性锁（只读）', 'Deterministic locks (read-only)')
@@ -420,18 +456,28 @@ export function createProjectDocModal({ rtState, L, closeProjectsModal, showProj
   }
 
   function open(project, target = null, onUpdated = null) {
-    if (!project?.dirPath) return;
     const mode = target?.kind || 'agents';
-    if (!['agents', 'doc', 'locks'].includes(mode)) return;
-    const relPath = mode === 'agents' ? 'AGENTS.md' : trimText(target?.relPath);
+    if (!['agents', 'doc', 'locks', 'anchorDoc'].includes(mode)) return;
+    if (mode !== 'anchorDoc' && !project?.dirPath) return;
+    const scope = target?.scope === 'global' ? 'global' : 'session';
+    const cascadeId = trimText(target?.cascadeId || '');
+    const relPath = mode === 'agents'
+      ? 'AGENTS.md'
+      : mode === 'anchorDoc'
+        ? (scope === 'global' ? 'global-boundaries.md' : 'session-anchors.md')
+        : trimText(target?.relPath);
     const st = {
       kind: 'projectDoc',
       mode,
-      project,
-      dirPath: project.dirPath,
-      projectName: project.name || project.id || '',
+      scope,
+      cascadeId,
+      project: project || null,
+      dirPath: project?.dirPath || '',
+      projectName: mode === 'anchorDoc' && scope === 'global'
+        ? L('全局', 'Global')
+        : (project?.name || project?.id || ''),
       relPath,
-      title: trimText(target?.name) || relPath || 'AGENTS.md',
+      title: trimText(target?.title || target?.name) || relPath || 'AGENTS.md',
       absPath: '',
       exists: true,
       content: '',

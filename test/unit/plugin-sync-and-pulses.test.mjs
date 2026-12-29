@@ -324,6 +324,8 @@ test('maga-fast-io rules/AGENTS.md, execution-evidence skill & plugin.json enfor
   assert.match(ruleText, /禁静默缩范围/);
   assert.match(ruleText, /不可逆合并确认/);
   assert.match(ruleText, /严禁占位回复/);
+  assert.match(ruleText, /### 凭据/);
+  assert.match(ruleText, /### Evidence/);
   assert.match(ruleText, /execution-evidence/);
   assert.doesNotMatch(ruleText, /~8 silent tool turns|1-line brief|say what you're waiting on/i);
   const skillBuf = fs.readFileSync(path.join(pluginDir, 'skills', 'execution-evidence', 'SKILL.md'));

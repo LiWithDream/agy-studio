@@ -64,7 +64,7 @@ export const STATE_REGISTRY = Object.freeze([
 
   // Retired entries (reversibly archived into .archive/<YYYY-MM-DD>/ on daemon boot)
   def('opus-gate-state.json', 'file', 'core/daemon/services/opus-gate-service.mjs', 'opus-gate-state@legacy', 'retired'),
-  def('opus-gate-proposals', 'dir', 'core/daemon/services/opus-gate-service.mjs', 'opus-gate-proposals@1', 'retired', '2.9.0'),
+  def('opus-gate-proposals', 'dir', 'core/daemon/services/opus-gate-service.mjs', 'opus-gate-proposals@1', 'retired'),
   def('lineage-charter', 'dir', 'core/daemon/services/memory-rules-service.mjs', 'lineage-charter@1', 'retired'),
   def('handoff-lineage.json', 'file', 'core/daemon/services/memory-rules-service.mjs', 'handoff-lineage@1', 'retired'),
   def('lineage-v4', 'dir', 'core/daemon/services/memory-rules-service.mjs', 'lineage-charter@4', 'retired'),

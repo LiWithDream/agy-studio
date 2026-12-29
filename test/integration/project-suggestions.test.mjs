@@ -322,6 +322,8 @@ test('Cockpit filters cards and opens a remote read-only Room without local RPCs
 
 test('createUsageHistory summarizeForIds and summarizeGroups aggregate per-project usage in memory', async () => {
   const dir = fixtureDir('maga-usage-hist-');
+  let history;
+  let historyTree;
   try {
     for (const cid of ['c1', 'c2', 'c3']) { writeFileSync(join(dir, `${cid}.db`), `${cid}-sqlite-stub`); }
     let readCalls = 0;
@@ -331,7 +333,7 @@ test('createUsageHistory summarizeForIds and summarizeGroups aggregate per-proje
       at: todayMs, model: 'Claude Opus 4.6 (High)', uncached: 50, cacheRead: 0, cacheWrite: 0, output: 50 }], c2: [{ id: 'dup', at: todayMs,
       model: 'Claude Opus 4.6 (High)', uncached: 200, cacheRead: 1000, cacheWrite: 100, output: 200 }], c3: [{ id: 'r3', at: todayMs,
       model: 'Gemini 3.1 Pro (Medium)', uncached: 400, cacheRead: 600, cacheWrite: 0, output: 500 }] };
-    const history = createUsageHistory({ directories: [dir], recentMs: 0, readRequests: (dbPath) => { readCalls += 1; const cid = path.basename(dbPath, '.db');
+    history = createUsageHistory({ directories: [dir], recentMs: 0, readRequests: (dbPath) => { readCalls += 1; const cid = path.basename(dbPath, '.db');
     return byCid[cid] || []; } });
     const base = await history.read(); equal(readCalls, 3); equal(base.days.length, 1);
     const sub = history.summarizeForIds(['c1', 'c2']); equal(readCalls, 3); equal(sub.globalTotalTokens, 4500); equal(sub.days[0].requests, 2);
@@ -342,7 +344,7 @@ test('createUsageHistory summarizeForIds and summarizeGroups aggregate per-proje
     deepEqual(grouped.byProject, { pA: { totalTokens: 3000, requests: 2 }, pB: { totalTokens: 1500, requests: 1 }, pEmpty: { totalTokens: 0, requests: 0 } });
     const cChild = 'child-opus-1', cGrand = 'grand-opus-2'; writeFileSync(join(dir, `${cChild}.db`), 'child-stub');
     writeFileSync(join(dir, `${cGrand}.db`), 'grand-stub');
-    const historyTree = createUsageHistory({ directories: [dir], recentMs: 0, readRequests: (dbPath) => {
+    historyTree = createUsageHistory({ directories: [dir], recentMs: 0, readRequests: (dbPath) => {
       const cid = path.basename(dbPath, '.db');
       if (cid === 'c1') return { parentId: '', rootId: '', requests: byCid.c1 };
       if (cid === 'c2') return { parentId: '', rootId: '', requests: byCid.c2 };
@@ -367,7 +369,7 @@ test('createUsageHistory summarizeForIds and summarizeGroups aggregate per-proje
     const opusBoth = treeBothPassed.days[0].models.find((m) => m.name === 'Claude Opus 5.5 (High)');
     equal(opusBoth.uncached + opusBoth.cacheRead + opusBoth.cacheWrite + opusBoth.output, 3000);
     const groupedTree = historyTree.summarizeGroups({ pA: ['c1', 'c2'], pB: ['c3'] }); equal(groupedTree.byProject.pA.totalTokens, 1600 + 1500 - 100 + 3000);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { history?.dispose?.(); historyTree?.dispose?.(); rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('usage-card-core scopes model breakdown to active Day/Week/Month bucket and supports bar/KPI linkage', async () => {

@@ -3,7 +3,8 @@ import { READ_METHODS, READ_PASSTHROUGH_SPECS } from '../../remote/gateway/ws-rp
 import { deepEqual, equal, ok, rejects, notEqual, match } from 'node:assert/strict';
 import fs from 'node:fs';
 import path, { join } from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
+import { closeLineageWatcher } from '../../core/daemon/metrics-db.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { JSDOM } from 'jsdom';
 import { makeTempDir as fixtureDir } from '../helpers/tmp.mjs';
@@ -11,6 +12,7 @@ import { git as fixtureGit } from '../helpers/git.mjs';
 import { withDomGlobals } from '../helpers/dom.mjs';
 
 const ensureDir = dir => fs.mkdirSync(dir, { recursive: true });
+after(() => closeLineageWatcher());
 const writeJson = (file, data) => fs.writeFileSync(file, JSON.stringify(data));
 function expectFields(actual, expected) { for (const [key, value] of Object.entries(expected)) deepEqual(actual[key], value, key); }
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -179,7 +181,7 @@ test('Daemon Inbox Aggregator: all 6 kinds, priority sort, anti-spoofing locks.j
         equal(it.meta.collisionFiles.includes('.env'), false); ok(it.meta.collisionFiles.some((f) => f.includes('[sensitive:.env]')));
       }
     }
-  } finally { resetInboxGitCache(); fs.rmSync(env.root, { recursive: true, force: true }); }
+  } finally { closeLineageWatcher(); resetInboxGitCache(); fs.rmSync(env.root, { recursive: true, force: true }); }
 });
 
 test('Primary-checkout locks.json verifier, live input cap (200), concurrency cap (4) & allowlist sanitizer', async () => {
@@ -327,7 +329,7 @@ test('Opus audit corner cases: active-run landable suppression, server-side land
       fs.writeFileSync(join(corruptAgDir, 'conversation_summaries.db'), 'not-a-valid-sqlite-file');
       const corruptRes = readConversationListFromDisk({ antigravityDir: corruptAgDir }); equal(corruptRes.degraded, true);
     } finally { fs.rmSync(corruptAgDir, { recursive: true, force: true }); }
-  } finally { resetInboxGitCache(); fs.rmSync(env.root, { recursive: true, force: true }); }
+  } finally { closeLineageWatcher(); resetInboxGitCache(); fs.rmSync(env.root, { recursive: true, force: true }); }
 });
 
 test('Inbox: 300s command timeout cap, unmasked sibling silence, per-child stepIdx dedupe & remote projection', async () => {
@@ -386,7 +388,7 @@ test('Inbox: 300s command timeout cap, unmasked sibling silence, per-child stepI
     equal(remainingChildAlerts[0].meta.stepIdx, 9);
     const remote = sanitizeInboxForRemote(afterDis, { homeDir: env.root });
     const remoteChild = remote.items.find((it) => it.meta?.childCid === cidSilentChild); ok(remoteChild); equal(remoteChild.meta.stepIdx, 9);
-  } finally { resetInboxGitCache(); fs.rmSync(env.root, { recursive: true, force: true }); }
+  } finally { closeLineageWatcher(); resetInboxGitCache(); fs.rmSync(env.root, { recursive: true, force: true }); }
 });
 
 test('opus-gate-pill tracks quota state, normalizes legacy mode, retires proposal UI, and triggers manual drawer', async () => {
@@ -647,7 +649,7 @@ test('Worktree collisions: stacked/sibling/identical/auto-mergeable emit 0 alarm
     fs.writeFileSync(join(wtD, 'Config.cs'), 'd-new-conflict\n'); resetInboxGitCache();
     const afterExpand = await buildDecisionInbox({ liveConversations: [], force: true }, { ...scanOpts, now: scanOpts.now + 40_000 });
     equal(afterExpand.counts.swarm_alert, 1);
-  } finally { resetInboxGitCache(); fs.rmSync(root, { recursive: true, force: true }); }
+  } finally { closeLineageWatcher(); resetInboxGitCache(); fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 test('Cross-machine inbox isolates local readers, hashes full refs and rebuilds redacted host counts', async t => {

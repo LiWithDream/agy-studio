@@ -333,7 +333,7 @@ test('install-manifest.mjs stays in sync with INSTALL.md, READMEs, and studio/cl
     for (const pattern of [/https:\/\/raw\.githubusercontent\.com\/LiWithDream\/agy-studio\/main\/INSTALL\.md/, /\[INSTALL\.md\]\(\.\/INSTALL\.md\)/,
       /install\.sh/, /install\.ps1/]) match(doc, pattern);
   }
-  match(readmeEn, /Paste This into Antigravity or Claude Code/); match(readmeZh, /把下面这句话发给 Antigravity 或 Claude Code/);
+  match(readmeEn, /Let your AI install it for you/); match(readmeZh, /让 AI 帮你一键安装/);
 });
 
 test('studio-prefs applies one-time pendingHostSeed via host setPrefValue and clears it; resetAll preserves orchestratorModel', async (t) => {

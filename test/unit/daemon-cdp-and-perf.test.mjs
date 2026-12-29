@@ -15,7 +15,7 @@ process.env.APPDATA = path.join(cdpHome, 'AppData', 'Roaming');
 process.env.LOCALAPPDATA = path.join(cdpHome, 'AppData', 'Local');
 delete process.env.ANTI_CLAUDE_NO_CDP;
 process.env.ANTI_CLAUDE_CDP_TIMEOUT_MS = '150';
-const { flushLineageScanForTest, getLineageStateForTest, parseConversationMetrics, scheduleLineageDirScan } = await import('../../core/daemon/metrics-db.mjs');
+const { closeLineageWatcher, flushLineageScanForTest, getLineageStateForTest, parseConversationMetrics, scheduleLineageDirScan } = await import('../../core/daemon/metrics-db.mjs');
 const { renameWithWinRetryAsync, writeFileAtomicAsync, writeJsonAtomicAsync } = await import('../../core/shared/fs-atomic.mjs');
 const { withFileLockAsync } = await import('../../core/shared/git-paths.mjs');
 const pbInt = (field, n) => encodeField(field, 0, n);
@@ -131,8 +131,9 @@ describe('cdp client robustness', () => {
 
 test('metrics-db: 105+ DBs, summary edges, root-only child, cycle/absent handling, and zero readdirSync on warm path', async t => {
   if (!DatabaseSync) return;
-  const rootDir = makeTempDir('agy-metrics-perf-', t);
+  const rootDir = makeTempDir('agy-metrics-perf-');
   const convDir = path.join(rootDir, 'conversations');
+  t.after(() => { closeLineageWatcher(convDir); fs.rmSync(rootDir, { recursive: true, force: true }); });
   fs.mkdirSync(convDir, { recursive: true });
   const parentId = 'aaaaaaaa-1111-4111-8111-111111111111';
   const summaryChildId = 'bbbbbbbb-2222-4222-8222-222222222222';
@@ -180,8 +181,9 @@ test('metrics-db: 105+ DBs, summary edges, root-only child, cycle/absent handlin
 
 test('metrics-db: transient open failure recovers after bounded TTL and churn never commits half-built index', async t => {
   if (!DatabaseSync) return;
-  const rootDir = makeTempDir('agy-metrics-retry-', t);
+  const rootDir = makeTempDir('agy-metrics-retry-');
   const convDir = path.join(rootDir, 'conversations');
+  t.after(() => { closeLineageWatcher(convDir); fs.rmSync(rootDir, { recursive: true, force: true }); });
   fs.mkdirSync(convDir, { recursive: true });
   const parentId = '11111111-1111-4111-8111-111111111111';
   const stableChildId = '22222222-2222-4222-8222-222222222222';

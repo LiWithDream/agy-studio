@@ -364,7 +364,7 @@ test('resume-detector reads idle SQLite DB with immutable=1 and leaves zero WAL/
 
 test('readConversationUsageRecord and parseConversationMetrics discover Opus swarm descendants via SQLite lineage', async () => {
   const { readConversationUsage, readConversationUsageRecord } = await import('../../core/daemon/services/usage-reader.mjs');
-  const { parseConversationMetrics } = await import('../../core/daemon/metrics-db.mjs');
+  const { parseConversationMetrics, closeLineageWatcher } = await import('../../core/daemon/metrics-db.mjs');
   const pbInt = (field, n) => encodeField(field, 0, n);
   const makeGenBlob = ({ uncached, output, cacheRead, model, responseId, epochSec }) => {
     const usage = Buffer.concat([pbInt(2, uncached), pbInt(3, output), pbInt(5, cacheRead), pbInt(6, 1), pbBytes(11, responseId)]);
@@ -403,7 +403,7 @@ test('readConversationUsageRecord and parseConversationMetrics discover Opus swa
     equal(readConversationUsage(join(convDir, `${opusChildId}.db`), { immutable: false }).length, 1);
     const metrics = parseConversationMetrics(parentId, convDir); equal(metrics.hasData, true); expectFields(metrics.metrics, { childCount: 1, childCalls: 1 });
     equal(metrics.stats.children[0].agentName, 'opus-gate'); equal(metrics.stats.children[0].outTok, 150);
-  } finally { rmSync(rootDir, { recursive: true, force: true }); }
+  } finally { closeLineageWatcher(); rmSync(rootDir, { recursive: true, force: true }); }
 });
 
 test('resume-detector suppresses false positives on waiting/background/swarm states with zero sidecars', () => {

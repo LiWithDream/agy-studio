@@ -130,9 +130,10 @@ test('step-stream auto-collapses running tool-group-collapsible without ghost fl
 });
 
 test('parseConversationMetrics extracts latestStepPlan from SQLite (step_type 132 & 15) and tracks hasLaterUserTurn', async t => {
-  const { parseConversationMetrics } = await import('../../core/daemon/metrics-db.mjs');
+  const { parseConversationMetrics, closeLineageWatcher } = await import('../../core/daemon/metrics-db.mjs');
   const { extractLatestStepPlanFromDisk } = await import('../../core/daemon/remote/disk-fallback.mjs');
-  const rootDir = makeTempDir('agy-step-plan-db-', t); const convDir = path.join(rootDir, 'conversations');
+  const rootDir = makeTempDir('agy-step-plan-db-'); const convDir = path.join(rootDir, 'conversations');
+  t.after(() => { closeLineageWatcher(convDir); fs.rmSync(rootDir, { recursive: true, force: true }); });
   fs.mkdirSync(convDir, { recursive: true }); const cidA = 'aaaaaaaa-1111-4111-8111-111111111111';
   const dbA = new DatabaseSync(path.join(convDir, `${cidA}.db`));
   try {

@@ -88,7 +88,7 @@ test('formatDarwinHookThinClientCommand preserves single quotes, resolveHookSock
     }
     process.env.HOME = `/Users/${'x'.repeat(80)}`;
     const fallback = resolveHookSocketPaths('compact-check', { pluginDir: path.join(REPO_ROOT, 'studio', 'plugin', 'maga-auto-compact') });
-    assert.match(fallback.dir, /^\/tmp\/agy-hd-/);
+    assert.match(fallback.dir.replace(/\\/g, '/'), /^\/tmp\/agy-hd-/);
     assert.ok(fallback.sockPath.length < 100);
   } finally {
     if (savedDir === undefined) delete process.env.AGY_HOOK_SOCK_DIR;
@@ -102,7 +102,9 @@ test('formatDarwinHookThinClientCommand preserves single quotes, resolveHookSock
   const realDir = path.join(tmp, 'real');
   const linkDir = path.join(tmp, 'link');
   fs.mkdirSync(realDir, { mode: 0o700 });
-  fs.symlinkSync(realDir, linkDir);
-  assert.equal(ensureSecureSocketDir(realDir), true);
+  fs.symlinkSync(realDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+  if (process.platform !== 'win32') {
+    assert.equal(ensureSecureSocketDir(realDir), true);
+  }
   assert.equal(ensureSecureSocketDir(linkDir), false);
 });

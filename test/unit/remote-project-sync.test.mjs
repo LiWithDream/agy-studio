@@ -183,6 +183,7 @@ test('AGY & Codex click-to-clear desktop unread: helpers, remote-tap, codex-adap
 test('AGY overview token usage stays fresh: WAL-index SHM stamp, MVCC mid-read preservation, studio-bridge force/activeId, and overview refresh triggers', async t => {
   const { createUsageHistory } = await import('../../vendor/agy-capsule/usage_history.mjs'); const { collectStudioOverview } = await import('../../core/daemon/remote/studio-bridge.mjs');
   const { renderOverviewPanel } = await import('../../remote/pwa/src/overview-panel.mjs'); const tmpDir = makeTempDir('agy-usage-wal-');
+  let history;
   try {
     const dbPath = path.join(tmpDir, 'conv-active.db'); const walPath = `${dbPath}-wal`; const shmPath = `${dbPath}-shm`;
     fs.writeFileSync(dbPath, 'sqlite-db-placeholder'); fs.writeFileSync(walPath, Buffer.alloc(4096, 1)); const fixedTime = new Date('2026-12-09T01:00:00Z');
@@ -190,7 +191,7 @@ test('AGY overview token usage stays fresh: WAL-index SHM stamp, MVCC mid-read p
     const writeShm = (iChange, mxFrame, c1, c2) => { const b = Buffer.alloc(48, 0); b.writeUInt32LE(iChange, 8); b.writeUInt32LE(mxFrame, 16); b.writeUInt32LE(c1, 40); b.writeUInt32LE(c2, 44); fs.writeFileSync(shmPath, b); };
     writeShm(1, 10, 111, 222); const todayMs = Date.now(); let seq = 0;
     let mutateMidRead = false;
-    const history = createUsageHistory({
+    history = createUsageHistory({
       directories: [tmpDir], recentMs: 0,
       readRequests: () => {
         seq += 1;
@@ -228,7 +229,7 @@ test('AGY overview token usage stays fresh: WAL-index SHM stamp, MVCC mid-read p
     equal(refreshClicks, 1); equal(refreshBtn.getAttribute('data-spinning'), 'true'); const appSrc = fs.readFileSync(path.resolve('remote/pwa/src/app.mjs'), 'utf8');
     const tapSrc = fs.readFileSync(path.resolve('remote/pwa/src/tap-session.mjs'), 'utf8'); match(appSrc, /tab === 'overview'[\s\S]{0,120}refreshStudioOverview/);
     match(appSrc, /onSwitchToAgy:\s*\(\)\s*=>\s*tapSession\.refreshStudioOverview/); match(tapSrc, /function isOverviewVisible\(/); match(tapSrc, /function handleNativeResume\(/);
-  } finally { fs.rmSync(tmpDir, { recursive: true, force: true }); }
+  } finally { history?.dispose?.(); fs.rmSync(tmpDir, { recursive: true, force: true }); }
 });
 
 test('AGY desktop sidebar collapsed/expandedMore/cap sync, water-filling, urgent protection, show-more/less toggle & local override preservation', async t => {

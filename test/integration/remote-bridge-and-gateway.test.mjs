@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { makeTmpDir, rawWsUpgrade, readServerFrames, sendWsJson, createTrajectoryDb } from '../helpers/index.mjs';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
+import { closeLineageWatcher } from '../../core/daemon/metrics-db.mjs';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -15,6 +16,7 @@ const lockMod = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 're
 const studioBridgeMod = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'remote', 'studio-bridge.mjs')).href);
 const opusService = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'services', 'opus-gate-service.mjs')).href);
 const acService = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'services', 'auto-compact-service.mjs')).href);
+after(() => closeLineageWatcher());
 
 function writeInterruptedConvDb(convDir, cid, { lastIdx = 4, stepType = 15, status = 8 } = {}) {
   createTrajectoryDb(path.join(convDir, `${cid}.db`), [{ stepType: 14, status: 3 }, { idx: lastIdx, stepType, status }]);

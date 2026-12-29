@@ -8,7 +8,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 import { makeTempDir } from '../helpers/tmp.mjs';
-import { parseConversationMetrics } from '../../core/daemon/metrics-db.mjs';
+import { closeLineageWatcher, parseConversationMetrics } from '../../core/daemon/metrics-db.mjs';
 import { createMagaKernel } from '../../desktop/core/kernel.mjs';
 import { resetBackgroundTaskStatusCache } from '../../core/daemon/services/bg-task-status.mjs';
 import { buildDecisionInbox } from '../../core/daemon/services/inbox-service.mjs';
@@ -188,7 +188,7 @@ test('metrics-db extracts subagentSpec.role and lastModifiedMs from raw_summary 
     const parsed = parseConversationMetrics(parentId, convDir); assert.ok(parsed && parsed.hasData); assert.equal(parsed.stats.children.length, 2);
     assert.equal(parsed.stats.children[0].id, kidB, 'running child sorted first'); assert.equal(parsed.stats.children[0].role, 'MAGA Codex E2E Runner');
     assert.ok(parsed.stats.children[0].lastModifiedMs > parsed.stats.children[1].lastModifiedMs); assert.equal(parsed.stats.children[1].role, 'Tunnel Watchdog Worker');
-  } finally { fs.rmSync(rootDir, { recursive: true, force: true }); }
+  } finally { closeLineageWatcher(); fs.rmSync(rootDir, { recursive: true, force: true }); }
 });
 
 test('subagent-metrics uses per-step startedAtMs and exact task-<stepIdx>.log without bleed from older task logs', () => {
@@ -206,7 +206,7 @@ test('subagent-metrics uses per-step startedAtMs and exact task-<stepIdx>.log wi
     checkFields(res, { ok: true, state: 'bg-running', activeBgCount: 1 }); assert.equal(res.bgTasks[0].stepIdx, 115);
     assert.equal(res.bgTasks[0].elapsedMs, 25_000, 'elapsed uses step 115 createdAt instead of 20m-old task-10.log');
     assert.equal(res.bgTasks[0].silentMs, 4_000, 'silent uses task-115.log mtime');
-  } finally { fs.rmSync(rootDir, { recursive: true, force: true }); }
+  } finally { closeLineageWatcher(); fs.rmSync(rootDir, { recursive: true, force: true }); }
 });
 
 test('subagent lifecycle immediately retires completed children and keeps history collapsed in menu', () => {

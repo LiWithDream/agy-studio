@@ -8,11 +8,18 @@ import { HOOK_CORE_OUTPUTS } from '../../studio/hook-core/manifest.mjs';
 import { buildHookCore } from '../../studio/build-hooks.mjs';
 import * as protocol from '../../remote/shared/protocol.mjs';
 import { STATE_REGISTRY } from '../../core/daemon/services/state-gc.mjs';
+import { ACTIVE_ANCHOR_STATE_NAMES } from '../../core/shared/boundary-compiler.mjs';
 import {
   COMPAT_SHIMS,
   RPC_CONTRACT,
 } from '../../studio/shared/rpc-contract.mjs';
 import { REPO, gitLsFiles, readSrc } from '../helpers/repo.mjs';
+
+test('compiled anchor state remains active across startup GC', () => {
+  for (const name of ACTIVE_ANCHOR_STATE_NAMES) {
+    assert.equal(STATE_REGISTRY.find(entry => entry.name === name)?.status, 'active', name);
+  }
+});
 
 const baseline = JSON.parse(readSrc('test/size-baseline.json'));
 const pluginRoot = 'studio/plugin/';

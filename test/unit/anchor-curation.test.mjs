@@ -5,6 +5,7 @@ import test from 'node:test';
 import { makeTempDir } from '../helpers/tmp.mjs';
 import {
   computeCanonicalRepoIdentity, parseSessionAnchorLines, readAnchorDecisions,
+  compileBoundarySnapshot, matchGlobalBoundaries, parseBoundaryLines,
 } from '../../core/shared/anchor-paths.mjs';
 import { readJsonl } from '../../core/shared/fs-atomic.mjs';
 import { evaluateHookEvent } from '../../studio/plugin/maga-anchors/hooks/anchor-guard.mjs';
@@ -73,7 +74,9 @@ test('AC1 canonical identity unifies symlinks and linked worktrees, parser honor
     '- [dead_end] [when: offline] Avoid retry <!-- id:anc:123456789abc ts:23 repo:new scope:project branch:fix/a rel:src subagent:1 -->');
   equal(legacy.scope, 'session');
   equal(legacy.repoHash, 'old');
-  deepEqual(line, { kind: 'dead_end', when: 'offline', text: 'Avoid retry', anchorId: 'anc:123456789abc', ts: 23,
+  deepEqual(line, { id: 'anc:123456789abc', rev: 1, status: 'active', allow: '', deny: '', subjects: [],
+    replaces: '', source: '', proposedScope: 'session', missingAllowBoundary: false,
+    kind: 'dead_end', when: 'offline', text: 'Avoid retry', anchorId: 'anc:123456789abc', ts: 23,
     repoHash: 'new', scope: 'project', branch: 'fix/a', rel: 'src', subagent: true });
   write(join(opts.stateDir, 'anchor-decisions.jsonl'), 'bad row\n{"anchorId":"anc:123456789abc","decision":"discarded"}\n');
   equal(readAnchorDecisions(opts.stateDir).get(line.anchorId).decision, 'discarded');
@@ -85,6 +88,9 @@ test('AC2 tool schemas and handlers enforce 3-tool surface, action add/revoke, a
   deepEqual(schemas.anchor.required, ['kind', 'text']);
   equal(schemas.anchor.properties.scope, undefined);
   deepEqual(schemas.anchor.properties.action.enum, ['add', 'revoke']);
+  deepEqual(schemas.anchor.properties.kind.enum, ['boundary', 'veto', 'dead_end', 'quant']);
+  equal(schemas.anchor.properties.subjects.items.pattern, '^\\S+$');
+  equal(schemas.anchor.properties.replaces.pattern, '^anc:[0-9a-f]{12}$');
   deepEqual(schemas.history_search.required, []);
   equal(schemas.history_search.properties.recencyDecay.type, 'boolean');
   deepEqual(schemas.history_read.required, ['conversationId']);
@@ -125,6 +131,7 @@ test('AC3 session anchors persist to unified stateDir path, survive compaction r
   deepEqual(await invoke(), {});
   post('anchor', { kind: 'veto', text: 'Keep backups', action: 'revoke' });
   equal(parseSessionAnchorLines(read(unifiedFile)).length, 0);
+  match(read(unifiedFile), /rev:2 status:revoked/);
 });
 
 test('AC5 k/5 curation RPCs are retired while anchors.status.get exposes activeAnchors and lastReanchor', async t => {
@@ -154,8 +161,10 @@ test('AC5 k/5 curation RPCs are retired while anchors.status.get exposes activeA
   const primaryStatus = await handleAnchorsStatusRpc({ cascadeId: cid, repoRoot }, opts);
   equal(primaryStatus.ok, true);
   equal(primaryStatus.activeAnchors.length, 12);
-  deepEqual(primaryStatus.activeAnchors[0], { kind: 'veto', text: 'Never skip build', when: 'release', anchorId: 'anc:000000000002' });
-  deepEqual(primaryStatus.lastReanchor, { checkpointStep: 14, checkpointOffset: null, at: null, count: 0 });
+  const first = primaryStatus.activeAnchors[0];
+  deepEqual([first.kind, first.text, first.when, first.anchorId, first.rev, first.missingAllowBoundary],
+    ['veto', 'Never skip build', 'release', 'anc:000000000002', 1, true]);
+  deepEqual(primaryStatus.lastReanchor, { checkpointStep: 14, checkpointOffset: null, at: null, count: 0, anchorCount: 0, status: 'empty' });
 
   // Manual one-click delete via anchors.session.delete (by anchorId & invalid cid).
   ok(resolveRpc('anchors.session.delete'));
@@ -174,8 +183,9 @@ test('AC5 k/5 curation RPCs are retired while anchors.status.get exposes activeA
   const fallbackStatus = enrichAnchorsStatus({ ok: true, cid: fallbackCid, compactionCount: 2 }, { cascadeId: fallbackCid }, {
     stateDir: opts.stateDir, antigravityDir: root,
   });
-  deepEqual(fallbackStatus.activeAnchors, [{ kind: 'veto', text: 'Keep lockfile', when: 'ci' }]);
-  deepEqual(fallbackStatus.lastReanchor, { checkpointStep: 7, compactionCount: 2, anchorCount: 1 });
+  const legacy = row => ({ kind: row.kind, text: row.text, when: row.when });
+  deepEqual(fallbackStatus.activeAnchors.map(legacy), [{ kind: 'veto', text: 'Keep lockfile', when: 'ci' }]);
+  deepEqual(fallbackStatus.lastReanchor, { checkpointStep: 7, compactionCount: 2, anchorCount: 1, count: 1, status: 'injected' });
 
   // Deleting a legacy fallback anchor writes filtered/empty file to primary store so it does not resurrect,
   // and explicit empty when: '' matches only the unconditioned row (not [when: release]).
@@ -186,7 +196,7 @@ test('AC5 k/5 curation RPCs are retired while anchors.status.get exposes activeA
   }, { ...opts, antigravityDir: root });
   equal(delEmptyWhen.ok, true);
   equal(delEmptyWhen.removed, true);
-  deepEqual(delEmptyWhen.activeAnchors, [{ kind: 'veto', text: 'Keep lockfile', when: 'release' }]);
+  deepEqual(delEmptyWhen.activeAnchors.map(legacy), [{ kind: 'veto', text: 'Keep lockfile', when: 'release' }]);
 
   const delLegacy = await handleAnchorsRpc('anchors.session.delete', {
     cascadeId: fallbackCid, kind: 'veto', text: 'Keep lockfile', when: 'ci',
@@ -209,4 +219,30 @@ test('AC5 undoMemoryCard restores a replaced note without overwriting manual edi
   match(read(card), /Manual Current/);
   match(read(card), /Original/);
   match(read(index), /Original/);
+});
+
+test('replacement lineage, equal revision revocation and whole-record budgets', () => {
+  const rows = parseBoundaryLines('- [veto] old <!-- id:anc:000000000001 -->\n' +
+    '- [boundary] new || allow: yes || deny: no <!-- id:anc:000000000002 replaces:anc:000000000001 subjects:Token -->');
+  const full = compileBoundarySnapshot(rows);
+  equal(full.items.length, 1);
+  equal(matchGlobalBoundaries(rows, 'token').rendered, full.rendered);
+  equal(matchGlobalBoundaries(rows, 'other').rendered, '');
+  const folded = compileBoundarySnapshot(rows, { maxChars: full.rendered.length - 1 });
+  equal(folded.budgetFolded, true);
+  equal(folded.rendered, '');
+  equal(compileBoundarySnapshot([...rows, { ...rows[1], status: 'revoked' }]).items.length, 0);
+});
+
+test('document CAS rejects stale saves and snapshots the previous version', async t => {
+  const { rpc, opts } = fixture(t);
+  const scope = 'global';
+  const { hash } = await rpc('doc.read', { scope });
+  const body = { scope, content: '- [veto] Keep', baseHash: hash };
+  const saved = await rpc('doc.save', body);
+  equal(saved.ok, true);
+  equal((await rpc('doc.save', body)).error, 'conflict');
+  equal((await rpc('doc.save', { ...body, baseHash: saved.hash, content: 'updated' })).ok, true);
+  const dir = join(opts.stateDir, 'rule-snapshots');
+  ok(fs.readdirSync(dir).some(name => JSON.parse(read(join(dir, name))).content === body.content));
 });

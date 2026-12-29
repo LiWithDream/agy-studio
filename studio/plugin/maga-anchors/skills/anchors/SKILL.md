@@ -9,11 +9,12 @@ description: 管理当前会话锚点、只读工作区历史检索、Why-Pin �
 
 ## 会话锚点
 
-`anchor({ kind: "veto" | "dead_end" | "quant", text, when?, action? })` 仅作用于当前会话，压缩后按 `veto > quant > dead_end` 最多原样重注 12 条：
+`anchor({ kind, text, when?, allow?, deny?, subjects?, replaces?, proposedScope?, action? })` 仅写当前会话。压缩后按 `boundary > veto > quant > dead_end` 选择最多 12 条完整记录。
 
+- 用 `boundary` 同时记录允许范围 `allow` 和禁止范围 `deny`，预算不足时整条折叠。`subjects` 最多 8 个无空格关键词。`replaces` 指向旧记录 ID。`proposedScope` 可填 `session`、`repo` 或 `global`，跨会话生效需另行确认。
 - **仅在跨轮持续生效时记录**（默认 `action: "add"`，写入 `<stateDir>/anchors-data/sessions/<cid>.md`）：用户明示的禁令/硬性要求（含对 push/删除/部署/打标等不可逆操作的口语化叫停，`veto`）、有实测证据证伪的路径（`dead_end`）、锁定数值或预算（`quant`）。
 - **严禁记录**：单次措辞/长度/详略调整、探索讨论、未定方案、试探性异议、单轮澄清、常规进度流水账，以及已写入 `AGENTS.md` / `.agents/locks.json` 的规则；拿不准不记，同类纠正再次出现时再记。
-- 约束过期或被推翻时立即传 `action: "revoke"` 移除匹配锚点（也可在 Overview 记忆抽屉一键删除）。
+- 约束过期时用原参数加 `action: "revoke"` 撤销。保留撤销版本，防止旧归档恢复后重新生效。
 - MCP 工具本身无会话上下文，先返回 `{ ok: true, staged: true, ... }`，由 `PostToolUse` 钩子绑定受信任 `cid` 后落盘或撤销。
 
 ## 工作区历史查询（只读）

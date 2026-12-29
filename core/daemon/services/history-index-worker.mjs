@@ -6,13 +6,13 @@ import { formatHistoryBrief, readLocalHistoryBrief } from '../../shared/history-
 import { HistoryIndexStore } from './history-index-store.mjs';
 
 function brief(db, conversationId, workspaceRoot) {
-  const goal = db.prepare("SELECT step,body FROM events WHERE cid=? AND kind='prompt' ORDER BY step DESC LIMIT 1")
-    .get(conversationId);
-  const files = db.prepare('SELECT file FROM file_touches WHERE cid=? GROUP BY file ORDER BY MAX(step) DESC,file LIMIT 6')
-    .all(conversationId).reverse().map(row => row.file);
-  const commands = db.prepare('SELECT step,command,status FROM commands WHERE cid=? ORDER BY step DESC,rowid DESC LIMIT 24')
-    .all(conversationId).reverse();
-  return formatHistoryBrief({ conversationId, workspaceRoot, goal, files, commands });
+  const start = db.prepare("SELECT step FROM events WHERE cid=? AND json_extract(evidence,'$.checkpoint')=1 ORDER BY step DESC LIMIT 1 OFFSET 1")
+    .get(conversationId)?.step ?? -1;
+  const files = db.prepare('SELECT file FROM file_touches WHERE cid=? AND step>? GROUP BY file ORDER BY MAX(step) DESC,file LIMIT 6')
+    .all(conversationId, start).reverse().map(row => row.file);
+  const commands = db.prepare('SELECT step,command,status FROM commands WHERE cid=? AND step>? ORDER BY step DESC,rowid DESC LIMIT 24')
+    .all(conversationId, start).reverse();
+  return formatHistoryBrief({ conversationId, workspaceRoot, files, commands });
 }
 
 function run() {

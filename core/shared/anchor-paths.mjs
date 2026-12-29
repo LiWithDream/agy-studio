@@ -19,7 +19,8 @@ export const ANCHOR_CURATION_THRESHOLD = 5;
 export const MEMORY_TOPIC_RE = /^[a-z0-9][a-z0-9_-]{1,39}$/;
 export const MEMORY_ID_RE = /^mem:[0-9a-f]{12}$/;
 export const ANCHOR_ID_RE = /^anc:[0-9a-f]{12}$/;
-export const ANCHOR_KIND_PRIORITY = Object.freeze(['veto', 'quant', 'dead_end']);
+import { activeBoundaryRecords, parseBoundaryLines, ANCHOR_KIND_PRIORITY } from './boundary-compiler.mjs';
+export * from './boundary-compiler.mjs';
 export const COMPLETED_CHECKPOINT_STATUSES = Object.freeze(new Set(['DONE', 'COMPLETED', 'COMPLETE', 'SUCCESS', 3]));
 
 export function isCompletedCheckpointStep(step) {
@@ -76,23 +77,7 @@ export function computeCanonicalRepoIdentity(rawCwd) {
 }
 
 export function parseSessionAnchorLines(markdown) {
-  const fileRepo = /^<!--\s*repo:\s*([\w-]+)\s*-->/m.exec(markdown)?.[1] || 'none';
-  const anchors = [];
-  for (const line of markdown.split(/\r?\n/)) {
-    const bullet = /^- \[(veto|dead_end|quant)\]\s+(.+)$/.exec(line);
-    if (!bullet) continue;
-    const metadata = /<!--\s*((?:id|repo|ts|scope|branch|rel|subagent):[^<>]*)-->\s*$/.exec(bullet[2]);
-    const fields = Object.fromEntries(Array.from((metadata?.[1] || '').matchAll(/(\w+):(\S+)/g), m => [m[1], m[2]]));
-    const text = bullet[2].slice(0, metadata?.index).trim();
-    const when = /^\[when:\s*([^\]]+)\]\s+/.exec(text);
-    anchors.push({
-      kind: bullet[1], text: text.slice(when?.[0].length || 0).trim(), when: when?.[1].trim() || '',
-      anchorId: fields.id || '', ts: Number(fields.ts) || 0,
-      repoHash: fields.repo || fileRepo, scope: fields.scope === 'project' ? 'project' : 'session',
-      branch: fields.branch || '', rel: fields.rel || '', subagent: fields.subagent === '1',
-    });
-  }
-  return anchors;
+  return activeBoundaryRecords(parseBoundaryLines(markdown));
 }
 
 export function readAnchorDecisions(stateDir, repoHash) {

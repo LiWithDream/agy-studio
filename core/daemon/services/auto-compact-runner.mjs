@@ -152,6 +152,14 @@ export function createAutoCompactRunner(opts = {}) {
         if (!cid || !reqId) continue;
         processed += 1;
 
+        if (req.softHandoffGate || Number(req.completedCheckpointCount) >= 2) {
+          if (req.blockedReason !== 'handoff_recommended_semi') {
+            updateAutoCompactBlockedReason(cid, reqId, 'handoff_recommended_semi', { ...mergedOpts, now: curNow });
+          }
+          deferred += 1;
+          continue;
+        }
+
         const retryUntil = retryAfterByReqId.get(reqId) || 0;
         if (retryUntil > curNow) {
           deferred += 1;

@@ -9,7 +9,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { copyPathRecursiveSync } from '../env.mjs';
-import { readJsonSafe, renameWithWinRetry, writeJsonAtomic } from '../../shared/fs-atomic.mjs';
+import { readJsonSafe, renameWithWinRetry, writeJsonAtomic, withFileLock, writeAtomicUtf8 } from '../../shared/fs-atomic.mjs';
+import { parseBoundaryLines, upsertBoundaryMarkdown } from '../../shared/boundary-compiler.mjs';
 
 const def = (name, kind, owner, schema, status = 'active', removeIn) =>
   Object.freeze(removeIn ? { name, kind, owner, schema, status, removeIn } : { name, kind, owner, schema, status });
@@ -47,6 +48,10 @@ export const STATE_REGISTRY = Object.freeze([
   def('codex-telemetry.jsonl', 'file', 'core/shared/codex-core.mjs', 'codex-telemetry@1'),
   def('codex-review-receipts.jsonl', 'file', 'core/shared/codex-core.mjs', 'codex-review-receipts@1'),
   def('codex-tool-claims', 'dir', 'core/shared/codex-ipc.mjs', 'codex-tool-claims@1'),
+  def('anchors-data', 'dir', 'core/shared/anchor-paths.mjs', 'anchors-data@1'),
+  def('global-boundaries.md', 'file', 'core/daemon/services/memory-rules-service.mjs', 'global-boundaries@1'),
+  def('handoff-nonces.json', 'file', 'core/daemon/services/memory-rules-service.mjs', 'handoff-nonces@1'),
+  def('anchor-decisions.jsonl', 'file', 'core/shared/anchor-paths.mjs', 'anchor-decisions@1'),
   def('memory-journal.jsonl', 'file', 'core/daemon/services/memory-rules-service.mjs', 'memory-journal@1'),
   ...['sqlite', 'sqlite-wal', 'sqlite-shm', 'lock'].map(suffix =>
     def('history-index.' + suffix, 'file', 'core/daemon/services/history-index-store.mjs', 'history-index@1')),
@@ -63,7 +68,6 @@ export const STATE_REGISTRY = Object.freeze([
   def('lineage-charter', 'dir', 'core/daemon/services/memory-rules-service.mjs', 'lineage-charter@1', 'retired'),
   def('handoff-lineage.json', 'file', 'core/daemon/services/memory-rules-service.mjs', 'handoff-lineage@1', 'retired'),
   def('lineage-v4', 'dir', 'core/daemon/services/memory-rules-service.mjs', 'lineage-charter@4', 'retired'),
-  def('anchors-data', 'dir', 'core/daemon/services/memory-rules-service.mjs', 'anchors-data@1', 'retired'),
   def('evolution', 'dir', 'core/daemon/services/memory-rules-service.mjs', 'evolution@1', 'retired'),
   def('guard-fatigue-events.json', 'file', 'core/daemon/services/memory-rules-service.mjs', 'guard-fatigue-events@1', 'retired'),
   def('learn-packs', 'dir', 'core/daemon/services/memory-rules-service.mjs', 'learn-packs@1', 'retired'),
@@ -73,6 +77,44 @@ export const STATE_REGISTRY = Object.freeze([
 ]);
 
 const RETIRED_ENTRIES = Object.freeze(STATE_REGISTRY.filter((item) => item.status === 'retired'));
+
+export function reconcileArchivedAnchorsData({ stateDir, fsImpl = fs }) {
+  const archive = path.join(stateDir, '.archive'), live = path.join(stateDir, 'anchors-data');
+  const stat = file => fsImpl.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat(archive)?.isDirectory() || stat(live)?.isSymbolicLink()) return;
+  const read = file => fsImpl.readFileSync(file, 'utf8');
+  function restore(file, merge) {
+    if (stat(file)?.isSymbolicLink() || stat(path.dirname(file))?.isSymbolicLink()) return;
+    const existing = stat(file) ? read(file) : '';
+    if (merge(existing) === existing) return;
+    const lock = withFileLock(file, () => {
+      const before = stat(file) ? read(file) : '';
+      const after = merge(before);
+      if (after !== before) writeAtomicUtf8(file, after, { fsImpl });
+    });
+    if (!lock.ok) throw new Error(lock.error);
+  }
+  for (const day of fsImpl.readdirSync(archive).sort()) {
+    const bucket = path.join(archive, day), root = path.join(bucket, 'anchors-data');
+    if (!stat(bucket)?.isDirectory() || !stat(root)?.isDirectory()) continue;
+    const sessions = path.join(root, 'sessions');
+    if (stat(sessions)?.isDirectory()) {
+      for (const name of fsImpl.readdirSync(sessions)) {
+        const source = path.join(sessions, name);
+        if (!/^[\w-]+\.md$/.test(name) || !stat(source)?.isFile()) continue;
+        const raw = read(source);
+        restore(path.join(live, 'sessions', name), before =>
+          before ? upsertBoundaryMarkdown(before, parseBoundaryLines(raw)) : raw);
+      }
+    }
+    const roots = path.join(root, 'repo-roots.json');
+    if (stat(roots)?.isFile()) restore(path.join(live, 'repo-roots.json'), before => {
+      const current = JSON.parse(before || '{}'), archived = JSON.parse(read(roots));
+      return Object.keys(archived).some(key => !Object.hasOwn(current, key))
+        ? JSON.stringify({ ...archived, ...current }, null, 2) + '\n' : before;
+    });
+  }
+}
 
 function pathOccupied(targetPath, fsImpl) {
   try {
@@ -125,6 +167,8 @@ export function runReversibleStartupStateGc({ stateDir, now = Date.now(), fsImpl
     return { ok: true, archived, skipped, errors };
   }
   if (!rootStat.isDirectory()) return { ok: true, archived, skipped, errors };
+  try { reconcileArchivedAnchorsData({ stateDir, fsImpl }); }
+  catch (err) { errors.push({ name: 'anchors-data', code: err.code || 'ERR', message: err.message }); }
 
   const ts = now != null && Number.isFinite(Number(now)) ? Math.floor(Number(now)) : Date.now();
   const isoNow = new Date(ts).toISOString();

@@ -33,7 +33,7 @@ export { classifyQuietBoundary, readCompletedCheckpointWatermark, readValidCheck
 export const AUTO_COMPACT_REQUEST_TTL_MS = 5 * 60 * 1000;
 export const AUTO_COMPACT_LEASE_TTL_MS = 30 * 1000;
 export const AUTO_COMPACT_SETTLE_GRACE_MS = 3500;
-export const AUTO_COMPACT_VERIFY_TIMEOUT_MS = 60 * 1000;
+export const AUTO_COMPACT_VERIFY_TIMEOUT_MS = 180_000;
 export const AUTO_COMPACT_MAX_AUTO_PER_SESSION = 12;
 export const AUTO_COMPACT_UNCONFIRMED_BACKOFF_MS = 120 * 1000;
 const LOCK_STALE_MS = 5000;
@@ -313,7 +313,8 @@ export function verifyCommittedCompaction(cid, opts = {}) {
   const now = resolveNow(opts);
   return withRequestLock(getRequestFilePath(safeCid, opts), () => {
     const cur = readAutoCompactRequest(safeCid, opts);
-    if (!cur || cur.consumed !== true || cur.verified !== false) {
+    const late = cur?.verified === 'unconfirmed';
+    if (!cur || cur.consumed !== true || (cur.verified !== false && !late)) {
       return { ok: true, cascadeId: safeCid, status: 'skipped' };
     }
     const nowSnap = readCompletedCheckpointWatermark(safeCid, opts);
@@ -329,6 +330,7 @@ export function verifyCommittedCompaction(cid, opts = {}) {
     if (isVerified) {
       const next = {
         ...cur, verified: true, verificationEvidence: 'checkpoint_watermark', verifiedAt: now,
+        ...(late && { autoCount: Number(cur.autoCount || 0) + 1, lastCommittedGenIdx: cur.genIdx, backoffUntil: 0 }),
       };
       writeAutoCompactRequest(safeCid, next, opts);
       return {
@@ -336,7 +338,12 @@ export function verifyCommittedCompaction(cid, opts = {}) {
         checkpointWatermark: nowSnap.maxIdx,
       };
     }
+    if (late) return { ok: true, cascadeId: safeCid, status: 'skipped' };
     if (Number(cur.verifyDeadlineAt || 0) > 0 && now >= Number(cur.verifyDeadlineAt)) {
+      if (baselineWatermark !== null && hasPendingCheckpoint(safeCid, baselineWatermark, opts)) {
+        writeAutoCompactRequest(safeCid, { ...cur, verifyDeadlineAt: now + AUTO_COMPACT_VERIFY_TIMEOUT_MS }, opts);
+        return { ok: true, cascadeId: safeCid, status: 'pending' };
+      }
       const rolledBack = Math.max(0, Number(cur.autoCount || 1) - 1);
       const next = {
         ...cur, autoCount: rolledBack, verified: 'unconfirmed', verificationEvidence: 'unconfirmed',
@@ -351,7 +358,17 @@ export function verifyCommittedCompaction(cid, opts = {}) {
   }, { now });
 }
 
-/** Updates `blockedReason` on an unconsumed/undismissed request only when changed. */
+
+function hasPendingCheckpoint(cid, baseline, opts) {
+  const dir = opts.conversationsDir || process.env.ANTI_CLAUDE_CONVERSATIONS_DIR ||
+    path.join(os.homedir(), '.gemini', 'antigravity', 'conversations');
+  const file = path.join(dir, cid + '.db');
+  try {
+    return fs.existsSync(file) && Boolean(withReadOnlySqlite(file, db =>
+      db.prepare('SELECT 1 FROM steps WHERE step_type = 23 AND status IN (1,2) AND idx > ? LIMIT 1').get(baseline)));
+  } catch { return false; }
+}
+
 export function updateAutoCompactBlockedReason(cid, requestId, blockedReason, opts = {}) {
   const safeCid = typeof cid === 'string' ? cid.trim() : '';
   if (!SAFE_CID_RE.test(safeCid)) return false;
@@ -383,7 +400,8 @@ export function listPendingAutoCompactRequests(opts = {}) {
       if (!entry) continue;
       if (isRequestActive(entry, now)) {
         pending.push(entry);
-      } else if (entry.consumed === true && entry.verified === false) {
+      } else if (entry.consumed === true && (entry.verified === false ||
+          (entry.verified === 'unconfirmed' && now < Number(entry.backoffUntil)))) {
         unverified.push(entry);
       }
     }

@@ -1,13 +1,17 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
   ANCHOR_KIND_PRIORITY, computeCanonicalRepoIdentity, getSafeCid, isCompletedCheckpointStep,
   parseSessionAnchorLines, resolveExistingPrefixRealpath, resolveSessionAnchorReadPath,
   resolveSessionAnchorWritePath, withFileLock,
-  loadConvAnchorState, readJsonSafe, redactSensitiveText, selectPrioritizedAnchors, sha1Short,
+  loadConvAnchorState, readJsonSafe, redactSensitiveText, sha1Short,
   writeAtomicJson, writeAtomicText,
 } from './anchor-paths.mjs';
-import { readLocalHistoryBrief, requestHistory, transcriptPaths } from './core.gen.mjs';
+import {
+  readLocalHistoryBrief, requestHistory, transcriptPaths, compileBoundarySnapshot, parseBoundaryLines,
+  matchGlobalBoundaries, extractVerifiedBtwDelta, countPromptCompleteness, upsertBoundaryMarkdown,
+} from './core.gen.mjs';
 
 const priority = ANCHOR_KIND_PRIORITY;
 const HANDOFF_NONCE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -22,7 +26,6 @@ export const singleLine = text => redactSensitiveText(text).replace(/[\r\n\u2028
 export const messageStep = systemMessage => ({ systemMessage: { systemMessage } });
 
 const displayText = ({ when, text }) => when ? `[when: ${when}] ${text}` : text;
-const parseAnchors = markdown => parseSessionAnchorLines(markdown).map(item => ({ kind: item.kind, text: displayText(item) }));
 
 function transcriptFile(cid, payload, paths) {
   const logs = transcriptPaths(cid, paths);
@@ -136,7 +139,7 @@ export function seedInheritedAnchorsIfNeeded(cid, payload, paths, state, now = D
 
 function mergeInheritedAnchors(parentFile, parentCid, paths, cid, state, now) {
   const parentMd = fs.readFileSync(parentFile, 'utf8');
-  const parentAnchors = parseAnchors(parentMd);
+  const parentAnchors = parseBoundaryLines(parentMd);
   if (!parentAnchors.length) return;
 
   const parentHeader = parentMd.split(/\r?\n/, 1)[0];
@@ -145,17 +148,8 @@ function mergeInheritedAnchors(parentFile, parentCid, paths, cid, state, now) {
   const locked = withFileLock(childWriteFile, () => {
     const childReadFile = sessionReadFile(paths, cid);
     const before = childReadFile && fs.existsSync(childReadFile) ? fs.readFileSync(childReadFile, 'utf8') : `${fallbackHeader}\n`;
-    const existing = parseAnchors(before);
-    const additions = [];
-    for (const item of parentAnchors) {
-      const clean = singleLine(item.text);
-      if (!clean || existing.some((e) => e.kind === item.kind && e.text === clean)) continue;
-      existing.push({ kind: item.kind, text: clean });
-      additions.push(`- [${item.kind}] ${clean} <!-- id:inh:${sha1Short(`${parentCid}:${item.kind}:${clean}`, 12)} ts:${now} -->`);
-    }
-    if (additions.length) {
-      writeAtomicText(childWriteFile, `${before.trimEnd()}\n${additions.join('\n')}\n`);
-    }
+    const merged = upsertBoundaryMarkdown(before, parentAnchors);
+    if (merged !== before) writeAtomicText(childWriteFile, merged);
   });
   if (!locked.ok) throw new Error(locked.error || 'file_locked');
   state.inheritedFromCid = parentCid;
@@ -169,23 +163,26 @@ function readBranch(gitDir) {
   } catch { return ''; }
 }
 
-export function appendSessionAnchor(paths, cid, rawCwd, { kind, text, anchorId, when, isSubagent, now = Date.now() }) {
+export function appendSessionAnchor(paths, cid, rawCwd, {
+  kind, text, anchorId, when, allow, deny, subjects, replaces, proposedScope, source, isSubagent, now = Date.now(),
+}) {
   if (!getSafeCid(cid) || !priority.includes(kind)) return false;
   const { repoHash, mainRoot, topLevel, gitDir } = computeCanonicalRepoIdentity(rawCwd);
   const branch = readBranch(gitDir);
   const rel = mainRoot ? path.relative(topLevel || mainRoot, resolveExistingPrefixRealpath(rawCwd))
     .replace(/\\/g, '/').replace(/[^A-Za-z0-9._/-]/g, '_').slice(0, 80) : '';
   const writeFile = sessionWriteFile(paths, cid);
-  const clean = displayText({ text: singleLine(text), when: singleLine(when).replaceAll(']', '］') }).replaceAll('<!--', '&lt;!--');
   const locked = withFileLock(writeFile, () => {
     const readFile = sessionReadFile(paths, cid);
     const before = readFile ? fs.readFileSync(readFile, 'utf8') : `<!-- repo: ${repoHash} -->\n`;
-    if (!parseSessionAnchorLines(before).some(item => item.kind === kind && displayText(item) === clean &&
-        item.repoHash === repoHash && item.subagent === Boolean(isSubagent) && !item.anchorId.startsWith('inh:'))) {
-      const meta = [`id:${anchorId}`, `ts:${now}`, `repo:${repoHash}`, 'scope:session',
-        branch && 'branch:' + branch, rel && 'rel:' + rel, isSubagent && 'subagent:1'].filter(Boolean).join(' ');
-      writeAtomicText(writeFile, `${before.trimEnd()}\n- [${kind}] ${clean} <!-- ${meta} -->\n`);
-    }
+    const previous = parseBoundaryLines(before).filter(row => row.id === anchorId);
+    if (previous.some(row => row.status === 'active') && !previous.some(row => row.status === 'revoked')) return;
+    const record = {
+      id: anchorId, kind, text: singleLine(text), when: singleLine(when), allow: singleLine(allow), deny: singleLine(deny),
+      subjects, replaces, proposedScope, source, repoHash, branch, rel, subagent: isSubagent, ts: now,
+      rev: Math.max(0, ...previous.map(row => row.rev)) + 1,
+    };
+    writeAtomicText(writeFile, upsertBoundaryMarkdown(before, [record]));
   });
   if (!locked.ok) return false;
   if (repoHash !== 'none' && mainRoot) {
@@ -218,21 +215,11 @@ export function revokeSessionAnchor(paths, cid, { kind, text, anchorId, when }) 
     const readFile = sessionReadFile(paths, cid);
     if (!readFile) return false;
     const before = fs.readFileSync(readFile, 'utf8');
-    let removed = false;
-    const kept = before.split(/\r?\n/).filter((line) => {
-      const parsed = parseSessionAnchorLines(line)[0];
-      if (!parsed) return true;
-      const matchesId = Boolean(anchorId && parsed.anchorId === anchorId);
-      const matchesBody = parsed.kind === kind && (displayText(parsed) === clean || (!when && parsed.text === clean));
-      if (matchesId || matchesBody) {
-        removed = true;
-        return false;
-      }
-      return true;
-    });
-    if (!removed) return false;
-    const body = kept.join('\n').replace(/\n+$/, '');
-    writeAtomicText(writeFile, body ? `${body}\n` : '');
+    const active = parseSessionAnchorLines(before);
+    const target = active.find(row => row.id === anchorId) || active.find(row =>
+      row.kind === kind && (displayText(row) === clean || (!when && row.text === clean)));
+    if (!target) return false;
+    writeAtomicText(writeFile, upsertBoundaryMarkdown(before, [{ ...target, rev: target.rev + 1, status: 'revoked' }]));
     return true;
   });
   return locked.ok ? locked.value : false;
@@ -291,6 +278,16 @@ export async function postCompactionBrief(cid, payload, paths) {
   } catch { return ''; }
 }
 
+function memoryPointer(root) {
+  if (!root || !fs.existsSync(path.join(root, '.agents/memory/MEMORY.md'))) return '';
+  for (const name of ['AGENTS.md', '.agents/rules/local-memory-index.md']) {
+    const file = path.join(root, name);
+    if (fs.existsSync(file) && /memory\.md/i.test(fs.readFileSync(file, 'utf8'))) return '';
+  }
+  const file = path.join(root, '.agents/memory/MEMORY.md');
+  return 'Project memory: ' + (file.length <= 330 ? file : '.agents/memory/MEMORY.md');
+}
+
 export function evaluatePostCompactionReanchor(cid, payload, paths, state, now = Date.now()) {
   const result = { dirty: false, checkpointAdvanced: false };
   if (!getSafeCid(cid)) return result;
@@ -301,28 +298,61 @@ export function evaluatePostCompactionReanchor(cid, payload, paths, state, now =
   const advancedByStep = stats.latestHasIndex && stats.latest >= 0 && prevStep < stats.latest;
   const advancedByFallback = !stats.latestHasIndex && stats.checkpoints > 0 &&
     (stats.latestOffset > prevOffset || (stats.latestSig && stats.latestSig !== prevSig));
-  if (!advancedByStep && !advancedByFallback) return result;
-
-  const file = sessionReadFile(paths, cid);
-  let markdown = '';
-  if (file) {
-    try { markdown = fs.readFileSync(file, 'utf8'); } catch { return result; }
+  const advanced = advancedByStep || advancedByFallback;
+  if (!advanced && !state.pendingRecovery && (state.observedCheckpoint ?? prevStep) < 0) return result;
+  if (advanced) {
+    state.observedCheckpoint = stats.latest;
+    if (stats.latestHasIndex) state.lastReanchoredCheckpointStep = stats.latest;
+    state.lastReanchoredCheckpointOffset = stats.latestOffset;
+    state.lastReanchoredCheckpointSig = stats.latestSig;
   }
-  if (stats.latestHasIndex) state.lastReanchoredCheckpointStep = stats.latest;
-  state.lastReanchoredCheckpointOffset = stats.latestOffset;
-  state.lastReanchoredCheckpointSig = stats.latestSig;
-  state.lastReanchorAt = now;
-  state.lastReanchorCount = 0;
+  const transcriptPath = transcriptFile(cid, payload, paths);
+  const { repoHash, mainRoot } = computeCanonicalRepoIdentity(payload.cwd);
+  let active, globals, pointer;
+  try {
+    const file = sessionReadFile(paths, cid);
+    active = file ? parseSessionAnchorLines(fs.readFileSync(file, 'utf8')) : [];
+    pointer = memoryPointer(mainRoot);
+    const globalFile = path.join(paths.stateDir, 'global-boundaries.md');
+    const context = [payload.cwd, payload.prompt, payload.userInput, ...active.flatMap(r => [r.text, r.allow, r.deny, ...r.subjects])].join(' ');
+    globals = matchGlobalBoundaries(fs.existsSync(globalFile)
+      ? parseBoundaryLines(fs.readFileSync(globalFile, 'utf8')) : [], context);
+  } catch {
+    state.pendingRecovery = true;
+    state.lastReanchorStatus = 'read_error';
+    state.lastReanchorAt = now;
+    state.lastReanchorCount = 0;
+    return { ...result, dirty: true };
+  }
+  const header = '[AGY Studio · Compiled Session State]';
+  const fixed = [header, pointer, globals.rendered].filter(Boolean).join('\n');
+  const snapshot = compileBoundarySnapshot(active, {
+    maxChars: 1399 - fixed.length, maxItems: 12 - globals.items.length,
+  });
+  const sectionA = [fixed, snapshot.rendered].filter(Boolean).join('\n');
+  const digest = createHash('sha1').update(repoHash + '\n' + sectionA.replace(/\s+/g, ' ')).digest('hex');
+  const count = snapshot.items.length + globals.items.length;
+  if (!advanced && !state.pendingRecovery && (!count || digest === state.emittedDigest)) {
+    if (!count && state.emittedDigest !== digest) {
+      state.emittedDigest = digest;
+      result.dirty = true;
+    }
+    return result;
+  }
+  const prompts = countPromptCompleteness(transcriptPath);
+  const summary = 'Human prompts: ' + prompts.complete + '/' + prompts.total + ' complete';
+  const delta = extractVerifiedBtwDelta({
+    cid, brainDir: paths.brainDir, transcriptPath, activeRecords: [...active, ...globals.items],
+    maxChars: 590 - summary.length,
+  });
+  const sectionB = [summary, ...delta.map(row => row.text)].join('\n');
+  Object.assign(state, {
+    emittedDigest: digest, pendingRecovery: false, lastReanchorAt: now, lastReanchorCount: count,
+    lastReanchorStatus: snapshot.budgetFolded || globals.budgetFolded ? 'budget_folded'
+      : count || pointer || delta.length ? 'injected' : 'empty',
+  });
   result.dirty = true;
   result.checkpointAdvanced = true;
-  const anchors = parseAnchors(markdown);
-  if (anchors.length) {
-    const header = '[AGY Studio · Session Re-Anchor]\nActive session constraints preserved across compaction:';
-    const selected = selectPrioritizedAnchors(anchors, { maxItems: 12, maxChars: 2200, prefixLen: header.length });
-    if (selected.length) {
-      state.lastReanchorCount = selected.length;
-      result.step = messageStep(header + selected.map((item) => `\n- [${item.kind}] ${item.text}`).join(''));
-    }
-  }
+  result.step = messageStep(sectionA + '\n\n' + sectionB);
   return result;
 }

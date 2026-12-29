@@ -35,6 +35,7 @@ export {
   'maga-anchors': [{
     output: 'hooks/lib/core.gen.mjs',
     entry: `export * from './anchor-paths.mjs';
+export * from './boundary-compiler.mjs';
 export { findGitRootsNoSpawn } from './git-paths.mjs';
 export { transcriptPaths } from './transcript.mjs';
 export { readLocalHistoryBrief } from './history-brief.mjs';

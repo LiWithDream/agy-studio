@@ -8,7 +8,8 @@ import path from 'node:path';
 import {
   activeMemoryNotes, isCompletedCheckpointStep, parseSessionAnchorLines,
   resolveSessionAnchorReadPath, resolveSessionAnchorWritePath,
-  selectPrioritizedAnchors, withMemoryLock,
+  selectPrioritizedAnchors, withMemoryLock, saveProjectMemory, computeCanonicalRepoIdentity,
+  boundaryBody, appendAnchorDecision, upsertBoundaryMarkdown, extractVerifiedBtwDelta, parseBoundaryLines,
 } from '../../shared/anchor-paths.mjs';
 import {
   dismissAnchorCandidate, getAnchorCurationSummary, listProjectAnchorCandidates, promoteAnchorCandidate, undoMemoryCard,
@@ -236,26 +237,7 @@ function readSessionAnchors(cid, paths) {
   const filePath = resolveSessionAnchorReadPath(paths, cid);
   if (!filePath) return [];
   try {
-    const out = [];
-    for (const line of fs.readFileSync(filePath, 'utf8').split(/\r?\n/)) {
-      const m = line.match(/^\s*[-*]\s*\*{0,2}\[(veto|user_veto|dead_end|verified_dead_end|quant|quant_anchor)\]\*{0,2}\s*:?\s*(.+)$/i);
-      if (!m) continue;
-      const k = m[1].toLowerCase();
-      const metaMatch = /\s*<!--\s*((?:id|repo|ts|scope|branch|rel|subagent):[^<>]*)-->\s*$/.exec(m[2]);
-      const fields = Object.fromEntries(Array.from((metaMatch?.[1] || '').matchAll(/(\w+):(\S+)/g), (x) => [x[1], x[2]]));
-      const rawBody = metaMatch ? m[2].slice(0, metaMatch.index) : m[2];
-      const trimmedBody = rawBody.trim();
-      const whenMatch = /^\[when:\s*([^\]]+)\]\s+/.exec(trimmedBody);
-      const text = sanitizeText((whenMatch ? trimmedBody.slice(whenMatch[0].length) : trimmedBody).trim(), 320);
-      if (!text) continue;
-      out.push({
-        kind: k.includes('veto') ? 'veto' : k.includes('dead') ? 'dead_end' : 'quant',
-        text,
-        ...(whenMatch ? { when: sanitizeText(whenMatch[1], 160) } : {}),
-        ...(fields.id ? { anchorId: fields.id } : {}),
-        ...(Number(fields.ts) > 0 ? { ts: Number(fields.ts) } : {}),
-      });
-    }
+    const out = parseSessionAnchorLines(fs.readFileSync(filePath, 'utf8'));
     return selectPrioritizedAnchors(out, { maxItems: Math.max(out.length, 1), maxChars: Infinity });
   } catch { return []; }
 }
@@ -274,7 +256,7 @@ function readLastReanchor(cid, paths) {
         checkpointStep: Number.isFinite(step) && step >= 0 ? step : null,
         checkpointOffset: Number.isFinite(offset) && offset >= 0 ? offset : null,
         at: at > 0 ? at : null,
-        count: Number.isFinite(count) && count >= 0 ? count : 0,
+        count, anchorCount: count, status: state.lastReanchorStatus || (count ? 'injected' : 'empty'),
       };
     }
   }
@@ -287,7 +269,10 @@ export function getAnchorsStatus(payload = {}, opts = {}) {
   const compactionCount = cid ? readCompactionCount(cid, paths) : 0;
   const sessionAnchors = cid ? readSessionAnchors(cid, paths) : [];
   return {
-    ok: true, pluginInstalled: isAnchorsPluginInstalled(opts), cid, cascadeId: cid, repoRoot: mainRoot, compactionCount, handoffRecommended: compactionCount >= 3,
+    ok: true, pluginInstalled: isAnchorsPluginInstalled(opts), cid, cascadeId: cid, repoRoot: mainRoot,
+    compactionCount, handoffRecommended: compactionCount >= 2,
+    uncompiledBtw: cid ? extractVerifiedBtwDelta({ cid, brainDir: paths.brainDir,
+      transcriptPath: preferredTranscript(cid, paths.brainDir), activeRecords: sessionAnchors }) : [],
     sessionAnchors,
     activeAnchors: sessionAnchors.slice(0, 12),
     lastReanchor: cid ? readLastReanchor(cid, paths) : null,
@@ -321,7 +306,8 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
   const gitSnapshot = await collectActiveWorktreeGitSnapshot(activeWorktree, { skipLiveGit: opts.skipLiveGit === true });
 
   const handoffPrompt = assembleHandoffPrompt({
-    cid, fromTitle, activeWorktree, mainRoot, transcriptPath, compactionCount, sessionAnchors, locksSummary,
+    cid, fromTitle, activeWorktree, mainRoot, transcriptPath, compactionCount, locksSummary,
+    sessionAnchors: sessionAnchors.map(row => ({ ...row, text: boundaryBody(row), when: '' })),
     scan, gitSnapshot, cleanNextStep, waitForInput: payload.waitForInput === true, nonce,
   });
 
@@ -479,7 +465,12 @@ export function getWorkingGuidelines(payload = {}, opts = {}) {
     layer: 3, kind: 'memory', label: '.agents/memory/MEMORY.md', indexPath,
     exists: indexExists || topicCount > 0, indexExists, topicCount, topics,
   };
+  const globalFile = path.join(paths.stateDir, 'global-boundaries.md');
+  const exists = fs.existsSync(globalFile);
+  const raw = exists ? fs.readFileSync(globalFile, 'utf8') : '';
   return {
+    globalBoundaries: { label: 'global-boundaries.md', path: globalFile, exists,
+      lineCount: raw ? raw.trimEnd().split(/\r?\n/).length : 0, count: parseSessionAnchorLines(raw).length },
     ok: true, scope: payload.scope === 'global' ? 'global' : 'project', repoRoot: mainRoot, projectName: mainRoot ? path.basename(mainRoot) : '',
     fastIoRulesEnabled: prefs.fastIoRulesEnabled !== false, rootAgents, onDemandRules: rules, memory, memoryNotes,
     memoryIndexMounted, memoryIndexRuleRel,
@@ -532,33 +523,98 @@ export function deleteSessionAnchor(payload = {}, opts = {}) {
     const readFile = resolveSessionAnchorReadPath(paths, cid);
     if (!readFile) return { ok: true, cid, removed: false, activeAnchors: [], sessionAnchors: [] };
     const before = fs.readFileSync(readFile, 'utf8');
-    let removed = false;
-    const kept = before.split(/\r?\n/).filter((line) => {
-      const parsed = parseSessionAnchorLines(line)[0];
-      if (!parsed) return true;
-      const matchesId = Boolean(targetId && parsed.anchorId === targetId);
-      const matchesBody = Boolean(
-        !targetId && targetKind && targetText && parsed.kind === targetKind &&
-        sanitizeText(parsed.text || '', 320) === targetText &&
-        (!hasWhen || sanitizeText(parsed.when || '', 160) === targetWhen)
-      );
-      if (!removed && (matchesId || matchesBody)) {
-        removed = true;
-        return false;
-      }
-      return true;
-    });
-    if (removed) {
-      const body = kept.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd();
-      writeAtomicUtf8(writeFile, body ? `${body}\n` : '');
-    }
+    const row = parseSessionAnchorLines(before).find(item => targetId ? item.id === targetId :
+      item.kind === targetKind && sanitizeText(item.text, 320) === targetText &&
+      (!hasWhen || sanitizeText(item.when, 160) === targetWhen));
+    const removed = Boolean(row);
+    if (row) writeAtomicUtf8(writeFile, upsertBoundaryMarkdown(before, [
+      { ...row, rev: row.rev + 1, status: 'revoked' },
+    ]));
     const sessionAnchors = readSessionAnchors(cid, paths);
     return { ok: true, cid, removed, sessionAnchors, activeAnchors: sessionAnchors.slice(0, 12) };
   });
   return locked.ok ? locked.value : locked;
 }
 
+function lockedWrite(file, fn) {
+  const result = withFileLock(file, fn);
+  return result.ok ? result.value : result;
+}
+
+function anchorDocument(payload, opts, save) {
+  const paths = resolvePaths(opts);
+  const cid = getSafeCid(payload.cascadeId || payload.cid);
+  const global = payload.scope === 'global';
+  if (!global && (payload.scope !== 'session' || !cid)) return { ok: false, error: 'invalid_scope_or_cid' };
+  const file = global ? path.join(paths.stateDir, 'global-boundaries.md') : resolveSessionAnchorWritePath(paths, cid);
+  const read = () => {
+    const source = global ? file : resolveSessionAnchorReadPath(paths, cid);
+    const exists = Boolean(source && fs.existsSync(source));
+    const content = exists ? fs.readFileSync(source, 'utf8') : '';
+    return { ok: true, scope: payload.scope, path: file, exists, content,
+      hash: crypto.createHash('sha256').update(content).digest('hex') };
+  };
+  if (!save) return read();
+  if (typeof payload.content !== 'string') return { ok: false, error: 'invalid_content' };
+  return lockedWrite(file, () => {
+    const before = read();
+    if (payload.baseHash !== before.hash) return { ok: false, error: 'conflict', hash: before.hash };
+    const snapshot = path.join(paths.stateDir, 'rule-snapshots', 'anchors-' + crypto.randomUUID() + '.json');
+    writeJsonAtomic(snapshot, before);
+    const prior = parseBoundaryLines(before.content);
+    const edited = parseBoundaryLines(payload.content);
+    const updates = [];
+    for (const row of prior) {
+      if (!row.id) continue;
+      const next = edited.find(item => item.id === row.id);
+      if (!next) updates.push(row.status === 'revoked' ? row : { ...row, status: 'revoked', rev: row.rev + 1 });
+      else if (next.rev <= row.rev && JSON.stringify(next) !== JSON.stringify(row)) {
+        updates.push(row.status === 'revoked' ? row : { ...next, rev: row.rev + 1 });
+      }
+    }
+    writeAtomicUtf8(file, upsertBoundaryMarkdown(payload.content, updates));
+    return read();
+  });
+}
+
+function promoteSessionAnchor(payload, opts) {
+  const paths = resolvePaths(opts);
+  const cid = getSafeCid(payload.cascadeId || payload.cid);
+  const { target, anchorId } = payload;
+  if (!cid || !['project', 'global'].includes(target) || !/^anc:[a-f0-9]{12}$/.test(anchorId)) {
+    return { ok: false, error: 'invalid_target' };
+  }
+  return lockedWrite(resolveSessionAnchorWritePath(paths, cid), () => {
+    const row = readSessionAnchors(cid, paths).find(item => item.id === anchorId);
+    if (!row || (payload.rev !== undefined && payload.rev !== row.rev)) return { ok: false, error: 'stale_anchor' };
+    const ts = resolveNow(opts), source = anchorId + '@' + row.rev;
+    const decision = { anchorId, rev: row.rev, source, target, cid, ts, decision: 'promoted', repoHash: row.repoHash };
+    if (target === 'project') {
+      const repoRoot = resolveMainRepoRoot(payload.repoRoot, cid, paths.stateDir);
+      const { mainRoot, repoHash } = computeCanonicalRepoIdentity(repoRoot);
+      if (!repoRoot || !mainRoot || (row.repoHash !== 'none' && row.repoHash !== repoHash)) {
+        return { ok: false, error: 'invalid_repo' };
+      }
+      return withMemoryLock(paths, () => saveProjectMemory(paths, {
+        repoRoot: mainRoot, repoHash, cid, topic: payload.topic || 'decisions', text: boundaryBody(row), source, createdAt: ts,
+      }));
+    }
+    const file = path.join(paths.stateDir, 'global-boundaries.md');
+    return lockedWrite(file, () => {
+      const raw = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+      const merged = upsertBoundaryMarkdown(raw, [{ ...row, scope: 'global' }]);
+      if (!parseSessionAnchorLines(merged).some(item => item.id === anchorId && item.rev === row.rev)) {
+        return { ok: false, error: 'stale_anchor' };
+      }
+      if (raw !== merged) writeAtomicUtf8(file, merged);
+      return appendAnchorDecision(paths, decision);
+    });
+  });
+}
+
 export async function handleAnchorsRpc(action, payload = {}, opts = {}) {
+  if (action === 'anchors.doc.read' || action === 'anchors.doc.save') return anchorDocument(payload, opts, action.endsWith('.save'));
+  if (action === 'anchors.session.promote') return promoteSessionAnchor(payload, opts);
   if (action === 'anchors.candidates.get') return listProjectAnchorCandidates(payload, opts);
   if (action === 'anchors.candidate.dismiss') return dismissAnchorCandidate(payload, opts);
   if (action === 'anchors.candidate.promote') return promoteAnchorCandidate(payload, opts);

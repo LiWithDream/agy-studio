@@ -10,7 +10,7 @@ import {
 } from './lib/anchor-paths.mjs';
 import {
   appendSessionAnchor, evaluatePostCompactionReanchor, postCompactionBrief,
-  revokeSessionAnchor, seedInheritedAnchorsIfNeeded, messageStep, transcriptStats,
+  revokeSessionAnchor, seedInheritedAnchorsIfNeeded, transcriptStats,
 } from './lib/reanchor.mjs';
 import { CANONICAL_FILE_EDIT_TOOLS, editTarget, evaluateRuleWhyPinGuard } from './lib/rule-guard.mjs';
 import { isDirectEntryExecution, validateCall } from './../mcp/anchors-mcp-server.mjs';
@@ -179,11 +179,9 @@ export function evaluateHookEvent(payload, opts = {}) {
     const injectSteps = step ? [step] : [];
     if (inherited || dirty) writeAtomicJson(stateFile, state);
     if (checkpointAdvanced) {
-      // Preserve explicit anchors at the front with their own 2,200-character budget.
       const stateDir = opts.stateDir || (opts.antigravityDir ? paths.stateDir : process.env.AGY_STUDIO_STATE_DIR) || paths.stateDir;
       return postCompactionBrief(cid, payload, { ...paths, stateDir }).then(brief => {
-        if (brief && step) step.systemMessage.systemMessage += '\n\n' + brief;
-        else if (brief) injectSteps.unshift(messageStep(brief));
+        if (brief && step) step.systemMessage.systemMessage += '\n\n' + brief.slice(0, 300);
         return injectSteps.length ? { injectSteps } : {};
       });
     }

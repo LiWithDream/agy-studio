@@ -60,7 +60,6 @@ test('STATE_REGISTRY has unique names, existing owners, valid metadata, and zero
     'lineage-charter',
     'handoff-lineage.json',
     'lineage-v4',
-    'anchors-data',
     'evolution',
     'guard-fatigue-events.json',
     'learn-packs',
@@ -100,7 +99,6 @@ test('archives retired entries reversibly into .archive/<YYYY-MM-DD>/ while leav
       'opus-gate-proposals',
       'handoff-lineage.json',
       'lineage-v4',
-      'anchors-data',
       'evolution',
       'guard-fatigue-events.json',
       'learn-packs',
@@ -180,6 +178,7 @@ test('repeat call and clean stateDir are zero-write idempotent no-ops', () => {
 
     const writes = [];
     const spyingFs = {
+      readdirSync: (...args) => fs.readdirSync(...args),
       statSync: (...a) => fs.statSync(...a),
       lstatSync: (...a) => fs.lstatSync(...a),
       readFileSync: (...a) => fs.readFileSync(...a),
@@ -367,6 +366,7 @@ test('two consecutive GC boots archive retired lineage/learn/guidelines entries,
     // (b) Boot 2 archives nothing and performs zero filesystem writes
     const boot2Writes = [];
     const spyingFs = {
+      readdirSync: (...args) => fs.readdirSync(...args),
       statSync: (...a) => fs.statSync(...a),
       lstatSync: (...a) => fs.lstatSync(...a),
       readFileSync: (...a) => fs.readFileSync(...a),
@@ -400,5 +400,25 @@ test('two consecutive GC boots archive retired lineage/learn/guidelines entries,
     assert.equal(archivedLegacyStatus.ok, true);
     assert.deepEqual(archivedLegacyStatus.sessionAnchors, []);
     assert.equal(fs.existsSync(path.join(stateDir, 'lineage-charter')), false);
+  });
+});
+
+test('startup merges dated anchors without overwriting live roots or tombstones', () => {
+  withTempStateDir(stateDir => {
+    const live = path.join(stateDir, 'anchors-data');
+    const seed = (root, record, roots) => {
+      fs.mkdirSync(path.join(root, 'sessions'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'sessions', 'session.md'), record);
+      fs.writeFileSync(path.join(root, 'repo-roots.json'), JSON.stringify(roots));
+    };
+    seed(live, '- [veto] live <!-- id:anc:111111111111 rev:2 status:revoked -->', { a: 'live' });
+    seed(path.join(stateDir, '.archive', '2026-01-01', 'anchors-data'),
+      '- [veto] old <!-- id:anc:111111111111 rev:1 -->\n- [quant] keep <!-- id:anc:222222222222 -->', { a: 'old', b: 'new' });
+    assert.deepEqual(runReversibleStartupStateGc({ stateDir }).errors, []);
+    const raw = fs.readFileSync(path.join(live, 'sessions', 'session.md'), 'utf8');
+    assert.match(raw, /status:revoked/);
+    assert.match(raw, /keep/);
+    assert.doesNotMatch(raw, /old/);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(live, 'repo-roots.json'))), { a: 'live', b: 'new' });
   });
 });

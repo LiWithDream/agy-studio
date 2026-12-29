@@ -313,7 +313,14 @@ export function evaluateCompactHookEvent(payload = {}, opts = {}) {
       const existingReq = readJsonSafe(reqFile, null);
       const open = existingReq && existingReq.consumed !== true && existingReq.dismissed !== true;
       if (open && Number(existingReq.claimExpiresAt || 0) > now) return {};
-      const ledgerAutoCount = Number(existingReq?.autoCount || 0);
+      const completedCheckpointCount = Number(ctxSnap.completedCheckpointCount || 0);
+      const softHandoffGate = prefs.autoCompactMode === 'auto' && completedCheckpointCount >= 2;
+      if (softHandoffGate && existingReq?.softHandoffGate &&
+          existingReq.completedCheckpointCount === completedCheckpointCount) return {};
+      if (existingReq?.consumed && existingReq.verified === false) return {};
+      const late = existingReq?.verified === 'unconfirmed' &&
+        completedCheckpointCount > Number(existingReq.preCommitCpCount || 0);
+      const ledgerAutoCount = Number(existingReq?.autoCount || 0) + Number(late);
       const ledgerLastCommittedAt = Number(existingReq?.lastCommittedAt || 0);
       const ledgerBackoffUntil = Number(existingReq?.backoffUntil || 0);
       const ledgerLastCommittedGenIdx = Number(existingReq?.lastCommittedGenIdx || 0);
@@ -335,6 +342,7 @@ export function evaluateCompactHookEvent(payload = {}, opts = {}) {
         mode: prefs.autoCompactMode, reason, ctxPct: Number(ctxSnap.ctxPct || 0),
         ctxTokens: Number(ctxSnap.ctx || 0), limitTokens: Number(ctxSnap.limit || 256000), waitSec,
         genIdx: lastGenIdx, lastStepIdx: Number(ctxSnap.lastStepIdx ?? -1),
+        completedCheckpointCount, softHandoffGate,
         preCommitCpCount: Number(ctxSnap.checkpointCount || 0), autoCount: ledgerAutoCount,
         lastCommittedAt: ledgerLastCommittedAt, lastCommittedGenIdx: ledgerLastCommittedGenIdx,
         backoffUntil: ledgerBackoffUntil, blockedReason: '', ts: now, consumed: false, dismissed: false,

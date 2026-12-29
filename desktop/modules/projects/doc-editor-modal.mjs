@@ -128,6 +128,7 @@ export function createProjectDocModal({ rtState, L, closeProjectsModal, showProj
           return;
         }
         st.contextSnap = saved;
+        if (typeof saved.content === 'string') st.content = saved.content;
         st.initialContent = st.content;
         st.exists = true;
       } else if (st.mode === 'doc') {
@@ -144,6 +145,7 @@ export function createProjectDocModal({ rtState, L, closeProjectsModal, showProj
           }
           return;
         }
+        if (typeof saved.content === 'string') st.content = saved.content;
         st.initialContent = st.content;
         st.baseHash = String(saved.hash || '');
         st.absPath = saved.absPath || st.absPath;
@@ -165,6 +167,7 @@ export function createProjectDocModal({ rtState, L, closeProjectsModal, showProj
           }
           return;
         }
+        if (typeof saved.content === 'string') st.content = saved.content;
         st.initialContent = st.content;
         st.baseHash = String(saved.hash || saved.baseHash || '');
         st.absPath = saved.absPath || saved.path || st.absPath;

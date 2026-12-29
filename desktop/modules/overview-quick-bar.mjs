@@ -195,9 +195,13 @@ export function createOverviewQuickBar(rt, {
           refreshAnchors(true);
           return;
         }
-        showNotice?.(L('提升失败', 'Promote failed'));
+        showNotice?.(res?.error === 'missing_subjects'
+          ? L('请先点「编辑 .md」补充 subjects 关键词后再提升至全局', 'Add subjects in Edit .md before promoting to global')
+          : L('提升失败', 'Promote failed'));
       } catch {
-        showNotice?.(L('提升失败', 'Promote failed'));
+        showNotice?.(res?.error === 'missing_subjects'
+          ? L('请先点「编辑 .md」补充 subjects 关键词后再提升至全局', 'Add subjects in Edit .md before promoting to global')
+          : L('提升失败', 'Promote failed'));
       }
       btn.disabled = false;
     };

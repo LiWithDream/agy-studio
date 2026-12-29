@@ -241,7 +241,7 @@ test('document CAS rejects stale saves and snapshots the previous version', asyn
   const body = { scope, content: '- [veto] Keep', baseHash: hash };
   const saved = await rpc('doc.save', body);
   equal(saved.ok, true);
-  equal((await rpc('doc.save', body)).error, 'conflict');
+  equal((await rpc('doc.save', body)).error, 'conflict_stale_hash');
   equal((await rpc('doc.save', { ...body, baseHash: saved.hash, content: 'updated' })).ok, true);
   const dir = join(opts.stateDir, 'rule-snapshots');
   ok(fs.readdirSync(dir).some(name => JSON.parse(read(join(dir, name))).content === body.content));

@@ -562,7 +562,9 @@ function anchorDocument(payload, opts, save) {
   if (typeof payload.content !== 'string') return { ok: false, error: 'invalid_content' };
   return lockedWrite(file, () => {
     const before = read();
-    if (payload.baseHash !== before.hash) return { ok: false, error: 'conflict', hash: before.hash };
+    if (payload.baseHash !== before.hash) {
+      return { ok: false, error: 'conflict_stale_hash', currentHash: before.hash, hash: before.hash };
+    }
     const snapshot = path.join(paths.stateDir, 'rule-snapshots', 'anchors-' + crypto.randomUUID() + '.json');
     writeJsonAtomic(snapshot, before);
     const prior = parseBoundaryLines(before.content);
@@ -571,8 +573,11 @@ function anchorDocument(payload, opts, save) {
     for (const row of prior) {
       if (!row.id) continue;
       const next = edited.find(item => item.id === row.id);
-      if (!next) updates.push(row.status === 'revoked' ? row : { ...row, status: 'revoked', rev: row.rev + 1 });
-      else if (next.rev <= row.rev && JSON.stringify(next) !== JSON.stringify(row)) {
+      if (!next) {
+        updates.push(row.status === 'revoked'
+          ? row
+          : { ...row, text: '[revoked]', when: '', allow: '', deny: '', subjects: [], status: 'revoked', rev: row.rev + 1 });
+      } else if (next.rev <= row.rev && JSON.stringify(next) !== JSON.stringify(row)) {
         updates.push(row.status === 'revoked' ? row : { ...next, rev: row.rev + 1 });
       }
     }
@@ -603,6 +608,7 @@ function promoteSessionAnchor(payload, opts) {
         repoRoot: mainRoot, repoHash, cid, topic: payload.topic || 'decisions', text: boundaryBody(row), source, createdAt: ts,
       }));
     }
+    if (!row.subjects?.length) return { ok: false, error: 'missing_subjects' };
     const file = path.join(paths.stateDir, 'global-boundaries.md');
     return lockedWrite(file, () => {
       const raw = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';

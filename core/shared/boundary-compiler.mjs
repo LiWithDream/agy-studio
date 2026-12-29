@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { readJsonl } from './fs-atomic.mjs';
 import { getSafeCid } from './cid.mjs';
+import { redactSensitiveText } from './redact.mjs';
 
 export const ACTIVE_ANCHOR_STATE_NAMES = Object.freeze([
   'anchors-data', 'global-boundaries.md', 'handoff-nonces.json', 'anchor-decisions.jsonl', 'memory-journal.jsonl',
@@ -131,7 +132,7 @@ export function extractVerifiedBtwDelta({ cid, brainDir, transcriptPath, activeR
     const sender = /\bsender=([0-9a-f-]{8,64})(?:\s|$)/.exec(row.content)?.[1];
     if (sender && sender !== cid) senders.add(sender);
   }
-  const items = [];
+  const candidates = [];
   for (const sender of senders) {
     if (fs.existsSync(path.join(brainDir, cid, '.system_generated', 'subagents', sender + '.json'))) continue;
     const logs = path.join(brainDir, sender, '.system_generated', 'logs');
@@ -141,13 +142,20 @@ export function extractVerifiedBtwDelta({ cid, brainDir, transcriptPath, activeR
         const step = row.step_index, source = sender + '#' + step;
         if (seen.has(source)) continue;
         seen.add(source);
-        const text = row.content.length <= 260 ? row.content :
+        const safe = redactSensitiveText(row.content).replace(/[\r\n\u2028\u2029]+/g, ' ').trim();
+        if (!safe) continue;
+        const text = safe.length <= 260 ? safe :
           '[Uncompiled /btw human input: history_read("' + sender + '", step=' + step + ')]';
-        if (text.length > maxChars) continue;
-        items.push({ sender, step, source, text });
-        maxChars -= text.length + 1;
+        candidates.push({ sender, step, source, text });
       }
     }
+  }
+  const items = [];
+  for (let i = candidates.length - 1; i >= 0; i -= 1) {
+    const item = candidates[i];
+    if (item.text.length > maxChars) continue;
+    items.unshift(item);
+    maxChars -= item.text.length + 1;
   }
   return items;
 }

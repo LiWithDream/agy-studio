@@ -335,13 +335,17 @@ export function evaluatePostCompactionReanchor(cid, payload, paths, state, now =
   const sectionA = [fixed, snapshot.rendered].filter(Boolean).join('\n');
   const digest = createHash('sha1').update(repoHash + '\n' + sectionA.replace(/\s+/g, ' ')).digest('hex');
   const count = snapshot.items.length + globals.items.length;
-  if (!advanced && !state.pendingRecovery && (!count || digest === state.emittedDigest)) {
+  const revokedAllMidGen = !advanced && !count && Number(state.lastReanchorCount || 0) > 0;
+  if (!advanced && !state.pendingRecovery && !revokedAllMidGen && (!count || digest === state.emittedDigest)) {
     if (!count && state.emittedDigest !== digest) {
       state.emittedDigest = digest;
       result.dirty = true;
     }
     return result;
   }
+  const effectiveSectionA = revokedAllMidGen
+    ? [sectionA, 'All previous session anchors have been revoked (0 active).'].join('\n')
+    : sectionA;
   const prompts = countPromptCompleteness(transcriptPath);
   const summary = 'Human prompts: ' + prompts.complete + '/' + prompts.total + ' complete';
   const delta = extractVerifiedBtwDelta({
@@ -356,6 +360,6 @@ export function evaluatePostCompactionReanchor(cid, payload, paths, state, now =
   });
   result.dirty = true;
   result.checkpointAdvanced = true;
-  result.step = messageStep(sectionA + '\n\n' + sectionB);
+  result.step = messageStep(effectiveSectionA + '\n\n' + sectionB);
   return result;
 }

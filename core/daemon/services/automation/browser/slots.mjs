@@ -169,7 +169,7 @@ export function createDefaultInspectPidPort({
           execFileImpl,
           'powershell.exe',
           ['-NoProfile', '-Command', psScript],
-          { timeout: 4000, windowsHide: true },
+          { timeout: 12000, windowsHide: true },
         );
         const raw = stdout.trim();
         const parsed = raw ? JSON.parse(raw) : null;
@@ -760,7 +760,8 @@ export function createSlotManager({
 
     // Allow small Windows NTFS mtime quantum skew (~15.6ms) vs Date.now()
     const minPortMtimeMs = Math.max(0, launchStartedAt - 25);
-    const deadline = now() + Math.max(50, Number(timeoutMs) || 5000);
+    const defaultTimeoutMs = platform === 'win32' ? 15000 : 5000;
+    const deadline = now() + Math.max(50, Number(timeoutMs) || defaultTimeoutMs);
     let verification = null;
     while (now() <= deadline) {
       if (signal?.aborted) return abortFreshSpawn();
@@ -776,7 +777,11 @@ export function createSlotManager({
       });
       if (signal?.aborted) return abortFreshSpawn();
       if (verification.ok) break;
-      if (verification.failedFactor !== 'devtools_port_file' && verification.failedFactor !== 'devtools_port_stale') {
+      if (
+        verification.failedFactor !== 'devtools_port_file' &&
+        verification.failedFactor !== 'devtools_port_stale' &&
+        verification.failedFactor !== 'port_ownership'
+      ) {
         break;
       }
       await sleepAbortable(pollIntervalMs, signal);

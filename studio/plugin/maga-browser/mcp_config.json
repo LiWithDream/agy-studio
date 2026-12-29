@@ -13,6 +13,7 @@
         "browser_observe": { "eager": false, "background": "off" },
         "browser_click": { "eager": false, "background": "off" },
         "browser_fill": { "eager": false, "background": "off" },
+        "browser_batch": { "eager": false, "background": "off" },
         "browser_key": { "eager": false, "background": "off" },
         "browser_scroll": { "eager": false, "background": "off" },
         "browser_wait": { "eager": false, "background": "off" },

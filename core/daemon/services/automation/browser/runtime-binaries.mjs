@@ -488,11 +488,32 @@ export async function installRuntimeBinary({
       fsImpl.writeFileSync(zipPath, Buffer.from(await zipResp.arrayBuffer()));
       fsImpl.mkdirSync(extractDir, { recursive: true, mode: 0o755 });
       if (platform === 'win32') {
-        // TODO(parity:win32): verify chrome-headless-shell.exe extraction and launch on real Windows host
-        await runExecFile(execFileImpl, 'tar.exe', ['-xf', zipPath, '-C', extractDir], {
-          windowsHide: true,
-          timeout: 120_000,
-        });
+        const hasNonAsciiPath = /[^\x00-\x7F]/.test(zipPath) || /[^\x00-\x7F]/.test(extractDir);
+        let extracted = false;
+        if (!hasNonAsciiPath) {
+          try {
+            await runExecFile(execFileImpl, 'tar.exe', ['-xf', zipPath, '-C', extractDir], {
+              windowsHide: true,
+              timeout: 120_000,
+            });
+            extracted = true;
+          } catch {}
+        }
+        if (!extracted) {
+          fsImpl.rmSync(extractDir, { recursive: true, force: true });
+          fsImpl.mkdirSync(extractDir, { recursive: true, mode: 0o755 });
+          const srcExpr = zipPath.replace(/'/g, "''");
+          const dstExpr = extractDir.replace(/'/g, "''");
+          const psScript = [
+            "$ErrorActionPreference = 'Stop'",
+            'Add-Type -AssemblyName System.IO.Compression.FileSystem',
+            `[System.IO.Compression.ZipFile]::ExtractToDirectory('${srcExpr}', '${dstExpr}')`,
+          ].join('; ');
+          await runExecFile(execFileImpl, 'powershell.exe', ['-NoProfile', '-Command', psScript], {
+            windowsHide: true,
+            timeout: 120_000,
+          });
+        }
       } else {
         await runExecFile(execFileImpl, 'unzip', ['-q', '-o', zipPath, '-d', extractDir], {
           windowsHide: true,

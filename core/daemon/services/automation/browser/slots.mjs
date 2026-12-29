@@ -159,6 +159,7 @@ export function createDefaultInspectPidPort({
         return { pid: 0, ownsPort: false, executablePath: '', userDataDir: '', commandLine: '' };
       }
       const psScript = [
+        '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
         `$conns = @(Get-NetTCPConnection -LocalPort ${numPort} -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess)`,
         `$proc = Get-CimInstance Win32_Process -Filter "ProcessId=${numPid}" -ErrorAction SilentlyContinue | Select-Object ProcessId,ExecutablePath,CommandLine`,
         '[PSCustomObject]@{ owningPids = $conns; pid = if ($proc) { $proc.ProcessId } else { $null }; executablePath = if ($proc) { $proc.ExecutablePath } else { "" }; commandLine = if ($proc) { $proc.CommandLine } else { "" } } | ConvertTo-Json -Compress',

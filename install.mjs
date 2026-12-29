@@ -448,6 +448,8 @@ async function removeManagedStudioPlugins() {
     ['memory-rules-service.mjs', 'syncAnchorsPlugin', () => ({ remove: true })],
     ['fleet-service.mjs', 'syncFleetPlugin', () => ({ remove: true })],
     ['codex-service.mjs', 'syncCodexPlugin', () => ({ remove: true })],
+    ['automation/plugins.mjs', 'syncBrowserPlugin', () => ({ remove: true })],
+    ['automation/plugins.mjs', 'syncComputerUsePlugin', () => ({ remove: true })],
   ];
   for (const [file, fnName, makeArg] of specs) {
     const abs = path.join(daemonDir, file);

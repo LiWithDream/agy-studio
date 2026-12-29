@@ -549,6 +549,42 @@ describe('browser migrate dry-run, --apply, and --rollback (hermetic fake home)'
       assert.equal(fs.existsSync(computerOk.paths.manifestPath), true);
     });
   });
+
+  it('migrates and rolls back legacy chrome-devtools-plugin directory cross-platform', async () => {
+    await withTempDir('agy-migrate-plugin-', async (tmp) => {
+      const homeDir = path.join(tmp, 'home');
+      const stateDir = path.join(tmp, 'state');
+      const pluginDir = path.join(homeDir, '.gemini', 'config', 'plugins', 'chrome-devtools-plugin');
+      const skillFile = path.join(pluginDir, 'skills', 'chrome-devtools', 'SKILL.md');
+      fs.mkdirSync(path.dirname(skillFile), { recursive: true });
+      fs.writeFileSync(path.join(pluginDir, 'plugin.json'), JSON.stringify({ name: 'chrome-devtools-plugin', version: '1.14.0' }));
+      fs.writeFileSync(skillFile, '# Chrome DevTools\n');
+
+      const dry = runBrowserMigration({ apply: false, homeDir, stateDir, platform: 'win32' });
+      assert.equal(dry.ok, true);
+      assert.equal(dry.hasLegacyTargets, true);
+      assert.equal(dry.actions.some((a) => a.action === 'remove_legacy_plugin' && a.name === 'chrome-devtools-plugin'), true);
+      assert.equal(fs.existsSync(pluginDir), true);
+
+      const applied = runBrowserMigration({ apply: true, homeDir, stateDir, platform: 'win32' });
+      assert.equal(applied.ok, true);
+      assert.equal(applied.removedPlugins.length, 1);
+      assert.equal(fs.existsSync(pluginDir), false);
+
+      const restored = runBrowserMigration({ rollbackDir: applied.backupDir, homeDir, stateDir, platform: 'win32' });
+      assert.equal(restored.ok, true);
+      assert.equal(fs.existsSync(skillFile), true);
+      assert.equal(fs.readFileSync(skillFile, 'utf8'), '# Chrome DevTools\n');
+
+      // Rollback with missing backup plugin dir MUST preserve existing plugin dir
+      fs.writeFileSync(skillFile, '# Updated Local Skill\n');
+      fs.rmSync(path.join(applied.backupDir, 'files'), { recursive: true, force: true });
+      const brokenRollback = runBrowserMigration({ rollbackDir: applied.backupDir, homeDir, stateDir, platform: 'win32' });
+      assert.equal(brokenRollback.ok, false);
+      assert.equal(brokenRollback.error, 'missing_backup_source');
+      assert.equal(fs.readFileSync(skillFile, 'utf8'), '# Updated Local Skill\n');
+    });
+  });
 });
 
 describe('cua-driver-rs v0.76.3 CLI flag alignment', () => {

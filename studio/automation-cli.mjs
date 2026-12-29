@@ -95,6 +95,25 @@ function readTextSafe(filePath, fsImpl = fs) {
   }
 }
 
+function copyDirRecursive(srcDir, destDir, fsImpl = fs) {
+  fsImpl.mkdirSync(destDir, { recursive: true });
+  const entries = fsImpl.readdirSync(srcDir, { withFileTypes: true });
+  for (const entry of entries) {
+    const srcPath = path.join(srcDir, entry.name);
+    const destPath = path.join(destDir, entry.name);
+    if (entry.isSymbolicLink()) {
+      throw new Error(`Refusing to copy symlink entry during migration: ${srcPath}`);
+    }
+    if (entry.isDirectory()) {
+      copyDirRecursive(srcPath, destPath, fsImpl);
+    } else if (entry.isFile()) {
+      fsImpl.writeFileSync(destPath, fsImpl.readFileSync(srcPath));
+    } else {
+      throw new Error(`Unsupported filesystem entry during migration: ${srcPath}`);
+    }
+  }
+}
+
 function isLegacyMcpEntry(serverName, entry) {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
   const cmd = String(entry.command || '');
@@ -180,11 +199,28 @@ export function inspectLegacyChromeSetup({
     }
   }
 
+  const legacyPlugins = [];
+  const chromeDevtoolsPluginDir = path.join(resolvedHome, '.gemini', 'config', 'plugins', 'chrome-devtools-plugin');
+  if (fsImpl.existsSync(chromeDevtoolsPluginDir)) {
+    let isDir = false;
+    try { isDir = fsImpl.lstatSync(chromeDevtoolsPluginDir).isDirectory(); } catch {}
+    const pluginManifest = isDir ? readJsonSafe(path.join(chromeDevtoolsPluginDir, 'plugin.json'), null, fsImpl) : null;
+    const confirmedLegacy = Boolean(isDir && pluginManifest?.name === 'chrome-devtools-plugin');
+    legacyPlugins.push({
+      name: 'chrome-devtools-plugin',
+      path: chromeDevtoolsPluginDir,
+      exists: true,
+      confirmedLegacy,
+      reason: confirmedLegacy ? 'confirmed_legacy_plugin' : 'signature_mismatch_preserved',
+    });
+  }
+
   return {
     platform,
     homeDir: resolvedHome,
     launchAgents,
     scripts,
+    legacyPlugins,
     mcpConfig: {
       path: mcpConfigPath,
       exists: mcpExists,
@@ -266,6 +302,42 @@ export function rollbackBrowserMigration({
         message: `Backup entry escapes backupDir: ${item.backupRelPath}`,
       };
     }
+    if (item.kind === 'plugin_dir') {
+      let srcIsDir = false;
+      try { srcIsDir = fsImpl.existsSync(srcPath) && fsImpl.lstatSync(srcPath).isDirectory(); } catch {}
+      if (!srcIsDir) {
+        return {
+          ok: false,
+          error: 'missing_backup_source',
+          message: `Backup plugin directory missing or invalid: ${srcPath}`,
+        };
+      }
+      const parentDir = path.dirname(item.originalPath);
+      fsImpl.mkdirSync(parentDir, { recursive: true });
+      const nonce = `${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+      const stageDir = `${item.originalPath}.agy-restore-${nonce}`;
+      const prevDir = `${item.originalPath}.agy-prev-${nonce}`;
+      let movedPrev = false;
+      try {
+        copyDirRecursive(srcPath, stageDir, fsImpl);
+        if (fsImpl.existsSync(item.originalPath)) {
+          fsImpl.renameSync(item.originalPath, prevDir);
+          movedPrev = true;
+        }
+        fsImpl.renameSync(stageDir, item.originalPath);
+        if (movedPrev) {
+          try { fsImpl.rmSync(prevDir, { recursive: true, force: true }); } catch {}
+        }
+      } catch (err) {
+        if (movedPrev && !fsImpl.existsSync(item.originalPath) && fsImpl.existsSync(prevDir)) {
+          try { fsImpl.renameSync(prevDir, item.originalPath); } catch {}
+        }
+        try { fsImpl.rmSync(stageDir, { recursive: true, force: true }); } catch {}
+        throw err;
+      }
+      restoredFiles.push({ path: item.originalPath, kind: item.kind });
+      continue;
+    }
     const content = fsImpl.readFileSync(srcPath);
     const mode = item.kind === 'script' ? 0o755 : 0o644;
     fsImpl.mkdirSync(path.dirname(item.originalPath), { recursive: true });
@@ -310,11 +382,13 @@ export function runBrowserMigration({
   const inventory = inspectLegacyChromeSetup({ homeDir, platform, fsImpl });
   const confirmedAgents = inventory.launchAgents.filter((a) => a.confirmedLegacy);
   const confirmedScripts = inventory.scripts.filter((s) => s.confirmedLegacy);
+  const confirmedPlugins = (inventory.legacyPlugins || []).filter((p) => p.confirmedLegacy);
   const matchedMcp = inventory.mcpConfig.matchedServers;
 
   const actions = [
     ...confirmedAgents.map((a) => ({ action: 'unload_and_remove_launch_agent', label: a.label, path: a.path })),
     ...confirmedScripts.map((s) => ({ action: 'remove_legacy_script', name: s.name, path: s.path })),
+    ...confirmedPlugins.map((p) => ({ action: 'remove_legacy_plugin', name: p.name, path: p.path })),
     ...matchedMcp.map((m) => ({ action: 'remove_mcp_server_entry', name: m.name, path: inventory.mcpConfig.path })),
   ];
 
@@ -357,6 +431,13 @@ export function runBrowserMigration({
 
   for (const a of confirmedAgents) backupOne(a.path, 'launch_agent', { label: a.label });
   for (const s of confirmedScripts) backupOne(s.path, 'script', { name: s.name });
+  for (const p of confirmedPlugins) {
+    const relName = `plugin_dir-${backedUpFiles.length}-${path.basename(p.path)}`;
+    const backupRelPath = path.join('files', relName);
+    const dest = path.join(backupFilesDir, relName);
+    copyDirRecursive(p.path, dest, fsImpl);
+    backedUpFiles.push({ originalPath: p.path, backupRelPath, kind: 'plugin_dir', name: p.name });
+  }
   if (matchedMcp.length > 0 && inventory.mcpConfig.exists) {
     backupOne(inventory.mcpConfig.path, 'mcp_config', {
       removedServers: matchedMcp.map((m) => m.name),
@@ -393,6 +474,12 @@ export function runBrowserMigration({
     removedScripts.push({ name: s.name, path: s.path });
   }
 
+  const removedPlugins = [];
+  for (const p of confirmedPlugins) {
+    fsImpl.rmSync(p.path, { recursive: true, force: true });
+    removedPlugins.push({ name: p.name, path: p.path });
+  }
+
   const removedMcpServers = [];
   if (matchedMcp.length > 0 && inventory.mcpConfig.exists) {
     const parsed = readJsonSafe(inventory.mcpConfig.path, null, fsImpl);
@@ -422,6 +509,7 @@ export function runBrowserMigration({
     manifestPath,
     removedLaunchAgents,
     removedScripts,
+    removedPlugins,
     removedMcpServers,
     preservedMcpServers: inventory.mcpConfig.preservedServers,
     untouchedGuaranteed: inventory.untouchedGuaranteed,

@@ -10,6 +10,8 @@ import {
 } from '../../core/shared/automation-protocol.mjs';
 import {
   DEFAULT_IDLE_TIMEOUT_MS,
+  getRuntimeStatus,
+  installRuntimeBinary,
   resolveRuntimeBinary,
   resolveSlotLaunchPlan,
 } from '../../core/daemon/services/automation/browser/runtime-binaries.mjs';
@@ -798,4 +800,88 @@ test('P0/P2 patches: anti-throttling Chrome args, browser_key text validation, C
   assert.equal(midEnterRes.data?.typedLength, 6);
   assert.equal(midEnterRes.data?.remainingChars, 6);
   assert.equal(sentMethods.some((m) => m.method === 'Input.dispatchKeyEvent' && m.params?.key === 's'), false);
+});
+
+test('P0 runtime-binaries win32 zip extraction: uses PowerShell ZipFile on non-ASCII paths and falls back when tar.exe fails', async () => {
+  const baseDir = makeTmpDir('agy-win32-chs-');
+  const asciiParent = /[^\x00-\x7F]/.test(os.tmpdir()) ? fs.mkdtempSync(path.join(process.cwd(), '.tmp-win32-chs-')) : baseDir;
+  const nonAsciiStateDir = path.join(baseDir, '用户-中文', 'anti-claude');
+  const asciiStateDir = path.join(asciiParent, 'ascii-user', 'anti-claude');
+  fs.mkdirSync(nonAsciiStateDir, { recursive: true });
+  fs.mkdirSync(asciiStateDir, { recursive: true });
+
+  const fakeManifest = {
+    channels: {
+      Stable: {
+        version: '146.0.7680.177',
+        downloads: {
+          'chrome-headless-shell': [
+            { platform: 'win64', url: 'https://example.invalid/chs-win64.zip' },
+          ],
+        },
+      },
+    },
+  };
+  const fakeFetch = async (url) => {
+    if (String(url).endsWith('.json')) {
+      return { ok: true, status: 200, json: async () => fakeManifest };
+    }
+    return { ok: true, status: 200, arrayBuffer: async () => Buffer.from('PK\x03\x04fakezip') };
+  };
+
+  try {
+    // 1. Non-ASCII stateDir skips tar.exe directly and uses powershell.exe ZipFile::ExtractToDirectory
+    const nonAsciiCalls = [];
+    const resNonAscii = await installRuntimeBinary({
+      engine: 'chrome-headless-shell',
+      stateDir: nonAsciiStateDir,
+      platform: 'win32',
+      arch: 'x64',
+      fetchImpl: fakeFetch,
+      execFileImpl: (cmd, args, opts, cb) => {
+        nonAsciiCalls.push({ cmd, args });
+        const cmdText = args.join(' ');
+        const match = /ExtractToDirectory\('[^']+', '([^']+)'\)/.exec(cmdText);
+        assert.ok(match, 'expected ExtractToDirectory target dir');
+        const outDir = path.join(match[1], 'chrome-headless-shell-win64');
+        fs.mkdirSync(outDir, { recursive: true });
+        fs.writeFileSync(path.join(outDir, 'chrome-headless-shell.exe'), 'MZ');
+        cb(null, '', '');
+      },
+    });
+    assert.equal(resNonAscii.ok, true);
+    assert.equal(nonAsciiCalls.length, 1);
+    assert.equal(nonAsciiCalls[0].cmd, 'powershell.exe');
+    assert.equal(path.basename(resNonAscii.exePath), 'chrome-headless-shell.exe');
+    const statusAfter = getRuntimeStatus({ stateDir: nonAsciiStateDir, platform: 'win32', arch: 'x64', env: { PATH: '' } });
+    assert.equal(statusAfter.runtimes['chrome-headless-shell'].ok, true);
+
+    // 2. ASCII stateDir tries tar.exe first and falls back to powershell.exe on tar failure
+    const asciiCalls = [];
+    const resAscii = await installRuntimeBinary({
+      engine: 'chrome-headless-shell',
+      stateDir: asciiStateDir,
+      platform: 'win32',
+      arch: 'x64',
+      fetchImpl: fakeFetch,
+      execFileImpl: (cmd, args, opts, cb) => {
+        asciiCalls.push(cmd);
+        if (cmd === 'tar.exe') {
+          cb(new Error('tar failed'));
+          return;
+        }
+        const match = /ExtractToDirectory\('[^']+', '([^']+)'\)/.exec(args.join(' '));
+        assert.ok(match);
+        const outDir = path.join(match[1], 'chrome-headless-shell-win64');
+        fs.mkdirSync(outDir, { recursive: true });
+        fs.writeFileSync(path.join(outDir, 'chrome-headless-shell.exe'), 'MZ');
+        cb(null, '', '');
+      },
+    });
+    assert.equal(resAscii.ok, true);
+    assert.deepEqual(asciiCalls, ['tar.exe', 'powershell.exe']);
+  } finally {
+    fs.rmSync(baseDir, { recursive: true, force: true });
+    if (asciiParent !== baseDir) fs.rmSync(asciiParent, { recursive: true, force: true });
+  }
 });

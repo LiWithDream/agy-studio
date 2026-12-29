@@ -1234,6 +1234,7 @@ test('createDefaultInspectPidPort & default createSlotManager verify 4-factor ow
     assert.equal(winCalls[0].args[0], '-NoProfile');
     assert.equal(winCalls[0].args[1], '-Command');
     assert.equal(winCalls[0].opts.windowsHide, true);
+    assert.match(winCalls[0].args[2], /\[Console\]::OutputEncoding\s*=\s*\[System\.Text\.Encoding\]::UTF8/);
     assert.match(winCalls[0].args[2], /Get-NetTCPConnection -LocalPort 45555 -State Listen/);
     assert.match(winCalls[0].args[2], /Get-CimInstance Win32_Process -Filter "ProcessId=88802"/);
 

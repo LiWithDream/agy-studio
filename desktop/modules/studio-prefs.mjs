@@ -43,6 +43,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     apply('show-thinking', cur.hideThinkingProse === false ? '1' : null);
     apply('collapse-tool-details', cur.collapseToolDetails === false ? '0' : null);
     apply('plan-mode-markers', cur.showPlanModeMarkers === false ? '0' : null);
+    apply('phase-auto-fold', cur.phaseAutoFold === false ? '0' : null);
     apply('quarantine-eos-leaks', cur.quarantineEosLeaks === false ? '0' : null);
     apply('auto-fold-evidence', cur.autoFoldEvidence === false ? '0' : null);
     apply('motion', cur.motionLevel || 'full');

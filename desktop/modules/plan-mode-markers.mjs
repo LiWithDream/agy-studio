@@ -212,6 +212,7 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
   const mountedStrips = new Set();
   const copyTimers = new Set();
   let activePopoverCtx = null;
+  let onDigestUpdatedCb = null;
 
   const isEnabled = () => {
     if (hasDocument() && readAttr(document.documentElement, 'data-agy-plan-mode-markers') === '0') return false;
@@ -270,6 +271,7 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
   function notifyDigestUpdated(contentKey) {
     if (disposed) return;
     if (hasDocument()) syncStreamStrips(currentCid, isZhUi());
+    try { onDigestUpdatedCb?.(contentKey); } catch {}
     if (popoverOpen && popoverEl?.isConnected && activePopoverCtx && (!contentKey || activePopoverCtx.contentKey === contentKey)) {
       renderPopoverContents(popoverEl, activePopoverCtx.model, activePopoverCtx.cid, activePopoverCtx.isZh);
     }
@@ -391,59 +393,100 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
     return { tabsEl, refreshBtn, bannerEl, activeText, showingDigest };
   }
 
-  function renderStripInto(strip, events, { cid, isZh, doc }) {
-    const sig = `${cid}|${isZh ? 'zh' : 'en'}|${events.map((e) => {
-      const ck = buildPlanDigestCacheKey(e.kind, e.bodyText);
-      const d = digestCache.get(ck);
-      const vm = viewModeByKey.get(`${cid}:${ck}`) || '';
-      return `${e.key}:${ck}:${e.status}:${expandedKeys.has(`${cid}:${e.key}`) ? 1 : 0}:${vm}:${d?.status || ''}:${d?.digest?.length || 0}`;
-    }).join(';')}`;
-    if (readAttr(strip, ATTR_SIG) === sig) return false;
-    setAttr(strip, ATTR_SIG, sig);
-    const items = [];
-    for (let i = 0; i < events.length; i += 1) {
-      const ev = events[i];
-      const fullKey = `${cid}:${ev.key}`;
-      const isExpanded = expandedKeys.has(fullKey);
-      const isExit = ev.kind === 'exit';
-      const hasBody = Boolean(ev.bodyText);
-      const itemEl = makeOwnEl('div', 'agy-pm-item', null, {
-        doc, 'data-kind': ev.kind, 'data-status': ev.status,
-        'data-expanded': isExpanded ? '1' : '0', 'data-pm-key': ev.key,
+  function buildEventItemEl(ev, { cid, isZh, doc, rerender, processControl = null }) {
+    const fullKey = `${cid}:${ev.key}`;
+    const isExpanded = expandedKeys.has(fullKey);
+    const isExit = ev.kind === 'exit';
+    const hasBody = Boolean(ev.bodyText);
+    const hasProcess = Boolean(processControl?.hasNodes);
+    const itemEl = makeOwnEl('div', 'agy-pm-item', null, {
+      doc, 'data-kind': ev.kind, 'data-status': ev.status,
+      'data-expanded': isExpanded ? '1' : '0', 'data-pm-key': ev.key,
+    });
+
+    const badgeText = isExit
+      ? (ev.status === 'running'
+          ? (isZh ? '正在移交执行…' : 'Handing off to Execute…')
+          : ev.status === 'error'
+            ? (isZh ? '移交执行失败' : 'Handoff Failed')
+            : (isZh ? '退出规划 · 移交执行' : 'Exited Plan · Executing'))
+      : (ev.status === 'running'
+          ? (isZh ? '正在进入规划模式…' : 'Entering Plan Mode…')
+          : ev.status === 'error'
+            ? (isZh ? '进入规划失败' : 'Plan Mode Failed')
+            : (isZh ? '进入规划模式' : 'Entered Plan Mode'));
+
+    const togglePlan = (e) => {
+      stopEvent(e);
+      if (!hasBody || disposed) return;
+      trackExpandedKey(fullKey);
+      rerender();
+    };
+    const toggleProcess = (e) => {
+      stopEvent(e);
+      if (!hasProcess || disposed) return;
+      processControl.onToggle?.();
+    };
+
+    const iconWrap = makeOwnEl('span', 'agy-pm-icon', null, { doc, 'aria-hidden': 'true' });
+    const iconSvg = createIconSvg(isExit ? 'exec' : 'plan', { size: 13, doc });
+    if (iconSvg) appendNode(iconWrap, iconSvg);
+    const badge = makeOwnEl('span', 'agy-pm-badge', badgeText, { doc });
+    const summaryEl = ev.summaryTitle
+      ? makeOwnEl('span', 'agy-pm-summary', ev.summaryTitle, { doc, title: ev.summaryTitle })
+      : null;
+
+    if (hasProcess) {
+      const row = makeOwnEl('div', 'agy-pm-row agy-pm-row-split', null, { doc });
+      const mainBtn = makeOwnEl('button', 'agy-pm-row-main', null, {
+        doc, type: 'button',
+        'aria-expanded': hasBody ? (isExpanded ? 'true' : 'false') : (processControl.expanded ? 'true' : 'false'),
+        onClick: hasBody ? togglePlan : toggleProcess,
       });
+      appendNode(mainBtn, iconWrap);
+      appendNode(mainBtn, badge);
+      if (summaryEl) appendNode(mainBtn, summaryEl);
+      appendNode(row, mainBtn);
 
-      const badgeText = isExit
-        ? (ev.status === 'running'
-            ? (isZh ? '正在移交执行…' : 'Handing off to Execute…')
-            : ev.status === 'error'
-              ? (isZh ? '移交执行失败' : 'Handoff Failed')
-              : (isZh ? '退出规划 · 移交执行' : 'Exited Plan · Executing'))
-        : (ev.status === 'running'
-            ? (isZh ? '正在进入规划模式…' : 'Entering Plan Mode…')
-            : ev.status === 'error'
-              ? (isZh ? '进入规划失败' : 'Plan Mode Failed')
-              : (isZh ? '进入规划模式' : 'Entered Plan Mode'));
+      const actionsWrap = makeOwnEl('span', 'agy-pm-row-actions', null, { doc });
+      const procLbl = processControl.expanded ? (isZh ? '收起过程' : 'Hide steps') : (isZh ? '过程' : 'Process');
+      const procBtn = makeOwnEl('button', 'agy-pm-proc-btn', null, {
+        doc, type: 'button', 'data-expanded': processControl.expanded ? '1' : '0',
+        'aria-expanded': processControl.expanded ? 'true' : 'false',
+        title: isZh ? (processControl.expanded ? '收起本阶段执行过程' : '展开本阶段执行过程') : (processControl.expanded ? 'Collapse phase details' : 'Expand phase details'),
+        onClick: toggleProcess,
+      });
+      appendNode(procBtn, makeOwnEl('span', 'agy-pm-proc-lbl', procLbl, { doc }));
+      const procChev = createIconSvg('chevron', { size: 11, className: 'agy-pm-chev agy-pm-proc-chev', doc });
+      if (procChev) appendNode(procBtn, procChev);
+      appendNode(actionsWrap, procBtn);
 
-      const toggleSelf = (e) => {
-        stopEvent(e);
-        if (!hasBody || disposed) return;
-        trackExpandedKey(fullKey);
-        renderStripInto(strip, events, { cid, isZh, doc });
-      };
-
+      if (hasBody) {
+        const toggleLabel = isExpanded
+          ? (isZh ? '收起' : 'Hide')
+          : isExit
+            ? (isZh ? '预览计划' : 'Preview plan')
+            : (isZh ? '查看说明' : 'View report');
+        const toggleBtn = makeOwnEl('button', 'agy-pm-toggle agy-pm-toggle-btn', null, {
+          doc, type: 'button', 'data-expanded': isExpanded ? '1' : '0',
+          'aria-expanded': isExpanded ? 'true' : 'false',
+          onClick: togglePlan,
+        });
+        appendNode(toggleBtn, makeOwnEl('span', 'agy-pm-toggle-lbl', toggleLabel, { doc }));
+        const chev = createIconSvg('chevron', { size: 12, className: 'agy-pm-chev', doc });
+        if (chev) appendNode(toggleBtn, chev);
+        appendNode(actionsWrap, toggleBtn);
+      }
+      appendNode(row, actionsWrap);
+      appendNode(itemEl, row);
+    } else {
       const row = makeOwnEl(hasBody ? 'button' : 'div', 'agy-pm-row', null, {
         doc,
-        ...(hasBody ? { type: 'button', 'aria-expanded': isExpanded ? 'true' : 'false', onClick: toggleSelf } : {}),
+        ...(hasBody ? { type: 'button', 'aria-expanded': isExpanded ? 'true' : 'false', onClick: togglePlan } : {}),
       });
-      const iconWrap = makeOwnEl('span', 'agy-pm-icon', null, { doc, 'aria-hidden': 'true' });
-      const iconSvg = createIconSvg(isExit ? 'exec' : 'plan', { size: 13, doc });
-      if (iconSvg) appendNode(iconWrap, iconSvg);
-      const badge = makeOwnEl('span', 'agy-pm-badge', badgeText, { doc });
       appendNode(row, iconWrap);
       appendNode(row, badge);
-      if (ev.summaryTitle) {
-        appendNode(row, makeOwnEl('span', 'agy-pm-summary', ev.summaryTitle, { doc, title: ev.summaryTitle }));
-      }
+      if (summaryEl) appendNode(row, summaryEl);
       if (hasBody) {
         const toggleLabel = isExpanded
           ? (isZh ? '收起' : 'Hide')
@@ -457,44 +500,71 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
         appendNode(row, toggleEl);
       }
       appendNode(itemEl, row);
-
-      if (hasBody && isExpanded) {
-        const contentKey = buildPlanDigestCacheKey(ev.kind, ev.bodyText);
-        const { tabsEl, refreshBtn, bannerEl, activeText, showingDigest } = buildDigestControlsAndBody({
-          cid, contentKey, rawText: ev.bodyText, kind: ev.kind, isZh, doc,
-        });
-        const drawer = makeOwnEl('div', 'agy-pm-drawer', null, { doc });
-        const hdr = makeOwnEl('div', 'agy-pm-drawer-hdr', null, { doc });
-        const title = isExit ? (isZh ? '交接计划' : 'Handoff Plan') : (isZh ? '交回规划说明' : 'Hand-back Report');
-        const stats = showingDigest
-          ? (isZh ? `摘要 ${activeText.length} 字 · 原文 ${ev.charCount} 字` : `Digest ${activeText.length}c · Orig ${ev.charCount}c`)
-          : (isZh ? `${ev.lineCount} 行 · ${ev.charCount} 字` : `${ev.lineCount} lines · ${ev.charCount} chars`);
-        const left = makeOwnEl('span', 'agy-pm-drawer-meta', null, { doc });
-        left.append(makeOwnEl('span', 'agy-pm-drawer-title', title, { doc }), makeOwnEl('span', 'agy-pm-drawer-stats', stats, { doc }));
-        const actions = makeOwnEl('span', 'agy-pm-drawer-actions', null, { doc });
-        if (tabsEl) appendNode(actions, tabsEl);
-        if (refreshBtn) appendNode(actions, refreshBtn);
-        const closeBtn = makeOwnEl('button', 'agy-pm-action-btn agy-pm-close-btn', null, {
-          doc, type: 'button', title: isZh ? '收起' : 'Close', 'aria-label': isZh ? '收起' : 'Close',
-          onClick: toggleSelf,
-        });
-        const closeIcon = createIconSvg('close', { size: 12, doc });
-        if (closeIcon) appendNode(closeBtn, closeIcon);
-        actions.append(makeCopyButton(activeText, isZh, doc), closeBtn);
-        hdr.append(left, actions);
-
-        const body = makeOwnEl('div', 'agy-pm-drawer-body', null, { doc, 'data-view-mode': showingDigest ? 'digest' : 'raw' });
-        if (bannerEl) appendNode(body, bannerEl);
-        const mdNodes = renderMarkdownPreviewNodes(activeText, doc);
-        if (mdNodes.length) body.append(...mdNodes);
-        else appendNode(body, makeOwnEl('pre', 'agy-pm-md-pre', activeText, { doc }));
-
-        drawer.append(hdr, body);
-        appendNode(itemEl, drawer);
-      }
-      items.push(itemEl);
     }
+
+    if (hasBody && isExpanded) {
+      const contentKey = buildPlanDigestCacheKey(ev.kind, ev.bodyText);
+      const { tabsEl, refreshBtn, bannerEl, activeText, showingDigest } = buildDigestControlsAndBody({
+        cid, contentKey, rawText: ev.bodyText, kind: ev.kind, isZh, doc,
+      });
+      const drawer = makeOwnEl('div', 'agy-pm-drawer', null, { doc });
+      const hdr = makeOwnEl('div', 'agy-pm-drawer-hdr', null, { doc });
+      const title = isExit ? (isZh ? '交接计划' : 'Handoff Plan') : (isZh ? '交回规划说明' : 'Hand-back Report');
+      const stats = showingDigest
+        ? (isZh ? `摘要 ${activeText.length} 字 · 原文 ${ev.charCount} 字` : `Digest ${activeText.length}c · Orig ${ev.charCount}c`)
+        : (isZh ? `${ev.lineCount} 行 · ${ev.charCount} 字` : `${ev.lineCount} lines · ${ev.charCount} chars`);
+      const left = makeOwnEl('span', 'agy-pm-drawer-meta', null, { doc });
+      left.append(makeOwnEl('span', 'agy-pm-drawer-title', title, { doc }), makeOwnEl('span', 'agy-pm-drawer-stats', stats, { doc }));
+      const actions = makeOwnEl('span', 'agy-pm-drawer-actions', null, { doc });
+      if (tabsEl) appendNode(actions, tabsEl);
+      if (refreshBtn) appendNode(actions, refreshBtn);
+      const closeBtn = makeOwnEl('button', 'agy-pm-action-btn agy-pm-close-btn', null, {
+        doc, type: 'button', title: isZh ? '收起' : 'Close', 'aria-label': isZh ? '收起' : 'Close',
+        onClick: togglePlan,
+      });
+      const closeIcon = createIconSvg('close', { size: 12, doc });
+      if (closeIcon) appendNode(closeBtn, closeIcon);
+      actions.append(makeCopyButton(activeText, isZh, doc), closeBtn);
+      hdr.append(left, actions);
+
+      const body = makeOwnEl('div', 'agy-pm-drawer-body', null, { doc, 'data-view-mode': showingDigest ? 'digest' : 'raw' });
+      if (bannerEl) appendNode(body, bannerEl);
+      const mdNodes = renderMarkdownPreviewNodes(activeText, doc);
+      if (mdNodes.length) body.append(...mdNodes);
+      else appendNode(body, makeOwnEl('pre', 'agy-pm-md-pre', activeText, { doc }));
+
+      drawer.append(hdr, body);
+      appendNode(itemEl, drawer);
+    }
+    return itemEl;
+  }
+
+  function renderStripInto(strip, events, { cid, isZh, doc }) {
+    const sig = `${cid}|${isZh ? 'zh' : 'en'}|${events.map((e) => {
+      const ck = buildPlanDigestCacheKey(e.kind, e.bodyText);
+      const d = digestCache.get(ck);
+      const vm = viewModeByKey.get(`${cid}:${ck}`) || '';
+      return `${e.key}:${ck}:${e.status}:${expandedKeys.has(`${cid}:${e.key}`) ? 1 : 0}:${vm}:${d?.status || ''}:${d?.digest?.length || 0}`;
+    }).join(';')}`;
+    if (readAttr(strip, ATTR_SIG) === sig) return false;
+    setAttr(strip, ATTR_SIG, sig);
+    const rerender = () => renderStripInto(strip, events, { cid, isZh, doc });
+    const items = events.map((ev) => buildEventItemEl(ev, { cid, isZh, doc, rerender }));
     strip.replaceChildren(...items);
+    return true;
+  }
+
+  function renderManagedEventStrip(strip, ev, { cid, isZh, doc, processControl = null }) {
+    if (!strip || !ev) return false;
+    const ck = buildPlanDigestCacheKey(ev.kind, ev.bodyText);
+    const d = digestCache.get(ck);
+    const vm = viewModeByKey.get(`${cid}:${ck}`) || '';
+    const pSig = processControl?.hasNodes ? `p:${processControl.expanded ? 1 : 0}:${processControl.nodeCount || 0}` : 'p:0';
+    const sig = `m|${cid}|${isZh ? 'zh' : 'en'}|${ev.key}:${ck}:${ev.status}:${expandedKeys.has(`${cid}:${ev.key}`) ? 1 : 0}:${vm}:${d?.status || ''}:${d?.digest?.length || 0}|${pSig}`;
+    if (readAttr(strip, ATTR_SIG) === sig) return false;
+    setAttr(strip, ATTR_SIG, sig);
+    const rerender = () => renderManagedEventStrip(strip, ev, { cid, isZh, doc, processControl });
+    strip.replaceChildren(buildEventItemEl(ev, { cid, isZh, doc, rerender, processControl }));
     return true;
   }
 
@@ -520,10 +590,11 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
     const activeStrips = new Set();
     const coveredWorkedWraps = new Set();
 
-    // 1. Tool-group strips
+    // 1. Tool-group strips (skip turns managed by turn-phase-fold at turnBody level)
     const toolBtns = pageElements(TOOL_GROUP_BTN_SEL);
     for (let i = 0; i < toolBtns.length; i += 1) {
       const btn = toolBtns[i];
+      if (btn.closest?.('[data-testid="agent-response"][data-maga-phase-managed="1"]')) continue;
       const events = findPlanModeEventsForButton(btn, { workedFallback: false });
       if (!events.length) continue;
       const anchor = btn.parentElement;
@@ -538,6 +609,7 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
     const workedBtns = pageElements(WORKED_COLLAPSED_BTN_SEL);
     for (let i = 0; i < workedBtns.length; i += 1) {
       const wBtn = workedBtns[i];
+      if (wBtn.closest?.('[data-testid="agent-response"][data-maga-phase-managed="1"]')) continue;
       const wrap = wBtn.closest?.('[data-ag-inline-stream="true"]');
       if (wrap && coveredWorkedWraps.has(wrap)) continue;
       const events = findPlanModeEventsForButton(wBtn, { workedFallback: true });
@@ -873,6 +945,7 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
     confirmedPhaseByCid.clear();
     digestCache.clear();
     viewModeByKey.clear();
+    onDigestUpdatedCb = null;
     lastPhaseState = null;
     currentCid = '';
   }
@@ -883,5 +956,8 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
     write,
     sync,
     dispose,
+    isEnabled,
+    renderManagedEventStrip,
+    setOnDigestUpdated: (cb) => { onDigestUpdatedCb = typeof cb === 'function' ? cb : null; },
   };
 }

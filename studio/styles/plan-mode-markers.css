@@ -1,6 +1,14 @@
 /* Orchestrator Plan/Execute Phase Markers, Inline Plan Preview Drawer & Floating Preview Popover */
 
-html[data-agy-plan-mode-markers="0"] :is(.agy-pm-strip, #agy-plan-preview-popover) {
+html[data-agy-plan-mode-markers="0"] :is(.agy-pm-strip:not(.agy-tpf-only), #agy-plan-preview-popover) {
+  display: none;
+}
+
+html:not([data-agy-phase-auto-fold="0"]) [data-maga-phase-hidden="1"] {
+  display: none;
+}
+
+html[data-agy-phase-auto-fold="0"] .agy-tpf-only {
   display: none;
 }
 
@@ -64,6 +72,32 @@ html[data-agy-plan-mode-markers="0"] :is(.agy-pm-strip, #agy-plan-preview-popove
 .agy-pm-item[data-status="error"] {
   border-color: color-mix(in srgb, var(--agy-pm-err) 35%, transparent);
   background-color: color-mix(in srgb, var(--agy-pm-err) 8%, transparent);
+}
+
+.agy-tpf-item[data-kind="initial_plan"],
+.agy-tpf-item[data-kind="step"],
+.agy-tpf-item[data-kind="step_prep"],
+.agy-tpf-item[data-kind="monolith"] {
+  border-color: var(--agy-pm-border);
+  border-left-color: var(--agy-pm-muted);
+  background-color: var(--agy-pill-bg, rgba(28, 28, 26, 0.035));
+}
+
+.agy-tpf-item[data-kind="step"][data-completed="0"] {
+  border-color: var(--agy-pm-plan-border);
+  border-left-color: var(--agy-pm-plan);
+  background-color: var(--agy-pm-plan-bg);
+}
+
+.agy-tpf-item[data-kind="initial_plan"] :is(.agy-pm-icon, .agy-pm-badge),
+.agy-tpf-item[data-kind="step"][data-completed="1"] :is(.agy-pm-icon, .agy-pm-badge),
+.agy-tpf-item[data-kind="step_prep"] :is(.agy-pm-icon, .agy-pm-badge),
+.agy-tpf-item[data-kind="monolith"] :is(.agy-pm-icon, .agy-pm-badge) {
+  color: var(--agy-pm-muted);
+}
+
+.agy-tpf-item[data-kind="step"][data-completed="0"] :is(.agy-pm-icon, .agy-pm-badge) {
+  color: var(--agy-pm-plan);
 }
 
 .agy-pm-item > .agy-pm-row {
@@ -168,8 +202,87 @@ button.agy-pm-row:focus-visible {
   transition: transform 140ms ease;
 }
 
+.agy-pm-item > div.agy-pm-row.agy-pm-row-split {
+  padding: 0 7px 0 0;
+  gap: 6px;
+}
+
+.agy-pm-row-main {
+  flex: 1 1 0%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 4px 5px 9px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 120ms ease;
+}
+
+.agy-pm-row-main:hover {
+  background-color: rgba(0, 0, 0, 0.03);
+}
+
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) .agy-pm-row-main:hover {
+  background-color: rgba(255, 255, 255, 0.04);
+}
+
+.agy-pm-row-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.agy-pm-proc-btn,
+.agy-pm-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 21px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: var(--agy-radius-xs, 4px);
+  background: transparent;
+  color: var(--agy-pm-muted);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.agy-pm-proc-btn:hover,
+.agy-pm-toggle-btn:hover {
+  border-color: var(--agy-pm-border);
+  background-color: var(--agy-pm-surface);
+  color: var(--agy-pm-fg);
+}
+
+.agy-pm-proc-btn[data-expanded="1"] {
+  border-color: var(--agy-pm-border);
+  background-color: var(--agy-pm-surface);
+  color: var(--agy-pm-fg);
+}
+
+.agy-pm-proc-btn[data-expanded="1"] .agy-pm-proc-chev,
+.agy-pm-toggle-btn[data-expanded="1"] .agy-pm-chev {
+  transform: rotate(180deg);
+}
+
 .agy-pm-item[data-expanded="1"] .agy-pm-chev {
   transform: rotate(180deg);
+}
+
+.agy-pm-item[data-expanded="1"] .agy-pm-proc-btn[data-expanded="0"] .agy-pm-proc-chev {
+  transform: none;
 }
 
 /* --- Inline & Popover Plan Preview Drawer --- */

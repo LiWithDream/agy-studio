@@ -17,6 +17,7 @@ import { createAutoCompactRuntime } from './modules/auto-compact.mjs';
 import { createAnchorsPillRuntime } from './modules/anchors-pill.mjs';
 import { createStepPlanBarRuntime } from './modules/step-plan-bar.mjs';
 import { createPlanModeMarkersRuntime } from './modules/plan-mode-markers.mjs';
+import { createTurnPhaseFoldRuntime } from './modules/turn-phase-fold.mjs';
 import { createVerifyLandSignalRuntime } from './modules/verify-land-signal.mjs';
 import { cleanupLegacyRow1Pills, createAutonomyPillRuntime } from './modules/autonomy-pill.mjs';
 import { createResumeBannerRuntime } from './modules/resume-banner.mjs';
@@ -113,6 +114,7 @@ function registerFeatures(rt, desktop, setCodexJobsNotifier, setAutomationNotifi
   const planModeMarkers = createPlanModeMarkersRuntime({
     studioPrefs, modelApi: rt.modelApi, onLayoutChange: () => kernel.markDirty('composer', false),
   });
+  const turnPhaseFold = createTurnPhaseFoldRuntime({ studioPrefs, planModeMarkers });
   autonomyPill = createAutonomyPillRuntime({
     studioPrefs, motionThemes, resumeController: resumeBanner, reviewController: opusGatePill,
     compactController: autoCompact, handoffController: anchorsPill, verifyLandSignal,
@@ -149,6 +151,7 @@ function registerFeatures(rt, desktop, setCodexJobsNotifier, setAutomationNotifi
     // The plan bar also requests daemon metrics independently on route changes.
     read: snapshot => stepPlanBar.read(isRemoteCascadeId(snapshot.cid) ? { ...snapshot, cid: '' } : snapshot),
   });
+  kernel.register({ id: 'turn-phase-fold', ...turnPhaseFold });
   kernel.register({ id: 'plan-mode-markers', ...planModeMarkers });
   kernel.register({ id: 'autonomy-pill', ...autonomyPill });
   kernel.register({ id: 'scrollbar-clamp', ...scrollbarClamp });

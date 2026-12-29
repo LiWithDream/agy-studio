@@ -80,7 +80,7 @@ test('hook prefers the authenticated daemon brief and recovers locally after the
   });
   try {
     const result = await f.invoke();
-    deepEqual(calls, [{ op: 'brief', params: { conversationId: cid }, binding: { workspaceRoot: f.root } }]);
+    deepEqual(calls, [{ op: 'brief', params: { conversationId: cid, postCompact: true }, binding: { workspaceRoot: f.root } }]);
     ok(result.injectSteps[0].systemMessage.systemMessage.endsWith(brief));
     deepEqual(await f.invoke(), {});
     equal(calls.length, 1);

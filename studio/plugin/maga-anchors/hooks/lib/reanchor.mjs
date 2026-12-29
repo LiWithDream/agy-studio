@@ -219,7 +219,9 @@ export function revokeSessionAnchor(paths, cid, { kind, text, anchorId, when }) 
     const target = active.find(row => row.id === anchorId) || active.find(row =>
       row.kind === kind && (displayText(row) === clean || (!when && row.text === clean)));
     if (!target) return false;
-    writeAtomicText(writeFile, upsertBoundaryMarkdown(before, [{ ...target, rev: target.rev + 1, status: 'revoked' }]));
+    writeAtomicText(writeFile, upsertBoundaryMarkdown(before, [{
+      ...target, text: '[revoked]', when: '', allow: '', deny: '', subjects: [], rev: target.rev + 1, status: 'revoked',
+    }]));
     return true;
   });
   return locked.ok ? locked.value : false;
@@ -266,7 +268,7 @@ export function transcriptStats(cid, payload, paths) {
 export async function postCompactionBrief(cid, payload, paths) {
   const workspaceRoot = payload.cwd || process.cwd();
   try {
-    const result = await requestHistory('brief', { conversationId: cid }, {
+    const result = await requestHistory('brief', { conversationId: cid, postCompact: true }, {
       workspaceRoot, stateDir: paths.stateDir, timeoutMs: 550,
     });
     if (result.ok && typeof result.brief === 'string' && result.brief.trim()) return result.brief;
@@ -274,6 +276,7 @@ export async function postCompactionBrief(cid, payload, paths) {
   try {
     return readLocalHistoryBrief({
       conversationId: cid, workspaceRoot, brainDir: paths.brainDir, transcriptPath: payload.transcriptPath,
+      omitCurrentPrompt: true, maxChars: 300,
     });
   } catch { return ''; }
 }

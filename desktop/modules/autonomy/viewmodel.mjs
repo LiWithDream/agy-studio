@@ -108,7 +108,7 @@ export function resolveAutonomyPillViewModel(input = {}) {
   }
 
   if (compactAvail) {
-    if (Boolean(input.compact?.softHandoffGate || input.compact?.request?.softHandoffGate) || handoffGen >= 2) {
+    if (Boolean(input.compact?.softHandoffGate || input.compact?.request?.softHandoffGate)) {
       const gen = Math.max(handoffGen, 2);
       return {
         ...base,

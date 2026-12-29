@@ -504,6 +504,13 @@ test('anchors-pill only syncs in anchors mode and never mounts composer bars for
         const opened = [];
         dom.window.__agProjectCall = async (action, payload) => {
           rpcCalls.push({ action, payload });
+          if (action === 'studio.guidelines.get') {
+            return {
+              ok: true, repoRoot: payload.repoRoot, memoryIndexMounted: true,
+              memory: { exists: true, indexExists: true, topics: [] },
+              globalBoundaries: { exists: false, count: 0 },
+            };
+          }
           return { ok: true, activeAnchors: [{ kind: 'veto', text: 'Keep this lesson' }], lastReanchor: null };
         };
         const bar = createOverviewQuickBar({ L: zh => zh }, {
@@ -513,12 +520,15 @@ test('anchors-pill only syncs in anchors mode and never mounts composer bars for
         try {
           const doc = dom.window.document;
           bar.sync(doc.body, doc.body.firstElementChild, 'cid-mem-3', true);
-          doc.querySelector('[data-ov-quick="memory"]').click();
+          doc.querySelector('[data-ov-quick="anchors"]').click();
           await flush();
           assert.equal(rpcCalls.at(-1).action, 'anchors.status.get');
-          const drawer = doc.querySelector('.ag-ov-memory-drawer');
-          assert.match(drawer.textContent, /Keep this lesson/);
-          drawer.querySelector('[data-ov-mem-open="memory"]').click();
+          const anchorsDrawer = doc.querySelector('.ag-ov-anchors-drawer');
+          assert.match(anchorsDrawer.textContent, /Keep this lesson/);
+          doc.querySelector('[data-ov-quick="memory"]').click();
+          await flush();
+          const memDrawer = doc.querySelector('.ag-ov-memory-drawer');
+          memDrawer.querySelector('[data-ov-mem-open="memory"]').click();
           assert.deepEqual(opened, [[project, { kind: 'doc', relPath: '.agents/memory/MEMORY.md' }]]);
           assert.equal(doc.querySelector('#agy-rule-proposal-bar'), null);
         } finally { bar.dispose(); }

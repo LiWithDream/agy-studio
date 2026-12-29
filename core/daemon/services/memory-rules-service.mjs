@@ -237,7 +237,11 @@ function readSessionAnchors(cid, paths) {
   const filePath = resolveSessionAnchorReadPath(paths, cid);
   if (!filePath) return [];
   try {
-    const out = parseSessionAnchorLines(fs.readFileSync(filePath, 'utf8'));
+    const out = parseSessionAnchorLines(fs.readFileSync(filePath, 'utf8')).map((item) => ({
+      ...item,
+      text: sanitizeText(item.text || '', 320),
+      when: sanitizeText(item.when || '', 160),
+    }));
     return selectPrioritizedAnchors(out, { maxItems: Math.max(out.length, 1), maxChars: Infinity });
   } catch { return []; }
 }
@@ -528,7 +532,7 @@ export function deleteSessionAnchor(payload = {}, opts = {}) {
       (!hasWhen || sanitizeText(item.when, 160) === targetWhen));
     const removed = Boolean(row);
     if (row) writeAtomicUtf8(writeFile, upsertBoundaryMarkdown(before, [
-      { ...row, rev: row.rev + 1, status: 'revoked' },
+      { ...row, text: '[revoked]', when: '', allow: '', deny: '', subjects: [], rev: row.rev + 1, status: 'revoked' },
     ]));
     const sessionAnchors = readSessionAnchors(cid, paths);
     return { ok: true, cid, removed, sessionAnchors, activeAnchors: sessionAnchors.slice(0, 12) };

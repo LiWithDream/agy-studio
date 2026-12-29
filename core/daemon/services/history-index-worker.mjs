@@ -5,14 +5,16 @@ import { queryHistory } from '../../shared/history-query.mjs';
 import { formatHistoryBrief, readLocalHistoryBrief } from '../../shared/history-brief.mjs';
 import { HistoryIndexStore } from './history-index-store.mjs';
 
-function brief(db, conversationId, workspaceRoot) {
+function brief(db, conversationId, workspaceRoot, { omitCurrentPrompt = false, maxChars = 0 } = {}) {
   const start = db.prepare("SELECT step FROM events WHERE cid=? AND json_extract(evidence,'$.checkpoint')=1 ORDER BY step DESC LIMIT 1 OFFSET 1")
     .get(conversationId)?.step ?? -1;
+  const goal = omitCurrentPrompt ? undefined
+    : db.prepare("SELECT step,body FROM events WHERE cid=? AND kind='prompt' ORDER BY step DESC LIMIT 1").get(conversationId);
   const files = db.prepare('SELECT file FROM file_touches WHERE cid=? AND step>? GROUP BY file ORDER BY MAX(step) DESC,file LIMIT 6')
     .all(conversationId, start).reverse().map(row => row.file);
   const commands = db.prepare('SELECT step,command,status FROM commands WHERE cid=? AND step>? ORDER BY step DESC,rowid DESC LIMIT 24')
     .all(conversationId, start).reverse();
-  return formatHistoryBrief({ conversationId, workspaceRoot, files, commands });
+  return formatHistoryBrief({ conversationId, workspaceRoot, goal, files, commands, maxChars });
 }
 
 function run() {
@@ -121,17 +123,21 @@ function run() {
       lastCid = discovery ? undefined : cid;
     }
     if (op === 'brief') {
-      if (Object.keys(params).some(key => !['scope', 'workspace', 'conversationId'].includes(key))) {
+      if (Object.keys(params).some(key => !['scope', 'workspace', 'conversationId', 'postCompact'].includes(key))) {
         throw new Error('invalid_request');
       }
+      const postCompact = params.postCompact === true;
       const mark = store.db.prepare('SELECT stamp, offset FROM watermarks WHERE cid=?').get(cid);
       if (!store.fresh || !mark?.offset) throw new Error('stale_source');
       if (!mark.stamp) {
         // A paused prefix cannot supply the latest goal. Keep its resume point and read the bounded tail.
-        const brief = readLocalHistoryBrief({ conversationId: cid, brainDir: store.brainDir, workspaceRoot: scope.active });
+        const brief = readLocalHistoryBrief({
+          conversationId: cid, brainDir: store.brainDir, workspaceRoot: scope.active,
+          omitCurrentPrompt: postCompact, maxChars: postCompact ? 300 : 0,
+        });
         return { brief, fresh: false, pendingSessions: 1 };
       }
-      return { brief: brief(store.db, cid, scope.active) };
+      return { brief: brief(store.db, cid, scope.active, { omitCurrentPrompt: postCompact, maxChars: postCompact ? 300 : 0 }) };
     }
     const result = queryHistory(store, op, params, scope, cursorKey);
     if (discovery) result.pendingSessions = store.pendingSessions(scope.ids);

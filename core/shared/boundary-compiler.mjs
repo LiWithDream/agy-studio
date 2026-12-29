@@ -29,8 +29,11 @@ export function parseBoundaryLines(markdown) {
     const [text, ...parts] = body.slice(when?.[0].length || 0).split(/\s+\|\|\s+(allow|deny):\s*/);
     const pair = { allow: '', deny: '' };
     for (let i = 0; i < parts.length; i += 2) pair[parts[i]] = parts[i + 1].trim();
+    const cleanText = text.trim();
+    const cleanWhen = when?.[1].trim() || '';
+    const derivedId = fields.id || 'anc:' + digest(JSON.stringify([kind, cleanWhen, cleanText, pair.allow, pair.deny])).slice(0, 12);
     records.push({
-      kind, text: text.trim(), when: when?.[1].trim() || '', ...pair, id: fields.id || '', anchorId: fields.id || '',
+      kind, text: cleanText, when: cleanWhen, ...pair, id: derivedId, anchorId: derivedId,
       rev: /^[1-9]\d*$/.test(fields.rev) && Number.isSafeInteger(+fields.rev) ? +fields.rev : 1,
       status: fields.status === 'revoked' ? 'revoked' : 'active',
       subjects: (fields.subjects || '').split(',').filter(Boolean), replaces: fields.replaces || '',

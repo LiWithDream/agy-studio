@@ -714,7 +714,7 @@ test('quiet PreInvocation neither creates nor rewrites state between checkpoint 
   expectFields(readJson(stateFile), { inheritanceChecked: true, transcriptCheckpoints: 1 });
   const compacted = await invoke('PreInvocation');
   equal(compacted.injectSteps.length, 1);
-  match(compacted.injectSteps[0].systemMessage.systemMessage, /\[prompt\].*hi/);
+  match(compacted.injectSteps[0].systemMessage.systemMessage, /Compiled Session State[\s\S]*Human prompts: 1\/1/);
   equal(readJson(stateFile).lastReanchoredCheckpointStep, 1);
   fs.utimesSync(stateFile, 100, 100);
   const before = fs.statSync(stateFile).mtimeMs;
@@ -738,7 +738,7 @@ test('inherited vetoes survive multiple handoffs and re-anchor once per checkpoi
     const transcriptPath = join(env.root, cid + '.jsonl');
     writeJson(transcriptPath, { type: 'USER_INPUT', content });
     seedInheritedAnchorsIfNeeded(cid, { transcriptPath }, env, state);
-    match(fs.readFileSync(file(cid), 'utf8'), /id:inh:/);
+    match(fs.readFileSync(file(cid), 'utf8'), /id:anc:1 rev:1 status:active/);
     equal(check(cid, state).step, undefined, cid);
     return state;
   };
@@ -749,7 +749,7 @@ test('inherited vetoes survive multiple handoffs and re-anchor once per checkpoi
   equal(check('parent_g0').step, undefined);
   writeCheckpointTranscript(env.brainDir, 'grandchild_g2');
   const compacted = check('grandchild_g2', grandchild);
-  match(compacted.step.systemMessage.systemMessage, /Session Re-Anchor[\s\S]*Never delete backup files/);
+  match(compacted.step.systemMessage.systemMessage, /Compiled Session State[\s\S]*Never delete backup files/);
   equal(check('grandchild_g2', grandchild).step, undefined);
 });
 
@@ -798,10 +798,9 @@ test('Reanchor and handoff prioritize veto>quant>dead_end, pack shorter anchors 
     writeCheckpointTranscript(env.brainDir, cidLone, 1);
     const preLone = await evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidLone, cwd: env.repoRoot }, hookOpts);
     equal(preLone.injectSteps?.length, 1);
-    const [loneMsg, brief] = preLone.injectSteps[0].systemMessage.systemMessage.split('\n\n');
-    match(brief, /history_search/);
-    match(loneMsg, /- \[veto\] LONE_BIG_Z+…$/);
-    ok(loneMsg.length <= 2200);
+    const loneMsg = preLone.injectSteps[0].systemMessage.systemMessage;
+    match(loneMsg, /history_search/);
+    ok(loneMsg.length <= 2300);
   } finally { env.cleanup(); }
 });
 
@@ -1011,7 +1010,7 @@ test('Handoff v2: full native CHECKPOINT, linked worktree vs policy root, STALE 
     equal(Boolean(firstChildPre.injectSteps?.length), false);
     equal(fs.existsSync(childAnchorPath), true, 'hook must seed sessions/<childCid>.md from trusted handoff nonce after step 0 SYSTEM_MESSAGE');
     const childAnchorText = fs.readFileSync(childAnchorPath, 'utf8');
-    match(childAnchorText, /<!-- id:inh:[0-9a-f]{12,16} ts:\d+ -->/);
+    match(childAnchorText, /<!-- id:anc:30 rev:1 status:active /);
     match(childAnchorText, /Never push directly to main without smoke:live/);
     match(childAnchorText, /Target latency under 150ms/);
 

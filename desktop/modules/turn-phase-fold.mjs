@@ -13,7 +13,7 @@ import {
   ATTR_AG_I18N_IGNORE, ATTR_MAGA_OWN, ATTR_NO_DRAG, ATTR_SIG, SEL_AGENT_RESPONSE,
 } from '../core/dom.mjs';
 import {
-  getActiveRouteCid, hasDocument, isArray, isCallable, isComposerRunning, isHandoffBusy, isZhUi, trimText,
+  getActiveRouteCid, hasDocument, hasWindow, isArray, isCallable, isComposerRunning, isHandoffBusy, isZhUi, trimText,
   visitHostFibers,
 } from '../core/env.mjs';
 import { setBoundedMapEntry } from '../core/ui-helpers.mjs';
@@ -28,7 +28,7 @@ const WORKED_BTN_SEL = 'button[data-testid="worked-for-collapsible"]';
 const TOOL_GROUP_BTN_SEL = 'button[data-testid="tool-group-collapsible"]';
 const PROSE_SEL = '[data-testid="planner-response-text"], [data-markdown-root], .select-text, .prose, .markdown';
 const PROSE_EXCL_SEL = 'button, [role="button"], [data-testid="system-message-row"], [data-testid="tool-group-collapsible"] + div';
-const PENDING_UI_SEL = 'button:is([data-testid*="accept"],[data-testid*="allow"],[data-testid*="approve"],[data-testid*="reject"],[data-testid*="deny"],[data-testid*="confirm"],[data-testid*="submit"]), [role="radiogroup"], textarea, input:not([type="hidden"]):not([type="checkbox"])';
+const PENDING_UI_SEL = 'button:not(:disabled):is([data-testid*="accept"],[data-testid*="allow"],[data-testid*="approve"],[data-testid*="reject"],[data-testid*="deny"],[data-testid*="confirm"],[data-testid*="submit"]), [role="radiogroup"], textarea:not(:disabled), input:not(:disabled):not([type="hidden"]):not([type="checkbox"]):not([type="file"])';
 const RUNNING_NODE_SEL = '[data-maga-running="1"], [data-testid="ephemeral-tool-status"], .ag-orbit-dots';
 const ACTIVE_STATUS_RE = /^(?:CORTEX_STEP_STATUS_)?(?:PENDING|RUNNING|GENERATING|QUEUED)$/i;
 const WAITING_STATUS_RE = /^(?:CORTEX_STEP_STATUS_)?WAITING$/i;
@@ -38,7 +38,7 @@ const ICON_SPECS = {
   step_done: [['circle', { cx: '8', cy: '8', r: '5.8' }], ['path', { d: 'M5.5 8.1l1.7 1.7 3.3-3.4' }]],
   step_active: [['circle', { cx: '8', cy: '8', r: '5.8' }], ['circle', { cx: '8', cy: '8', r: '2.1', fill: 'currentColor', stroke: 'none' }]],
   layers: [['path', { d: 'M8 2.2L2.2 5.4 8 8.6l5.8-3.2L8 2.2z' }], ['path', { d: 'M2.2 8.4L8 11.6l5.8-3.2' }], ['path', { d: 'M2.2 11.4L8 14.6l5.8-3.2' }]],
-  chevron: [['path', { d: 'M4.5 6.25L8 9.75l3.5-3.5' }]],
+  disclosure: [['polygon', { points: '5.5,3.5 11.5,8 5.5,12.5', fill: 'currentColor', stroke: 'none' }]],
 };
 
 function makeSvg(kind, { size = 12.5, className = 'agy-pm-svg', doc = hasDocument() ? document : null } = {}) {
@@ -121,6 +121,52 @@ function extractSummaryHintFromChild(el, workedBtn) {
   return '';
 }
 
+function hasVisiblePendingUi(el) {
+  if (!el || !el.querySelectorAll) return false;
+  const nodes = findAll(el, PENDING_UI_SEL);
+  const getStyle = hasWindow() && isCallable(window.getComputedStyle) ? window.getComputedStyle : null;
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i];
+    if (!node) continue;
+    if (node.closest?.(`[${ATTR_MAGA_OWN}="1"]`)) continue;
+    let hidden = false;
+    for (let cur = node; cur && cur !== el; cur = cur.parentElement) {
+      if (
+        cur.hidden ||
+        hasAttr(cur, 'hidden') ||
+        cur.classList?.contains?.('hidden') ||
+        readAttr(cur, 'aria-hidden') === 'true' ||
+        cur.style?.display === 'none'
+      ) {
+        hidden = true;
+        break;
+      }
+      if (getStyle) {
+        try {
+          const cs = getStyle(cur);
+          if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) {
+            hidden = true;
+            break;
+          }
+        } catch {}
+      }
+    }
+    if (!hidden) return true;
+  }
+  return false;
+}
+
+function getTurnStableId(turnBody) {
+  if (!turnBody || !turnBody.children) return '';
+  for (let i = 0; i < turnBody.children.length; i += 1) {
+    const ch = turnBody.children[i];
+    if (!ch || hasAttr(ch, ATTR_MAGA_OWN)) continue;
+    const stepIdx = trimText(readAttr(ch, 'data-step-index') || '');
+    if (stepIdx) return stepIdx;
+  }
+  return '';
+}
+
 function describeChild(el, index) {
   const workedBtn = findOne(el, WORKED_BTN_SEL);
   const hasWorked = Boolean(workedBtn);
@@ -132,7 +178,7 @@ function describeChild(el, index) {
   const fiberRunning = steps.some((s) => [1, 2, 8].includes(s?.status) || ACTIVE_STATUS_RE.test(String(s?.status || '')));
   const fiberWaiting = steps.some((s) => s && (s.status === 9 || WAITING_STATUS_RE.test(String(s.status || '')) || (s.requestedInteraction && (s.status == null || [1, 2, 8].includes(s.status)))));
   const isRunning = fiberRunning || Boolean(findOne(el, RUNNING_NODE_SEL));
-  const hasPendingUi = fiberWaiting || Boolean(findOne(el, PENDING_UI_SEL));
+  const hasPendingUi = fiberWaiting || hasVisiblePendingUi(el);
 
   const kind = hasWorked ? 'worked' : hasProse ? 'prose' : 'other';
   return {
@@ -162,6 +208,8 @@ export function createTurnPhaseFoldRuntime({ studioPrefs, planModeMarkers } = {}
   let disposed = false;
   let currentCid = '';
   const userPhasePref = new Map();
+  const turnUserPrefs = new WeakMap();
+  const stripToggleHandlers = new WeakMap();
   const mountedStrips = new Set();
   const managedTurns = new Set();
   const hiddenNodes = new Set();
@@ -207,7 +255,7 @@ export function createTurnPhaseFoldRuntime({ studioPrefs, planModeMarkers } = {}
     managedTurns.clear();
   }
 
-  function renderSimplePhaseStrip(strip, phase, { isZh, doc, expanded, onToggle }) {
+  function renderSimplePhaseStrip(strip, phase, { isZh, doc, expanded }) {
     const kind = phase.phaseKind;
     let iconKind = 'layers';
     let badgeText = '';
@@ -240,12 +288,20 @@ export function createTurnPhaseFoldRuntime({ studioPrefs, planModeMarkers } = {}
 
     const itemEl = makeOwnEl('div', 'agy-pm-item agy-tpf-item', null, {
       doc, 'data-kind': kind, 'data-expanded': expanded ? '1' : '0',
+      'data-proc-expanded': expanded ? '1' : '0',
       'data-completed': phase.completed ? '1' : '0',
     });
+    const rowTitle = isZh
+      ? (expanded ? '点击收起过程' : '点击展开过程')
+      : (expanded ? 'Collapse process' : 'Expand process');
     const row = makeOwnEl('button', 'agy-pm-row', null, {
-      doc, type: 'button', 'aria-expanded': expanded ? 'true' : 'false',
-      onClick: (ev) => { stopEvent(ev); onToggle(); },
+      doc, type: 'button', 'aria-expanded': expanded ? 'true' : 'false', title: rowTitle,
+      onClick: (ev) => { stopEvent(ev); stripToggleHandlers.get(strip)?.(); },
     });
+    const discWrap = makeOwnEl('span', 'agy-pm-disclosure', null, { doc, 'aria-hidden': 'true' });
+    const discSvg = makeSvg('disclosure', { size: 11, className: 'agy-pm-svg', doc });
+    if (discSvg) appendNode(discWrap, discSvg);
+    appendNode(row, discWrap);
     const iconWrap = makeOwnEl('span', 'agy-pm-icon', null, { doc, 'aria-hidden': 'true' });
     const svg = makeSvg(iconKind, { size: 12.5, doc });
     if (svg) appendNode(iconWrap, svg);
@@ -254,14 +310,6 @@ export function createTurnPhaseFoldRuntime({ studioPrefs, planModeMarkers } = {}
     if (summaryText) {
       appendNode(row, makeOwnEl('span', 'agy-pm-summary', summaryText, { doc, title: summaryText }));
     }
-    const toggleLbl = expanded
-      ? (isZh ? '收起过程' : 'Hide steps')
-      : (kind === 'monolith' ? (isZh ? '展开过程' : 'Show process') : (isZh ? '过程' : 'Process'));
-    const toggleEl = makeOwnEl('span', 'agy-pm-toggle', null, { doc });
-    appendNode(toggleEl, makeOwnEl('span', 'agy-pm-toggle-lbl', toggleLbl, { doc }));
-    const chev = makeSvg('chevron', { size: 12, className: 'agy-pm-chev', doc });
-    if (chev) appendNode(toggleEl, chev);
-    appendNode(row, toggleEl);
     appendNode(itemEl, row);
     strip.replaceChildren(itemEl);
     return true;
@@ -313,16 +361,35 @@ export function createTurnPhaseFoldRuntime({ studioPrefs, planModeMarkers } = {}
     const activeStripKeys = new Set();
     const shouldHideIdx = new Set();
     const lastAfterAnchor = new Map();
+    const stableTurnId = getTurnStableId(turnBody);
+    const turnMap = turnUserPrefs.get(turn);
 
     for (let pIdx = 0; pIdx < result.phases.length; pIdx += 1) {
       const phase = result.phases[pIdx];
-      const prefKey = `${cid}:${turnIdx}:${phase.key}`;
-      const hasProtected = phase.memberIndices.some((mIdx) => descriptors[mIdx]?.hasPendingUi || descriptors[mIdx]?.isRunning);
-      const userPref = userPhasePref.get(prefKey);
-      let collapsed = phase.defaultCollapsed;
-      if (userPref === 'open') collapsed = false;
-      else if (userPref === 'closed') collapsed = true;
-      if (hasProtected) collapsed = false;
+      const stablePrefKey = stableTurnId ? `${cid}:s:${stableTurnId}:${phase.key}` : '';
+      const hasPending = phase.memberIndices.some((mIdx) => descriptors[mIdx]?.hasPendingUi);
+      const hasRunning = phase.memberIndices.some((mIdx) => descriptors[mIdx]?.isRunning);
+      const hasProtected = hasPending || hasRunning;
+      const rawPref = turnMap?.get(phase.key) ?? (stablePrefKey ? userPhasePref.get(stablePrefKey) : undefined);
+      let userPref = rawPref && typeof rawPref === 'object' ? rawPref : (rawPref ? { state: rawPref, ackPending: false } : null);
+
+      // If a pending approval resolved, clear ackPending so any future new approval auto-expands
+      if (userPref && userPref.ackPending && !hasPending) {
+        userPref = { state: userPref.state, ackPending: false };
+        if (turnMap?.has(phase.key)) turnMap.set(phase.key, userPref);
+        if (stablePrefKey && userPhasePref.has(stablePrefKey)) setBoundedMapEntry(userPhasePref, stablePrefKey, userPref, 160);
+      }
+
+      // If a NEW pending approval arrived after the user manually closed this phase, invalidate stale close and expand
+      if (hasPending && userPref?.state === 'closed' && !userPref.ackPending) {
+        userPref = null;
+        turnMap?.delete(phase.key);
+        if (stablePrefKey) userPhasePref.delete(stablePrefKey);
+      }
+
+      let collapsed = hasProtected ? false : phase.defaultCollapsed;
+      if (userPref?.state === 'open') collapsed = false;
+      else if (userPref?.state === 'closed') collapsed = true;
 
       const isEventPhase = (phase.phaseKind === 'exit' || phase.phaseKind === 'enter') && Boolean(phase.event);
       if (isEventPhase && !markersEnabled) continue;
@@ -359,10 +426,18 @@ export function createTurnPhaseFoldRuntime({ studioPrefs, planModeMarkers } = {}
 
       const togglePhaseProcess = () => {
         if (disposed) return;
-        const nextOpen = collapsed;
-        setBoundedMapEntry(userPhasePref, prefKey, nextOpen ? 'open' : 'closed', 160);
+        const nextState = collapsed ? 'open' : 'closed';
+        const nextEntry = { state: nextState, ackPending: nextState === 'closed' && hasPending };
+        let m = turnUserPrefs.get(turn);
+        if (!m) {
+          m = new Map();
+          turnUserPrefs.set(turn, m);
+        }
+        m.set(phase.key, nextEntry);
+        if (stablePrefKey) setBoundedMapEntry(userPhasePref, stablePrefKey, nextEntry, 160);
         sync();
       };
+      stripToggleHandlers.set(strip, togglePhaseProcess);
 
       if (isEventPhase && isCallable(planModeMarkers?.renderManagedEventStrip)) {
         planModeMarkers.renderManagedEventStrip(strip, phase.event, {
@@ -377,7 +452,7 @@ export function createTurnPhaseFoldRuntime({ studioPrefs, planModeMarkers } = {}
           },
         });
       } else {
-        renderSimplePhaseStrip(strip, phase, { isZh, doc, expanded: !collapsed, onToggle: togglePhaseProcess });
+        renderSimplePhaseStrip(strip, phase, { isZh, doc, expanded: !collapsed });
       }
     }
 

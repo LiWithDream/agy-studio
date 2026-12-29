@@ -45,6 +45,9 @@ const ICON_PATHS = {
   chevron: [
     ['path', { d: 'M4.5 6.25L8 9.75l3.5-3.5' }],
   ],
+  disclosure: [
+    ['polygon', { points: '5.5,3.5 11.5,8 5.5,12.5', fill: 'currentColor', stroke: 'none' }],
+  ],
   copy: [
     ['rect', { x: '5.5', y: '5.5', width: '7.5', height: '7.5', rx: '1.4' }],
     ['path', { d: 'M3.5 10.5H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1h6.5a1 1 0 0 1 1 1v.5' }],
@@ -209,6 +212,7 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
   const digestCache = new Map();
   const viewModeByKey = new Map();
   const anchorToStrip = new WeakMap();
+  const managedProcessHandlers = new WeakMap();
   const mountedStrips = new Set();
   const copyTimers = new Set();
   let activePopoverCtx = null;
@@ -402,6 +406,7 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
     const itemEl = makeOwnEl('div', 'agy-pm-item', null, {
       doc, 'data-kind': ev.kind, 'data-status': ev.status,
       'data-expanded': isExpanded ? '1' : '0', 'data-pm-key': ev.key,
+      ...(hasProcess ? { 'data-proc-expanded': processControl.expanded ? '1' : '0' } : {}),
     });
 
     const badgeText = isExit
@@ -438,30 +443,26 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
 
     if (hasProcess) {
       const row = makeOwnEl('div', 'agy-pm-row agy-pm-row-split', null, { doc });
+      const mainTitle = isZh
+        ? (processControl.expanded ? '点击收起本阶段过程' : '点击展开本阶段过程')
+        : (processControl.expanded ? 'Collapse phase process' : 'Expand phase process');
       const mainBtn = makeOwnEl('button', 'agy-pm-row-main', null, {
         doc, type: 'button',
-        'aria-expanded': hasBody ? (isExpanded ? 'true' : 'false') : (processControl.expanded ? 'true' : 'false'),
-        onClick: hasBody ? togglePlan : toggleProcess,
+        'aria-expanded': processControl.expanded ? 'true' : 'false',
+        title: mainTitle,
+        onClick: toggleProcess,
       });
+      const discWrap = makeOwnEl('span', 'agy-pm-disclosure', null, { doc, 'aria-hidden': 'true' });
+      const discSvg = createIconSvg('disclosure', { size: 11, className: 'agy-pm-svg', doc });
+      if (discSvg) appendNode(discWrap, discSvg);
+      appendNode(mainBtn, discWrap);
       appendNode(mainBtn, iconWrap);
       appendNode(mainBtn, badge);
       if (summaryEl) appendNode(mainBtn, summaryEl);
       appendNode(row, mainBtn);
 
-      const actionsWrap = makeOwnEl('span', 'agy-pm-row-actions', null, { doc });
-      const procLbl = processControl.expanded ? (isZh ? '收起过程' : 'Hide steps') : (isZh ? '过程' : 'Process');
-      const procBtn = makeOwnEl('button', 'agy-pm-proc-btn', null, {
-        doc, type: 'button', 'data-expanded': processControl.expanded ? '1' : '0',
-        'aria-expanded': processControl.expanded ? 'true' : 'false',
-        title: isZh ? (processControl.expanded ? '收起本阶段执行过程' : '展开本阶段执行过程') : (processControl.expanded ? 'Collapse phase details' : 'Expand phase details'),
-        onClick: toggleProcess,
-      });
-      appendNode(procBtn, makeOwnEl('span', 'agy-pm-proc-lbl', procLbl, { doc }));
-      const procChev = createIconSvg('chevron', { size: 11, className: 'agy-pm-chev agy-pm-proc-chev', doc });
-      if (procChev) appendNode(procBtn, procChev);
-      appendNode(actionsWrap, procBtn);
-
       if (hasBody) {
+        const actionsWrap = makeOwnEl('span', 'agy-pm-row-actions', null, { doc });
         const toggleLabel = isExpanded
           ? (isZh ? '收起' : 'Hide')
           : isExit
@@ -470,14 +471,15 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
         const toggleBtn = makeOwnEl('button', 'agy-pm-toggle agy-pm-toggle-btn', null, {
           doc, type: 'button', 'data-expanded': isExpanded ? '1' : '0',
           'aria-expanded': isExpanded ? 'true' : 'false',
+          title: isExit ? (isZh ? '预览交接计划' : 'Preview handoff plan') : (isZh ? '查看交回说明' : 'View hand-back report'),
           onClick: togglePlan,
         });
         appendNode(toggleBtn, makeOwnEl('span', 'agy-pm-toggle-lbl', toggleLabel, { doc }));
         const chev = createIconSvg('chevron', { size: 12, className: 'agy-pm-chev', doc });
         if (chev) appendNode(toggleBtn, chev);
         appendNode(actionsWrap, toggleBtn);
+        appendNode(row, actionsWrap);
       }
-      appendNode(row, actionsWrap);
       appendNode(itemEl, row);
     } else {
       const row = makeOwnEl(hasBody ? 'button' : 'div', 'agy-pm-row', null, {
@@ -556,16 +558,22 @@ export function createPlanModeMarkersRuntime({ studioPrefs, modelApi, onLayoutCh
 
   function renderManagedEventStrip(strip, ev, { cid, isZh, doc, processControl = null }) {
     if (!strip || !ev) return false;
-    const ck = buildPlanDigestCacheKey(ev.kind, ev.bodyText);
-    const d = digestCache.get(ck);
-    const vm = viewModeByKey.get(`${cid}:${ck}`) || '';
-    const pSig = processControl?.hasNodes ? `p:${processControl.expanded ? 1 : 0}:${processControl.nodeCount || 0}` : 'p:0';
-    const sig = `m|${cid}|${isZh ? 'zh' : 'en'}|${ev.key}:${ck}:${ev.status}:${expandedKeys.has(`${cid}:${ev.key}`) ? 1 : 0}:${vm}:${d?.status || ''}:${d?.digest?.length || 0}|${pSig}`;
-    if (readAttr(strip, ATTR_SIG) === sig) return false;
-    setAttr(strip, ATTR_SIG, sig);
-    const rerender = () => renderManagedEventStrip(strip, ev, { cid, isZh, doc, processControl });
-    strip.replaceChildren(buildEventItemEl(ev, { cid, isZh, doc, rerender, processControl }));
-    return true;
+    managedProcessHandlers.set(strip, processControl?.onToggle || null);
+    const stableProcessControl = processControl
+      ? { ...processControl, onToggle: () => managedProcessHandlers.get(strip)?.() }
+      : null;
+    const renderNow = () => {
+      const ck = buildPlanDigestCacheKey(ev.kind, ev.bodyText);
+      const d = digestCache.get(ck);
+      const vm = viewModeByKey.get(`${cid}:${ck}`) || '';
+      const pSig = stableProcessControl?.hasNodes ? `p:${stableProcessControl.expanded ? 1 : 0}:${stableProcessControl.nodeCount || 0}` : 'p:0';
+      const sig = `m|${cid}|${isZh ? 'zh' : 'en'}|${ev.key}:${ck}:${ev.status}:${expandedKeys.has(`${cid}:${ev.key}`) ? 1 : 0}:${vm}:${d?.status || ''}:${d?.digest?.length || 0}|${pSig}`;
+      if (readAttr(strip, ATTR_SIG) === sig) return false;
+      setAttr(strip, ATTR_SIG, sig);
+      strip.replaceChildren(buildEventItemEl(ev, { cid, isZh, doc, rerender: renderNow, processControl: stableProcessControl }));
+      return true;
+    };
+    return renderNow();
   }
 
   function mountStripAfter(anchorEl, events, ctx) {

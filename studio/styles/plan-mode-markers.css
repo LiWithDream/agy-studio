@@ -139,6 +139,27 @@ button.agy-pm-row:focus-visible {
   outline-color: var(--agy-pm-exec);
 }
 
+.agy-pm-disclosure {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 12px;
+  height: 12px;
+  margin-right: -2px;
+  color: var(--agy-pm-muted);
+  transition: transform 140ms ease, color 110ms ease;
+}
+
+.agy-pm-item[data-proc-expanded="1"] .agy-pm-disclosure {
+  transform: rotate(90deg);
+  color: var(--agy-pm-fg);
+}
+
+:is(button.agy-pm-row:hover, .agy-pm-row-main:hover) .agy-pm-disclosure {
+  color: var(--agy-pm-fg);
+}
+
 .agy-pm-icon {
   display: inline-flex;
   align-items: center;
@@ -240,7 +261,6 @@ button.agy-pm-row:focus-visible {
   flex: 0 0 auto;
 }
 
-.agy-pm-proc-btn,
 .agy-pm-toggle-btn {
   display: inline-flex;
   align-items: center;
@@ -259,30 +279,18 @@ button.agy-pm-row:focus-visible {
   transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
 }
 
-.agy-pm-proc-btn:hover,
 .agy-pm-toggle-btn:hover {
   border-color: var(--agy-pm-border);
   background-color: var(--agy-pm-surface);
   color: var(--agy-pm-fg);
 }
 
-.agy-pm-proc-btn[data-expanded="1"] {
-  border-color: var(--agy-pm-border);
-  background-color: var(--agy-pm-surface);
-  color: var(--agy-pm-fg);
-}
-
-.agy-pm-proc-btn[data-expanded="1"] .agy-pm-proc-chev,
 .agy-pm-toggle-btn[data-expanded="1"] .agy-pm-chev {
   transform: rotate(180deg);
 }
 
 .agy-pm-item[data-expanded="1"] .agy-pm-chev {
   transform: rotate(180deg);
-}
-
-.agy-pm-item[data-expanded="1"] .agy-pm-proc-btn[data-expanded="0"] .agy-pm-proc-chev {
-  transform: none;
 }
 
 /* --- Inline & Popover Plan Preview Drawer --- */
@@ -595,13 +603,14 @@ button.agy-pm-row:focus-visible {
   max-height: min(62vh, 460px);
 }
 
-html:is([data-agy-motion="off"], [data-agy-perf="lite"]) .agy-pm-chev {
+html:is([data-agy-motion="off"], [data-agy-perf="lite"]) :is(.agy-pm-chev, .agy-pm-disclosure) {
   animation: none;
   transition: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .agy-pm-chev {
+  .agy-pm-chev,
+  .agy-pm-disclosure {
     animation: none;
     transition: none;
   }
